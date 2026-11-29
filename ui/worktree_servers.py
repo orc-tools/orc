@@ -19,7 +19,6 @@ import json
 import time
 
 import command_suggestions
-import qa_setup_fix
 
 
 def activate(context):
@@ -186,6 +185,8 @@ def record_problem(state_dir: Path, worktree: dict, process: str, log: Path,
                    output: str, fallback: str) -> str:
     """Saves why `process` stopped for the QA window and returns its one-line
     reason: the cause from its output, never a closing pointer to a log."""
+    import qa_setup_fix
+
     lines = qa_setup_fix.failure_lines(output)
     detail = qa_setup_fix.failure_headline(lines) or fallback
     problem_path(state_dir, worktree).write_text(json.dumps({

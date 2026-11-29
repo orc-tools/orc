@@ -35,6 +35,9 @@ GITHUB_JOBS = (
     {"id": "pr-queue", "switch": True, "every": "60 s", "background": "3 to 5 min in the background",
      "title": "Refreshes your pull requests and review queue",
      "detail": "For the Pull requests screen and the sidebar."},
+    {"id": "review-cards", "switch": True, "every": "60 s",
+     "title": "Checks the pull requests behind review cards waiting on you",
+     "detail": "One request for all of them, until you approve each or it merges or closes."},
     {"id": "run-pr-panel", "every": "30 s",
      "title": "Reads the open run's pull request for its panel",
      "detail": "Only while that run is on screen."},
@@ -101,13 +104,16 @@ def iso(epoch: float | None) -> str | None:
     return datetime.fromtimestamp(float(epoch), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def github_status(config, login, gh_installed, now=None) -> dict:
+def github_status(config, login, gh_installed, now=None, *, signing_in=False, install=None) -> dict:
     """The GitHub card: who gh is signed in as and every job's calls."""
     counts = activity(now)
     jobs = [{**job, "lastRan": iso(counts[job["id"]]["lastRan"]), "pastHour": counts[job["id"]]["pastHour"]}
             for job in GITHUB_JOBS]
     ui = config.get("ui") if isinstance(config, dict) else None
-    return {"enabled": enabled(config, "github"), "installed": bool(gh_installed), "login": login,
+    installed = bool(gh_installed)
+    return {"enabled": enabled(config, "github"), "installed": installed, "login": login,
+            "signingIn": bool(signing_in) if installed and not login else False,
+            "install": dict(install) if not installed and isinstance(install, dict) else None,
             # The older ui.prPoll switch still stops the merge check alone.
             "mergePollOff": isinstance(ui, dict) and ui.get("prPoll") is False,
             "jobs": jobs, "pastHour": sum(job["pastHour"] for job in jobs)}

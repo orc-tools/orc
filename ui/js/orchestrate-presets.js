@@ -3,10 +3,10 @@
 // them. The first preset is the one a launch gets when it picks none.
 import { agentMarkHtml } from './agent-marks.js';
 import { esc } from './core.js';
-import { ncAgentOptions } from './launch-options.js';
+import { knownAgentLabel, ncAgentOptions } from './launch-options.js';
 import { reducedMotion } from './motion.js';
 import { trackUsage } from './usage-tracking.js';
-import { LEAD, MAX_ICON, NAME_LENGTH, presetIcon, savedIcon, sharedPreset, shareText, unusedName } from './orchestrate-routes.js';
+import { LEAD, MAX_ICON, NAME_LENGTH, presetAvailability, presetIcon, savedIcon, sharedPreset, shareText, unusedName } from './orchestrate-routes.js';
 
 const PLUS = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9"/></svg>';
 // Drawn on Export for a moment once the preset is on the clipboard.
@@ -24,8 +24,10 @@ const ICON_SIZE = 64;
 const ICON_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
 // The Presets glyph, for a preset with no lead yet.
 const TREE = '<svg class="orch-preset-tree" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v6M5 16v-6h14v6"/><circle cx="12" cy="3" r="2"/><circle cx="5" cy="19" r="3"/><circle cx="19" cy="19" r="3"/></svg>';
+// Crescent moon for a sleeping preset whose required model/agent is unavailable here.
+const MOON = '<svg class="orch-sleep-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>';
 
-const agentName = agent => ncAgentOptions().find(([id]) => id === agent)?.[1] || agent;
+const agentName = knownAgentLabel;
 
 // A preset's icon as a small picture, or '' when it has none.
 export function iconHtml(icon) {
@@ -79,6 +81,14 @@ const html = () => `
         <button type="button" class="orch-presets-act" data-orch-presets-share-close>Close</button>
       </div>
     </div>
+    <div class="orch-preset-sleep-banner" data-orch-presets-sleep role="status" hidden>
+      <span class="orch-preset-sleep-mark" aria-hidden="true">${MOON}</span>
+      <div class="orch-preset-sleep-copy">
+        <p class="orch-preset-sleep-title" data-orch-presets-sleep-title></p>
+        <p class="orch-preset-sleep-detail" data-orch-presets-sleep-detail></p>
+      </div>
+      <button type="button" class="orch-preset-sleep-delete" data-orch-presets-sleep-delete hidden></button>
+    </div>
     <fieldset class="orch-preset-icons" data-orch-presets-icons>
       <legend class="orch-preset-icons-legend">Icon</legend>
       <div class="orch-preset-icons-list" data-orch-presets-icon-list></div>
@@ -91,7 +101,7 @@ const html = () => `
   </div>`;
 
 // `shown()` is the id of the preset the board shows and `show(id)` moves it.
-export function mountPresets(slot, { signal, saved, saveRules, changed, shown, show, max, consumePendingCreate }) {
+export function mountPresets(slot, { signal, saved, saveRules, changed, shown, show, max, consumePendingCreate, racks = () => [] }) {
   slot.innerHTML = html();
   const part = name => slot.querySelector(`[data-orch-presets-${name}]`);
   const list = part('list');
@@ -173,11 +183,32 @@ export function mountPresets(slot, { signal, saved, saveRules, changed, shown, s
     return save(saved.presets.map(entry => entry === preset ? { ...rest, ...icon && { icon } } : entry), { undo: replaced });
   }
 
-  function tabHtml(entry, index, preset) {
+  function tabHtml(entry, index, preset, status) {
     if (entry.id === renaming) return `<span class="orch-preset is-renaming">${badgeHtml(entry, index)}<input type="text" value="${esc(entry.name)}" maxlength="${NAME_LENGTH}" size="${Math.max(entry.name.length, 8)}" autocomplete="off" spellcheck="false" aria-label="Preset name" data-orch-presets-name></span>`;
     const reorder = saved.presets.length > 1;
-    const title = [entry === preset && 'Double-click to rename.', reorder && REORDER_HINT].filter(Boolean).join(' ');
-    return `<button type="button" class="orch-preset" data-track="Show preset" data-preset="${esc(entry.id)}" aria-pressed="${entry === preset}"${reorder ? ' data-reorder aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight"' : ''}${title ? ` title="${title}"` : ''}>${badgeHtml(entry, index)}<span class="orch-preset-name">${esc(entry.name)}</span></button>`;
+    const sleeping = Boolean(status?.sleeping);
+    const title = [
+      sleeping && `${status.reason}. Hidden from the model picker.`,
+      entry === preset && 'Double-click to rename.',
+      reorder && REORDER_HINT,
+    ].filter(Boolean).join(' ');
+    const pill = sleeping ? `<span class="orch-preset-sleep">${MOON}<span>Sleeping</span></span>` : '';
+    return `<button type="button" class="orch-preset${sleeping ? ' is-sleeping' : ''}"${sleeping ? ' data-sleeping' : ''} data-track="Show preset" data-preset="${esc(entry.id)}" aria-pressed="${entry === preset}"${reorder ? ' data-reorder aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight"' : ''}${title ? ` title="${esc(title)}"` : ''}>${badgeHtml(entry, index)}<span class="orch-preset-name">${esc(entry.name)}</span>${pill}</button>`;
+  }
+
+  function sleepDetailText(status, several) {
+    if (status.missingAgents.length) {
+      const names = status.missingAgents.map(agentName);
+      const agents = names.length <= 1 ? names[0]
+        : names.length === 2 ? `${names[0]} and ${names[1]}`
+        : `${names.slice(0, -1).join(', ')}, and ${names.at(-1)}`;
+      return `${status.reason}. ${several
+        ? `Sign back into ${agents}, pick another model below, or delete this preset.`
+        : `Sign back into ${agents}, or pick another model below.`}`;
+    }
+    return `${status.reason}. ${several
+      ? 'Pick another model below, or delete this preset.'
+      : 'Pick another model below.'}`;
   }
 
   function paint() {
@@ -188,18 +219,32 @@ export function mountPresets(slot, { signal, saved, saveRules, changed, shown, s
       return;
     }
     const presets = listed();
+    const currentRacks = racks();
+    const statuses = new Map(presets.map(entry => [entry.id, presetAvailability(currentRacks, entry.routes)]));
     if (renaming && !presets.some(entry => entry.id === renaming)) renaming = null;
     const active = draft || preset;
     // A tab being typed in is left alone, so a repaint cannot take the text.
     if (!nameInput()) {
       const focusedId = list.contains(document.activeElement) ? document.activeElement.closest('[data-preset]')?.dataset.preset : null;
-      list.innerHTML = presets.map((entry, index) => tabHtml(entry, index, active)).join('');
+      list.innerHTML = presets.map((entry, index) => tabHtml(entry, index, active, statuses.get(entry.id))).join('');
       if (focusedId) tab(focusedId)?.focus();
     }
     paintIcons(preset);
     const several = saved.presets.length > 1;
     part('delete').hidden = !several;
-    part('hint').textContent = `${several ? 'Pick a preset in the model picker’s Presets tab. ' : 'Add a preset to keep another set of routes, then pick it in the model picker’s Presets tab. '}${SHARED_HINT}`;
+    const activeStatus = statuses.get(preset.id);
+    const sleepBanner = part('sleep');
+    sleepBanner.hidden = !activeStatus?.sleeping;
+    if (activeStatus?.sleeping) {
+      part('sleep-title').textContent = `${preset.name} is sleeping — hidden from the model picker.`;
+      part('sleep-detail').textContent = sleepDetailText(activeStatus, several);
+      const sleepDelete = part('sleep-delete');
+      sleepDelete.hidden = !several;
+      sleepDelete.textContent = `Delete ${preset.name}`;
+    }
+    part('hint').textContent = activeStatus?.sleeping
+      ? SHARED_HINT
+      : `${several ? 'Pick a preset in the model picker’s Presets tab. ' : 'Add a preset to keep another set of routes, then pick it in the model picker’s Presets tab. '}${SHARED_HINT}`;
     const full = presets.length >= max;
     part('add').disabled = full || Boolean(draft);
     part('add').title = full ? `Orchestrate keeps up to ${max} presets` : 'Starts as a copy of the preset shown';
@@ -548,7 +593,7 @@ export function mountPresets(slot, { signal, saved, saveRules, changed, shown, s
     }
   }, { signal });
 
-  part('delete').addEventListener('click', () => {
+  function deleteCurrent() {
     const preset = current();
     if (saved.presets.length < 2) return;
     trackUsage('orchestrate.preset', 'Orchestrate presets › Delete');
@@ -561,7 +606,10 @@ export function mountPresets(slot, { signal, saved, saveRules, changed, shown, s
         list.querySelector('[aria-pressed="true"]')?.focus();
       },
     });
-  }, { signal });
+  }
+
+  part('delete').addEventListener('click', deleteCurrent, { signal });
+  part('sleep-delete').addEventListener('click', deleteCurrent, { signal });
 
   part('undo').addEventListener('click', () => {
     if (undoTo) save(undoTo);
@@ -571,6 +619,7 @@ export function mountPresets(slot, { signal, saved, saveRules, changed, shown, s
     paint();
     maybeStartPendingCreate();
   }, { signal });
+  window.addEventListener('orc-plugins-changed', paint, { signal });
   window.addEventListener('hashchange', maybeStartPendingCreate, { signal });
   paint();
   maybeStartPendingCreate();

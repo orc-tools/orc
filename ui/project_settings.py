@@ -35,9 +35,12 @@ MIN_QA_STEPS = 2
 MAX_QA_STEPS = 4
 MAX_BODY_LINES = 6
 
-DEFAULT_PR_BODY_INSTRUCTIONS = f"""Start with a ## headline describing what changed. Explain why it was needed in one sentence of up to {MAX_CONTEXT_WORDS} words.
-Under ### QA, give reviewers {MIN_QA_STEPS}–{MAX_QA_STEPS} short steps to try the happy path on their own development host.
-Keep the body to {MAX_BODY_LINES} lines, excluding headings, template scaffolding, checklists and screenshots. Omit file-by-file descriptions and implementation history.
+# Said once so the default instructions and orc-pr-body-lint agree on its words.
+CODE_REVIEW_ONLY = "Code review only: there is nothing to test by hand"
+
+DEFAULT_PR_BODY_INSTRUCTIONS = f"""Start with a ## headline naming the outcome a reader cares about, in plain words, not the parts that changed. Explain why it was needed in one sentence of up to {MAX_CONTEXT_WORDS} words.
+Under ### QA, give reviewers {MIN_QA_STEPS}–{MAX_QA_STEPS} short steps to try the happy path on their own development host. When there is nothing to test by hand, write the single line "{CODE_REVIEW_ONLY}" instead. When a step needs data that's hard to get, give the seed command or file in a collapsed <details> block right where the step needs it.
+Keep the body to {MAX_BODY_LINES} lines, excluding headings, template scaffolding, checklists, screenshots and <details> blocks. Omit file-by-file descriptions, implementation history, and the file names, function names and mechanisms the diff already shows.
 When needed, give follow-ups, scope exclusions, risks or related fixes one visible line each. Separate distinct follow-up tasks with a semicolon."""
 
 

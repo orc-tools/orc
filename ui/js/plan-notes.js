@@ -108,13 +108,17 @@ function revisionModel(group, replies) {
 // until Orc claims them), or the latest revision's answers once all active
 // batches are done. `earlier` holds every finished revision before the
 // current one, oldest first and numbered from 1.
-export function planNotesModel(state) {
-  const drafts = (state?.drafts || []).filter(onPlan);
+export function planNotesModel(state, { historyOnly = false } = {}) {
+  const drafts = historyOnly ? [] : (state?.drafts || []).filter(onPlan);
   const batches = (state?.batches || []).filter(batch => (batch.items || []).some(onPlan));
   if (!batches.length) return { drafts, sent: null, earlier: [] };
   const replies = batchReplies(state);
   const groups = revisionGroups(batches.filter(isDoneBatch));
   const numbered = list => list.map((group, index) => ({ ...revisionModel(group, replies), n: index + 1 }));
+  if (historyOnly) {
+    const revisions = numbered(groups).filter(revision => revision.items.some(item => item.reply || item.status));
+    return { drafts, sent: revisions.pop() || null, earlier: revisions };
+  }
   const active = batches.filter(batch => !isDoneBatch(batch) && (batch.state?.status || 'created') !== 'created');
   if (active.length) {
     // A batch done before a follow-up sent during it is part of the revision
@@ -541,6 +545,7 @@ function noteImageBox(box, field, picker, sending) {
 export function mountPlanNotes({ root, dock, runId, meta, source, changed }) {
   const notes = { model: { drafts: [], sent: null, earlier: [] }, enabled: false, canMutate: false, busy: false, error: '', runId };
   let alive = true;
+  let feedback = null;
   let loadedAt = 0;
   let loading = null;
   let loadedKey = '';
@@ -580,8 +585,8 @@ export function mountPlanNotes({ root, dock, runId, meta, source, changed }) {
   // takes its message and images at once. A note box waits for the plan and
   // its notes to be drawn, then opens on its part again (placeSavedNote).
   const draftKey = `orcPlanDraft:${runId}`;
-  const saved = readSessionDraft(draftKey) || {};
-  let savedNote = saved.note?.anchor ? saved.note : null;
+  let draftRestored = false;
+  let savedNote = null;
   let picture = '';   // The words in the picture viewer's note box.
   // Images handed back to a box the image tray has not taken up yet: it
   // takes a box only once it is on the page and enabled.
@@ -592,15 +597,20 @@ export function mountPlanNotes({ root, dock, runId, meta, source, changed }) {
     window.orcRestoreAttachments?.(input, references);
   };
   // A note half-written in the picture viewer, which a reload closed.
-  message.value = planDraftJoin(saved.message, saved.picture);
-  giveImages(message, Array.isArray(saved.images) ? saved.images : []);
+  function restoreDraft() {
+    if (draftRestored) return;
+    draftRestored = true;
+    const saved = readSessionDraft(draftKey) || {};
+    savedNote = saved.note?.anchor ? saved.note : null;
+    message.value = planDraftJoin(saved.message, saved.picture);
+    giveImages(message, Array.isArray(saved.images) ? saved.images : []);
+    if (saved.picture) saveDraft();
+  }
   function saveDraft() {
-    if (!alive) return;
+    if (!alive || !draftRestored) return;
     const note = pending ? { anchor: pending.anchor, text: field.value, images: imagesIn(formImages, field) } : savedNote;
     saveSessionDraft(draftKey, planDraft({ message: message.value, images: imagesIn(messageImages, message), note, picture }));
   }
-  if (saved.picture) saveDraft();
-
   const regions = () => [...root.querySelectorAll(NOTE_REGIONS)];
   const regionOf = node => regions().find(region => region.contains(node));
   // A part's place in the text of every region before it and its own.
@@ -783,8 +793,11 @@ export function mountPlanNotes({ root, dock, runId, meta, source, changed }) {
 
   function paint() {
     if (!alive) return;
+    const editable = canCompose();
+    if (editable) restoreDraft();
+    dock.classList.toggle('plan-history', !editable && notes.model.sent?.stage === 'answered');
     const folded = Boolean(foldedBatch) && foldedBatch === notes.model.sent?.id;
-    const html = trayHtml({ ...notes, enabled: notes.enabled && notes.canMutate, folded, earlierOpen, openedRevisions });
+    const html = trayHtml({ ...notes, enabled: editable, error: editable ? notes.error : '', folded, earlierOpen, openedRevisions });
     if (tray.dataset.painted !== html) {
       const held = tray.contains(document.activeElement) ? document.activeElement : null;
       const key = held?.dataset.planNoteJump || held?.dataset.planNoteDelete;
@@ -840,7 +853,8 @@ export function mountPlanNotes({ root, dock, runId, meta, source, changed }) {
         if (!alive) return;
         const revising = notes.model.sent?.stage === 'revising';
         notes.canMutate = state.canMutate === true;
-        notes.model = planNotesModel(state);
+        feedback = state;
+        notes.model = planNotesModel(feedback, { historyOnly: !canCompose() });
         loadedAt = Date.now();
         paint();
         if (revising !== (notes.model.sent?.stage === 'revising')) changed();
@@ -1112,7 +1126,8 @@ export function mountPlanNotes({ root, dock, runId, meta, source, changed }) {
     update({ enabled, key }) {
       const turned = notes.enabled !== enabled;
       notes.enabled = enabled;
-      if (key !== loadedKey) {
+      if (turned) notes.model = planNotesModel(feedback, { historyOnly: !canCompose() });
+      if (turned || key !== loadedKey) {
         loadedKey = key;
         load({ force: true });
       } else if (notes.model.sent?.stage === 'revising') load();

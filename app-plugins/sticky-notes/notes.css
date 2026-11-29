@@ -37,18 +37,19 @@
 /* ---------- The board ---------- */
 
 /* Under the composer's layer (.newconv is z-index 1), so its pickers and menus
-   open over the notes rather than behind them. The bottom margin keeps the
-   board's landing outline clear of the note handout pinned in the corner of a
-   wide screen. */
+   open over the notes. */
 .nc-notes {
   position: relative; z-index: 0; flex: 1 0 auto; width: 100%;
   min-height: max(320px, 46vh); margin: 10px 0 32px; border-radius: 18px;
+}
+.nc-note-landing {
+  position: absolute; inset: 0; pointer-events: none; border-radius: inherit;
   transition: background-color .2s ease-out, outline-color .2s ease-out;
   outline: 2px dashed transparent; outline-offset: -4px;
 }
 /* While a note is on its way off the handout, the board says where it can
    land. */
-#new-view.nc-peeling .nc-notes {
+#new-view.nc-peeling .nc-note-landing {
   outline-color: color-mix(in srgb, var(--green) 45%, transparent);
   background: color-mix(in srgb, var(--green) 5%, transparent);
 }
@@ -368,7 +369,9 @@
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
     min-height: 32px; margin: 0 4px 10px;
   }
-  .nc-note-tools > :is(.nc-handout, .nc-offline-link) { position: relative; inset: auto; flex: none; }
+  /* In the row they stack with the page, under the composer's start bar, so a
+     menu the composer opens downward lies over them. */
+  .nc-note-tools > :is(.nc-handout, .nc-offline-link) { position: relative; inset: auto; z-index: auto; flex: none; }
   .nc-note-tools > .nc-handout { box-shadow: none; }
   /* The link holds the right end by itself, so it stays put when the handout
      leaves the row to be the bin. */
@@ -377,7 +380,7 @@
      comes back to the corner under the thumb for as long as the drag lasts.
      The link keeps the row's height, so the board does not move. */
   .nc-note-tools > .nc-handout.is-trash {
-    position: absolute; left: 16px; bottom: max(12px, env(safe-area-inset-bottom));
+    position: absolute; z-index: 3; left: 16px; bottom: max(12px, env(safe-area-inset-bottom));
     box-shadow: var(--float-shadow);
   }
 }

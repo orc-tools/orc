@@ -34,3 +34,27 @@
   border: 0; background: none; color: var(--muted-strong); text-decoration: none; cursor: var(--orc-cursor-pointer, pointer);
 }
 #new-btn:hover { background: color-mix(in srgb, var(--heading) 8%, transparent); color: var(--heading); }
+/* Dragging a button into a new place (sidebar-footer.js). A press never
+   selects a caption, and a held finger picks the button up rather than
+   panning or opening the link menu. */
+#sidebar-footer > :not(#sidebar-more), #sidebar-more [role="menuitem"] {
+  -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; touch-action: none;
+}
+#sidebar-footer > orc-icon-button::part(button) { -webkit-user-drag: none; }
+/* Where the button will land: an empty tile in the row, an empty line in the menu. */
+#sidebar-footer > [data-drag-slot] { border-radius: 8px; background: color-mix(in srgb, var(--heading) 7%, transparent); }
+#sidebar-footer > [data-drag-slot]::part(button), #sidebar-footer > [data-drag-slot] > * { visibility: hidden; }
+#sidebar-more [role="menuitem"][data-drag-slot] { background: color-mix(in srgb, var(--heading) 7%, transparent); color: transparent; }
+#sidebar-more [role="menuitem"][data-drag-slot] svg { visibility: hidden; }
+/* The lifted button follows the pointer. Its shadow sits on a ::before:
+   WebKit can square off a blurred shadow on a rounded box. */
+.footer-drag-ghost {
+  position: fixed; inset: 0 auto auto 0; z-index: 2147483000; pointer-events: none;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px;
+  min-width: 44px; min-height: 36px; padding: 3px 4px; box-sizing: border-box;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: var(--heading);
+  will-change: transform;
+}
+.footer-drag-ghost::before { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; box-shadow: var(--float-shadow); }
+.footer-drag-ghost .footer-caption { font-size: 11px; font-weight: 500; line-height: 12px; letter-spacing: 0.01em; white-space: nowrap; }
+[data-footer-dragging], [data-footer-dragging] * { cursor: grabbing !important; }

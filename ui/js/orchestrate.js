@@ -9,7 +9,7 @@ import { notifyLaunchPresets, provideLaunchPresets } from './launch-presets.js';
 import { subscribeModelCatalog } from './model-catalog.js';
 import { trackUsage } from './usage-tracking.js';
 import { modelRacks } from './orchestrate-catalogue.js';
-import { launchPresetList } from './orchestrate-routes.js';
+import { launchPresetList, presetAvailability } from './orchestrate-routes.js';
 
 const RULES = '/api/orchestrate/rules';
 // The board and the presets row repaint on this.
@@ -106,12 +106,16 @@ async function saveRules(change) {
 }
 
 // Reorders presets from the model picker, updating immediately and rolling back
-// with a toast if the host rejects the save.
+// with a toast if the host rejects the save. Sleeping presets stay in their
+// own slots while the visible ones move among theirs.
 function reorder(ids) {
-  if (!Array.isArray(ids) || ids.length !== saved.presets.length) return Promise.resolve(false);
+  if (!Array.isArray(ids) || ids.length < 2 || ids.length > saved.presets.length) return Promise.resolve(false);
   const byId = new Map(saved.presets.map(entry => [entry.id, entry]));
-  const next = ids.map(id => byId.get(id));
-  if (next.some(entry => !entry) || new Set(ids).size !== ids.length) return Promise.resolve(false);
+  const moved = ids.map(id => byId.get(id));
+  if (moved.some(entry => !entry) || new Set(ids).size !== ids.length) return Promise.resolve(false);
+  const movedSet = new Set(ids);
+  let cursor = 0;
+  const next = saved.presets.map(entry => (movedSet.has(entry.id) ? moved[cursor++] : entry));
   if (next.every((entry, index) => entry === saved.presets[index])) return Promise.resolve(false);
   if (mounted && editing === null && saved.presets[0]) editing = saved.presets[0].id;
   const before = saved.presets;
@@ -157,7 +161,13 @@ function configure(id) {
 // Opens Settings and starts a new preset draft copied from the active preset.
 function create(fromId) {
   if (saved.loaded && saved.presets.length >= MAX_PRESETS) return;
-  editing = presetById(fromId || picked)?.id || null;
+  const racks = racksNow();
+  const preferred = fromId ? presetById(fromId) : (() => {
+    const remembered = presetById(picked);
+    if (remembered && !presetAvailability(racks, remembered.routes).sleeping) return remembered;
+    return saved.presets.find(entry => !presetAvailability(racks, entry.routes).sleeping) || remembered;
+  })();
+  editing = preferred?.id || null;
   pendingCreate = true;
   trackUsage('orchestrate.preset', 'Model picker › New preset', { presets: saved.presets.length });
   location.hash = SETTINGS_HASH;
@@ -193,6 +203,7 @@ export function startOrchestrate() {
     max: MAX_PRESETS,
   });
   window.addEventListener(RULES_CHANGED, notifyLaunchPresets);
+  window.addEventListener('orc-plugins-changed', notifyLaunchPresets);
 
   const refresh = () => loadRules().catch(() => {});
   refresh();
@@ -224,6 +235,7 @@ export function activateOrchestrate() {
     const options = { signal, loadRules, saveRules, changed: RULES_CHANGED };
     presetsModule.mountPresets(slot.firstElementChild, {
       ...options, saved, max: MAX_PRESETS,
+      racks: racksNow,
       shown: () => board.preset,
       show: id => {
         editing = id;

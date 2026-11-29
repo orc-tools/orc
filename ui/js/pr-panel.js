@@ -16,7 +16,7 @@ import { checksSectionHtml } from './run-checks.js';
 import { agentWorking } from './run-presentation.js';
 
 let prPanelShow = () => {};
-export function showPrPanel(run) { prPanelShow(run); }
+export function showPrPanel(run) { return prPanelShow(run); }
 let prPanelRetire = () => {};
 export function retirePrPanelUnlessRun(runId) { prPanelRetire(runId); }
 
@@ -38,7 +38,8 @@ export function prBodyPaths(run) {
 }
 
 export function prPanelAvailable(run) {
-  return prBodyPaths(run).length > 0 || resolvePrUrls(run?.meta).urls.length > 0;
+  return prBodyPaths(run).length > 0 || resolvePrUrls(run?.meta).urls.length > 0
+    || (Array.isArray(run?.meta?.deliveryHistory) && run.meta.deliveryHistory.length > 0);
 }
 
 const PR_BODY_LOCKED_STATUSES = ['merged', 'merged-to-parent', 'cancelled'];
@@ -260,6 +261,10 @@ function bindFileReferences(root, runId, { editable = false, signal } = {}) {
   root.addEventListener('click', activate, { capture: true, signal });
   root.addEventListener('keydown', activate, { capture: true, signal });
   if (!editable) decorate();
+}
+
+function readPrBody(runId, path, signal) {
+  return fetch(fileUrl(runId, path), { signal }).then(response => response.ok ? response.text() : null).catch(() => null);
 }
 
 async function savePrBody(runId, key, text) {
@@ -485,7 +490,7 @@ function mountPrBodyEditor(host, runId, key, save, updateDelivery) {
   async function mountRendered() {
     try {
       // Lazy: the editor bundle is by far the largest thing orc-ui serves.
-      const [{ Crepe, codeBlockTheme, fileReferencePlugin, htmlCommentPlugin, keepTightLists, nameTableActions }] = await Promise.all([import('/vendor/orc-editor.min.js'), ensureEditorStyles()]);
+      const [{ Crepe, codeBlockTheme, fileReferencePlugin, htmlCommentPlugin, keepTightLists, nameTableActions, onDocumentChange }] = await Promise.all([import('/vendor/orc-editor.min.js'), ensureEditorStyles()]);
       if (signal.aborted) return;
       // Resolve only the displayed URL so editing preserves authored paths.
       const images = { proxyDomURL: url => artifactUrl(url, runId, key) };
@@ -501,6 +506,9 @@ function mountPrBodyEditor(host, runId, key, save, updateDelivery) {
       nameTableActions(editor.editor);
       editor.editor.use(fileReferencePlugin(fileReferencePath));
       editor.editor.use(htmlCommentPlugin());
+      editor.editor.use(onDocumentChange(() => {
+        if (crepeEditor === editor && !signal.aborted) queueSave();
+      }));
       await editor.create();
       // Milkdown waits for creation inside destroy(), so a retired mount
       // cleans up here once it can be destroyed.
@@ -514,7 +522,6 @@ function mountPrBodyEditor(host, runId, key, save, updateDelivery) {
         editable.setAttribute('aria-label', 'PR body');
         bindFileReferences(editable, runId, { editable: true, signal });
         bindTableActionKeyboard(editable, signal);
-        editable.addEventListener('input', queueSave, { signal });
       }
     } catch {
       if (signal.aborted) return;
@@ -755,6 +762,25 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
     if (held) host.querySelector('.pr-verification-head')?.focus({ preventScroll: true });
   }
 
+  function deliveryHistoryHtml(run, state) {
+    const entries = Array.isArray(run?.meta?.deliveryHistory)
+      ? run.meta.deliveryHistory.filter(item => item && typeof item === 'object') : [];
+    if (!entries.length) return '';
+    const items = entries.map((entry, index) => {
+      const round = Number.isInteger(entry.round) && entry.round > 0 ? entry.round : index + 1;
+      const commit = typeof entry.mergeCommit === 'string' && entry.mergeCommit.trim() ? entry.mergeCommit.trim() : '';
+      const branch = typeof entry.branch === 'string' && entry.branch.trim() ? entry.branch.trim() : '';
+      const prHref = safeWebUrl(entry.prUrl);
+      const prNum = prHref ? (prHref.match(/github\.com\/[^/]+\/[^/]+\/pull\/(\d+)/) || [])[1] : null;
+      const parts = [`<span class="pr-history-round">Round ${round}</span>`];
+      if (commit) parts.push(`<code title="${esc(commit)}">${esc(commit.slice(0, 7))}</code>`);
+      if (branch) parts.push(`<code>${esc(branch)}</code>`);
+      if (prHref) parts.push(`<a href="${esc(prHref)}" target="_blank" rel="noopener noreferrer">${esc(prNum ? `PR #${prNum}` : 'PR')}${EXTERNAL_ICON}</a>`);
+      return `<li class="pr-history-item">${parts.join(' · ')}</li>`;
+    }).join('');
+    return sectionHtml(state, 'delivery-history', 'Earlier deliveries', `<ul class="pr-history-list">${items}</ul>`);
+  }
+
   function summaryHtml(run, state, paths, editable) {
     const pr = state.detail;
     let out = '';
@@ -787,9 +813,17 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
           }).join('')}</ul>`
         : '<p class="pr-none">No checks reported.</p>';
       out += sectionHtml(state, 'checks', 'Checks', checks);
+      out += deliveryHistoryHtml(run, state);
       return out;
     }
-    if (state.error) out += `<p class="pr-error" role="status">Couldn't read the pull request: ${esc(state.error)}. <button type="button" data-pr-retry>Try again</button></p>`;
+    if (state.error) {
+      const errorHtml = esc(state.error).replace(
+        'Settings → Integrations',
+        '<a href="#settings/integrations/github">Settings → Integrations</a>',
+      );
+      const period = /[.!?]$/.test(state.error.trim()) ? '' : '.';
+      out += `<p class="pr-error" role="status">Couldn't read the pull request: ${errorHtml}${period} <button type="button" data-pr-retry>Try again</button></p>`;
+    }
     out += verification;
     for (const path of paths) {
       const slug = path === 'pr-body.md' ? null : prBodySlug(path);
@@ -797,6 +831,7 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
       out += `<section class="pr-description" aria-label="${esc(title)}">
         <div class="pr-body-host" data-body="${esc(path)}" data-title="${esc(title)}" aria-busy="true"></div></section>`;
     }
+    out += deliveryHistoryHtml(run, state);
     return out;
   }
 
@@ -812,7 +847,7 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
       if (!save) {
         if (pending) await pending.request;
         if (signal.aborted) return;
-        text = await fetch(fileUrl(run.id, path), { signal }).then(r => (r.ok ? r.text() : null)).catch(() => null);
+        text = await readPrBody(run.id, path, signal);
       }
       if (signal.aborted) return;
       host.removeAttribute('aria-busy');
@@ -876,7 +911,8 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
       const note = ['complete', ...PR_BODY_LOCKED_STATUSES].includes(run.meta?.status)
         ? 'No pull request. This run finished without one.'
         : 'No pull request yet. The draft will appear here when it is ready, followed by pull request details once published.';
-      body.innerHTML = `<div class="run-diff-note" role="status"><p>${note}</p></div>`;
+      const history = deliveryHistoryHtml(run, state);
+      body.innerHTML = `<div class="run-diff-note" role="status"><p>${note}</p></div>${history ? `<div class="pr-content">${history}</div>` : ''}`;
       return;
     }
     const actions = ready && !chatTabAvailable(run)
@@ -908,13 +944,19 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
 
   // An editor keeps its text across polls; only a body rewritten from outside
   // (the agent regenerating it) while nobody is typing remounts it.
-  function bodiesChangedOutside(run, state) {
+  async function bodiesChangedOutside(run, state) {
     const media = mediaSignature(run);
     for (const [path, entry] of state.editors) {
       const size = run.files.find(file => file.path === path)?.size ?? null;
       if (size === (entry.save ? entry.save.size : entry.size) && media === entry.media) continue;
       if (entry.handle?.pending()) continue;
-      return true;
+      if (!entry.save || media !== entry.media) return true;
+      // A poll started before autosave can report the old size after the write.
+      // Replacing the live editor discards its selection and undo history.
+      const savedText = entry.save.savedText;
+      const text = await readPrBody(run.id, path, state.loads.signal);
+      if (state.editors.get(path) !== entry || entry.handle.pending() || entry.save.savedText !== savedText) continue;
+      if (text !== null && text !== savedText) return true;
     }
     return false;
   }
@@ -944,13 +986,14 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
     // Names behind a Slack reaction repaint the panel without a new PR read.
     const slackBy = (run.meta?.slackReviewPosts || []).map(post => post.by || []);
     const url = urls.length ? prUrlFor(run, urls) : null;
-    const signature = JSON.stringify([run.id, paths, urls, url, editable, run.meta?.phase, run.meta?.status, reviewKey, slackBy]);
+    const historyKey = (run.meta?.deliveryHistory || []).map(item => `${item?.round || ''}:${item?.mergeCommit || ''}:${item?.prUrl || ''}`);
+    const signature = JSON.stringify([run.id, paths, urls, url, editable, run.meta?.phase, run.meta?.status, reviewKey, slackBy, historyKey]);
     const fresh = signature !== paintedSignature;
     shownRun = run;
     paintedSignature = signature;
-    if (fresh) {
-      paint(run, state, paths, editable);
-    } else if (!state.detail && bodiesChangedOutside(run, state)) {
+    const bodyChanged = !fresh && !state.detail && await bodiesChangedOutside(run, state);
+    if (shownState !== state || shownRun !== run || paintedSignature !== signature) return;
+    if (fresh || bodyChanged) {
       paint(run, state, paths, editable);
     } else if (deliveryChanged) {
       body.querySelector('.pr-delivery')?.contentWindow?.location.reload();

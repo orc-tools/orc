@@ -223,10 +223,16 @@ dialog.addEventListener('cancel', event => {
   if (release && releaseStatus(release, posting, postError).running) event.preventDefault();
 });
 dialog.addEventListener('close', () => {
-  const target = opener?.matches('[data-release-badge]')
-    ? document.querySelector('#settings-view:not([hidden]) .settings-update:not([hidden]), #settings-view:not([hidden]) #settings-version:not([hidden])')
-    : document.querySelector('#release-update:not([hidden]) [data-release-install]:not([disabled])');
-  const restore = opener?.getClientRects().length ? opener : target;
+  let restore = opener;
+  if (!restore?.getClientRects().length) {
+    if (opener?.matches('[data-release-badge]')) {
+      const settings = document.querySelector('#settings-view:not([hidden])');
+      restore = settings?.querySelector('[data-release-badge]:not([hidden])')
+        || settings?.querySelector('#settings-version:not([hidden])');
+    } else {
+      restore = document.querySelector('#release-update:not([hidden]) [data-release-install]:not([disabled])');
+    }
+  }
   (restore?.button || restore)?.focus();
   opener = null;
 });

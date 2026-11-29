@@ -130,7 +130,7 @@ def _qid(question, index):
     return value if isinstance(value, str) and value else "q%d" % index
 
 
-# The most questions one Clarification or Quick grilling form takes. The
+# The most questions one Clarification form takes. The
 # longest form any Orc step asks for is verification setup's four
 # (skills/_shared/verification-setup.md).
 MAX_FORM_QUESTIONS = 4
@@ -143,11 +143,7 @@ DEPENDENCY_KEYS = frozenset({
 
 
 def form_controls(question):
-    """Controls serve._build_form renders for one question; None if unrenderable.
-
-    Single source of truth for the count. tests/test_grilling_form_controls.py
-    pins it against the real rendered markup so the two cannot drift again.
-    """
+    """Controls serve._build_form renders for one question, or None if unrenderable."""
     qtype = question.get("type", "single")
     if qtype == "text":
         return 1
@@ -161,10 +157,10 @@ def form_controls(question):
     return len(options) + (2 if qtype == "single" else 1)
 
 
-def form_error(questions, label="Quick grilling"):
-    """Why a Clarification or Quick grilling form cannot be sent, or None.
+def form_error(questions, label="Clarification"):
+    """Why a Clarification form cannot be sent, or None.
 
-    Send (serve._quick_grilling_question_error) and `orc-ui open --gate` both
+    Send (serve._clarification_question_error) and `orc-ui open --gate` both
     ask this, so a form the gate opens is one Send accepts.
     """
     if not isinstance(questions, list) or not 1 <= len(questions) <= MAX_FORM_QUESTIONS:
@@ -194,28 +190,19 @@ def questions_file_path(run_dir, relative="clarification-questions.json"):
     return sibling if os.path.exists(sibling) else path
 
 
-def gate_form_error(run_dir, page, mode=None):
-    """Why the form a gate page opens cannot be sent, or None.
-
-    Covers the Clarification page and a Quick grilling round; other pages
-    carry no question form and pass.
-    """
-    if page == "clarification.html":
-        path, label = questions_file_path(run_dir), "Clarification"
-    elif page == "grilling.html" and mode == "quick":
-        path, label = os.path.join(run_dir, "grilling-questions.json"), "Quick grilling"
-        if not os.path.exists(path):
-            return None
-    else:
+def gate_form_error(run_dir, page):
+    """Check the questions file before opening the Clarification gate."""
+    if page != "clarification.html":
         return None
+    path = questions_file_path(run_dir)
     try:
         with open(path, encoding="utf-8") as handle:
             value = json.load(handle)
     except (OSError, ValueError):
-        return "%s has no readable %s" % (label, os.path.basename(path))
+        return "Clarification has no readable %s" % os.path.basename(path)
     if not isinstance(value, dict):
         return "%s has no questions" % os.path.basename(path)
-    return form_error(value.get("questions"), label)
+    return form_error(value.get("questions"))
 
 
 def requires_answer(question, *, clarification=False):

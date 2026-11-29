@@ -3,9 +3,9 @@ import { EditorView } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 import { Crepe } from "@milkdown/crepe";
 import "@milkdown/crepe/theme/common/style.css";
-import { $prose } from "@milkdown/utils";
-import { Plugin } from "@milkdown/prose/state";
-import { Decoration, DecorationSet } from "@milkdown/prose/view";
+import { $prose } from "@milkdown/kit/utils";
+import { Plugin } from "@milkdown/kit/prose/state";
+import { Decoration, DecorationSet } from "@milkdown/kit/prose/view";
 
 const syntaxInk = hue => `color-mix(in srgb, var(--${hue}) 60%, var(--heading))`;
 const selectionFill = 'color-mix(in srgb, var(--accent) 17%, transparent)';
@@ -127,6 +127,17 @@ export function keepTightLists(editor) {
   editor.config(ctx => ctx.update('remarkStringifyOptions', options => ({
     ...options, join: [...(options.join ?? []), tightListJoin],
   })));
+}
+
+// A CodeMirror undo edits the ProseMirror document without a DOM input event.
+export function onDocumentChange(onChange) {
+  return $prose(() => new Plugin({
+    view: () => ({
+      update(view, previous) {
+        if (!previous.doc.eq(view.state.doc)) onChange();
+      },
+    }),
+  }));
 }
 
 export { Crepe };

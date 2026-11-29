@@ -38,9 +38,6 @@ const BURST = '62,4.2 72.1,15.6 86,12.7 91.8,20.4 106.6,22.2 99.2,32.9 122.4,37.
 // Under this pane width the courier and her balloon fold into a strip above
 // the composer.
 const FOLD_WIDTH = 900;
-// The gap the foot keeps above the window's bottom edge (.comic-strip-foot's
-// bottom margin), clear of the handout in the corner.
-const FOOT_MARGIN = 34;
 
 const clamp = (low, value, high) => Math.min(high, Math.max(low, value));
 const pts = points => points.map(([x, y]) => x.toFixed(1) + ',' + y.toFixed(1)).join(' ');
@@ -262,11 +259,13 @@ function comicPage(view) {
     // While the Evals candidates take the board's place, it is put away.
     const board = scroll.querySelector('.nc-notes');
     const boardStyle = board && getComputedStyle(board);
-    const boardRoom = board
-      ? (parseFloat(boardStyle.minHeight) || 0) + parseFloat(boardStyle.marginTop) + parseFloat(boardStyle.marginBottom)
-      : 0;
-    const used = startbar.parentElement.getBoundingClientRect().bottom - pane.top + scroll.scrollTop
-      + boardRoom + parseFloat(paneStyle.paddingBottom) + FOOT_MARGIN + 8;
+    // The board's top accounts for the phone's in-flow note tools. Use its
+    // minimum height because the board itself stretches into any spare room.
+    const contentBottom = board && boardStyle.display !== 'none'
+      ? board.getBoundingClientRect().top + (parseFloat(boardStyle.minHeight) || 0) + parseFloat(boardStyle.marginBottom)
+      : startbar.parentElement.getBoundingClientRect().bottom;
+    const used = contentBottom - pane.top + scroll.scrollTop
+      + parseFloat(paneStyle.paddingBottom) + parseFloat(getComputedStyle(foot).marginBottom) + 8;
     const room = scroll.clientHeight - used;
     const h = Math.round(notes
       ? clamp(96, Math.min(height * .15, room), 150)

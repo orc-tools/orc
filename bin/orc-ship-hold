@@ -10,7 +10,8 @@ branch is no longer what the user would deliver, so control calls:
 The run moves to status=escalated with a shipHold reason; phase stays ship.
 Every delivery surface requires awaiting-gate, so no Merge or PR action
 renders or is accepted while held, and the UI shows the reason as Not ready.
-Re-running updates the reason. `orc-ui open --gate '<run-id>/pr-body.md'` (or
+Re-running updates the reason. Reopen a manual gate with `orc-delivery-authority review`.
+For an advance-choice gate, `orc-ui open --gate '<run-id>/pr-body.md'` (or
 `ship/ship.html`) releases the hold once the change is finished and the
 delivery authority is live again.
 """
@@ -26,7 +27,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "ui"))
 # The flock orc-ui's run_mutation_lock, orc-merge-main and orc-record-delivery
 # take, so a hold never races a gate answer or a queued merge on the same repo.
 from delivery_record import DeliveryError, meta_lock, now, read_meta  # noqa: E402
-from run_lifecycle import write_meta
+from run_lifecycle import SHIP_GATE_PHASES, write_meta
 
 
 MAX_REASON = 300
@@ -46,7 +47,7 @@ def hold(meta, reason):
         raise HoldError("local reviews never deliver repository changes")
     if meta.get("lifecycleVersion") not in (3, 4):
         raise HoldError("only lifecycle v3 or v4 runs have a Ship stop")
-    if meta.get("phase") != "ship":
+    if meta.get("phase") not in SHIP_GATE_PHASES:
         raise HoldError("run is at phase=%s; only a run at Ship can be held"
                         % meta.get("phase"))
     status = meta.get("status")

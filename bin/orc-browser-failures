@@ -412,6 +412,10 @@ def parse_playwright_report(report_path: Path, root: Path) -> dict:
     bad_specs: set[str] = set()
     failed_tests: list[dict] = []
     flaky_tests: list[dict] = []
+    # Each spec's own seconds, every attempt included, and how many workers ran
+    # them, so bin/test can estimate a selection before it runs it.
+    spec_seconds: dict[str, float] = {}
+    parallel_slots: set[int] = set()
 
     def resolve_spec(raw_file: str | None) -> str | None:
         if not raw_file:
@@ -456,6 +460,15 @@ def parse_playwright_report(report_path: Path, root: Path) -> dict:
                 total_tests += 1
                 status = test_obj.get("status")
                 results = test_obj.get("results") or []
+                for result in results:
+                    if not isinstance(result, dict):
+                        continue
+                    duration = result.get("duration")
+                    if isinstance(duration, (int, float)) and duration >= 0:
+                        spec_seconds[spec_path] = spec_seconds.get(spec_path, 0.0) + duration / 1000
+                    slot = result.get("parallelIndex")
+                    if isinstance(slot, int) and slot >= 0:
+                        parallel_slots.add(slot)
                 result_statuses = {r.get("status") for r in results if isinstance(r, dict)}
                 if status == "unexpected" or (
                     status not in ("expected", "flaky", "skipped")
@@ -485,12 +498,15 @@ def parse_playwright_report(report_path: Path, root: Path) -> dict:
 
     errors = report.get("errors") if isinstance(report.get("errors"), list) else []
     passed_specs = sorted(all_specs - bad_specs)
+    workers = max(parallel_slots) + 1 if parallel_slots else config.get("workers")
     return {
         "totalTests": total_tests,
         "passedSpecs": passed_specs,
         "failedTests": failed_tests,
         "flakyTests": flaky_tests,
         "runnerErrors": len(errors),
+        "specSeconds": {spec: round(seconds, 1) for spec, seconds in sorted(spec_seconds.items())},
+        "workers": workers if isinstance(workers, int) and workers > 0 else None,
     }
 
 
@@ -609,6 +625,8 @@ def cmd_check_report(args: argparse.Namespace, root: Path, common: Path | None) 
         "unlistedFailures": unlisted_failures,
         "runnerErrors": parsed["runnerErrors"],
         "allKnown": all_known,
+        "specSeconds": parsed["specSeconds"],
+        "workers": parsed["workers"],
     }
     if args.summary_out:
         Path(args.summary_out).write_text(json.dumps(summary) + "\n", encoding="utf-8")

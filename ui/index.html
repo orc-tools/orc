@@ -20,9 +20,12 @@ window.ORC_HOST_THEME = null;
 window.ORC_HOST_PREFS = null; // browser settings the host holds for every browser (ui/chat_settings.py)
 window.ORC_APP_PLUGINS = null;
 window.ORC_BUILTIN_HARNESSES = null;
+window.ORC_CLAUDE_SIGNED_IN = false;
+window.ORC_CODEX_SIGNED_IN = false;
 window.ORC_OFFER_FAST_MODE = true;
 window.ORC_CLAUDE_FAST_UNAVAILABLE = [];
 window.ORC_SHOW_USAGE = true;
+window.ORC_COLLECT_USAGE = false;
 window.ORC_PR_PUSH_ACTION = "comments-and-commits";
 window.ORC_OFFER_SHIP_WHEN_DONE = true;
 window.ORC_HOST_ANIMATIONS_OFF = false;
@@ -107,7 +110,25 @@ window.ORC_OFFER_PERMISSIONS = false; window.ORC_PERMISSION_DEFAULT = "auto";
 <link rel="stylesheet" href="/orchestrate.css">
 <!-- After settings.css: its compact buttons tie .settings-btn-inline and win by order. -->
 <link rel="stylesheet" href="/provider-usage.css">
-<!-- app-plugin-styles -->
+<!-- ui/serve.py lists every enabled theme's stylesheet here. The template
+     keeps them unloaded: only the required theme (the base palette) and the
+     painted one load before first paint, and ui/js/app-plugins.js loads any
+     other when it is picked or previewed. -->
+<template id="app-plugin-styles"><!-- app-plugin-styles --></template>
+<script>
+(() => {
+  try {
+    const painted = document.documentElement.dataset.funMode;
+    const needed = new Set((window.ORC_APP_PLUGINS?.plugins || [])
+      .filter(plugin => plugin.contributes?.theme && (plugin.required || plugin.contributes.theme.id === painted))
+      .map(plugin => plugin.id));
+    // Written, not appended, so the sheets hold first paint as the parser's own links do.
+    for (const link of document.getElementById('app-plugin-styles').content.querySelectorAll('link[data-app-plugin-style]')) {
+      if (needed.has(link.dataset.appPluginStyle)) document.write(link.outerHTML);
+    }
+  } catch (e) {}
+})();
+</script>
 </head>
 <body>
 <div id="laptop-switch" role="dialog" aria-modal="true" tabindex="-1" hidden>
@@ -153,8 +174,29 @@ window.ORC_OFFER_PERMISSIONS = false; window.ORC_PERMISSION_DEFAULT = "auto";
     <orc-button id="run-rename-save" variant="primary" size="compact">Save</orc-button>
   </div>
 </orc-dialog>
-<div id="run-menu" role="menu" aria-label="Run actions" hidden></div>
-<div id="chat-link-menu" role="menu" aria-label="Link actions" hidden></div>
+<div id="run-menu" role="menu" aria-label="Run actions" popover="manual" hidden></div>
+<div id="chat-link-menu" role="menu" aria-label="Link actions" popover="manual" hidden></div>
+<div id="assets-menu" class="orc-menu" role="menu" aria-label="Asset actions" popover="manual" hidden></div>
+<orc-dialog id="asset-rename-dialog" heading="Rename asset">
+  <form id="asset-rename-form">
+    <div class="asset-rename-field">
+      <input id="asset-rename-name" name="name" type="text" autocomplete="off" spellcheck="false" aria-label="New name" aria-describedby="asset-rename-status">
+      <span id="asset-rename-ext" class="chat-mono" aria-hidden="true"></span>
+    </div>
+    <p id="asset-rename-status" role="status" aria-live="polite"></p>
+  </form>
+  <div id="asset-rename-actions" slot="footer">
+    <orc-button id="asset-rename-cancel" variant="ghost" size="compact">Cancel</orc-button>
+    <orc-button id="asset-rename-save" variant="primary" size="compact">Rename</orc-button>
+  </div>
+</orc-dialog>
+<orc-dialog id="asset-delete-dialog" heading="Delete asset?">
+  <p class="settings-hint" slot="description"><strong id="asset-delete-name"></strong><span id="asset-delete-where"></span></p>
+  <div id="asset-delete-actions" slot="footer">
+    <orc-button id="asset-delete-confirm" class="danger" variant="ghost" size="compact">Move to Trash</orc-button>
+    <orc-button id="asset-delete-cancel" autofocus variant="ghost" size="compact">Cancel</orc-button>
+  </div>
+</orc-dialog>
 <div id="image-menu" role="menu" aria-label="Image actions" popover="manual" hidden></div>
 <button type="button" id="sidebar-backdrop" aria-label="Close run navigation" hidden></button>
 <div id="announcer" class="sr-only" role="status" aria-live="polite"></div>
@@ -203,8 +245,8 @@ window.ORC_OFFER_PERMISSIONS = false; window.ORC_PERMISSION_DEFAULT = "auto";
       <nav id="run-terminal-tree" aria-label="Terminal workspaces" hidden></nav>
       <div id="run-terminal-screen"></div>
     </div>
-    <div id="run-terminal-tree-menu" class="orc-menu" role="menu" aria-label="Workspace actions" hidden></div>
-    <div id="run-terminal-tab-menu" class="orc-menu" role="menu" aria-label="Tab actions" hidden></div>
+    <div id="run-terminal-tree-menu" class="orc-menu" role="menu" aria-label="Workspace actions" popover="manual" hidden></div>
+    <div id="run-terminal-tab-menu" class="orc-menu" role="menu" aria-label="Tab actions" popover="manual" hidden></div>
   </section>
   <div id="settings-view" hidden></div>
   <div id="changelog-view" hidden></div>
@@ -229,7 +271,7 @@ window.ORC_OFFER_PERMISSIONS = false; window.ORC_PERMISSION_DEFAULT = "auto";
       <section class="gallery-section" aria-labelledby="gallery-delivery-h">
         <div class="gallery-section-head">
           <h3 id="gallery-delivery-h">Send-offs</h3>
-          <p>Full-screen scenes that play silently when a run merges or opens a pull request. Each theme brings its own cast. Press Play to watch one.</p>
+          <p>Full-screen scenes that play silently when you choose a merge or Open PR on the Ship page. Each theme brings its own cast. Press Play to watch one.</p>
         </div>
         <div id="gallery-delivery"></div>
       </section>
@@ -248,7 +290,6 @@ window.ORC_OFFER_PERMISSIONS = false; window.ORC_PERMISSION_DEFAULT = "auto";
       <button type="button" role="tab" id="run-panel-tab-answer" data-view="answer" aria-controls="run-panel-answer" aria-selected="false" tabindex="-1" hidden>Answer</button>
       <button type="button" role="tab" id="run-panel-tab-diagram" data-view="diagram" aria-controls="run-panel-diagram" aria-selected="false" tabindex="-1" hidden><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="6" height="5" rx="1"/><rect x="15" y="3" width="6" height="5" rx="1"/><rect x="9" y="16" width="6" height="5" rx="1"/><path d="M6 8v3a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V8M12 13v3"/></svg>Diagram</button>
       <button type="button" role="tab" id="run-panel-tab-techdoc" data-view="techdoc" aria-controls="run-panel-techdoc" aria-selected="false" tabindex="-1" hidden><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5"/><path d="M9 13h6M9 17h4"/></svg>Tech doc</button>
-      <button type="button" role="tab" id="run-panel-tab-evals" data-view="evals" aria-controls="run-panel-evals" aria-selected="false" tabindex="-1" hidden>Evals</button>
       <button type="button" role="tab" id="run-panel-tab-assets" data-view="assets" aria-controls="run-panel-assets" aria-selected="false" tabindex="-1" hidden><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="13" height="14" rx="2"/><path d="m16 10 5-3v10l-5-3"/></svg>Assets</button>
       <button type="button" role="tab" id="run-panel-tab-review" data-view="review" aria-controls="run-panel-review" aria-selected="false" tabindex="-1" hidden>Review</button>
     </div>
@@ -277,9 +318,6 @@ window.ORC_OFFER_PERMISSIONS = false; window.ORC_PERMISSION_DEFAULT = "auto";
   <div id="run-panel-techdoc" class="run-panel-view" role="tabpanel" aria-labelledby="run-panel-tab-techdoc" hidden>
     <div id="run-techdoc-bar" hidden><a id="run-techdoc-notion" target="_blank" rel="noopener">Open in Notion <span aria-hidden="true">↗</span></a></div>
     <div id="run-techdoc-body"></div>
-  </div>
-  <div id="run-panel-evals" class="run-panel-view" role="tabpanel" aria-labelledby="run-panel-tab-evals" hidden>
-    <div id="run-evals-body"></div>
   </div>
   <div id="run-panel-assets" class="run-panel-view" role="tabpanel" aria-labelledby="run-panel-tab-assets" hidden>
     <div id="run-assets-body"></div>
@@ -439,8 +477,11 @@ window.ORC_OFFER_PERMISSIONS = false; window.ORC_PERMISSION_DEFAULT = "auto";
   </div>
 </orc-dialog>
 <orc-dialog id="add-project-dialog" heading="Add project">
-  <p id="add-project-hint" class="settings-hint" slot="description">Type a project’s name to find its folder on this machine, or paste the path. Orc starts new conversations there.</p>
-  <orc-input id="add-project-input" type="text" aria-label="Project name or folder path" placeholder="my-repo or ~/Projects/my-repo"></orc-input>
+  <p id="add-project-hint" class="settings-hint" slot="description">Choose the project’s folder, type its name to find it on this machine, or paste the path. Orc starts new conversations there.</p>
+  <div id="add-project-field">
+    <orc-input id="add-project-input" type="text" aria-label="Project name or folder path" placeholder="my-repo or ~/Projects/my-repo"></orc-input>
+    <orc-button id="add-project-browse" variant="ghost" size="compact" hidden>Browse…</orc-button>
+  </div>
   <p id="add-project-clone" class="settings-note" hidden><span id="add-project-clone-text"></span> <orc-button id="add-project-clone-change" variant="ghost" size="compact">Change folder</orc-button></p>
   <div id="add-project-dir-row" hidden>
     <label id="add-project-dir-label" class="settings-note" for="add-project-dir"></label>
@@ -450,18 +491,6 @@ window.ORC_OFFER_PERMISSIONS = false; window.ORC_PERMISSION_DEFAULT = "auto";
   <div id="add-project-actions" slot="footer">
     <orc-button id="add-project-confirm" variant="ghost" size="compact">Add project</orc-button>
     <orc-button id="add-project-cancel" variant="ghost" size="compact">Cancel</orc-button>
-  </div>
-</orc-dialog>
-<orc-dialog id="theme-generate-dialog" heading="Generate your own theme">
-  <p class="settings-hint" slot="description">Start a run with this prompt and the agent builds your theme as its own plugin. Replace the theme idea with the look you want.</p>
-  <label class="theme-generate-field" for="theme-generate-prompt"><span>Prompt</span>
-    <textarea id="theme-generate-prompt" rows="14" spellcheck="false"></textarea>
-  </label>
-  <p id="theme-generate-status" class="settings-note" role="status" aria-live="polite"></p>
-  <div id="theme-generate-actions" slot="footer">
-    <orc-button id="theme-generate-cancel" variant="ghost" size="compact">Cancel</orc-button>
-    <orc-button id="theme-generate-copy" variant="ghost" size="compact">Copy prompt</orc-button>
-    <orc-button id="theme-generate-composer" variant="primary" size="compact">Open in composer</orc-button>
   </div>
 </orc-dialog>
 <orc-dialog id="view-prompt-dialog" heading="Original prompt">

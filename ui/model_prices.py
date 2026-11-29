@@ -1,5 +1,5 @@
-"""The one table of API prices Orc's cost estimates use, for Claude and
-Codex models alike.
+"""The one table of API prices Orc's cost estimates use, for Claude, Codex,
+and Gemini models alike.
 
 A model is priced only by its exact id. A model missing from the table has
 no price, and its cost reads as unknown rather than borrowing a near name's
@@ -14,6 +14,7 @@ import token_usage
 FIELDS = token_usage.FIELDS
 ANTHROPIC_PRICING = "https://platform.claude.com/docs/en/about-claude/pricing"
 OPENAI_PRICING = "https://developers.openai.com/api/docs/pricing"
+GOOGLE_PRICING = "https://ai.google.dev/gemini-api/docs/pricing"
 
 
 def claude(inp, out, cache_read, long_context=None):
@@ -28,6 +29,13 @@ def openai(inp, cached, written, out, long_context=None):
     ``written`` of None means the model has no cache-write rate."""
     return {"input": inp, "output": out, "cacheRead": cached, "cache5m": written,
             "cache1h": None, "longContext": long_context, "source": OPENAI_PRICING}
+
+
+def gemini(inp, out, cache_read, long_context=None):
+    """USD/MTok for a Google Gemini model. Gemini bills cached input reads
+    with no separate cache-write token tier."""
+    return {"input": inp, "output": out, "cacheRead": cache_read, "cache5m": None,
+            "cache1h": None, "longContext": long_context, "source": GOOGLE_PRICING}
 
 
 # Above 272K input tokens a GPT-6 or GPT-5.6 request bills input and cache
@@ -67,19 +75,33 @@ PRICES = {
     "gpt-5.6-terra": openai(2.0, 0.2, 2.5, 12.0, GPT_LONG),
     "gpt-5.6-luna": openai(0.2, 0.02, 0.25, 1.2, GPT_LONG),
     "gpt-5.3-codex": openai(1.75, 0.175, None, 14.0),
+    # Google Gemini 4 standard list rates verified 2026-11-29 (skipping Nov 30 promo).
+    "gemini-4-carbon": gemini(4.0, 20.0, 0.20),
+    "gemini-4-argon": gemini(4.0, 20.0, 0.20),
+    "gemini-4-neon": gemini(3.0, 15.0, 0.15),
+    "gemini-4-hydrogen": gemini(1.50, 7.50, 0.075),
 }
 # https://developers.openai.com/api/docs/models/gpt-5.6-sol documents this alias.
-ALIASES = {"gpt-5.6": "gpt-5.6-sol"}
+ALIASES = {
+    "gpt-5.6": "gpt-5.6-sol",
+    "gemini-3.8-flash": "gemini-4-hydrogen",
+}
 # A context-window tag such as "[1m]" or a dated snapshot suffix names the
 # same model at the same price.
 SUFFIX = re.compile(r"(?:\[[^\]]*\]|-\d{8})\Z")
+EFFORT_SUFFIX = re.compile(r"\A((?:gemini|claude)-[a-z0-9._-]+)-(?:low|medium|high|xhigh|max|ultra)\Z")
+ORCHESTRATOR_WRAPPER = re.compile(r"\Agemini-pro-orchestrator(?:-[a-z0-9._-]+)?\Z")
 
 
 def canonical(model):
     """The table key a transcript's or catalog's model id is priced under."""
     name = str(model or "").strip().lower()
-    while SUFFIX.search(name):
-        name = SUFFIX.sub("", name)
+    while True:
+        trimmed = SUFFIX.sub("", name)
+        trimmed = EFFORT_SUFFIX.sub(r"\1", trimmed)
+        if trimmed == name:
+            break
+        name = trimmed
     return ALIASES.get(name, name)
 
 
@@ -146,7 +168,7 @@ def unpriced(catalog):
     for agent, rows in (catalog or {}).items():
         for row in rows or []:
             key = model_key(agent, row.get("id") if isinstance(row, dict) else None)
-            if key is not None and key not in PRICES and key not in seen:
+            if key is not None and not ORCHESTRATOR_WRAPPER.fullmatch(key) and key not in PRICES and key not in seen:
                 seen.add(key)
                 found.append((agent, row["id"]))
     return found

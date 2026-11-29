@@ -1,5 +1,5 @@
 import { esc, fileUrl } from './core.js';
-import { ncAgentOptions } from './launch-options.js';
+import { knownAgentLabel, ncAgentOptions } from './launch-options.js';
 
 // Mirrors run_rescue.unstarted_stub: an orc-ui launch no /orc:run session
 // adopted, whose first turn failed.
@@ -45,9 +45,10 @@ export function rescueSectionHtml(run) {
   const meta = run.meta || {};
   if (!canRescueRun(meta)) return '';
   const unstarted = failedFirstLaunch(meta);
-  const agent = unstarted ? (meta.harness === 'claude' ? 'codex' : 'claude') : meta.harness;
   const options = ncAgentOptions();
-  const agents = options.some(([id]) => id === agent) ? options : [...options, [agent, agent]];
+  const fallbackAgent = options.find(([id]) => id !== meta.harness)?.[0] || options[0]?.[0] || 'claude';
+  const agent = unstarted ? fallbackAgent : meta.harness;
+  const agents = options.some(([id]) => id === agent) ? options : [...options, [agent, knownAgentLabel(agent)]];
   const operation = meta.sessionRescue;
   const failed = operation?.state === 'failed' || meta.headlessTurn?.outcome === 'failed';
   const message = operation?.state === 'failed' ? operation.error

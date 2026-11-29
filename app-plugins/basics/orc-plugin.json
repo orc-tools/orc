@@ -12,7 +12,7 @@
       "description": "Just the work",
       "css": "theme.css",
       "icon": "dock-icon.png",
-      "favicon": "favicon.svg"
+      "scene": "scene.js"
     }
   }
 }

@@ -47,7 +47,8 @@ recorded). Record the model with
 
 ## Notion plan doc
 
-The plan page offers no Notion action. When the user asks in chat for a Notion doc
+The plan page's Share menu can export a doc to a chosen Notion destination.
+When the user asks in chat for a Notion doc
 of the plan, run `/orc-docs notion <run-id>`: it writes the private **plan**
 doc from `planning/planning.mdx` and saves `notionUrl`. Then reopen the gate
 with `orc-ui open --gate '<run-id>/planning/planning.html'` whether or not the

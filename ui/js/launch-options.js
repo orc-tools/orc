@@ -1,14 +1,24 @@
 import { esc } from './dom-text.js';
-import { enabledHarnesses, harnessEffortLevels, harnessTakesEffort, harnessTakesFast } from './harnesses.js';
+import { claudeSignedIn, codexSignedIn, enabledHarnesses, harnessEffortLevels, harnessTakesEffort, harnessTakesFast, knownHarness } from './harnesses.js';
 import { modelLabel } from './run-presentation.js';
 
 const CORE_AGENT_OPTIONS = [
   ['claude', 'Claude Code'],
   ['codex', 'Codex'],
 ];
-// Core's agents, then each enabled harness package's.
-export const ncAgentOptions = () => [...CORE_AGENT_OPTIONS, ...enabledHarnesses().map(harness => [harness.id, harness.label])];
+// Core's agents (each only while signed in), then each enabled harness package's.
+export const ncAgentOptions = () => [
+  ...CORE_AGENT_OPTIONS.filter(([id]) => (id !== 'claude' || claudeSignedIn()) && (id !== 'codex' || codexSignedIn())),
+  ...enabledHarnesses().map(harness => [harness.id, harness.label]),
+];
 export const ncAgents = () => ncAgentOptions().map(([value]) => value);
+export const ncDefaultAgent = () => ncAgents()[0] || null;
+// Display label for any core, built-in or package agent, offered now or not,
+// so old runs, switch dividers and preset captions keep naming signed-out agents.
+export const knownAgentLabel = agent => CORE_AGENT_OPTIONS.find(([id]) => id === agent)?.[1]
+  || knownHarness(agent)?.label
+  || agent
+  || '';
 // Shared launch choices. Composer restoration is owned by launch-selection.js.
 export const NC_EFFORT_OPTIONS = [
   ['low', 'Low effort'],
@@ -59,8 +69,7 @@ export const boltIcon = (attrs = '') => `<svg${attrs ? ` ${attrs}` : ''} viewBox
 export function switchDividerLabel(item = {}) {
   const model = modelLabel(item.model);
   const effort = effortLabel(item.effort);
-  const agentName = ncAgentOptions().find(([id]) => id === item.harness)?.[1]
-    || (item.harness === 'claude' ? 'Claude' : item.harness === 'codex' ? 'Codex' : item.harness || '');
+  const agentName = (item.harness === 'claude' ? 'Claude' : knownAgentLabel(item.harness)) || '';
   const name = [model || agentName, effort].filter(Boolean).join(' ');
   if (!name) return item.text || 'Switched model';
   const account = item.accountChanged && item.claudeAccount ? ` (~/${item.claudeAccount})` : '';
@@ -77,8 +86,7 @@ export function sessionModelBadge(meta, session = {}) {
   const orchestrators = Object.values(meta?.subagentModels || {}).flat()
     .filter(entry => entry?.role === 'orchestrator');
   const activeHarness = session.harness || meta?.harness || '';
-  const harnessFallback = ncAgentOptions().find(([id]) => id === activeHarness)?.[1]
-    || (activeHarness === 'claude' ? 'Claude' : activeHarness === 'codex' ? 'Codex' : activeHarness);
+  const harnessFallback = (activeHarness === 'claude' ? 'Claude' : knownAgentLabel(activeHarness)) || '';
   const modelName = modelLabel(session.model)
     || (meta?.sessionRescue ? (modelLabel(meta?.launchModel) || harnessFallback) : '')
     || modelLabel(meta?.orchestratorModel || meta?.model)
@@ -143,11 +151,7 @@ export const NC_MODE_OPTIONS = [
   ['orc-plan-session', 'Planning session'],
   ['orc-review', 'PR review'],
 ];
-export const NC_TRANSPORT_OPTIONS = [
-  ['headless', 'Headless'],
-];
 export const NC_MODES = NC_MODE_OPTIONS.map(([value]) => value);
-export const NC_TRANSPORTS = NC_TRANSPORT_OPTIONS.map(([value]) => value);
 
 export const browserLaunchStorage = {
   getItem: key => localStorage.getItem(key),
@@ -167,7 +171,7 @@ function rememberLaunchChoice(key, choices, value, storage = browserLaunchStorag
 }
 
 export function ncSavedAgent(storage = browserLaunchStorage) {
-  return savedLaunchChoice('orcNewConvAgent', ncAgents(), 'claude', storage);
+  return savedLaunchChoice('orcNewConvAgent', ncAgents(), ncDefaultAgent(), storage);
 }
 
 export function ncSavedMode() {
@@ -198,25 +202,4 @@ export function ncLaunchBackend(config) {
 
 export function ncLaunchUnavailableReason(backend) {
   return 'The agent CLI was not found';
-}
-
-// The transports this machine currently offers, in NC_TRANSPORT_OPTIONS order.
-// `availability.launch` is ncLaunchBackend()'s answer: a backend that cannot
-// launch leaves the list empty, and nothing can launch.
-export function ncEnabledTransportOptions(availability) {
-  const { launch = false } = availability || {};
-  return NC_TRANSPORT_OPTIONS.filter(() => launch);
-}
-
-export function ncEnabledTransports(availability) {
-  return ncEnabledTransportOptions(availability).map(([value]) => value);
-}
-
-export function ncSavedTransport(allowed = NC_TRANSPORTS) {
-  const choices = Array.isArray(allowed) && allowed.length ? allowed : NC_TRANSPORTS;
-  return savedLaunchChoice('orcNewConvTransport', choices, choices[0]);
-}
-
-export function rememberLaunchTransport(transport) {
-  return rememberLaunchChoice('orcNewConvTransport', NC_TRANSPORTS, transport);
 }

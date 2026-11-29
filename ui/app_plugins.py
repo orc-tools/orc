@@ -19,7 +19,7 @@ import threading
 import time
 import sys
 import zipfile
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from install_home import configured_target
 from review_context import github_origin
@@ -93,6 +93,7 @@ REMOVED_PACKAGES = {
     # a pinned or linked copy would run a second watch loop and show a duplicate toggle.
     'auto-merge': 'Auto merge',
 }
+AUTO_MERGE_OPT_OUT_PENDING = 'autoMergeOptOutPending'
 # What a linked package may contribute: the browser reloads these from the
 # folder as it changes, while code core imports would keep a stale copy.
 LINKABLE = {'theme', 'frontend'}
@@ -104,6 +105,90 @@ class PluginError(ValueError):
 
 class Conflict(PluginError):
     pass
+
+
+class GitFailure(PluginError):
+    """Git refused a source. ``kind`` says why, for the Install from Git
+    form: ``auth`` (sign-in turned down), ``missing`` (no such repository),
+    ``branch`` (no such branch) or ``other``; ``stderr`` is Git's own text."""
+    def __init__(self, message, kind='other', stderr='', transport=None):
+        super().__init__(message)
+        self.kind = kind
+        self.stderr = stderr
+        self.transport = transport
+
+
+# Page links Install from Git reads, as (host, the repository path, the rest
+# after the branch marker). GitLab nests groups, so its path runs to "/-/".
+_GIT_PAGE_LINKS = (
+    re.compile(r'https?://(?:www\.)?(github\.com)/([\w.-]+/[\w.-]+?)(?:\.git)?(?:/(?:tree|blob)/(.+?))?/?'),
+    re.compile(r'https?://(gitlab\.com)/([\w.-]+(?:/[\w.-]+)+?)(?:\.git)?(?:/-/(?:tree|blob)/(.+?))?/?'),
+    re.compile(r'https?://(bitbucket\.org)/([\w.-]+/[\w.-]+?)(?:\.git)?(?:/src/(.+?))?/?'),
+)
+_GIT_HTTPS = re.compile(r'https://([\w.-]+(?::\d+)?)/([\w./~-]+?)(?:\.git)?/?')
+_GIT_SSH = re.compile(r'(?:ssh://)?git@([\w.-]+)[:/]([\w./~-]+?)(?:\.git)?/?')
+
+
+def parse_git_link(text):
+    """What a pasted repository address or page link names: ``host``,
+    ``path`` (owner/repo), ``rest`` (the branch and folder after a page
+    link's tree marker, still joined, since a branch may hold slashes) and
+    the ``https`` and ``ssh`` clone addresses. None for anything else, such
+    as a local folder, which is used as typed."""
+    raw = re.split(r'[?#]', str(text or '').strip(), maxsplit=1)[0]
+    for pattern in _GIT_PAGE_LINKS:
+        match = pattern.fullmatch(raw)
+        if match:
+            host, path, rest = match.groups()
+            break
+    else:
+        match = _GIT_HTTPS.fullmatch(raw) or _GIT_SSH.fullmatch(raw)
+        if not match:
+            return None
+        (host, path), rest = match.groups(), None
+    rest = unquote((rest or '').strip('/'))
+    return {'host': host.lower(), 'path': path, 'rest': rest,
+            'https': 'https://%s/%s.git' % (host.lower(), path),
+            'ssh': 'git@%s:%s.git' % (host.lower().split(':')[0], path)}
+
+
+def split_branch_path(rest, branches):
+    """Splits a page link's ``rest`` into (branch, folder) using the
+    repository's real branch names: the longest branch the path starts with
+    wins, so ``release/3.0/allsafe`` is branch ``release/3.0`` when that
+    branch exists. With no match the first part is taken as the branch."""
+    parts = [part for part in rest.split('/') if part]
+    for size in range(len(parts), 0, -1):
+        if '/'.join(parts[:size]) in branches:
+            return '/'.join(parts[:size]), '/'.join(parts[size:])
+    return (parts[0], '/'.join(parts[1:])) if parts else ('', '')
+
+
+def git_failure(stderr, source, branch=None):
+    """A GitFailure naming what went wrong, in words, from Git's output."""
+    text = stderr if isinstance(stderr, str) else (stderr or b'').decode(errors='replace')
+    low = text.lower()
+    link = parse_git_link(source)
+    host = {'github.com': 'GitHub', 'gitlab.com': 'GitLab', 'bitbucket.org': 'Bitbucket'}.get(
+        link['host'], link['host']) if link else 'The server'
+    name = link['path'] if link else source
+    transport = 'ssh' if link and _GIT_SSH.fullmatch(source) else 'https' if link else None
+    if branch and ('remote branch' in low and 'not found' in low or "couldn't find remote ref" in low):
+        return GitFailure('%s has no branch %s.' % (name, branch), 'branch', text, transport)
+    if any(sign in low for sign in ('could not read username', 'terminal prompts disabled', 'authentication failed',
+                                     'permission denied', 'host key verification failed',
+                                     'invalid username or password', 'returned error: 403', 'returned error: 401')):
+        if transport == 'ssh':
+            return GitFailure("%s turned down this Mac's SSH key for %s. HTTPS sign-in may still work." % (host, name),
+                              'auth', text, transport)
+        return GitFailure("%s turned down this Mac's HTTPS sign-in for %s. An SSH key may still work." % (host, name),
+                          'auth', text, transport)
+    if any(sign in low for sign in ('repository not found', 'not found', 'does not appear to be a git repository',
+                                     'does not exist', 'no such file')):
+        return GitFailure("Orc could not find the repository %s. Check the address, or that this Mac's Git sign-in "
+                          "can see it." % name, 'missing', text, transport)
+    return GitFailure('Git could not read the source/revision; check access with your existing credentials',
+                      'other', text, transport)
 
 
 _IMPORT_LOCK = threading.Lock()
@@ -1579,6 +1664,13 @@ class Registry:
             self._commit(before, after)
         return self.list()
 
+    def setup_defaults(self, expected_revision=None):
+        """Complete first-time setup with required packages and any optional
+        bundled packages marked ``onByDefault``."""
+        choices = [identifier for identifier, (_, data) in self.catalog().items()
+                   if data.get('onByDefault')]
+        return self.setup(choices, expected_revision)
+
     def _add_bundled(self, state, identifier):
         source, data = self.catalog()[identifier]
         self._validate_collisions(identifier, data, state)
@@ -1683,7 +1775,10 @@ class Registry:
                 if retired:
                     after = json.loads(json.dumps(before))
                     for identifier in retired:
-                        del after['installed'][identifier]
+                        record = after['installed'].pop(identifier)
+                        if identifier == 'auto-merge' and record.get('enabled') is False:
+                            # Installer and CLI adoption can run before the viewer can save settings.
+                            after[AUTO_MERGE_OPT_OUT_PENDING] = True
                     self._commit(self._without_replaced_links(before), after)
             state = self._state()
         if not state.get('setupComplete'):
@@ -1714,6 +1809,12 @@ class Registry:
             after['catalogSeen'] = sorted(set(before.get('catalogSeen', [])) | catalog.keys())
             self._commit(before, after, retired)
         return self.list()
+
+    def clear_auto_merge_opt_out(self):
+        with self._lock(None) as state:
+            if state.get(AUTO_MERGE_OPT_OUT_PENDING) is True:
+                del state[AUTO_MERGE_OPT_OUT_PENDING]
+                atomic_json(self.state_path, state)
 
     def _retired_core_links(self, data):
         """Links an older Orc made for the package's commands while core still
@@ -1818,17 +1919,70 @@ class Registry:
             raise PluginError('Invalid Git branch name')
 
     @staticmethod
-    def _git(*args, check=True):
+    def _git(*args, check=True, timeout=300):
         """Git with the machine's own sign-in, never a prompt, hooks or the
         ext transport. The system config stays on: Homebrew's and Apple's Git
         keep the keychain sign-in for HTTPS there."""
         env = {**os.environ, 'GIT_TERMINAL_PROMPT': '0'}
         env.pop('GIT_CONFIG_NOSYSTEM', None)
-        result = subprocess.run(['git', '-c', 'core.hooksPath=/dev/null', '-c', 'protocol.ext.allow=never', *args],
-                                env=env, capture_output=True, timeout=300)
+        try:
+            result = subprocess.run(['git', '-c', 'core.hooksPath=/dev/null', '-c', 'protocol.ext.allow=never', *args],
+                                    env=env, capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired:
+            raise GitFailure('Git took too long to reach the repository; try again', 'other') from None
         if result.returncode and check:
-            raise PluginError('Git could not read the source/revision; check access with your existing credentials')
+            raise GitFailure('Git could not read the source/revision; check access with your existing credentials',
+                             'other', result.stderr.decode(errors='replace'))
         return result
+
+    def remote_branches(self, source, timeout=30):
+        """(default branch, branch names) of a repository, read with
+        ``git ls-remote`` and this Mac's sign-in. Raises a GitFailure that
+        says why when Git cannot read it."""
+        self._validate_git_source(source)
+        result = self._git('ls-remote', '--symref', '--', source, 'HEAD', 'refs/heads/*', check=False, timeout=timeout)
+        if result.returncode:
+            raise git_failure(result.stderr, source)
+        default, branches = None, set()
+        for line in result.stdout.decode(errors='replace').splitlines():
+            target, _, ref = line.partition('\t')
+            if target.startswith('ref: refs/heads/') and ref == 'HEAD':
+                default = target[len('ref: refs/heads/'):]
+            elif ref.startswith('refs/heads/'):
+                branches.add(ref[len('refs/heads/'):])
+        return default or ('main' if 'main' in branches else 'master' if 'master' in branches else None), branches
+
+    def resolve_git(self, text):
+        """What Install from Git fills in from one pasted address or page
+        link: the clone ``url``, ``transport`` (https or ssh, the first that
+        works, HTTPS first), ``branch`` (the link's, else the repository's
+        default) and ``subdir``. A local folder or other address is looked up
+        as typed. A lookup that fails on every transport raises the HTTPS
+        failure, or the SSH one when that got further."""
+        raw = str(text or '').strip()
+        if not raw:
+            raise PluginError('Enter the repository to install from.')
+        link = parse_git_link(raw)
+        tries = [('https', link['https']), ('ssh', link['ssh'])] if link else [(None, raw)]
+        failures = []
+        for transport, url in tries:
+            try:
+                default, branches = self.remote_branches(url)
+            except GitFailure as failure:
+                failures.append(failure)
+                continue
+            branch, subdir = split_branch_path(link['rest'], branches) if link and link['rest'] else (default or '', '')
+            result = {'url': url, 'transport': transport, 'branch': branch, 'subdir': subdir,
+                      'defaultBranch': default, 'fromLink': bool(link and link['rest'])}
+            if branch and branch not in branches:
+                result['error'] = {'kind': 'branch', 'message': '%s has no branch %s.' % (link['path'] if link else url, branch)}
+            return result
+        # SSH reaching the server but finding nothing says more than HTTPS
+        # being turned down, since GitHub hides private repositories.
+        worst = next((failure for failure in failures if failure.kind != 'auth'), failures[0])
+        if len(failures) > 1 and all(failure.kind == 'auth' for failure in failures):
+            raise GitFailure("This Mac's Git sign-in was turned down over HTTPS and SSH for %s." % link['path'], 'auth')
+        raise worst
 
     def _clone(self, source, tmp, branch=None):
         clone = Path(tmp) / 'source'
@@ -1875,7 +2029,10 @@ class Registry:
         if ref.startswith('-') or any(c.isspace() for c in ref):
             raise PluginError('Invalid Git revision')
         with tempfile.TemporaryDirectory(prefix='orc-app-plugin-') as tmp:
-            clone = self._clone(source, tmp, branch)
+            try:
+                clone = self._clone(source, tmp, branch)
+            except GitFailure as failure:
+                raise git_failure(failure.stderr, source, branch) from None
             commit = self._git('-C', str(clone), 'rev-parse', '--verify',
                                ('refs/heads/' + branch if branch else ref) + '^{commit}').stdout.decode().strip()
             package = self._package_at(clone, commit, subdir, tmp)

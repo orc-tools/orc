@@ -6,16 +6,16 @@ import { readScroll, saveScroll } from './artifact-load.js';
 import { loadFile } from './artifact-content.js';
 import { byPeople, prChipContent, resolvePrUrls } from './pr-badge.js';
 import { harnessMark, LINEAR_MARK_SVG, SLACK_MARK_SVG } from './agent-marks.js';
-import { $, CHAT_KEY, calendarAvailable, deliveryTagHtml, serversTaskTagHtml, DECISION_FILES, GEAR_ICON, SOURCE_LABELS, announce, artifactPageUnloading, canonicalPhase, captureFocus, currentArtifactLoad, doneSettled, esc, flashcardMeeting, flashcardWhen, grillingShellState, hasOwnedLivePane, isFinalReady, isHeadlessRun, isMergedToParent, isPlanningRun, isPresentReady, isQuestionRun, isShipReady, mediaSignature, moveTabIndicator, prPushPending, prRepliesPending, pullRequestKey, renderedArtifactKey, requestedArtifactKey, restoreFocus, restoreTabIndicator, reviewParent, runLinkBadges, runTimesHtml, runs, setCurrentArtifactLoad, setRenderedArtifactKey, setRequestedArtifactKey, versionLabel, CONTROL_KEY, PR_BODY_RE, linkedMarkdownTab, tabsFor } from './core.js';
+import { $, CHAT_KEY, CLARIFICATION_PAGE, LABELS, PLANNING_PAGE, calendarAvailable, deliveryTagHtml, serversTaskTagHtml, DECISION_FILES, GEAR_ICON, SOURCE_LABELS, announce, artifactPageUnloading, canonicalPhase, captureFocus, currentArtifactLoad, doneSettled, esc, flashcardMeeting, flashcardWhen, hasOwnedLivePane, hideTabHoverIndicator, isFinalReady, isHeadlessRun, isMergedToParent, isPlanningRun, isPresentReady, isQuestionRun, isShipReady, mediaSignature, moveTabHoverIndicator, moveTabIndicator, prPushPending, prRepliesPending, pullRequestKey, renderedArtifactKey, requestedArtifactKey, restoreFocus, restoreTabIndicator, reviewParent, runLinkBadges, runTimesHtml, runs, setCurrentArtifactLoad, setRenderedArtifactKey, setRequestedArtifactKey, versionLabel, CONTROL_KEY, PR_BODY_RE, linkedMarkdownTab, tabsFor } from './core.js';
 import { q } from './diff.js';
 import { followOpenRun, groupedPlanBuild, renderList } from './filters.js';
 import { renderCodexQuestions } from './pending-questions.js';
 import { TERMINAL_ICON, isTerminalOpen } from './terminal.js';
 import { DIFF_ICON, isDiffPanelOpen, sidePanelAvailable, syncDiffPanel } from './diff-panel.js';
-import { CLARIFICATION_PAGE, PLANNING_PAGE, amAskHolds, markSentQuestions, openAnswerMode, questionsPending, releaseSentQuestions, settleSentQuestions, syncAnswerCard, syncAnswerMode } from './answer-mode.js';
+import { amAskHolds, markSentQuestions, openAnswerMode, questionsPending, releaseSentQuestions, settleSentQuestions, syncAnswerCard, syncAnswerMode } from './answer-mode.js';
 import { landingTab, recordPlanReveal, revealedMeta } from './plan-reveal.js';
 import { selectReview } from './review-panel.js';
-import { EVALS_KEY, EVALS_REPORT } from './evals-panel.js';
+import { EVALS_REPORT, updateEvalsPage } from './evals-panel.js';
 import { isPlanRevealPending, isPlanTabHidden, isPlanningComplete, isProjectRedirect, planOf, presentRun, runGroupOf } from './run-presentation.js';
 import { chatMounted, sessionTakesChat, updateChatRun } from './chat.js';
 import { FACTORY_KEY, factoryMounted, unmountFactory, updateFactoryRun } from './secondary-screens.js';
@@ -60,8 +60,7 @@ document.addEventListener('focusin', e => {
 }, true);
 
 const PHASE_TAB = {
-  grilling: ['grilling.html'],
-  plan: ['plan.html', 'grilling.html'],
+  plan: ['plan.html'],
   // Build keeps the review pages ahead of Plan, but lands on Plan in practice:
   // virtual_gate_entries withholds an in-progress review tab entirely, so the
   // list falls through while the build runs. Once a build gate is actually
@@ -106,9 +105,9 @@ function defaultTab(meta, tabs, files = []) {
   return tabs[0] && tabs[0].key;
 }
 
-// Opening a run lands on its conversation whenever it has one, falling back
-// to defaultTab when Chat is unavailable.
+// Evals opens on its comparison, including while candidates are running.
 function openingTab(meta, tabs, files = []) {
+  if (meta.route === 'evals') return EVALS_REPORT;
   const prPlan = prPlanTab(meta, tabs);
   if (prPlan) return prPlan;
   return tabs.some(t => t.key === CHAT_KEY) ? CHAT_KEY : defaultTab(meta, tabs, files);
@@ -133,16 +132,20 @@ function prPlanTab(meta, tabs) {
 
 const REVIEW_TABS = new Set(['review.html', 'audit.html', 'build-review.html']);
 function lifecycleTabs(meta, tabs, chat) {
-  // The side panel's Evals view carries the candidates and the report.
-  if (meta.route === 'evals') return tabs.filter(tab => tab.key === '__shots__');
+  if (meta.route === 'evals') {
+    return [{ key: EVALS_REPORT, label: LABELS[EVALS_REPORT] }, ...tabs.filter(tab => tab.key === '__shots__')];
+  }
   if (meta.route === 'local-review') return tabs.filter(tab => tab.key === 'review/recap.html');
   // A planning session owns no lifecycle artifact; a Notion draft drafted on
   // request is linked from the header, not a tab. Its Planning tab waits for
   // the plan reveal wherever Chat can carry the session.
   if (isPlanningRun(meta)) {
-    const planning = tabs.filter(tab => tab.key === PLANNING_TAB && !(chat && isPlanTabHidden(meta)));
+    if (chat && isPlanTabHidden(meta)) return [];
     // Once the rounds are over the page is the plan, and is named for it.
-    return isPlanningComplete(meta) ? planning.map(tab => ({ ...tab, label: 'Plan' })) : planning;
+    // Keep the Plan tab present even when a cached file list has not picked up
+    // planning/planning.html yet.
+    if (isPlanningComplete(meta)) return [{ key: PLANNING_TAB, label: 'Plan' }];
+    return tabs.filter(tab => tab.key === PLANNING_TAB);
   }
   if (meta.lifecycleVersion === 4) {
     // The Pull request panel replaced the Ship page, whatever the run's status.
@@ -407,7 +410,7 @@ export function openRun(id, file, opts) {
     location.replace(`#${encodeURIComponent(pairedBuild.id)}${file ? `/${file}` : ''}`);
     return;
   }
-  if (file?.startsWith(`${CHAT_KEY}?message=`)) file = CHAT_KEY;
+  if (file?.startsWith(`${CHAT_KEY}?`)) file = CHAT_KEY;
   const bare = !file;
   if (!run) {
     // orc:// links can target a run started while the window was
@@ -467,6 +470,8 @@ export function openRun(id, file, opts) {
   // docs) land on Run Control, where the trail now lives, instead of silently
   // falling through to the run's default tab.
   if (DECISION_FILES.includes(file)) file = CONTROL_KEY;
+  const archivedBriefLink = file === 'grilling.html';
+  if (archivedBriefLink) file = paths.includes('grilling.mdx') ? 'grilling.mdx' : null;
   // Clarification links in chat replies and notifications land in Answer mode.
   const clarificationLink = file === CLARIFICATION_PAGE;
   if (clarificationLink) {
@@ -489,9 +494,8 @@ export function openRun(id, file, opts) {
   const prBodyLink = file === 'pr-body.md' || PR_BODY_RE.test(file || '')
     || (meta.lifecycleVersion === 4 && file === 'ship/ship.html');
   if (prBodyLink) { file = null; revealDiffPanel('pr'); }
-  // An eval's candidates and report moved there too, to its Evals view.
-  const evalsLink = meta.route === 'evals' && [EVALS_KEY, EVALS_REPORT].includes(file);
-  if (evalsLink) { file = null; revealDiffPanel('evals'); }
+  const evalsLink = meta.route === 'evals' && file === '__evals__';
+  if (evalsLink) file = EVALS_REPORT;
   if (answered && file === 'answer.md' && chatTabAvailable(run)) {
     file = null;
     revealDiffPanel('answer');
@@ -506,8 +510,6 @@ export function openRun(id, file, opts) {
     file = null;
     revealDiffPanel('techdoc');
   }
-  const grillingState = grillingShellState(meta, paths);
-  $('head').dataset.grillingState = grillingState || '';
   const releaseBadge = !meta.releaseVersion ? '' : meta.releaseInSettings
     ? ` <a class="settings-version" href="#changelog" aria-label="View release ${esc(meta.releaseVersion)} in changelog">${esc(meta.releaseVersion)}</a>`
     : ` <span class="settings-version" aria-label="Release ${esc(meta.releaseVersion)}">${esc(meta.releaseVersion)}</span>`;
@@ -580,6 +582,19 @@ export function openRun(id, file, opts) {
       : prUrls.length > 1 && repo ? `${repo} PR` : 'PR';
     links.push(`<a class="pr-link" href="${esc(url)}" target="_blank">${prChipContent(url, label)}</a>`);
   }
+  if (!answered && Array.isArray(meta.deliveryHistory)) {
+    const seenPrs = new Set(prUrls.map(url => pullRequestKey(url)).filter(Boolean));
+    for (const entry of meta.deliveryHistory) {
+      const url = typeof entry?.prUrl === 'string' && /^https?:\/\//i.test(entry.prUrl) ? entry.prUrl : '';
+      if (!url) continue;
+      const key = pullRequestKey(url);
+      if (key && seenPrs.has(key)) continue;
+      if (key) seenPrs.add(key);
+      const prNum = (url.match(/github\.com\/[^/]+\/[^/]+\/pull\/(\d+)/) || [])[1];
+      const label = prNum ? `PR #${prNum}` : 'Earlier PR';
+      links.push(`<a class="pr-link is-prior" href="${esc(url)}" target="_blank" rel="noopener" title="Earlier merged PR">${prChipContent(url, label)}</a>`);
+    }
+  }
   for (const post of answered ? [] : meta.slackReviewPosts || []) {
     const [mark, status] = SLACK_REVIEW_STATES[post.state] || SLACK_REVIEW_STATES.waiting;
     const repo = (post.prUrl.match(/github\.com\/[^/]+\/([^/]+)\/pull\//) || [])[1];
@@ -627,7 +642,6 @@ export function openRun(id, file, opts) {
   syncDiffPanel();
   watchRunTitleRoom();
   const mergedTarget = meta.mergedIntoBranch || meta.parentBranch || '';
-  const grillingTransition = grillingState === 'transition';
   // Cancelled runs lead with why: the tag beside the title only carries the
   // reason in a tooltip, which is unreachable on the way past. The words come
   // first — the tint is the redundant cue.
@@ -637,11 +651,11 @@ export function openRun(id, file, opts) {
     : '';
   $('run-state-note').className = meta.status === 'cancelled' ? (superseded ? 'stopped' : 'stopped cancelled') : '';
   $('run-state-note').setAttribute('variant', meta.status === 'cancelled' && !superseded ? 'red' : 'neutral');
-  $('run-state-note').hidden = !stoppedReason && !isMergedToParent(meta) && !grillingTransition;
+  $('run-state-note').hidden = !stoppedReason && !isMergedToParent(meta);
   $('run-state-note').textContent = stoppedReason
     || (isMergedToParent(meta)
       ? `Read-only child record${mergedTarget ? ` · merged into ${mergedTarget}` : ''}`
-      : grillingTransition ? 'Grilling approved · preparing Plan' : '');
+      : '');
 
   let prRoundSwitch = false;
   if (tabs.some(tab => tab.key === PR_COMMENTS_TAB)) {
@@ -728,7 +742,7 @@ export function openRun(id, file, opts) {
   // into the hash so a reload keeps it instead of re-deriving from the (by then
   // advanced) phase, which snapped you to a different artifact (plan -> recap).
   // replaceState adds no history entry and doesn't refire route().
-  if (((bare || !file) && current) || factoryHop || factoryFallback || diffLink || prBodyLink || evalsLink || clarificationLink || planningLink || prRoundSwitch) {
+  if (((bare || !file) && current) || factoryHop || factoryFallback || diffLink || prBodyLink || evalsLink || clarificationLink || planningLink || archivedBriefLink || prRoundSwitch) {
     try { history.replaceState(history.state, '', '#' + encodeURIComponent(id) + (current ? '/' + current : '')); } catch {}
   }
   const snaps = (current && (run.versions || {})[current]) || [];
@@ -752,6 +766,9 @@ export function openRun(id, file, opts) {
   } else if (current === MCP_KEY && id + '/' + MCP_KEY === requestedArtifactKey && mcpMounted(id)) {
     lastEmptySlotData = null;
     updateMcpRun(run);
+  } else if (viewing === EVALS_REPORT && meta.route === 'evals' && renderedArtifactKey === id + '/' + viewing
+      && requestedArtifactKey === renderedArtifactKey) {
+    updateEvalsPage(run, $('content').firstElementChild);
   } else if (planPageShows(run, viewing) && id + '/' + viewing === requestedArtifactKey && planPageMounted(id)) {
     lastEmptySlotData = null;
     updatePlanPage(run);
@@ -822,7 +839,10 @@ function paintRunTabButtons(id, tabs, current) {
   const tabBtn = t =>
     `<button type="button" data-part="tab" data-key="${esc(t.key)}" class="${t.key === current ? 'active' : ''}"${t.key === current ? ' aria-current="true"' : ''}>${esc(t.label)}</button>`;
   const stockTabs = tabs.map(tabBtn).join('')
-    + (tabs.length ? '<span class="tab-indicator" data-part="tab-indicator" aria-hidden="true"></span>' : '');
+    + (tabs.length
+      ? '<span class="tab-indicator" data-part="tab-indicator" aria-hidden="true"></span>'
+        + '<span class="tab-hover-indicator" data-part="tab-hover-indicator" aria-hidden="true"></span>'
+      : '');
   $('tabs').innerHTML = typeof renderThemeTabBar === 'function'
     ? renderThemeTabBar(tabs.map(t => ({ key: t.key, label: t.label, active: t.key === current })), stockTabs)
     : stockTabs;
@@ -831,9 +851,19 @@ function paintRunTabButtons(id, tabs, current) {
   tabButtons.forEach(b => {
     b.onclick = () => { location.hash = encodeURIComponent(id) + '/' + b.dataset.key; };
     b.onfocus = () => moveTabIndicator(b);
+    b.onpointerenter = event => {
+      if (event.pointerType === 'touch') return;
+      moveTabHoverIndicator(b);
+    };
   });
+  tabList.onpointerleave = () => hideTabHoverIndicator();
   tabList.onfocusout = () => requestAnimationFrame(() => restoreTabIndicator());
-  requestAnimationFrame(() => restoreTabIndicator(true));
+  requestAnimationFrame(() => {
+    restoreTabIndicator(true);
+    const hovered = tabList.querySelector('button:not(.active):hover');
+    if (hovered) moveTabHoverIndicator(hovered, true);
+    else hideTabHoverIndicator(true);
+  });
 }
 
 function syncMountedThemeSlots() {
@@ -873,7 +903,7 @@ function artifactShouldRestoreScroll(previousRequestedKey, nextKey) {
 // mean changed bytes there with no cheaper signal than phase/status itself.
 // Every other tab's bytes only ever change with its reported size.
 const LIVE_GATE_PAGES = new Set([
-  'clarification/clarification.html', 'grilling.html', 'plan.html', 'mvp/mvp.html',
+  'clarification/clarification.html', 'plan.html', 'mvp/mvp.html',
   'review.html', 'audit.html', 'build-review.html', 'qa-review.html',
   'recap/recap.html', 'present/present.html', 'ship/ship.html',
   'pr-comments.html',

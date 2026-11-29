@@ -186,10 +186,29 @@ export function rowInCrew(row, key) {
 // each is a run of its own, so the run's totals leave them out.
 export function workerTotals(data) {
   const workers = (data.crew || []).filter(entry => entry.kind === 'worker');
-  const priced = workers.filter(entry => entry.cost !== null && entry.cost !== undefined);
+  return { count: workers.reduce((sum, entry) => sum + entry.count, 0), cost: pricedCost(workers) };
+}
+
+// What crew entries cost between them, or null when none of them has a price.
+function pricedCost(entries) {
+  const priced = entries.filter(entry => entry.cost !== null && entry.cost !== undefined);
+  return priced.length ? priced.reduce((sum, entry) => sum + entry.cost, 0) : null;
+}
+
+// The whole run so far, for the Factory's tally: the crew is the main agent,
+// its subagents and its workers, each counted once (a message a subagent
+// shares with its parent is billed to one of them). Unlike the payload's own
+// figures it takes in the workers, and its seconds are every agent's working
+// time added up. Cost is null when nothing is priced and leaves out the models
+// in `unpriced` otherwise. Null when the run has nothing to count.
+export function runTally(data) {
+  const crew = Array.isArray(data?.crew) ? data.crew : [];
+  if (data?.unavailable || !crew.length) return null;
   return {
-    count: workers.reduce((sum, entry) => sum + entry.count, 0),
-    cost: priced.length ? priced.reduce((sum, entry) => sum + entry.cost, 0) : null,
+    tokens: crew.reduce((sum, entry) => sum + tokenTotal(entry.tokens), 0),
+    seconds: crew.reduce((sum, entry) => sum + (Number(entry.seconds) || 0), 0),
+    cost: pricedCost(crew),
+    unpriced: [...new Set(crew.flatMap(entry => (tokenTotal(entry.tokens) ? entry.unpriced || [] : [])))],
   };
 }
 

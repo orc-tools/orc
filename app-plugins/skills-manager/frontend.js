@@ -1,11 +1,10 @@
 import { $, announce } from '/js/core.js';
 import { reducedMotion } from '/js/motion.js';
 import { toast } from '/js/toast.js';
-import { SKILL_MD_LIMIT, detectSkillInputKind, skillsByteLength, skillsCountLabel, skillsFileUrl } from './model.js';
+import { SKILL_MD_LIMIT, detectSkillInputKind, skillsByteLength, skillsCountLabel, skillsFileUrl, tidyDoneWord } from './model.js';
 import {
   DETAIL_SKELETON,
   DIALOGS_HTML,
-  INTERVAL_OPTIONS,
   LIST_SKELETON,
   addHintHtml,
   canManage,
@@ -13,7 +12,7 @@ import {
   detailRegions,
   listRegions,
 } from './views.js';
-import { SKILLS_HASH, skillHash } from './table.js';
+import { SKILLS_HASH, skillHash } from './list.js';
 
 const ENTER_MS = 1100;
 const PASTE_FLASH_MS = 950;
@@ -23,7 +22,15 @@ const state = {
   listError: '',
   filterMode: 'all',
   searchQuery: '',
-  targetFilter: '',
+  // The add bar, the defaults card and the ignored skills open on request.
+  addOpen: false,
+  defaultsOpen: false,
+  showIgnored: false,
+  // Sections whose "more" was pressed.
+  expanded: new Set(),
+  lastToggledSlug: '',
+  // The chip menu that is open: which skill, and which step of it.
+  menu: { slug: '', step: '' },
   quickInput: '',
   quickScope: 'global',
   detailSlug: '',
@@ -59,13 +66,6 @@ let enterTimer = 0;
 let entered = false;
 let paintedMode = '';
 const painted = new Map();
-// The harness under the pointer or the focus, lit wherever the screen shows it.
-let hotTarget = '';
-// Each link's state at the last paint, keyed `slug|target`, so a link that
-// has just become synced can be seen closing in its cell.
-let linkStates = null;
-let trackedSnapshot = null;
-let tablesWatch = null;
 let listScrollBeforeSkill = 0;
 
 function resetDetailState() {
@@ -84,7 +84,7 @@ function resetDetailState() {
 }
 
 // Posts that can change which skills the chat's `/` menu offers.
-const SKILL_WRITE = /^\/api\/skills-manager\/(?:install|create|skills\/.+)$/;
+const SKILL_WRITE = /^\/api\/skills-manager\/(?:install|create|sync-all|undo|skills\/.+)$/;
 
 async function api(url, body) {
   let response = null;
@@ -130,6 +130,7 @@ function setDialogStatus(id, text, tone = '') {
 }
 
 function takeSnapshot(data) {
+  if (data.revision < state.snapshot?.revision) return;
   state.snapshot = data;
 }
 
@@ -156,10 +157,6 @@ async function loadSnapshot({ quietDueCheck = true } = {}) {
     state.listError = res.data.error || 'Could not load your skills. Try again.';
   }
   if (active && !state.detailSlug) render();
-  if (pendingFocusAdd && active && !state.detailSlug) {
-    pendingFocusAdd = false;
-    $('skills-quickadd-input')?.focus();
-  }
 }
 
 async function runBackgroundDueCheck() {
@@ -202,14 +199,13 @@ function render() {
   const mode = state.detailSlug ? 'detail' : 'list';
   // A redraw keeps the screen where it was. WebKit, which Orc.app runs on,
   // moved Settings' scroller when a table was replaced (a bin press, Sync,
-  // Undo, the harness filter). Moving between the list and a skill's page
+  // Undo). Moving between the list and a skill's page
   // sets its own place in showSkills.
   const keptScroll = paintedMode === mode ? scroller().scrollTop : null;
   if (paintedMode !== mode) {
     body.innerHTML = mode === 'detail' ? DETAIL_SKELETON : LIST_SKELETON;
     paintedMode = mode;
     painted.clear();
-    watchTables();
   }
 
   // The rows rise once per visit, when there is something to show, not when
@@ -224,6 +220,7 @@ function render() {
 
   const focused = document.activeElement && view.contains(document.activeElement) ? document.activeElement : null;
   const focusId = focused?.id || '';
+  const waitingForAddField = focusId === 'skills-add-open' && state.addOpen && !$('skills-quickadd-input');
   const selection = focused && typeof focused.selectionStart === 'number'
     ? [focused.selectionStart, focused.selectionEnd]
     : null;
@@ -241,10 +238,11 @@ function render() {
 
   // A control that a repaint replaced gets its focus back; one a busy action
   // disabled gets it back once the action ends.
-  if (focusId && !focused.isConnected) keepFocus = focusId;
+  if (waitingForAddField && $('skills-quickadd-input')) keepFocus = 'skills-quickadd-input';
+  else if (focusId && !focused.isConnected) keepFocus = focusId;
   if (keepFocus && !view.querySelector('dialog[open]')) {
     const el = $(keepFocus);
-    if (el && view.contains(el) && !el.disabled) {
+    if (el && view.contains(el) && !el.hasAttribute('disabled')) {
       keepFocus = '';
       el.focus({ preventScroll: true });
       if (selection && typeof el.setSelectionRange === 'function') {
@@ -256,11 +254,6 @@ function render() {
     }
   }
 
-  applyHot();
-  if (mode === 'list') {
-    fitTables();
-    showClosedLinks();
-  }
 }
 
 // A field's text is left out of its region's key, so set it here whenever the
@@ -274,72 +267,6 @@ function syncFields() {
   for (const [id, value] of fields) {
     const el = $(id);
     if (el && el.value !== value) el.value = value;
-  }
-}
-
-// The harness columns sit beside the names while the tables are wide enough
-// to keep a name readable. Narrower than that, each skill's cells move to a
-// strip under it. The width that takes depends on how many harnesses there
-// are, so table.js works it out and a container query cannot.
-function fitTables() {
-  const roster = $('skills-r-roster');
-  if (!roster) return;
-  const fit = Number(roster.querySelector('.skills-tables')?.dataset.fit) || 0;
-  roster.classList.toggle('is-strip', roster.clientWidth < fit);
-}
-
-function watchTables() {
-  tablesWatch?.disconnect();
-  tablesWatch = null;
-  const roster = $('skills-r-roster');
-  if (!roster || typeof ResizeObserver !== 'function') return;
-  tablesWatch = new ResizeObserver(fitTables);
-  tablesWatch.observe(roster);
-}
-
-function setHot(target) {
-  if (hotTarget === target) return;
-  hotTarget = target;
-  applyHot();
-}
-
-function applyHot() {
-  const body = $('skills-body');
-  if (!body) return;
-  body.querySelectorAll('.is-hot').forEach(el => el.classList.remove('is-hot'));
-  if (!hotTarget) return;
-  body.querySelectorAll(`[data-target="${CSS.escape(hotTarget)}"]`).forEach(el => el.classList.add('is-hot'));
-}
-
-function showClosedLinks() {
-  if (trackedSnapshot === state.snapshot) return;
-  trackedSnapshot = state.snapshot;
-  const next = new Map();
-  const closed = [];
-  const known = new Set([...(linkStates?.keys() || [])].map(key => key.split('|')[0]));
-  (state.snapshot?.targets || []).forEach((target, column) => {
-    for (const skill of state.snapshot.skills || []) {
-      const inst = (skill.instances || []).find(row => row.targetId === target.id);
-      if (!inst) continue;
-      const key = `${skill.slug}|${target.id}`;
-      next.set(key, inst.state);
-      const was = linkStates?.get(key);
-      const arrived = linkStates && !known.has(skill.slug);
-      if (inst.state === 'synced' && (arrived || (was && was !== 'synced'))) closed.push({ slug: skill.slug, target: target.id, column });
-    }
-  });
-  linkStates = next;
-  if (!closed.length || reducedMotion()) return;
-  const roster = $('skills-r-roster');
-  for (const { slug, target, column } of closed) {
-    roster?.querySelector(`[data-skill="${CSS.escape(slug)}"] [data-target="${CSS.escape(target)}"] .skills-cell`)?.animate(
-      [
-        { opacity: 0, transform: 'scale(.5)' },
-        { opacity: 1, transform: 'scale(1.12)', offset: 0.7 },
-        { opacity: 1, transform: 'scale(1)' },
-      ],
-      { duration: 560, delay: column * 55, easing: 'cubic-bezier(.2, .8, .3, 1)', fill: 'backwards' },
-    );
   }
 }
 
@@ -517,56 +444,147 @@ async function runListAction({ busy, url, body = {}, working, failed, done }) {
   render();
 }
 
-function runSyncAll() {
-  return runListAction({
-    busy: 'sync-all',
-    url: '/api/skills-manager/sync-all',
-    body: { strategy: 'newest' },
-    working: 'Syncing skills across all harnesses…',
-    failed: 'Could not sync skills.',
-    done: data => {
-      const synced = (data.syncReport?.synced || []).length;
-      const skipped = (data.syncReport?.skippedConflicts || []).length;
-      return skipped
-        ? `Synced ${synced} skill${synced === 1 ? '' : 's'}; ${skipped} could not be synced.`
-        : `Synced ${synced || 'all'} skill${synced === 1 ? '' : 's'} across configured harnesses.`;
-    },
+// Every fix comes back with an undo token; the toast that follows offers it.
+function offerUndo(message, token) {
+  toast(message, {
+    tone: 'info',
+    actions: token ? [{ label: 'Undo', onClick: () => undoTidy(token) }] : [],
   });
+  announce(`${message}.${token ? ' Undo is in the notification.' : ''}`);
 }
 
-function runUpdateAll() {
-  return runListAction({
-    busy: 'update-all',
-    url: '/api/skills-manager/update-all',
-    working: 'Updating all outdated skills…',
-    failed: 'Could not update skills.',
-    done: data => {
-      const updated = data.updateReport?.updated || [];
-      const skipped = data.updateReport?.skippedLocallyModified || [];
-      return skipped.length
-        ? `Updated ${updated.length} skill${updated.length === 1 ? '' : 's'} (${skipped.length} with local edits skipped).`
-        : `Updated ${updated.length} skill${updated.length === 1 ? '' : 's'} and synced every harness.`;
-    },
-  });
+async function runSyncAll() {
+  if (state.busyKey) return;
+  startBusy('sync-all', 'list', 'Syncing every skill…');
+  const res = await api('/api/skills-manager/sync-all', { strategy: 'tidy' });
+  state.busyKey = '';
+  if (!res.ok) {
+    fail('list', res.data.error || 'Could not sync skills.');
+    return;
+  }
+  takeSnapshot(res.data);
+  const report = res.data.tidyReport || {};
+  const fixed = (report.fixed || []).length;
+  const errors = Object.keys(report.errors || {});
+  setStatus('list', errors.length
+    ? `Could not sync ${errors.join(', ')}: ${Object.values(report.errors)[0]}`
+    : '', errors.length ? 'error' : '');
+  render();
+  offerUndo(fixed ? `Synced ${fixed} ${fixed === 1 ? 'skill' : 'skills'}` : 'Nothing needed syncing', res.data.undo?.token);
 }
 
-function runEntrySync(slug) {
-  return runListAction({
-    busy: `sync:${slug}`,
-    url: `/api/skills-manager/skills/${encodeURIComponent(slug)}/sync`,
-    body: { preferredSource: 'newest' },
-    failed: `Could not sync ${slug}.`,
-    done: () => `Synced ${slug} across harnesses.`,
-  });
+async function runTidy(slug, kind) {
+  if (state.busyKey) return;
+  startBusy(`tidy:${slug}`, 'list', '');
+  const res = await api(`/api/skills-manager/skills/${encodeURIComponent(slug)}/tidy`, kind ? { kind } : {});
+  state.busyKey = '';
+  if (!res.ok) {
+    fail('list', res.data.error || `Could not fix ${skillName(slug)}.`);
+    return;
+  }
+  takeSnapshot(res.data);
+  setStatus('list', '');
+  render();
+  offerUndo(`${tidyDoneWord(res.data.undo?.kind || kind)} ${skillName(slug)}`, res.data.undo?.token);
 }
 
-function runEntryUpdate(slug) {
-  return runListAction({
-    busy: `update:${slug}`,
-    url: `/api/skills-manager/skills/${encodeURIComponent(slug)}/update`,
-    failed: `Could not update ${slug}.`,
-    done: () => `Updated ${slug} to the latest version.`,
-  });
+async function undoTidy(token) {
+  const res = await api('/api/skills-manager/undo', { token });
+  if (!res.ok) {
+    const msg = res.data.error || 'Could not undo that.';
+    toast(msg, { tone: 'error' });
+    announce(msg);
+    return;
+  }
+  takeSnapshot(res.data);
+  announce('Put everything back.');
+  if (active) render();
+}
+
+async function setIgnored(slug, ignored) {
+  if (state.busyKey) return;
+  startBusy(`ignore:${slug}`, 'list', '');
+  const res = await api(`/api/skills-manager/skills/${encodeURIComponent(slug)}/ignore`, { ignored });
+  state.busyKey = '';
+  if (!res.ok) {
+    fail('list', res.data.error || `Could not change ${skillName(slug)}.`);
+    return;
+  }
+  takeSnapshot(res.data);
+  if (!res.data.summary?.ignored) state.showIgnored = false;
+  render();
+  announce(ignored ? `Ignoring ${skillName(slug)} until it changes.` : `${skillName(slug)} is back on the list.`);
+}
+
+// A harness chip moves between cared about and hidden. Hiding links nothing
+// and unlinks nothing: Orc only stops looking there.
+async function toggleCare(targetId) {
+  if (state.busyKey || !state.snapshot) return;
+  const targets = state.snapshot.targets || [];
+  const cared = new Set(targets.filter(t => t.cared ?? t.defaultEnabled ?? true).map(t => t.id));
+  if (cared.has(targetId)) cared.delete(targetId);
+  else cared.add(targetId);
+  startBusy('care', 'list', '');
+  const res = await api('/api/skills-manager/settings', { caredTargets: targets.map(t => t.id).filter(id => cared.has(id)) });
+  state.busyKey = '';
+  if (!res.ok) {
+    fail('list', res.data.error || 'Could not change your harnesses.');
+    return;
+  }
+  takeSnapshot(res.data);
+  render();
+  const name = targets.find(t => t.id === targetId)?.shortLabel || targetId;
+  announce(cared.has(targetId) ? `Showing ${name}.` : `Hid ${name}.`);
+  focusCare(targetId);
+}
+
+function focusCare(targetId) {
+  [...document.querySelectorAll('#skills-view [data-act="care"]')].find(el => el.dataset.target === targetId)?.focus({ preventScroll: true });
+}
+
+// The chip menu's choices, as /configure bodies.
+function moveBody(skill, to) {
+  if (to === 'global') return { scope: 'global', targetMode: 'global', projects: [] };
+  if (to.startsWith('project:')) return { scope: 'project', projects: [to.slice('project:'.length)] };
+  if (to.startsWith('add:')) {
+    const projects = (skill.projects || []).map(p => p.projectId);
+    return { scope: 'global', projects: [...projects, to.slice('add:'.length)] };
+  }
+  return null;
+}
+
+async function moveSkill(slug, to) {
+  const skill = (state.snapshot?.skills || []).find(s => s.slug === slug);
+  const body = skill && moveBody(skill, to);
+  closeMenu();
+  if (!body || state.busyKey) return;
+  startBusy(`move:${slug}`, 'list', '');
+  const res = await api(`/api/skills-manager/skills/${encodeURIComponent(slug)}/configure`, body);
+  state.busyKey = '';
+  if (!res.ok) {
+    fail('list', res.data.error || `Could not move ${skillName(slug)}.`);
+    return;
+  }
+  const where = to === 'global'
+    ? 'global'
+    : (state.snapshot.projects || []).find(p => p.id === to.replace(/^(?:project|add):/, ''))?.name || 'the project';
+  announce(to.startsWith('add:') ? `${skillName(slug)} is global and in ${where}.` : `Moved ${skillName(slug)} to ${where}.`);
+  await loadSnapshot();
+  $(`skills-where-${slug}`)?.focus({ preventScroll: true });
+}
+
+function openMenu(slug, step = '') {
+  state.menu = { slug, step };
+  render();
+  document.querySelector('#skills-view .skills-menu .skills-menu-item')?.focus({ preventScroll: true });
+}
+
+function closeMenu({ focusChip = false } = {}) {
+  const slug = state.menu.slug;
+  if (!slug) return;
+  state.menu = { slug: '', step: '' };
+  render();
+  if (focusChip) $(`skills-where-${slug}`)?.focus({ preventScroll: true });
 }
 
 async function runCheckUpdates(slug = undefined) {
@@ -636,6 +654,38 @@ async function saveDetail({ busy, path, body, section, working, failed, done }) 
   render();
   loadSnapshot({ quietDueCheck: false });
   return true;
+}
+
+async function setSkillEnabled(slug, enabled) {
+  if (state.busyKey || !slug || !canManage(state)) return;
+  const section = state.detailSlug ? 'configure' : 'list';
+  const name = skillName(slug);
+  if (section === 'list') state.lastToggledSlug = slug;
+  startBusy('configure', section, enabled ? `Resuming ${name}…` : `Pausing ${name}…`);
+  const revision = (state.detailSlug ? state.detail : state.snapshot)?.revision;
+  const res = await api(`/api/skills-manager/skills/${encodeURIComponent(slug)}/configure`, { enabled, revision });
+  if (res.ok && res.data.skill) {
+    if (state.detailSlug === slug) {
+      detailReq++;
+      state.detail = res.data;
+    }
+    if (state.snapshot) {
+      takeSnapshot({
+        ...state.snapshot,
+        revision: res.data.revision,
+        skills: state.snapshot.skills.map(skill => skill.slug === slug ? res.data.skill : skill),
+      });
+    }
+    const message = enabled ? `Resumed ${name}.` : `Paused ${name}.`;
+    if (section === 'list') announce(message);
+    else if (state.detailSlug === slug) succeed(section, message);
+  } else {
+    fail(section, res.data.error || `Could not ${enabled ? 'resume' : 'pause'} ${name}.`);
+    if (state.detailSlug === slug) await loadDetail(slug);
+  }
+  await loadSnapshot({ quietDueCheck: false });
+  state.busyKey = '';
+  render();
 }
 
 function configureCurrentSkill(patch, savedMsg = 'Updated skill sync settings.') {
@@ -715,27 +765,12 @@ async function toggleCompanionFile(path) {
 
 // The bin a removal should leave focus on: the next row's, else the one
 // before, so the keyboard can carry on down the table.
-function binAfter(slug) {
-  const bins = [...document.querySelectorAll('#skills-view [data-act="entry-remove"]')];
-  const at = bins.findIndex(bin => bin.dataset.slug === slug);
-  if (at < 0) return '';
-  return (bins[at + 1] || bins[at - 1])?.dataset.slug || '';
-}
-
-function focusBin(slug) {
-  const bin = slug && [...document.querySelectorAll('#skills-view [data-act="entry-remove"]')].find(el => el.dataset.slug === slug);
-  if (bin) bin.focus({ preventScroll: true });
-  else $(state.detailSlug ? 'skills-title' : 'skills-quickadd-input')?.focus({ preventScroll: true });
-}
-
-// One press removes a skill from every harness and project; no dialog asks
-// first. The toast that follows puts it all back, and the server keeps the
+// Remove sits on a skill's own page. One press removes it from every harness
+// and project; no dialog asks first. The toast that follows puts it all back, and the server keeps the
 // files in the trash folder after the toast has gone.
 async function removeSkill(slug) {
   if (!slug || state.removing.has(slug)) return;
   const name = skillName(slug);
-  const hadFocus = document.activeElement?.closest?.('#skills-view') != null;
-  const nextBin = binAfter(slug);
   const fromPage = state.detailSlug === slug;
   if (fromPage && state.mdDraft !== null && !discardDraft()) return;
   state.removing.add(slug);
@@ -761,7 +796,6 @@ async function removeSkill(slug) {
     return;
   }
   render();
-  if (hadFocus && active) focusBin(nextBin);
 }
 
 async function undoRemove(slug, name, token) {
@@ -774,28 +808,20 @@ async function undoRemove(slug, name, token) {
   }
   takeSnapshot(res.data);
   announce(`Put back ${name}.`);
-  if (active && !state.detailSlug) {
-    render();
-    focusBin(slug);
-  }
+  if (active && !state.detailSlug) render();
 }
 
-// The defaults card at the foot of the list, which sat under Plugins when
-// Skills was a plugin.
+// The defaults card, opened from the foot of the list.
 async function saveDefaults(button) {
   const card = button.closest('.skills-settings-card');
   if (!card) return;
-  const checkedTargets = [...card.querySelectorAll('[data-skills-setting-target]:checked')]
-    .map(el => el.dataset.skillsSettingTarget);
   const autoSync = Boolean(card.querySelector('#skills-setting-autosync')?.checked);
   const nextInterval = card.querySelector('#skills-setting-interval')?.value || 'daily';
   button.disabled = true;
   setDialogStatus('skills-plugin-settings-status', 'Saving…');
   const res = await api('/api/skills-manager/settings', {
-    defaultTargets: checkedTargets,
     autoSyncNewAccounts: autoSync,
     updateCheckInterval: nextInterval,
-    applyToGlobalSkills: true,
   });
   button.disabled = false;
   if (!res.ok) {
@@ -806,21 +832,8 @@ async function saveDefaults(button) {
   }
   takeSnapshot(res.data);
   render();
-  setDialogStatus('skills-plugin-settings-status', 'Saved defaults and synced global skills.', 'ok');
+  setDialogStatus('skills-plugin-settings-status', 'Saved.', 'ok');
   announce('Saved Skills defaults.');
-}
-
-async function updateIntervalSetting(interval) {
-  const res = await api('/api/skills-manager/settings', { updateCheckInterval: interval });
-  if (!res.ok) {
-    fail('list', res.data.error || 'Could not update schedule.');
-    return;
-  }
-  state.snapshot = res.data;
-  const label = INTERVAL_OPTIONS.find(o => o.id === interval)?.label || interval;
-  setStatus('list', `Update check schedule set to ${label}.`, 'ok');
-  announce(`Update checks set to ${label}.`);
-  render();
 }
 
 // The class goes on the region, not the bar inside it, so it outlives the
@@ -868,6 +881,7 @@ function onDocumentPaste(event) {
 
   event.preventDefault();
   state.quickInput = text;
+  state.addOpen = true;
   render();
   flashAdd();
   submitQuickInstall(text);
@@ -882,27 +896,50 @@ function discardDraft() {
 }
 
 const ACTIONS = {
-  // A table row opens its skill. A control in it keeps its own click, and a
-  // click that ends a text selection is not a visit.
+  // A row opens its skill. A control in it, or its chip's menu, keeps its own
+  // click, and a click that ends a text selection is not a visit.
   'open-skill': (el, event) => {
-    if (event.target.closest('a, button') || String(getSelection())) return;
+    if (event.target.closest('a, button, orc-switch, .skills-where-wrap') || String(getSelection())) return;
     location.hash = skillHash(el.dataset.skill);
   },
   filter: el => {
     state.filterMode = el.dataset.filter;
     render();
   },
-  'target-filter': el => {
-    state.targetFilter = state.targetFilter === el.dataset.target ? '' : el.dataset.target;
-    render();
-  },
   'reset-filters': () => {
     state.filterMode = 'all';
     state.searchQuery = '';
-    state.targetFilter = '';
     render();
   },
-  'focus-add': () => $('skills-quickadd-input')?.focus(),
+  'focus-add': () => openAdd(),
+  'add-toggle': () => {
+    if (addShown()) {
+      state.addOpen = false;
+      state.quickInput = '';
+      render();
+    } else {
+      openAdd();
+    }
+  },
+  'defaults-toggle': () => {
+    state.defaultsOpen = !state.defaultsOpen;
+    render();
+    if (state.defaultsOpen) $('skills-defaults-title')?.scrollIntoView({ block: 'nearest' });
+  },
+  'show-ignored': () => {
+    state.showIgnored = !state.showIgnored;
+    render();
+  },
+  more: el => {
+    state.expanded.add(el.dataset.section);
+    render();
+  },
+  care: el => toggleCare(el.dataset.target),
+  tidy: el => runTidy(el.dataset.slug, el.dataset.kind),
+  ignore: el => setIgnored(el.dataset.slug, el.dataset.ignored === '1'),
+  'where-menu': el => (state.menu.slug === el.dataset.slug ? closeMenu({ focusChip: true }) : openMenu(el.dataset.slug)),
+  'where-step': el => openMenu(el.dataset.slug, el.dataset.step),
+  move: el => moveSkill(el.dataset.slug, el.dataset.to),
   paste: () => pasteFromClipboardButton(),
   'new-open': () => openNewSkillDialog(),
   'new-cancel': () => {
@@ -921,15 +958,11 @@ const ACTIONS = {
   },
   'sync-all': () => runSyncAll(),
   'check-updates': () => runCheckUpdates(),
-  'update-all': () => runUpdateAll(),
-  'entry-sync': el => runEntrySync(el.dataset.slug),
-  'entry-update': el => runEntryUpdate(el.dataset.slug),
   prefer: el => runDetailPreferSync(el.dataset.source),
   'detail-update': () => runDetailUpdate(),
   'detail-check': () => runCheckUpdates(state.detailSlug),
   'toggle-enabled': () => {
-    const enable = state.detail?.skill?.enabled === false;
-    configureCurrentSkill({ enabled: enable }, enable ? 'Skill resumed and linked across harnesses.' : 'Skill paused and unlinked.');
+    setSkillEnabled(state.detailSlug, state.detail?.skill?.enabled === false);
   },
   'set-mode': el => {
     const skill = state.detail?.skill;
@@ -968,10 +1001,44 @@ const ACTIONS = {
   'settings-save': el => saveDefaults(el),
 };
 
+function addShown() {
+  return Boolean(state.addOpen || state.quickInput || state.busyKey === 'install');
+}
+
+function focusAddControl(options) {
+  ($('skills-quickadd-input') || $('skills-add-open'))?.focus(options);
+}
+
+function openAdd() {
+  state.addOpen = true;
+  render();
+  focusAddControl();
+}
+
 function onClick(event) {
   const el = event.target.closest('[data-act]');
+  // A click anywhere but the open menu or its chip closes the menu.
+  if (state.menu.slug && !event.target.closest('.skills-where-wrap')) closeMenu();
   if (!el || el.disabled) return;
   ACTIONS[el.dataset.act]?.(el, event);
+}
+
+// The chip menu: Escape closes it and gives the chip its focus back, the
+// arrows move through its items, and Tab leaves it closed.
+function onKeydown(event) {
+  if (!state.menu.slug) return;
+  const menu = event.target.closest?.('.skills-menu');
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    closeMenu({ focusChip: true });
+  } else if (menu && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+    event.preventDefault();
+    const items = [...menu.querySelectorAll('.skills-menu-item')];
+    const at = items.indexOf(event.target);
+    items[(at + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus();
+  } else if (event.key === 'Tab' && menu) {
+    closeMenu({ focusChip: true });
+  }
 }
 
 function onInput(event) {
@@ -1003,10 +1070,10 @@ function onInput(event) {
 function onChange(event) {
   const target = event.target;
   const skill = state.detail?.skill;
-  if (target.id === 'skills-quickadd-scope') {
+  if (target.hasAttribute('data-enable-skill')) {
+    setSkillEnabled(target.dataset.enableSkill, target.checked);
+  } else if (target.id === 'skills-quickadd-scope') {
     state.quickScope = target.value;
-  } else if (target.dataset.change === 'interval') {
-    updateIntervalSetting(target.value);
   } else if (target.dataset.skillsChoiceKey !== undefined && chooseState) {
     const key = target.dataset.skillsChoiceKey;
     if (target.checked) chooseState.selected.add(key);
@@ -1046,14 +1113,6 @@ function onSubmit(event) {
   submit(event.target);
 }
 
-// Focus counts as pointing, so the keyboard lights a harness the same way
-// the pointer does.
-function onPoint(event) {
-  const from = event.target;
-  if (!(from instanceof Element)) return;
-  setHot(from.closest('[data-target]')?.dataset.target || '');
-}
-
 function wire(view) {
   if (wired) return;
   wired = true;
@@ -1061,10 +1120,7 @@ function wire(view) {
   view.addEventListener('input', onInput);
   view.addEventListener('change', onChange);
   view.addEventListener('submit', onSubmit);
-  view.addEventListener('pointerover', onPoint);
-  view.addEventListener('focusin', onPoint);
-  view.addEventListener('pointerleave', () => setHot(''));
-  view.addEventListener('focusout', () => setHot(''));
+  view.addEventListener('keydown', onKeydown);
 }
 
 function interceptSkillsRoute(nextHash) {
@@ -1111,7 +1167,7 @@ export function showSkills(hash = '#' + SKILLS_HASH) {
     resetDetailState();
     state.detailSlug = slug;
     state.detail = kept;
-    hotTarget = '';
+    state.menu = { slug: '', step: '' };
   }
   if (changed) entered = false;
   render();
@@ -1119,7 +1175,7 @@ export function showSkills(hash = '#' + SKILLS_HASH) {
     if (slug || fromSkill) scroller().scrollTop = !slug && fromSkill ? listScrollBeforeSkill : 0;
     if (pendingFocusAdd && !slug) {
       pendingFocusAdd = false;
-      $('skills-quickadd-input')?.focus({ preventScroll: true });
+      focusAddControl({ preventScroll: true });
     } else if (slug || fromSkill) {
       // Opening the tab leaves focus with Settings' tab row, so arrowing
       // through the tabs keeps working; a move inside Skills takes it.
@@ -1132,6 +1188,7 @@ export function showSkills(hash = '#' + SKILLS_HASH) {
 
 export function hideSkills() {
   active = false;
+  state.lastToggledSlug = '';
   viewHash = '';
   listReq++;
   detailReq++;
@@ -1179,9 +1236,10 @@ export async function activate({ signal, base, commands, view: registerView }) {
       sub: 'Paste a GitHub repo, skills.sh URL, or owner/repo shorthand',
       action: () => {
         if (active && !state.detailSlug) {
-          $('skills-quickadd-input')?.focus();
+          openAdd();
           return;
         }
+        state.addOpen = true;
         pendingFocusAdd = true;
         openSkills();
       },
@@ -1189,7 +1247,7 @@ export async function activate({ signal, base, commands, view: registerView }) {
     ...(canManage(state) ? [
       {
         label: 'Sync all skills',
-        sub: 'Link every skill into your harnesses and Claude logins, keeping the newest copy where copies differ',
+        sub: 'Link what is missing, remove duplicates, apply updates and keep the newest of any differing copies',
         action: async () => {
           if (!active || state.detailSlug) openSkills();
           await runSyncAll();
@@ -1230,8 +1288,6 @@ export async function activate({ signal, base, commands, view: registerView }) {
 
   return () => {
     hideSkills();
-    tablesWatch?.disconnect();
-    tablesWatch = null;
     section.remove();
     section = null;
     style.remove();
@@ -1245,9 +1301,8 @@ export async function activate({ signal, base, commands, view: registerView }) {
     chooseState = null;
     paintedMode = '';
     painted.clear();
-    linkStates = null;
-    trackedSnapshot = null;
-    hotTarget = '';
+    state.menu = { slug: '', step: '' };
+    state.expanded.clear();
     clearTimeout(enterTimer);
     resetDetailState();
     delete state.sectionStatus.list;

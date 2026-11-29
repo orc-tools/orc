@@ -417,11 +417,13 @@ mark_gate_awaiting() {
   python3 - "$1" "$SCRIPT_ROOT/bin/orc-delivery-authority" "$SCRIPT_ROOT/ui" "${2:-}" <<'PY'
 import json, os, subprocess, sys
 sys.path.insert(0, sys.argv[3])
-from run_lifecycle import Snapshot, write_meta
+from run_lifecycle import SHIP_REVIEW, Snapshot, write_meta
 from run_relationships import retired_lifecycle
 frag = sys.argv[1]
 authority_helper = sys.argv[2]
 clean_title = sys.argv[4].strip() if len(sys.argv) > 4 else ""
+if frag.partition("/")[2].lower() in ("grilling.html", "grilling.mdx"):
+    sys.exit("WARN: the Grilling gate has been retired")
 run_id = frag.split("/", 1)[0]
 if not run_id or run_id.startswith("."):
     sys.exit("WARN: invalid run ID")
@@ -443,13 +445,17 @@ if retired_lifecycle(meta):
 # finding out after answering every question.
 from question_sets import gate_form_error
 form_error = (None if meta.get("route") == "local-review" else gate_form_error(
-    os.path.dirname(path), os.path.basename(frag), meta.get("mode")))
+    os.path.dirname(path), os.path.basename(frag)))
 if form_error:
     print("WARN: %s — %s; fix the questions file and open the gate again"
           % (run_id, form_error))
     sys.exit(0)
 if clean_title:
     meta["title"] = clean_title
+    meta.pop("titlePending", None)
+if (os.path.basename(frag) == "planning.html" and meta.get("route") != "local-review"
+        and isinstance(meta.get("planning"), dict)
+        and meta["planning"].get("state") == "complete"):
     meta.pop("titlePending", None)
 
 
@@ -485,6 +491,8 @@ if pr_result:
         print("WARN: %s has no PR body — gate not opened" % run_id)
         sys.exit(0)
 if ship:
+    if meta.get("phase") == SHIP_REVIEW:
+        sys.exit("WARN: this is a manual Ship gate; reopen it with orc-delivery-authority review")
     if meta.get("lifecycleVersion") == 4:
         checked = subprocess.run(
             [authority_helper, "validate", "--run-dir", os.path.dirname(path)],
@@ -592,12 +600,12 @@ elif os.path.basename(frag) == "planning.html" and not review:
     if not isinstance(meta.get("planning"), dict):
         meta["planning"] = {"state": "grilling", "round": 1}
 # Quick runs mark only at their final landing -- EXCEPT their real form
-# gates: the mini-Grilling/Clarification decision stop and the mandatory
+# gates: the Clarification decision stop and the mandatory
 # lifecycle-v3 Plan approval. Without this the form renders locked
 # (page_locked -> "This gate has passed"). Keep in step with serve.py's
 # QUICK_FORM_PHASES.
 quick_form_gate = meta.get("phase") == {
-    "grilling.html": "grilling", "clarification.html": "clarification",
+    "clarification.html": "clarification",
     "plan.html": "plan"}.get(os.path.basename(frag))
 if (meta.get("mode") == "quick"
         and meta.get("phase") not in ("present", "recap", "ship")
@@ -615,7 +623,7 @@ if ship:
 # tell "Reviewing" apart from "Applying review fixes" once status is running
 # again. Derived from the page like the recap rule above.
 gate_phase = {
-    "grilling.html": "grilling", "clarification.html": "clarification",
+    "clarification.html": "clarification",
     "plan.html": "plan", "review.html": "review",
     "qa-review.html": "qa", "mvp.html": "mvp",
     "recap.html": "recap", "present.html": "present", "ship.html": "ship",
@@ -669,16 +677,32 @@ case "${1:-open}" in
       ln -sfn "$ORC_PYTHON" "$STATE_DIR/python-bin/python3"
       daemon_path="$STATE_DIR/python-bin:$PATH"
     fi
+    # serve_boot.py runs serve.py from cached bytecode: compiling it in the
+    # server kept ~110 MB for the server's life. A release without it starts
+    # serve.py directly. Either way the command line ends "$SERVE $PORT".
+    boot="$(dirname "$SERVE")/serve_boot.py"
+    [ -f "$boot" ] || boot=""
     # no setsid on macOS — detach via python (execv keeps the pid, so $! stays valid)
-    PATH="$daemon_path" nohup "$ORC_PYTHON" -c 'import os,sys; os.setsid(); os.execv(sys.executable, [sys.executable] + sys.argv[1:])' \
-      "$SERVE" "$PORT" >"$LOGFILE" 2>&1 &
-    echo $! >"$PIDFILE"
-    for _ in 1 2 3 4 5 6 7 8 9 10; do
-      up && daemon_matches_launcher && break
+    PATH="$daemon_path" nohup "$ORC_PYTHON" -c 'import os,sys; os.setsid(); os.execv(sys.executable, [sys.executable] + [arg for arg in sys.argv[1:] if arg])' \
+      "$boot" "$SERVE" "$PORT" >"$LOGFILE" 2>&1 &
+    daemon_pid=$!
+    echo "$daemon_pid" >"$PIDFILE"
+    # Right after a Mac restart the viewer can take many seconds to answer.
+    # A live process is still starting; only one that has died has failed.
+    # SECONDS ticks in whole seconds; the extra one makes the wait at least
+    # the full limit, never a fraction short of it.
+    deadline=$((SECONDS + ${ORC_UI_START_WAIT:-60} + 1))
+    until up && daemon_matches_launcher; do
+      kill -0 "$daemon_pid" 2>/dev/null || break
+      [ "$SECONDS" -lt "$deadline" ] || break
       sleep 0.2
     done
     if up && daemon_matches_launcher; then
       echo "started: $URL"
+    elif kill -0 "$daemon_pid" 2>/dev/null; then
+      echo "still not answering at $URL after ${ORC_UI_START_WAIT:-60}s — see $LOGFILE" >&2
+      tail -n 8 "$LOGFILE" >&2 2>/dev/null || true
+      exit 1
     else
       echo "failed to start — see $LOGFILE" >&2
       # Orc.app shows these lines in place of an empty window.

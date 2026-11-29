@@ -128,13 +128,17 @@ def upload_form(event, event_id=None):
             'view': event.get('view'), 'client': event.get('client'), 'props': props}
 
 
+def collection_enabled(config_dir):
+    return config_dir is not None and bool(cloud_worker.url(config_dir))
+
+
 def record(config_dir, raw_events, now=None):
     """Queue every valid event in `raw_events` for upload; returns (accepted,
     dropped). With no Worker configured the events are counted and dropped."""
     now = now_ms() if now is None else now
     events = [event for event in (clean_event(raw, now) for raw in raw_events) if event]
     try:
-        if events and config_dir is not None and cloud_worker.url(config_dir):
+        if events and collection_enabled(config_dir):
             queued = [upload_form(event) for event in events]
             with _WAKE:
                 _BUFFER.extend(queued)

@@ -31,7 +31,11 @@ CACHE_FILE = "agent-accounts.json"
 NAMES_FILE = "agent-account-names.json"
 NAME_MAX = 40
 FRESH_SECONDS = 5 * 60
+CODEX_SIGN_IN_SECONDS = 60
+CLAUDE_SIGN_IN_SECONDS = CODEX_SIGN_IN_SECONDS
 PROBE_TIMEOUT = 15
+CODEX_ACCESS_TIMEOUT = 5
+CLAUDE_ACCESS_TIMEOUT = CODEX_ACCESS_TIMEOUT
 SIGN_IN_WAIT = 5 * 60
 SIGN_IN_POLL = 3
 NUMBER_WORDS = {"two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9}
@@ -69,10 +73,10 @@ def _short(text):
     return (lines[-1] if lines else "")[:200]
 
 
-def _run(command, env, run):
+def _run(command, env, run, timeout=PROBE_TIMEOUT):
     try:
         result = run(command, env=env, capture_output=True, text=True,
-                     stdin=subprocess.DEVNULL, timeout=PROBE_TIMEOUT)
+                     stdin=subprocess.DEVNULL, timeout=timeout)
     except FileNotFoundError:
         return None
     except subprocess.TimeoutExpired:
@@ -93,6 +97,22 @@ def _claude_env(account, home):
     return env
 
 
+# What each vendor's install page recommends for macOS, Linux and WSL, where Orc's
+# server runs. A row for a missing CLI carries it so the page can offer it
+# with Copy and a link to the guide.
+INSTALL = {
+    "claude": {"command": "curl -fsSL https://claude.ai/install.sh | bash",
+               "guide": "https://code.claude.com/docs/en/setup"},
+    "codex": {"command": "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
+              "guide": "https://github.com/openai/codex#quickstart"},
+}
+
+
+def _missing(provider, account):
+    detail = "Claude Code is not on this computer." if provider == "claude" else "The Codex CLI is not on this computer."
+    return _row(provider, account, "missing", detail=detail, install=dict(INSTALL[provider]))
+
+
 def _row(provider, account, state, **extra):
     row = {"provider": provider, "account": account, "label": label(provider, account), "state": state,
            "email": None, "plan": None, "org": None, "expiresAt": None, "detail": None}
@@ -100,14 +120,16 @@ def _row(provider, account, state, **extra):
     return row
 
 
-def probe_claude(account, home=None, run=subprocess.run, which=shutil.which):
+def probe_claude(account, home=None, run=subprocess.run, which=shutil.which, timeout=PROBE_TIMEOUT):
     home = Path(home) if home else Path.home()
     binary = which("claude")
     if not binary:
-        return _row("claude", account, "missing", detail="Install Claude Code to use this account.")
-    result = _run([binary, "auth", "status", "--json"], _claude_env(account, home), run)
+        return _missing("claude", account)
+    result = (_run([binary, "auth", "status", "--json"], _claude_env(account, home), run)
+              if timeout == PROBE_TIMEOUT else
+              _run([binary, "auth", "status", "--json"], _claude_env(account, home), run, timeout=timeout))
     if result is None:
-        return _row("claude", account, "missing", detail="Install Claude Code to use this account.")
+        return _missing("claude", account)
     if result == "timeout":
         return _row("claude", account, "error", detail="claude auth status timed out.")
     if isinstance(result, OSError):
@@ -129,13 +151,13 @@ def probe_claude(account, home=None, run=subprocess.run, which=shutil.which):
                 org=text("orgName"), expiresAt=text("loginExpiresAt"))
 
 
-def probe_codex(run=subprocess.run, which=shutil.which, claims=None):
+def probe_codex(run=subprocess.run, which=shutil.which, claims=None, timeout=PROBE_TIMEOUT):
     binary = which("codex")
     if not binary:
-        return _row("codex", ".codex", "missing", detail="Install the Codex CLI to use Codex.")
-    result = _run([binary, "login", "status"], dict(os.environ), run)
+        return _missing("codex", ".codex")
+    result = _run([binary, "login", "status"], dict(os.environ), run, timeout=timeout)
     if result is None:
-        return _row("codex", ".codex", "missing", detail="Install the Codex CLI to use Codex.")
+        return _missing("codex", ".codex")
     if result == "timeout":
         return _row("codex", ".codex", "error", detail="codex login status timed out.")
     if isinstance(result, OSError):
@@ -158,6 +180,26 @@ def _now():
     return time.time()
 
 
+def _codex_state(row):
+    if not isinstance(row, dict):
+        return None
+    state = row.get("state")
+    if state == "ready":
+        return True
+    if state in ("signin", "missing"):
+        return False
+    return None
+
+
+def _claude_state(rows):
+    states = [row.get("state") for row in rows if isinstance(row, dict)]
+    if "ready" in states:
+        return True
+    if states and all(state in ("signin", "missing") for state in states):
+        return False
+    return None
+
+
 class Accounts:
     """The probed rows, cached in memory for five minutes and on disk so the
     first paint after a restart needs no CLI call."""
@@ -174,6 +216,129 @@ class Accounts:
         self.refreshing = False
         self.pending = set()
         self.signing_in = {}
+        self._codex_access = None
+        self._codex_at = -1.0
+        self._codex_checking = False
+        self._claude_access = None
+        self._claude_at = -1.0
+        self._claude_checking = False
+
+    def _seed_codex_from_disk(self):
+        rows = self.rows if self.rows is not None else self._disk() or []
+        for row in rows:
+            if isinstance(row, dict) and row.get("provider") == "codex":
+                return _codex_state(row)
+        return None
+
+    def _seed_claude_from_disk(self):
+        rows = self.rows if self.rows is not None else self._disk() or []
+        return _claude_state([row for row in rows if isinstance(row, dict) and row.get("provider") == "claude"])
+
+    def _record_codex_locked(self, row, started=None):
+        stamp = time.monotonic() if started is None else started
+        if self._codex_at > stamp:
+            self._codex_checking = False
+            return
+        found = _codex_state(row)
+        if found is not None:
+            self._codex_access = found
+        elif self._codex_access is None:
+            self._codex_access = False
+        self._codex_at = stamp
+        self._codex_checking = False
+
+    def _record_claude_locked(self, rows, started=None):
+        stamp = time.monotonic() if started is None else started
+        if self._claude_at > stamp:
+            self._claude_checking = False
+            return
+        found = _claude_state(rows)
+        if found is not None:
+            self._claude_access = found
+        elif self._claude_access is None:
+            self._claude_access = False
+        self._claude_at = stamp
+        self._claude_checking = False
+
+    def _check_codex(self):
+        started = time.monotonic()
+        row = probe_codex(self.run, self.which, timeout=CODEX_ACCESS_TIMEOUT)
+        with self.lock:
+            self._record_codex_locked(row, started)
+            if self.rows is not None and row["state"] != "error":
+                self.rows = [row if (item.get("provider"), item.get("account")) == ("codex", ".codex")
+                             else item for item in self.rows]
+
+    def _check_claude(self):
+        started = time.monotonic()
+        accounts = [account for provider, account in self.folders() if provider == "claude"]
+        if len(accounts) > 1:
+            with ThreadPoolExecutor(max_workers=len(accounts)) as pool:
+                probed = list(pool.map(
+                    lambda account: probe_claude(account, self._home(), self.run, self.which, timeout=CLAUDE_ACCESS_TIMEOUT),
+                    accounts,
+                ))
+        else:
+            probed = [probe_claude(account, self._home(), self.run, self.which, timeout=CLAUDE_ACCESS_TIMEOUT)
+                      for account in accounts]
+        by_account = {row["account"]: row for row in probed if row["state"] != "error"}
+        with self.lock:
+            self._record_claude_locked(probed, started)
+            if self.rows is not None and by_account:
+                self.rows = [by_account.get(item.get("account"), item) if item.get("provider") == "claude"
+                             else item for item in self.rows]
+
+    def codex_signed_in(self, refresh=False, probe=True):
+        """Whether Codex is installed and signed in. Keeps the last known state
+        when a check fails or times out; ORC_CODEX_SIGNED_IN=1 or 0 overrides
+        for tests and fixture servers."""
+        forced = os.environ.get("ORC_CODEX_SIGNED_IN")
+        if forced in ("0", "1"):
+            return forced == "1"
+        with self.lock:
+            if self._codex_access is None:
+                seeded = self._seed_codex_from_disk()
+                if seeded is not None:
+                    self._codex_access = seeded
+            never_checked = self._codex_at < 0.0
+            stale = not never_checked and time.monotonic() - self._codex_at >= CODEX_SIGN_IN_SECONDS
+            if not probe:
+                return bool(self._codex_access)
+            start = stale and not self._codex_checking and not (never_checked or refresh)
+            if start:
+                self._codex_checking = True
+        if never_checked or refresh:
+            self._check_codex()
+        elif start:
+            threading.Thread(target=self._check_codex, daemon=True).start()
+        with self.lock:
+            return bool(self._codex_access)
+
+    def claude_signed_in(self, refresh=False, probe=True):
+        """Whether at least one Claude Code account is installed and signed in.
+        Keeps the last known state when checks fail or time out;
+        ORC_CLAUDE_SIGNED_IN=1 or 0 overrides for tests and fixture servers."""
+        forced = os.environ.get("ORC_CLAUDE_SIGNED_IN")
+        if forced in ("0", "1"):
+            return forced == "1"
+        with self.lock:
+            if self._claude_access is None:
+                seeded = self._seed_claude_from_disk()
+                if seeded is not None:
+                    self._claude_access = seeded
+            never_checked = self._claude_at < 0.0
+            stale = not never_checked and time.monotonic() - self._claude_at >= CLAUDE_SIGN_IN_SECONDS
+            if not probe:
+                return bool(self._claude_access)
+            start = stale and not self._claude_checking and not (never_checked or refresh)
+            if start:
+                self._claude_checking = True
+        if never_checked or refresh:
+            self._check_claude()
+        elif start:
+            threading.Thread(target=self._check_claude, daemon=True).start()
+        with self.lock:
+            return bool(self._claude_access)
 
     def _home(self):
         return self.home or Path.home()
@@ -265,6 +430,7 @@ class Accounts:
             return self._refresh()
 
     def _refresh(self):
+        started = time.monotonic()
         folders = self.folders()
         with ThreadPoolExecutor(max_workers=max(1, len(folders))) as pool:
             rows = list(pool.map(lambda folder: self.probe(*folder), folders))
@@ -274,6 +440,9 @@ class Accounts:
             for row in rows:
                 if row["state"] == "ready":
                     self.pending.discard(row["account"])
+                if row["provider"] == "codex":
+                    self._record_codex_locked(row, started)
+            self._record_claude_locked([row for row in rows if row["provider"] == "claude"], started)
         self._save(rows, checked)
         return rows
 
@@ -344,34 +513,13 @@ class Accounts:
             process = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL,
                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
             return lambda: process.poll() is not None
-        folder = self.config_dir / "agent-login"
-        folder.mkdir(parents=True, exist_ok=True)
-        script = folder / ("%s.command" % account.lstrip("."))
-        ended = folder / ("%s.ended" % account.lstrip("."))
-        ended.unlink(missing_ok=True)
         # Terminal starts the script from a fresh login shell, not from env.
         config_dir = env.get("CLAUDE_CONFIG_DIR")
-        lines = ["#!/bin/sh", "export CLAUDE_CONFIG_DIR=%s" % _sh(config_dir) if config_dir
-                 else "unset CLAUDE_CONFIG_DIR"]
-        # Terminal's own process outlives the login, so the script leaves a
-        # file when the login ends, a closed window included.
-        lines += ["ended=%s" % _sh(ended), """trap 'touch "$ended"' EXIT HUP INT TERM"""]
-        if windows_host.WSL:
-            lines.append("export PATH=" + _sh(env.get("PATH", os.defpath)))
-            lines.append("export BROWSER=" + _sh(str(Path(windows_host.__file__).resolve())))
-        lines.append(" ".join(_sh(part) for part in command))
-        script.write_text("\n".join(lines) + "\n")
-        script.chmod(0o700)
-        if windows_host.WSL:
-            arguments = subprocess.list2cmdline(["-d", os.environ["WSL_DISTRO_NAME"], "--exec", "/bin/sh", str(script)])
-            result = windows_host.powershell("Start-Process -FilePath (Join-Path $env:SystemRoot 'System32/wsl.exe') "
-                                             "-ArgumentList ([Text.Encoding]::UTF8.GetString($data))", arguments.encode())
-            if result.returncode:
-                raise OSError("Windows could not open the Ubuntu login terminal.")
-        else:
-            subprocess.Popen(["open", "-a", "Terminal", str(script)], stdin=subprocess.DEVNULL,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-        return ended.exists
+        prelude = ("export CLAUDE_CONFIG_DIR=%s" % _sh(config_dir) if config_dir
+                   else "unset CLAUDE_CONFIG_DIR",)
+        return launch_terminal_script(
+            self.config_dir, account.lstrip("."), command, env,
+            platform=self.platform, prelude=prelude)
 
     def _unused_folder(self, account):
         """True for ~/.claude-<slug> made by an add whose login never finished."""
@@ -446,7 +594,12 @@ class Accounts:
                         if (row["provider"], row["account"]) != (provider, account)]
                 rows.append(_row(provider, account, "signin"))
                 self.rows, self.checked = rows, _now()
+                if provider == "codex":
+                    self._record_codex_locked(rows[-1])
+                elif provider == "claude":
+                    self._record_claude_locked([row for row in rows if row["provider"] == "claude"])
             self._save(rows, self.checked)
+        provider_usage.invalidate(provider, account)
 
     def remove(self, provider, account):
         with self.actions:
@@ -460,6 +613,7 @@ class Accounts:
                 self.pending.discard(account)
                 self.rows = [row for row in self.rows or []
                              if (row["provider"], row["account"]) != (provider, account)]
+                self._record_claude_locked([row for row in self.rows if row["provider"] == "claude"])
             self._save(self.rows, self.checked)
 
     def _removed_marker(self, provider, account):
@@ -478,6 +632,8 @@ class Accounts:
         this starts no sign-in."""
         with self.actions:
             self._removed_marker(provider, account).unlink()
+            with self.lock:
+                self._claude_at = -1.0
 
     def forget(self, provider, account):
         """Signs a removed account out and stops offering it to restore. The
@@ -509,11 +665,20 @@ class Accounts:
                 if (provider, account) not in [(item["provider"], item["account"]) for item in rows]:
                     rows.append(row)
                 self.rows = rows
-                if gone or (row["state"] == "ready" and not reconnect):
+                if provider == "codex":
+                    self._record_codex_locked(row)
+                elif provider == "claude":
+                    self._record_claude_locked([item for item in rows if item["provider"] == "claude"])
+                done = gone or (row["state"] == "ready" and not reconnect)
+                if done:
                     self.signing_in.pop((provider, account), None)
                     if row["state"] == "ready":
                         self.pending.discard(account)
-                    return
+            if done:
+                if provider in ("codex", "claude"):
+                    self._save(rows, _now())
+                provider_usage.invalidate(provider, account)
+                return
 
     def add_claude(self, name):
         with self.actions:
@@ -560,3 +725,35 @@ class Accounts:
 
 def _sh(value):
     return "'" + str(value).replace("'", "'\\''") + "'"
+
+
+def launch_terminal_script(config_dir, slug, command, env, *, platform=sys.platform, prelude=()):
+    """Launch an interactive CLI command in Terminal (macOS) or WSL and return a
+    callable that becomes True when the command exits or its window closes."""
+    folder = Path(config_dir) / "agent-login"
+    folder.mkdir(parents=True, exist_ok=True)
+    script = folder / ("%s.command" % slug)
+    ended = folder / ("%s.ended" % slug)
+    ended.unlink(missing_ok=True)
+    lines = ["#!/bin/sh", *prelude]
+    # Terminal's own process outlives the login, so the script leaves a
+    # file when the login ends, a closed window included.
+    lines += ["ended=%s" % _sh(ended), """trap 'touch "$ended"' EXIT HUP INT TERM"""]
+    if windows_host.WSL:
+        lines.append("export PATH=" + _sh(env.get("PATH", os.defpath)))
+        lines.append("export BROWSER=" + _sh(str(Path(windows_host.__file__).resolve())))
+    lines.append(" ".join(_sh(part) for part in command))
+    script.write_text("\n".join(lines) + "\n")
+    script.chmod(0o700)
+    if windows_host.WSL:
+        arguments = subprocess.list2cmdline(["-d", os.environ["WSL_DISTRO_NAME"], "--exec", "/bin/sh", str(script)])
+        result = windows_host.powershell("Start-Process -FilePath (Join-Path $env:SystemRoot 'System32/wsl.exe') "
+                                         "-ArgumentList ([Text.Encoding]::UTF8.GetString($data))", arguments.encode())
+        if result.returncode:
+            raise OSError("Windows could not open the Ubuntu login terminal.")
+    elif platform == "darwin":
+        subprocess.Popen(["open", "-a", "Terminal", str(script)], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    else:
+        raise OSError("Terminal launch is unsupported on %s." % platform)
+    return ended.exists

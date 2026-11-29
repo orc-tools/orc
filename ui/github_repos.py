@@ -29,6 +29,7 @@ _REPO = re.compile(
     re.IGNORECASE)
 _LOCK = threading.Lock()
 _ACCOUNT = (0.0, None)
+_ACCOUNT_GEN = 0
 _REPOS = (0.0, None)
 _ORIGINS = {}
 
@@ -69,18 +70,46 @@ def _gh(*args, timeout=LIST_TIMEOUT, job='repos'):
     return result.stdout
 
 
-def account():
+def cached_account_state():
+    """Return ``(checked, login, generation)`` without spawning ``gh``."""
+    with _LOCK:
+        checked, login = _ACCOUNT
+        return bool(checked), login, _ACCOUNT_GEN
+
+
+def set_account(login):
+    """Record a known GitHub login (or ``None``) and advance the generation."""
+    global _ACCOUNT, _ACCOUNT_GEN
+    normalized = login.strip() if isinstance(login, str) and login.strip() else None
+    with _LOCK:
+        _ACCOUNT = (time.monotonic(), normalized)
+        _ACCOUNT_GEN += 1
+        return normalized
+
+
+def clear_account_cache():
+    """Forget any cached GitHub login so the next check asks ``gh`` again."""
+    global _ACCOUNT, _ACCOUNT_GEN
+    with _LOCK:
+        _ACCOUNT = (0.0, None)
+        _ACCOUNT_GEN += 1
+
+
+def account(refresh=False):
     """The GitHub login gh is signed in as, or None. A sign-in made after the
     last look shows up within SIGNED_OUT_TTL seconds."""
-    global _ACCOUNT
-    checked, login = _ACCOUNT
-    if time.monotonic() - checked < (ACCOUNT_TTL if login else SIGNED_OUT_TTL) and checked:
-        return login
+    global _ACCOUNT, _ACCOUNT_GEN
+    with _LOCK:
+        checked, login = _ACCOUNT
+        if not refresh and checked and time.monotonic() - checked < (ACCOUNT_TTL if login else SIGNED_OUT_TTL):
+            return login
     try:
         login = _gh('api', 'user', '--jq', '.login', timeout=15).strip() or None
     except GithubError:
         login = None
-    _ACCOUNT = (time.monotonic(), login)
+    with _LOCK:
+        _ACCOUNT = (time.monotonic(), login)
+        _ACCOUNT_GEN += 1
     return login
 
 

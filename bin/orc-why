@@ -1,0 +1,411 @@
+#!/usr/bin/env python3
+"""Find the Orc run that introduced a line, using Git and local delivery records."""
+
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass
+from functools import lru_cache
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+from urllib.parse import quote
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
+
+from collision_radar import git_dirs, git_env, run_git
+import release_version
+from run_relationships import valid_run_id
+
+
+def git(repo, *args):
+    result = run_git(repo, "--no-pager", "--literal-pathspecs", *args, readonly=True)
+    if result is None:
+        raise ValueError("Git did not finish")
+    if result.returncode:
+        raise ValueError(result.stderr.strip() or "Git could not resolve this location")
+    return result.stdout
+
+
+def blame(repo, path, line, ref, *, first_parent=False):
+    options = ["--first-parent"] if first_parent else []
+    output = git(repo, "blame", "--line-porcelain", *options, "-L", f"{line},{line}",
+                 *([ref] if ref else []), "--", path)
+    lines = output.splitlines()
+    sha = lines[0].split()[0]
+    subject = next((s[8:] for s in lines if s.startswith("summary ")), "")
+    return sha, subject
+
+
+@lru_cache(maxsize=512)
+def repo_identity(path):
+    if isinstance(path, str):
+        _, common = git_dirs(os.path.expanduser(path))
+        if common:
+            try:
+                info = os.stat(common)
+                return info.st_dev, info.st_ino
+            except OSError:
+                pass
+    return None
+
+
+def read_object(path):
+    try:
+        if path.is_symlink():
+            return {}
+        value = json.loads(path.read_bytes())
+    except (OSError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def entries(value):
+    return [row for row in value if isinstance(row, dict)] if isinstance(value, list) else []
+
+
+def oid(value):
+    if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", value):
+        return value
+    return None
+
+
+@dataclass
+class Record:
+    directory: Path
+    title: str
+    participant: str | None
+    merge: str | None
+    target: str | None
+    base: str | None
+    head: str | None
+    proof: list
+    parent: str | None
+
+
+def project_records(runs_dir, project):
+    if not runs_dir.exists():
+        return
+    for directory in sorted(runs_dir.iterdir()):
+        if directory.name.startswith(".") or directory.is_symlink() or not directory.is_dir():
+            continue
+        meta = read_object(directory / "meta.json")
+        secondary = {r["id"]: oid(r.get("mergeCommit")) for r in entries(meta.get("participantMerges"))
+                     if isinstance(r.get("id"), str)}
+        history = entries(meta.get("deliveryHistory"))
+        if meta.get("status") != "merged" and not secondary and not history:
+            continue
+        roster = entries(meta.get("repositories"))
+        if not roster:
+            roster = [{"mainRepoPath": meta.get("mainRepoPath") or meta.get("repoPath"), "primary": True}]
+        primary = meta.get("primaryRepositoryId") or next((r.get("id") for r in roster if r.get("primary") is True), None)
+        if primary is None:
+            primary = next((r.get("id") for r in roster if r.get("mainRepoPath") == meta.get("mainRepoPath")), None)
+        if history:
+            primary_repo = next((r for r in roster if r.get("id") == primary), roster[0] if roster else {})
+            primary_path = primary_repo.get("mainRepoPath") or primary_repo.get("repoPath") or meta.get("mainRepoPath") or meta.get("repoPath")
+            if isinstance(primary_path, str) and repo_identity(primary_path) == project:
+                for item in history:
+                    merge = oid(item.get("mergeCommit"))
+                    if not merge:
+                        continue
+                    round_num = item.get("round")
+                    archive = (directory / ".deliveries" / f"round-{round_num}"
+                               if isinstance(round_num, int) and not isinstance(round_num, bool) and round_num > 0
+                               else None)
+                    authority = read_object(archive / "delivery-authority.json") if archive else {}
+                    participants = entries(authority.get("participants"))
+                    participant = participants[0] if len(participants) == 1 else {}
+                    txn = read_object(archive / "merge-main-transaction.json") if archive else {}
+                    target = None
+                    if isinstance(txn, dict) and txn.get("stage") == "complete" and txn.get("runId", directory.name) == directory.name:
+                        target = oid(txn.get("targetHead"))
+                    yield Record(directory, item.get("title") or meta.get("title") or directory.name,
+                                 participant.get("participantId"), merge, target,
+                                 oid(participant.get("base")) or oid(item.get("buildBaseCommit")),
+                                 oid(participant.get("head")),
+                                 entries(authority.get("buildProof")), meta.get("parentRunId"))
+        if meta.get("status") != "merged" and not secondary:
+            continue
+        for repo in roster:
+            path = repo.get("mainRepoPath") or repo.get("repoPath")
+            if not isinstance(path, str) or repo_identity(path) != project:
+                continue
+            is_primary = repo.get("id") == primary
+            if is_primary:
+                if meta.get("status") != "merged":
+                    continue
+                merge = oid(meta.get("mergeCommit"))
+            else:
+                merge = secondary.get(repo.get("id")) if isinstance(repo.get("id"), str) else None
+                if not merge:
+                    continue
+            authority = read_object(directory / "delivery-authority.json")
+            participants = entries(authority.get("participants"))
+            participant = next((row for row in participants if row.get("participantId") == repo.get("id")), {})
+            if not repo.get("id") and len(roster) == 1 and len(participants) == 1:
+                participant = participants[0]
+            target = None
+            if is_primary:
+                txn = meta.get("mergeMainTransaction") or read_object(directory / "merge-main-transaction.json")
+                if isinstance(txn, dict) and txn.get("stage") == "complete" and txn.get("runId", directory.name) == directory.name:
+                    target = oid(txn.get("targetHead"))
+            yield Record(directory, meta.get("title") or directory.name, participant.get("participantId"),
+                         merge, target, oid(participant.get("base")), oid(participant.get("head")),
+                         entries(authority.get("buildProof")), meta.get("parentRunId"))
+
+
+def git_input(repo, args, lines):
+    proc = subprocess.run(["git", "-C", str(repo), *args], input="\n".join(lines) + "\n",
+                          capture_output=True, text=True, errors="replace", timeout=30, env=git_env(readonly=True))
+    if proc.returncode:
+        raise ValueError(proc.stderr.strip() or "could not read Git history")
+    return proc.stdout
+
+
+def commit_graph(repo, origin, tip, records):
+    # Include detached delivery heads whose branches have been removed. A
+    # partial clone or a pruned object leaves its record out of the graph.
+    requested = {tip, origin}
+    for r in records:
+        requested.update(x for x in (r.head, r.base, r.target, r.merge) if x)
+    objects = git_input(repo, ["cat-file", "--batch-check=%(objectname) %(objecttype)"], sorted(requested))
+    present = [row.split()[0] for row in objects.splitlines() if row.endswith(" commit")]
+    graph = git_input(repo, ["log", "--reverse", "--topo-order", "--ancestry-path", "--format=%H %P", "--stdin"],
+                      [*sorted(present), "^" + origin])
+    parents = {}
+    branch = {origin}
+    for line in graph.splitlines():
+        commit, *previous = line.split()
+        parents[commit] = previous
+        if previous and previous[0] in branch:
+            branch.add(commit)
+    return parents, branch
+
+
+def matches(repo, records, origin, landing, tip):
+    direct = [r for r in records if origin == r.head and r.head != r.base]
+    if direct:
+        return [("recorded head", r) for r in direct]
+    parents, branch = commit_graph(repo, origin, tip, records)
+    descendants = parents.keys() | {origin}
+    original_parents = git(repo, "show", "-s", "--format=%P", origin).strip().split()
+    origins, landings = [], []
+    for r in records:
+        previous = original_parents if r.merge == origin else parents.get(r.merge, [])
+        actual_merge = len(previous) >= 2 and r.head in previous[1:]
+        target = r.target or (previous[0] if actual_merge else None)
+        if r.target == r.merge and r.target is not None:
+            # The merge helper can record a later main tip when the run
+            # was already contained. That tip is evidence of no new landing.
+            may_credit_merge = False
+        else:
+            may_credit_merge = actual_merge or bool(r.target and previous and previous[0] == r.target)
+        if origin == r.merge and may_credit_merge:
+            origins.append(("merge resolution", r))
+        elif r.head in branch and r.base and r.base not in descendants and target not in descendants:
+            origins.append(("commit on the run branch", r))
+        elif landing == r.merge and r.merge != r.target and (may_credit_merge or not r.head):
+            landings.append(("first-parent landing only", r))
+    return origins or landings
+
+
+def excerpt(path, *, body=False):
+    try:
+        if path.is_symlink() or path.parent.is_symlink():
+            return ""
+        with path.open(encoding="utf-8", errors="replace") as stream:
+            value = stream.read(8192).strip()
+    except OSError:
+        return ""
+    is_brief_path = value.startswith(("/", "~")) and re.fullmatch(r"[^\n]+\.(?:md|txt)", value)
+    if not body and (value.startswith("<orc-context>") or is_brief_path):
+        return ""
+    for paragraph in re.split(r"\n\s*\n", value):
+        if paragraph.startswith(("#", "|", "```", "<!--", "![")):
+            continue
+        return " ".join(paragraph.split())[:480]
+    return ""
+
+
+def recorded_checks(record):
+    commands = []
+    for item in record.proof:
+        if not record.head or item.get("head") != record.head or item.get("participantId") != record.participant:
+            continue
+        for check in entries(item.get("commands")):
+            command = check.get("command")
+            if (isinstance(command, str) and command.strip() and check.get("status") == "pass"
+                    and type(check.get("exitCode")) is int and check["exitCode"] == 0):
+                commands.append(command)
+    return list(dict.fromkeys(commands))
+
+
+def describe(record, reason, port, project):
+    directory = record.directory
+    body = directory / "pr-body.md"
+    request = excerpt(directory / "inputs" / "start-prompt.txt")
+    request_run = directory.name if request else None
+    if not request and valid_run_id(record.parent):
+        parent = directory.parent / record.parent
+        if not parent.is_symlink():
+            meta = read_object(parent / "meta.json")
+            path = meta.get("mainRepoPath") or meta.get("repoPath")
+            if isinstance(path, str) and repo_identity(path) == project:
+                request = excerpt(parent / "inputs" / "start-prompt.txt")
+                request_run = record.parent if request else None
+    url = f"http://127.0.0.1:{port}/#{quote(directory.name, safe='')}"
+    return {"id": directory.name, "title": record.title, "match": reason, "merge": record.merge,
+            "head": record.head, "request": request, "requestRunId": request_run,
+            "outcome": excerpt(body, body=True), "checks": recorded_checks(record),
+            "url": url + ("/pr-body.md" if body.is_file() else "")}
+
+
+def releases_at(repo, commit):
+    releases = {}
+    raw = git(repo, "for-each-ref", "--points-at=" + commit,
+              "--format=%(refname:strip=2)%00%(objecttype)%00%(contents)%00", "refs/tags/v*")
+    fields = raw.split("\0")
+    for i in range(0, len(fields) - 2, 3):
+        version, kind, message = fields[i].strip(), fields[i+1], fields[i+2]
+        if kind != "tag" or not release_version.parse(version):
+            continue
+        lines = message.splitlines()
+        summary = next((line[2:] for line in lines if line.startswith("- ")), "")
+        for line in lines:
+            match = release_version.RUN_LINE_RE.fullmatch(line)
+            if match and valid_run_id(match[1]):
+                releases[match[1]] = {"id": match[1], "version": version, "commit": commit,
+                                      "summary": summary, "source": "annotated tag"}
+    if releases:
+        return list(releases.values())
+
+    message = git(repo, "show", "-s", "--format=%B", commit)
+    for line in message.splitlines()[1:]:
+        match = release_version.RUN_LINE_RE.fullmatch(line)
+        if match and valid_run_id(match[1]) and re.search(r"-\d{8}(?:-|$)", match[1]):
+            return [{"id": match[1], "version": None, "commit": commit,
+                     "source": "commit message", "summary": message.splitlines()[0]}]
+
+    def version_at(rev):
+        value = run_git(repo, "show", f"{rev}:{release_version.VERSION_FILE}", readonly=True)
+        return release_version.parse(value.stdout) if value and value.returncode == 0 else None
+
+    version = version_at(commit)
+    if not version:
+        return []
+    parents = git(repo, "show", "-s", "--format=%P", commit).split()
+    if any(version_at(p) == version for p in parents):
+        return []
+    changelog = run_git(repo, "show", f"{commit}:{release_version.CHANGELOG_FILE}", readonly=True)
+    if changelog and changelog.returncode == 0:
+        label = release_version.label(version)
+        for entry in release_version.parse_changelog(changelog.stdout):
+            run_id = entry.get("runId")
+            if entry["version"] == label and valid_run_id(run_id):
+                for parent in parents:
+                    old = run_git(repo, "show", f"{parent}:{release_version.CHANGELOG_FILE}", readonly=True)
+                    if old and old.returncode == 0 and f"Run: {run_id}" in old.stdout.splitlines():
+                        return []
+                return [{"id": run_id, "version": label, "commit": commit, "source": "release changelog",
+                         "summary": next(iter(entry["changes"]), "")}]
+    return []
+
+
+def trace(repo, location, revision, runs_dir, port):
+    path, colon, number = location.rpartition(":")
+    if not colon or not path or not re.fullmatch(r"[1-9][0-9]*", number):
+        raise ValueError("give a tracked file and line, for example src/export.rb:24")
+    line = int(number)
+    repo = repo.expanduser().resolve()
+    root = Path(git(repo, "rev-parse", "--show-toplevel").rstrip("\n")).resolve()
+    try:
+        supplied = repo / path
+        relative = (supplied.parent.resolve() / supplied.name).relative_to(root).as_posix()
+    except ValueError:
+        raise ValueError("the file must be inside the selected repository") from None
+    ref = git(root, "rev-parse", "--verify", "--end-of-options", f"{revision or 'HEAD'}^{{commit}}").strip()
+    blame_ref = ref if revision else None
+    origin, subject = blame(root, relative, line, blame_ref)
+    result = {"path": relative, "line": line, "revision": ref, "commit": origin, "subject": subject,
+              "state": "uncommitted", "runs": [], "releases": []}
+    if not origin.strip("0"):
+        result["commit"] = None
+        return result
+    project = repo_identity(str(root))
+    if project is None:
+        raise ValueError("could not identify the repository's Git directory")
+    records = list(project_records(runs_dir, project))
+    landing, _ = blame(root, relative, line, blame_ref, first_parent=True)
+    result["landing"] = landing
+    found = matches(root, records, origin, landing, ref) if records else []
+    result["runs"] = [describe(r, reason, port, project) for reason, r in found]
+    result["state"] = {0: "unmatched", 1: "matched"}.get(len(found), "ambiguous")
+    if len(found) == 1 and found[0][0] == "first-parent landing only":
+        result["state"] = "landing-only"
+    if not found:
+        for commit in dict.fromkeys((origin, landing)):
+            result["releases"] = releases_at(root, commit)
+            if result["releases"]:
+                result["state"] = "release-only"
+                break
+    return result
+
+
+def print_result(result):
+    print(f"{result['path']}:{result['line']}")
+    if result["state"] == "uncommitted":
+        print("This line belongs to an uncommitted edit.")
+        return
+    print(f"{result['commit'][:12]}  {result['subject']}")
+    if result["state"] == "unmatched":
+        print("No matching merged Orc run in this project's local history.")
+    for release in result["releases"]:
+        label = f"Release {release['version']}" if release["version"] else f"Commit {release['commit'][:12]}"
+        print(f"{label} records {release['id']} ({release['source']}).")
+        if release["summary"]:
+            print(release["summary"])
+    if result["state"] == "ambiguous":
+        print("Several recorded runs match this commit.")
+    if result["state"] == "landing-only":
+        print("Git identifies the run that landed the line. Its original authoring run is unknown.")
+    for run in result["runs"]:
+        print(f"\n{run['title']}  ({run['match']})")
+        if run["request"]:
+            label = "Request" if run["requestRunId"] == run["id"] else "Parent request"
+            print(f"{label}: {run['request']}")
+        if run["outcome"]:
+            print("Recorded outcome:", run["outcome"])
+        if run["checks"]:
+            print(f"Passing checks recorded at {run['head'][:12]} ({len(run['checks'])} total)")
+            for command in run["checks"][:3]:
+                display = " ".join(command.split())
+                print("  " + (display if len(display) <= 200 else display[:199] + "…"))
+        print(run["url"])
+
+
+def main():
+    os.environ["GIT_NO_LAZY_FETCH"] = "1"
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("location", metavar="FILE:LINE")
+    parser.add_argument("--repo", type=Path, default=Path.cwd(), help="checkout to search (default: current directory)")
+    parser.add_argument("--ref", help="inspect a Git revision (default: the working file)")
+    parser.add_argument("--json", action="store_true", help="include every recorded passing command as JSON")
+    args = parser.parse_args()
+    runs_dir = Path(os.environ.get("ORC_RUNS_DIR") or Path.home() / ".orc/runs").expanduser()
+    try:
+        port = int(os.environ.get("ORC_UI_PORT") or 4173)
+        result = trace(args.repo, args.location, args.ref, runs_dir, port)
+    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+        parser.exit(2, f"orc-why: {error}\n")
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False))
+    else:
+        print_result(result)
+
+
+if __name__ == "__main__":
+    main()

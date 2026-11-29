@@ -34,7 +34,8 @@ MAX_LABEL = 40
 
 # Orc draws the outer chrome, so herdr's sidebar goes and its tab row stays put
 # on row 0 where the browser pane clips it. The `terminal` theme paints with
-# the ANSI palette Orc derives from its own theme.
+# the ANSI palette Orc derives from its own theme. terminal.js sends a wheel
+# report for each row a trackpad travels, so one report scrolls one row.
 OVERRIDES = {
     "onboarding": False,
     "theme": {"name": "terminal", "auto_switch": False},
@@ -44,6 +45,7 @@ OVERRIDES = {
         "hide_tab_bar_when_single_tab": False,
         "tab_bar_position": "top",
         "mobile_width_threshold": 0,
+        "mouse_scroll_lines": 1,
     },
 }
 
@@ -444,14 +446,20 @@ _SERVER_LOCK = threading.Lock()
 def start_server(herdr, orc_dir, cwd, environ, timeout=5):
     """Start the session's server headless when it is not answering. A client
     that starts the server hands it its own environment, panes and all, and
-    the client's SSH_TTY must not reach the panes."""
+    the client's SSH_TTY must not reach the panes. A server that outlived its
+    client reloads Orc's config copy, which this Orc may have changed."""
     path = session_socket(orc_dir)
     with _SERVER_LOCK:
         try:
             snapshot(path)
-            return
         except HerdrError:
             pass
+        else:
+            try:
+                call(path, "server.reload_config")
+            except HerdrError:
+                pass
+            return
         proc = subprocess.Popen([herdr, "--session", session_name(orc_dir), "server"], cwd=cwd, env=environ,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)

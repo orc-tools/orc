@@ -10,7 +10,6 @@ import { GITHUB_MARK_SVG } from '/js/dialogs.js';
 // Tailscale's mark, a grid of nine dots with a T picked out, in the surrounding text colour.
 export const TAILSCALE_MARK_SVG = '<svg viewBox="0 0 24 24" width="1em" height="1em" fill="currentColor" aria-hidden="true"><g opacity=".25"><circle cx="3.5" cy="3.5" r="2.7"/><circle cx="12" cy="3.5" r="2.7"/><circle cx="20.5" cy="3.5" r="2.7"/><circle cx="3.5" cy="20.5" r="2.7"/><circle cx="20.5" cy="20.5" r="2.7"/></g><circle cx="3.5" cy="12" r="2.7"/><circle cx="12" cy="12" r="2.7"/><circle cx="20.5" cy="12" r="2.7"/><circle cx="12" cy="20.5" r="2.7"/></svg>';
 const QR_GLYPH_SVG = '<svg viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM21 14v.01M21 21v-3M17 21h.01"/></svg>';
-const SHARE_SVG = '<svg viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4"/></svg>';
 const CHECK_SVG = '<svg viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>';
 const INFO_SVG = '<svg viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>';
 const SETTINGS_HREF = '#settings/plugin/tailscale';
@@ -294,25 +293,15 @@ function shareCard(runId, entry) {
       <button type="button" class="ts-share-stop" data-ts-share-stop="${esc(runId)}">Stop sharing</button></p>` };
 }
 
-// Share sits at the top right of the plan page, beside the plan's title.
 function paintShare(runId, actions, work) {
-  actions.querySelectorAll('[data-ts-share-button]').forEach(node => node.remove());
   work.querySelectorAll('[data-ts-share-card]').forEach(node => node.remove());
   const entry = shares.get(runId) || {};
-  // Only Orc on this Mac can share; anywhere else the backend says no.
+  const button = actions.querySelector('[data-plan-export="tailscale"]');
+  if (button) {
+    button.disabled = !!entry.busy;
+    button.textContent = entry.state?.share ? 'Update Tailscale link' : 'Export as Tailscale link';
+  }
   if (entry.refused) return;
-  const shared = !!entry.state?.share;
-  const button = document.createElement('orc-button');
-  button.setAttribute('variant', 'ghost');
-  button.setAttribute('size', 'compact');
-  button.className = 'ts-share-button';
-  button.dataset.planExtension = 'tailscale';
-  button.dataset.tsShareButton = runId;
-  if (shared) button.dataset.shared = '';
-  if (entry.busy) button.setAttribute('disabled', '');
-  button.setAttribute('aria-label', shared ? 'Share this plan again, updating the copy at the same link' : 'Share a read-only copy of this plan by link');
-  button.innerHTML = `${SHARE_SVG}<span>${entry.busy ? 'Sharing…' : shared ? 'Share again' : 'Share'}</span>`;
-  actions.append(button);
   const shown = shareCard(runId, entry);
   if (!shown) return;
   const card = document.createElement('div');
@@ -328,17 +317,20 @@ function renderShare({ runId, layout, actions, work }) {
   paintShare(runId, actions, work);
   const entry = shares.get(runId);
   if (entry?.busy || (entry?.at && Date.now() - entry.at < SHARE_TTL_MS)) return;
-  shares.set(runId, { ...entry, at: Date.now() });
+  const pending = { ...entry, at: Date.now() };
+  shares.set(runId, pending);
   fetch(`/api/tailscale/share?run=${encodeURIComponent(runId)}`, { cache: 'no-store' })
     .then(async response => {
+      const state = response.ok ? await response.json() : null;
+      if (shares.get(runId) !== pending) return;
       if (response.status === 403 || response.status === 404) {
-        shares.set(runId, { ...shares.get(runId), refused: true });
+        shares.set(runId, { ...pending, refused: true });
         return;
       }
-      if (response.ok) shares.set(runId, { ...shares.get(runId), state: await response.json(), error: null, at: Date.now() });
+      if (state) shares.set(runId, { state, at: Date.now() });
     })
     .catch(() => {})
-    .finally(() => { if (actions.isConnected) paintShare(runId, actions, work); });
+    .finally(() => { if (actions.isConnected && shares.has(runId)) paintShare(runId, actions, work); });
 }
 
 async function shareAction(runId, action, holder) {
@@ -346,10 +338,12 @@ async function shareAction(runId, action, holder) {
   const actions = layout?.querySelector('.plan-actions');
   const work = layout?.querySelector('.plan-work');
   const repaint = () => { if (actions?.isConnected && work) paintShare(runId, actions, work); };
-  shares.set(runId, { ...shares.get(runId), busy: true, error: null, offered: true });
+  const pending = { ...shares.get(runId), busy: true, error: null, offered: true };
+  shares.set(runId, pending);
   repaint();
   try {
     const state = await post(action, { runId });
+    if (shares.get(runId) !== pending) return;
     shares.set(runId, { state, at: Date.now(), offered: true });
     if (action === 'share' && state.share) {
       try { await navigator.clipboard?.writeText(state.share.url); } catch {}
@@ -359,21 +353,23 @@ async function shareAction(runId, action, holder) {
     // way to turn it on rather than the backend's error text.
     let state = shares.get(runId)?.state;
     try { state = await call(`/api/tailscale/share?run=${encodeURIComponent(runId)}`); } catch {}
+    if (shares.get(runId) !== pending) return;
     const off = state && !state.available;
     shares.set(runId, { state, offered: true, busy: false, error: off ? null : error.message, at: off ? Date.now() : 0 });
   }
   repaint();
-  (work?.querySelector('[data-ts-share-card] .ts-share-url') || actions?.querySelector('[data-ts-share-button]'))?.focus?.();
+  (work?.querySelector('[data-ts-share-card] .ts-share-url') || actions?.querySelector('orc-menu')?.shadowRoot?.querySelector('button'))?.focus();
+}
+
+function onShareLink(event) {
+  const { runId } = event.detail;
+  event.preventDefault();
+  if (shares.get(runId)?.busy) return;
+  trackUsage('tailscale.share', shares.get(runId)?.state?.share ? 'Plan › Share again' : 'Plan › Share');
+  shareAction(runId, 'share', event.target);
 }
 
 function onPlanClick(event) {
-  const share = event.target.closest?.('[data-ts-share-button]');
-  if (share && !share.hasAttribute('disabled')) {
-    const again = share.hasAttribute('data-shared');
-    trackUsage('tailscale.share', again ? 'Plan › Share again' : 'Plan › Share');
-    shareAction(share.dataset.tsShareButton, 'share', share);
-    return;
-  }
   const stop = event.target.closest?.('[data-ts-share-stop]');
   if (stop) {
     trackUsage('tailscale.share', 'Plan › Stop sharing');
@@ -389,10 +385,15 @@ export function activate({ signal, base, settings }) {
   document.head.append(style);
   settings(slot => mountSetup(slot));
   const unextend = extendPlanTools('tailscale', renderShare);
+  document.addEventListener('orc:plan-share-link', onShareLink, { signal });
   document.addEventListener('click', onPlanClick, { signal });
   return () => {
     unextend();
-    shares.clear();
+    forgetShares();
+    document.querySelectorAll('[data-plan-export="tailscale"]').forEach(button => {
+      button.disabled = false;
+      button.textContent = 'Export as Tailscale link';
+    });
     style.remove();
   };
 }

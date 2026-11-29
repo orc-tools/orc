@@ -17,6 +17,7 @@ export async function preloadScenes(theme = paintedFunMode()) {
       const look = loaded.get(theme)?.look || {};
       return { ...fallback.look, ...look, words: { ...fallback.look.words, ...look.words } };
     },
-    createScene(name, theme, container, title) { return (loaded.get(theme)?.[name] || fallback[name])(container, title); },
+    // `word` is what the host says over the scene, for a scene that draws its own.
+    createScene(name, theme, container, title, word) { return (loaded.get(theme)?.[name] || fallback[name])(container, title, word); },
   };
 }

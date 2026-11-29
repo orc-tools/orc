@@ -814,7 +814,7 @@ async function mcpRun(scopeId, serverId, section, entry, setupId = null) {
     if (picked && !editing && !mcpView.root.querySelector('orc-menu[open]')) {
       const output = mcpView.output;
       const alignTop = matchMedia(MCP_STACKED).matches || output.offsetHeight > output.parentElement.clientHeight;
-      // orc-menu dismisses on scroll, including an animation still running when its trigger is clicked.
+      // A scroll animation can move a menu trigger even after the reader has opened it.
       output.scrollIntoView({ block: alignTop ? 'start' : 'nearest', behavior: 'instant' });
     }
   }

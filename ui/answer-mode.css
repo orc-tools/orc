@@ -148,7 +148,7 @@ body.answer-mode-open #run-terminal.terminal-staged #run-terminal-maximise { dis
   padding: 13px 16px; border: 1px solid var(--control-border, var(--border)); border-radius: 12px;
   background: color-mix(in srgb, var(--bg) 40%, var(--panel)); cursor: var(--orc-cursor-pointer, pointer);
 }
-.am-opt input { position: absolute; opacity: 0; width: 1px; height: 1px; pointer-events: none; }
+.am-opt input:is([type="radio"], [type="checkbox"]) { position: absolute; opacity: 0; width: 1px; height: 1px; pointer-events: none; }
 .am-opt:hover { background: var(--accent-soft); }
 .am-opt:has(input:focus-visible) { outline: 2px solid var(--focus, var(--accent)); outline-offset: 2px; }
 .am-opt strong { display: block; margin-bottom: 3px; font-size: 16px; font-weight: 600; color: var(--heading); }
@@ -157,6 +157,7 @@ body.answer-mode-open #run-terminal.terminal-staged #run-terminal-maximise { dis
 .am-tick {
   display: grid; place-items: center; width: 24px; height: 24px; border: 2px solid var(--border);
   border-radius: 50%; color: transparent; font-size: 13px; font-weight: 800;
+  cursor: var(--orc-cursor-pointer, pointer);
 }
 .am-options[data-type="multi"] .am-tick { border-radius: 6px; }
 .am-opt:has(input:checked) {
@@ -171,19 +172,17 @@ body.answer-mode-open #run-terminal.terminal-staged #run-terminal-maximise { dis
   background: color-mix(in srgb, var(--green) 16%, transparent);
   font-size: 11px; font-weight: 700; letter-spacing: .03em; color: color-mix(in srgb, var(--green-text, var(--green)) 85%, var(--heading));
 }
-.am-other {
-  display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 10px; padding: 4px 12px;
-  border: 1px dashed var(--control-border, var(--border)); border-radius: 12px;
-}
-.am-other input, .am-text, .am-notes textarea, .am-ask input {
+.am-opt.am-other { align-items: center; }
+.am-other-key { display: inline-flex; align-items: center; cursor: var(--orc-cursor-pointer, pointer); }
+.am-other-input, .am-text, .am-notes textarea, .am-ask input {
   width: 100%; box-sizing: border-box; border: 0; background: transparent; color: var(--heading);
   font: inherit; font-size: 15px;
 }
-.am-other input { padding: 6px 0; }
+.am-other-input { min-width: 0; padding: 2px 0; font-weight: 600; line-height: 1.3; cursor: text; }
+.am-other-input::placeholder { font-weight: 400; }
 /* The row draws the ring, so the input inside it must outrank #answer-mode :focus-visible. */
-#answer-mode .am-other input, #answer-mode .am-ask input { outline: none; }
-.am-other:has(input:focus-visible), .am-ask:has(input:focus-visible) { outline: 2px solid var(--focus, var(--accent)); outline-offset: 2px; }
-.am-other:focus-within { border-style: solid; border-color: var(--accent); }
+#answer-mode .am-other-input, #answer-mode .am-ask input { outline: none; }
+.am-ask:has(input:focus-visible) { outline: 2px solid var(--focus, var(--accent)); outline-offset: 2px; }
 .am-text, .am-notes textarea {
   min-height: 84px; padding: 12px 14px; border: 1px solid var(--control-border, var(--border));
   border-radius: 12px; background: color-mix(in srgb, var(--bg) 40%, var(--panel)); resize: vertical;

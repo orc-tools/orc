@@ -47,7 +47,7 @@ ORC_SKILL = ORC_ROOT / "skills" / "orc" / "SKILL.md"
 # Every Codex app-server method Orc calls; tests/test_harness_compat_codex.py
 # scans ui/ and app-plugins/ to keep it complete.
 CODEX_APP_SERVER_METHODS = (
-    "account/rateLimitResetCredit/consume", "account/rateLimits/read", "initialize", "model/list",
+    "account/rateLimitResetCredit/consume", "account/rateLimits/read", "account/read", "initialize", "model/list",
     "skills/list", "thread/loaded/list", "thread/read", "thread/resume", "thread/turns/list",
     "turn/interrupt", "turn/start", "turn/steer",
 )

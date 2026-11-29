@@ -6,12 +6,14 @@
 // core never imports a package.
 //
 // A source is:
-//   list()        -> [{ id, name, caption, icon, lead, orchestrates?, planner? }]
+//   list()        -> [{ id, name, caption, icon, lead, orchestrates?, planner?, sleeping? }]
 //                    icon: { image: '<data URL>' } | { agent: '<agent id>' } | null
 //                    lead: { agent, model, effort?, fast? } | null
 //                    orchestrates: boolean (defaults to true when omitted)
 //                    planner: { agent, model, name }: the model a plan started
 //                    on the preset is written on, when its planner is on offer
+//                    sleeping: boolean (true when hidden from the model picker
+//                    because its required model/agent is unavailable here)
 //   current()     -> the id of the preset the composer launches on
 //   pick(id)      -> makes that preset the composer's, and notifies
 //   configure(id) -> opens the settings that edit that preset
@@ -48,8 +50,8 @@ export const canCreateLaunchPreset = () => typeof source?.create === 'function';
 export const reorderLaunchPresets = ids => source?.reorder?.(ids);
 export const canReorderLaunchPresets = () => typeof source?.reorder === 'function';
 export const launchPresetsMax = () => (typeof source?.max === 'number' ? source.max : Infinity);
-// A preset by id, else the first, which is the one a launch naming none gets.
+// A preset by id, else the first awake preset, which is the one a launch naming none gets.
 export function launchPreset(id) {
   const list = launchPresets();
-  return list.find(preset => preset.id === id) || list[0] || null;
+  return (id && list.find(preset => preset.id === id)) || list.find(preset => !preset.sleeping) || list[0] || null;
 }

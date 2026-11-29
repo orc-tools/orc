@@ -93,7 +93,7 @@ class Origin:
         for port in (preferred_port, 0):
             try:
                 server = ThreadingHTTPServer(("127.0.0.1", port), handler)
-            except OSError:
+            except (OSError, OverflowError):
                 continue
             server.orc_file_origin = self
             self.server, self.port = server, server.server_address[1]

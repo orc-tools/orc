@@ -117,9 +117,9 @@ LEGACY_EXEC_PREAMBLE = re.compile(r"\AScript completed\nWall time [^\n]*\nOutput
 INTERRUPTED = ("[Request interrupted by user]",
                "[Request interrupted by user for tool use]")
 DECLINED = "The user doesn't want to proceed with this tool use"
-# Commands Orc itself launches with. Their arguments are the person's prompt,
-# so they render as a message with a small command label, never as a notice.
-ORC_COMMANDS = skill_commands.ENTRY_COMMANDS
+PLAN_COMMANDS = skill_commands.entry_commands(("orc-plan",))
+# Archived transcripts can start with a skill that is no longer installed.
+ORC_COMMANDS = skill_commands.ENTRY_COMMANDS | skill_commands.entry_commands(("orc-fork", "orc-ostack"))
 
 _readers = collections.OrderedDict()
 _summary_readers = collections.OrderedDict()
@@ -295,14 +295,32 @@ def chat_submission(text):
     return text, {}
 
 
+def note_view(text):
+    """An ``orc-note`` marker as Chat shows it: the note's own text and who it
+    is from, without the markup or the line written for the agent. None for
+    any other message."""
+    note = run_notes.parse_marker(text)
+    if not note:
+        return None
+    return {"text": clip(note["text"], TEXT_LIMIT),
+            "note": {key: clip(str(note.get(key) or ""), 600)
+                     for key in ("id", "kind", "from", "label", "question")}}
+
+
 def queued_view(items):
     """Queued follow-ups as Chat shows them: an answered question's
-    ``/orc --answer-follow-up`` wrapper reads as the message it carries.
+    ``/orc --answer-follow-up`` wrapper reads as the message it carries, and
+    a note from another run reads as the note it carries, as it will once
+    delivered. Only the view changes; the agent still receives the markup.
     Artifact-feedback batches stay tracked in the plan tray rather than as
     cancellable Chat queue items."""
     view = []
     for item in items:
         if not isinstance(item, dict) or item.get("source") == "artifact-feedback":
+            continue
+        note = note_view(item.get("text"))
+        if note:
+            view.append(dict(item, **note))
             continue
         text = item.get("text")
         match = isinstance(text, str) and re.fullmatch(
@@ -807,7 +825,7 @@ class Reader:
         text = orc_context.strip(text).strip()
         match = LEADING_COMMAND.match(text)
         if match and match.group(1) in ORC_COMMANDS:
-            self._user_prompt(uid, at, unwrap_launch(match.group(2) or ""), match.group(1), images, origin)
+            self._user_prompt(uid, at, match.group(2) or "", match.group(1), images, origin)
             return
         if text in INTERRUPTED:
             self._add({"id": uid, "kind": "interrupt", "at": at,
@@ -858,7 +876,7 @@ class Reader:
             name = name.group(1) if name else ""
             args = (args.group(1) if args else "").strip()
             if args or name in ORC_COMMANDS:
-                self._user_prompt(uid, at, unwrap_launch(args), name or None, images, origin)
+                self._user_prompt(uid, at, args, name, images, origin)
             else:
                 self.last_notice = self._add({"id": uid, "kind": "notice", "tone": "info",
                                               "at": at, "text": "Ran " + (name or "a command")})
@@ -925,14 +943,14 @@ class Reader:
     def _note_item(uid, at, text, **extra):
         """A note another run in this run's group sent, or the answer to one
         this run asked: Chat shows who it is from, not Orc's markup."""
-        note = run_notes.parse_marker(text)
-        if not note:
-            return None
-        return {"id": uid, "kind": "user", "at": at, "text": clip(note["text"], TEXT_LIMIT),
-                "note": {key: clip(str(note.get(key) or ""), 600)
-                         for key in ("id", "kind", "from", "label", "question")}, **extra}
+        view = note_view(text)
+        return {"id": uid, "kind": "user", "at": at, **view, **extra} if view else None
 
     def _user_prompt(self, uid, at, text, command, images, origin):
+        args = text
+        if command is not None:
+            text = unwrap_launch(args)
+        plan_launch = command in PLAN_COMMANDS and text != args and args.lstrip().startswith("--launch-run")
         text, resumed = split_resume_note(text or "")
         note = self._note_item(uid, at, text, **resumed)
         if note:
@@ -948,6 +966,8 @@ class Reader:
         text, forwarded = unwrap_forwarded(text)
         item = user_message(uid, at, text, command=command)
         item.update(resumed)
+        if plan_launch:
+            item.pop("command", None)
         if forwarded:
             item["forwardedFrom"] = forwarded
         if images:
@@ -1104,7 +1124,7 @@ class Reader:
                 command = None
                 match = LEADING_COMMAND.match(text)
                 if match and match.group(1) in ORC_COMMANDS:
-                    command, text = match.group(1), unwrap_launch(match.group(2) or "")
+                    command, text = match.group(1), match.group(2) or ""
                 self._user_prompt("cx-user:%s:%d" % (at, self.rev), at, text, command, 0, None)
         elif event == "agent_message":
             self.codex_legacy = True
@@ -1161,7 +1181,7 @@ class Reader:
             command = None
             match = LEADING_COMMAND.match(text)
             if match and match.group(1) in ORC_COMMANDS:
-                command, text = match.group(1), unwrap_launch(match.group(2) or "")
+                command, text = match.group(1), match.group(2) or ""
             self._user_prompt(uid, at, text, command, 0, None)
         elif item_type == "AgentMessage":
             text = "\n".join(part.get("text") or "" for part in item.get("content") or []
@@ -1787,7 +1807,12 @@ def waterfall(meta, build, live=False, now=None, workers=()):
         billed = {}
         subagents = run_subagents.snapshot(
             harness, path, reader.summary, summary_reader, locate, active=live, billed=billed)
-        main = {"model": reader.summary.model, "effort": _effort(meta, reader)["level"]}
+        main_model = reader.summary.model
+        if harness == "gemini":
+            gt = run_subagents._gemini_transcript()
+            if gt is not None:
+                main_model = gt.orchestrator_model(main_model) or main_model
+        main = {"model": main_model, "effort": _effort(meta, reader)["level"]}
         return build([dict(item) for item in reader.items], reader.summary.calls_billed(),
                      subagents, billed, live=live, now=now, workers=workers, main=main), reader.behind
 

@@ -8,12 +8,12 @@ import json
 import os
 import time
 
-from run_lifecycle import Snapshot
+from run_lifecycle import SHIP_GATE_PHASES, Snapshot
 
 LOCK_WAIT_SECONDS = 30.0
 # cancelled and merged-to-parent are terminal; merging belongs to the merge queue.
 REFUSED_STATUSES = {"cancelled", "merged-to-parent", "merging", "merging-to-parent"}
-DELIVERABLE_PHASES = {"ship", "done"}
+DELIVERABLE_PHASES = {*SHIP_GATE_PHASES, "done"}
 
 
 class DeliveryError(Exception):

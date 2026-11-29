@@ -1,6 +1,8 @@
 import { $, esc, fileUrl } from './core.js';
 import { diffFiles, isClip, mediaKind, runFolderClips } from './chat-timeline.js';
-import { clipPlayback, onClipChange, onClipTime, playClips, seekClip, setClipsPaused, stopClips } from './clip-player.js';
+import { clipError, clipPlayback, onClipChange, onClipTime, playClips, seekClip, setClipsPaused, stopClips } from './clip-player.js';
+import { revealDiffPanel } from './panel-navigation.js';
+import { assetsMenuAvailable, openAssetMenu } from './assets-menu.js';
 
 // serve.py's media route: one changed file, with Range so a player can seek.
 // With `blob` it is the version git holds under that id, not the checkout's.
@@ -99,19 +101,57 @@ const runMockups = run => {
 // patch in ranged pages, and a whole read here would undo that.
 // What the run changed comes first, in diff order, then the clips it saved in
 // its own folder, then the mockups it was built to match, then what it
-// removed. A run-folder clip or mockup under a path the diff already has is
-// left out, so a path names one asset.
+// removed. Keep the first asset at each path so a saved take is playable even
+// when the diff removed a file with the same name.
 const runAssets = run => {
   const known = runPatches.get(run?.id);
   const media = (known && known.key === patchKey(run) && known.files || []).filter(file => file.media);
-  const changed = new Set(media.map(file => file.path));
-  const folder = runFolderClips(run?.files).filter(clip => !changed.has(clip.path));
-  const mockups = runMockups(run).filter(asset => !changed.has(asset.path));
-  return [...media.filter(file => !file.removed), ...folder, ...mockups, ...media.filter(file => file.removed)];
+  const ordered = [...media.filter(file => !file.removed), ...runFolderClips(run?.files),
+    ...runMockups(run), ...media.filter(file => file.removed)];
+  const byPath = new Map();
+  for (const asset of ordered) {
+    if (!byPath.has(asset.path)) byPath.set(asset.path, asset);
+  }
+  return movedAssets(run, [...byPath.values()]);
 };
 
-export function hasAssets(run) {
-  return runAssets(run).length > 0;
+// What the Assets tab's menu renamed or deleted, by the path it had:
+// runId -> { key, paths: Map(old -> { to, runFolder }) }, where `to` is null
+// for a delete. The run's diff.patch is written when it ships, so a change in
+// the checkout holds until the patch changes. The run folder's file list is
+// live, so a change there holds until the list stops naming the old path.
+const assetMoves = new Map();
+
+function movedAssets(run, assets) {
+  const moves = assetMoves.get(run?.id);
+  if (!moves) return assets;
+  if (moves.key !== patchKey(run)) {
+    assetMoves.delete(run.id);
+    return assets;
+  }
+  const folderPaths = new Set((run.files || []).map(file => file.path));
+  for (const [from, move] of moves.paths) {
+    if (move.runFolder && !folderPaths.has(from)) moves.paths.delete(from);
+  }
+  return assets.flatMap(asset => {
+    const move = moves.paths.get(asset.path);
+    if (!move) return [asset];
+    return move.to ? [{ ...asset, path: move.to, listedPath: asset.path }] : [];
+  });
+}
+
+function recordAssetMove(run, asset, to) {
+  const key = patchKey(run);
+  const moves = assetMoves.get(run.id)?.key === key ? assetMoves.get(run.id) : { key, paths: new Map() };
+  // A renamed asset renamed again still starts from the path the run lists.
+  const listed = [...moves.paths].find(([, move]) => move.to === asset.path)?.[0] ?? asset.path;
+  moves.paths.set(listed, { to, runFolder: !!asset.runFolder });
+  assetMoves.set(run.id, moves);
+}
+
+export function hasAssets(run, { playableOnly = false } = {}) {
+  const assets = runAssets(run);
+  return playableOnly ? assets.some(asset => isClip(asset) && !asset.removed) : assets.length > 0;
 }
 
 const ASSET_ICON = (body, size = 16) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
@@ -145,13 +185,14 @@ const assetsTab = {
   scrubbing: false,
 };
 
+const assetPlayback = runId => clipPlayback(runId, 'assets');
 const durationKey = (runId, path) => `${runId}:${path}`;
 
 // What the player at the top shows: the clip playing, else the last one
 // picked or played, else the first asset.
 function selectedAsset(assets) {
   const runId = assetsTab.run.id;
-  const playing = clipPlayback(runId);
+  const playing = assetPlayback(runId);
   const path = playing?.path || assetsTab.picked.get(runId);
   return assets.find(asset => asset.path === path) || assets[0] || null;
 }
@@ -233,7 +274,7 @@ function paintAssetsTime() {
   if (!run || !scrubber) return;
   const assets = runAssets(run);
   const selected = selectedAsset(assets);
-  const playing = clipPlayback(run.id);
+  const playing = assetPlayback(run.id);
   const live = playing && playing.path === selected?.path;
   const known = assetsTab.durations.get(durationKey(run.id, selected?.path));
   const duration = live && playing.duration !== null ? playing.duration : Number.isFinite(known) ? known : null;
@@ -257,7 +298,7 @@ function renderAssets() {
     body.innerHTML = '<p class="run-diff-note" role="status">No images, audio or video in this run.</p>';
     return;
   }
-  const playing = clipPlayback(run.id);
+  const playing = assetPlayback(run.id);
   if (playing && playing.duration !== null) assetsTab.durations.set(durationKey(run.id, playing.path), playing.duration);
   const selected = selectedAsset(assets);
   const live = playing && playing.path === selected.path;
@@ -277,6 +318,7 @@ function renderAssets() {
         <span class="assets-duration"></span>
       </div>
       <p class="assets-now"><span class="assets-now-name"></span><span class="assets-now-path chat-mono"></span><a class="assets-now-open" target="_blank" rel="noopener" hidden>Open mockup</a></p>
+      <p class="assets-error" role="status" hidden></p>
     </section>
     <ul class="assets-list" style="scroll-padding-block:6px" aria-label="Assets"></ul>`;
   }
@@ -309,6 +351,10 @@ function renderAssets() {
     : selected.planRun ? `Plan ${selected.planRun}: ${selected.path}`
     : selected.mockup ? `Mockup: ${selected.path}`
     : selected.runFolder ? `Run folder: ${selected.path}` : selected.path;
+  const error = body.querySelector('.assets-error');
+  const message = clipError(run.id) || '';
+  if (error.textContent !== message) error.textContent = message;
+  error.hidden = !message;
   const open = body.querySelector('.assets-now-open');
   open.hidden = !selected.page;
   if (selected.page) open.href = fileUrl(selected.page.run, selected.page.path);
@@ -330,8 +376,25 @@ export function showAssetsPanel(run) {
   renderAssets();
 }
 
-// Plays or shows one asset. A clip keeps the player's play or pause, and
-// starts from `at` seconds in.
+export function openAssetClips(run, paths) {
+  revealDiffPanel('assets');
+  const byPath = new Map(runAssets(run).filter(asset => isClip(asset) && !asset.removed)
+    .map(asset => [asset.listedPath || asset.path, asset]));
+  const clips = paths.map(path => byPath.get(path)).filter(Boolean);
+  if (!clips.length) return;
+  const playing = assetPlayback(run.id);
+  const active = clips.find(asset => asset.path === playing?.path);
+  if (!active) playAssets(run.id, clips);
+  revealAsset((active || clips[0]).path);
+}
+
+function playAssets(runId, assets, options) {
+  const urls = new Map(assets.map(asset => [asset.path, assetUrl(runId, asset)]));
+  playClips(runId, [...urls.keys()], (_, path) => urls.get(path), { ...options, owner: 'assets' });
+}
+
+// Plays or shows one asset. A clip plays on its own and stops when it ends,
+// keeping the player's play or pause and starting from `at` seconds in.
 function pickAsset(asset, { paused = false, at = 0 } = {}) {
   const run = assetsTab.run;
   assetsTab.picked.set(run.id, asset.path);
@@ -340,11 +403,37 @@ function pickAsset(asset, { paused = false, at = 0 } = {}) {
     renderAssets();
     return;
   }
-  const assets = runAssets(run);
-  const clips = assets.filter(isClip).map(item => item.path);
-  const urlFor = (runId, path) => assetUrl(runId, assets.find(item => item.path === path));
-  playClips(run.id, clips, urlFor, { index: clips.indexOf(asset.path), paused, at });
+  playAssets(run.id, [asset], { paused, at });
 }
+
+// The menu renamed or deleted `asset`: the list and the player follow it.
+function assetChanged(asset, to) {
+  const run = assetsTab.run;
+  if (!run) return;
+  // A queued playlist still names the old path, so any playback stops.
+  if (assetPlayback(run.id)) stopClips();
+  recordAssetMove(run, asset, to);
+  if (assetsTab.picked.get(run.id) === asset.path) {
+    if (to) assetsTab.picked.set(run.id, to);
+    else assetsTab.picked.delete(run.id);
+  }
+  const seconds = assetsTab.durations.get(durationKey(run.id, asset.path));
+  if (to && seconds !== undefined) assetsTab.durations.set(durationKey(run.id, to), seconds);
+  renderAssets();
+}
+
+const assetMenuHooks = {
+  renamed: (asset, to) => assetChanged(asset, to),
+  deleted: asset => assetChanged(asset, null),
+  // After a delete the selected row takes focus, or the panel when none is left.
+  focusAsset: path => {
+    const body = $('run-assets-body');
+    const selected = assetsTab.run && selectedAsset(runAssets(assetsTab.run));
+    const row = [path, selected?.path].filter(Boolean)
+      .map(each => body.querySelector(`[data-focus-key="asset:${CSS.escape(each)}"]`)).find(Boolean);
+    (row || $('run-panel-assets')).focus({ preventScroll: true });
+  },
+};
 
 function revealAsset(path, focus = true) {
   const item = $('run-assets-body').querySelector(`[data-focus-key="asset:${CSS.escape(path)}"]`);
@@ -360,7 +449,7 @@ function selectAssetAt(index, { focusItem = false } = {}) {
   if (!target) return;
   const inList = !!$('run-assets-body').querySelector('.assets-list')?.contains(document.activeElement);
   if (target !== selectedAsset(assets)) {
-    const playing = clipPlayback(run.id);
+    const playing = assetPlayback(run.id);
     // With nothing playing, stepping only moves the selection.
     if (!playing && isClip(target)) {
       assetsTab.picked.set(run.id, target.path);
@@ -384,7 +473,7 @@ function toggleAsset() {
   const run = assetsTab.run;
   const selected = selectedAsset(runAssets(run));
   if (!selected || !isClip(selected)) return;
-  const playing = clipPlayback(run.id);
+  const playing = assetPlayback(run.id);
   if (playing?.path === selected.path) setClipsPaused(!playing.paused);
   else pickAsset(selected);
 }
@@ -393,7 +482,7 @@ function seekAsset(seconds) {
   const run = assetsTab.run;
   const selected = selectedAsset(runAssets(run));
   if (!selected || !isClip(selected)) return;
-  const playing = clipPlayback(run.id);
+  const playing = assetPlayback(run.id);
   if (playing?.path === selected.path) seekClip(seconds);
   else pickAsset(selected, { paused: true, at: seconds });
 }
@@ -401,7 +490,7 @@ function seekAsset(seconds) {
 onClipChange(() => {
   const run = assetsTab.run;
   if (!run) return;
-  const playing = clipPlayback(run.id);
+  const playing = assetPlayback(run.id);
   if (playing) assetsTab.picked.set(run.id, playing.path);
   if (!$('run-panel-assets').hidden) renderAssets();
 });
@@ -455,6 +544,14 @@ onRunDiffFiles(runId => { if (assetsTab.run?.id === runId && !$('run-panel-asset
     const button = body.querySelector(`[data-assets-action="${CSS.escape(action)}"]`);
     (button && !button.disabled ? button : view).focus({ preventScroll: true });
   });
+  body.addEventListener('contextmenu', event => {
+    const item = event.target.closest('[data-asset]');
+    if (!item || !assetsTab.run || !assetsMenuAvailable()) return;
+    const asset = runAssets(assetsTab.run).find(entry => entry.path === item.dataset.asset);
+    if (!asset) return;
+    event.preventDefault();
+    openAssetMenu(item, assetsTab.run, asset, event.clientX, event.clientY, assetMenuHooks);
+  });
   // Every input seeks at once, so a drag is heard and seen as it moves.
   body.addEventListener('input', event => {
     if (event.target.matches('.assets-scrubber')) seekAsset(Number(event.target.value));
@@ -477,7 +574,7 @@ onRunDiffFiles(runId => { if (assetsTab.run?.id === runId && !$('run-panel-asset
     const onActionButton = !!event.target.closest('[data-assets-action]');
     const onScrubber = event.target.matches('.assets-scrubber');
     const selected = selectedAsset(assets);
-    const playing = clipPlayback(assetsTab.run.id);
+    const playing = assetPlayback(assetsTab.run.id);
     if (event.key === ' ') {
       // Native <button> activation on Space clicks the row and restarts from 0:00.
       if (onActionButton || (item && item.dataset.asset !== selected?.path)) return;

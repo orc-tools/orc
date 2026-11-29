@@ -8,7 +8,7 @@
 import { $, esc, focusTemporarily } from './core.js';
 import { harnessMark } from './agent-marks.js';
 import { harnessFor } from './harnesses.js';
-import { accountFactsHtml, accountFolderHtml, accountParts, accountStateHtml, addClaudeButtonHtml, agentAccounts, cancelAccountRename, mountAgentAccounts, removedAccountsHtml } from './agent-accounts.js';
+import { accountDetailText, accountFactsHtml, accountFolderHtml, accountInstallHtml, accountParts, accountStateHtml, addClaudeButtonHtml, agentAccounts, cancelAccountRename, mountAgentAccounts, removedAccountsHtml } from './agent-accounts.js';
 import { checkCliCompatNow, cliCompatCheckError, cliCompatCheckedText, cliCompatHeadingHtml, cliCompatLines, cliCompatStatus, cliCompatTextHtml, refreshCliCompat } from './cli-compat.js';
 import { allowanceHtml, isPluginUsage, mountUsageSettings, refreshProviderUsage, showSidebarUsage, usageExhausted, usageLoginKey, usageMeterHtml, usageName, usageSnapshot, usageStripHtml, usageWindowsHtml } from './provider-usage.js';
 import { settingsAnchorFromHash } from './settings.js';
@@ -146,8 +146,8 @@ function loginMiddleHtml({ row, usage }, agent, usageState) {
   // A paired browser cannot sign a login in: that happens on the host.
   const text = !row || row.state === 'ready' ? waiting
     : row.signingIn ? SIGNING_IN_HINT
-      : row.detail || (remote() ? 'Manage this login in Orc on the host machine.' : (STATE_HINT[row.state] || STATE_HINT.error)(agent));
-  return `<p class="login-note">${esc(text)}</p>`;
+      : accountDetailText(row) || (remote() ? 'Manage this login in Orc on the host machine.' : (STATE_HINT[row.state] || STATE_HINT.error)(agent));
+  return `<p class="login-note">${esc(text)}</p>${row?.state === 'missing' ? accountInstallHtml(row) : ''}`;
 }
 
 // A built-in agent's login is its CLI's own: Orc can neither rename it nor

@@ -1,8 +1,6 @@
 """One small, tool-less Claude call for a quick piece of writing.
 
-The run catch-up and the MCP inspector's suggested arguments each ask Claude
-Code's fastest model one question and read its reply as text: no tools, no
-settings, no MCP servers and no saved session, from an empty folder.
+Run from an empty folder with no tools, settings, MCP servers or saved session.
 """
 from __future__ import annotations
 
@@ -26,8 +24,7 @@ def binary(override_env=None):
 
 def ask(request, *, noun, consequence, timeout, override_env=None, run=subprocess.run):
     """Claude's reply to ``request``, stripped. ``noun`` names the reply
-    ("catch-up") and ``consequence`` ends a sentence about a missing Claude
-    Code ("so the catch-up can't be written")."""
+    and ``consequence`` explains what the caller cannot do without Claude Code."""
     command = binary(override_env)
     if not shutil.which(command):
         raise QuickError("Claude Code is not installed, %s." % consequence)

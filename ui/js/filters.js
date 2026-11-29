@@ -3,20 +3,21 @@
 import { refresh, chatComposerReady, focusChatComposer, updateChatRun, orcRegisterOverlayCloser } from './panel-navigation.js';
 import { isMergeSelected } from './merge-selection.js';
 import { prBadgeHtml } from './pr-badge.js';
-import { $, CHAT_KEY, GEAR_ICON, absoluteStamp, deliveryTagHtml, focusTagHtml, serversTaskTagHtml, announce, canonicalPhase, captureFocus, collapsedGroups, esc, focusRunDestination, highlightSearchMatch, isOpenConversation, isSidebarDone, isMergeQueued, mergeWrappingUpUntil, needsAttention, isQuestionRun, labelMenuTrigger, lastActiveRunId, lastSearchSignature, nativeInput, powerMode, restoreFocus, reviewParent, reviewsForRun, runCreated, runStarted, runs, runsLoaded, runStateTagHtml, setFocusRunDestination, setLastActiveRunId, setLastSearchSignature, setSidebarGroupByState, setSidebarOpen, showToast, sidebarGroupBy, sidebarProjectOrder, sessionStatus, sessionStatusHtml, CONTROL_KEY } from './core.js';
+import { $, CHAT_KEY, GEAR_ICON, PLANNING_PAGE, absoluteStamp, deliveryTagHtml, focusTagHtml, serversTaskTagHtml, announce, canonicalPhase, captureFocus, collapsedGroups, esc, focusRunDestination, highlightSearchMatch, isOpenConversation, isSidebarDone, isMergeQueued, mergeWrappingUpUntil, needsAttention, isQuestionRun, labelMenuTrigger, lastActiveRunId, lastSearchSignature, nativeInput, powerMode, restoreFocus, reviewParent, reviewsForRun, runCreated, runStarted, runs, runsLoaded, runStateTagHtml, setFocusRunDestination, setLastActiveRunId, setLastSearchSignature, setSidebarGroupByState, setSidebarOpen, showToast, sidebarGroupBy, sidebarProjectOrder, sessionStatus, sessionStatusHtml, CONTROL_KEY } from './core.js';
 import { harnessMark } from './agent-marks.js';
 import { cachedConfigData, normPath } from './config-data.js';
 import { effortLabel } from './launch-options.js';
 import { reducedMotion } from './motion.js';
 import { knownHarnesses } from './harnesses.js';
 import { unpushedMainHtml, watchRepoSync } from './repo-sync.js';
-import { externalReviewAuthor, groupCountsLabel, groupWaitLabel, groupStepOf, isExternalReview, isLocalReviewRun, isOrchestrationWorker, isPlanGroupRoot, isPlanningRun, openManualSteps, pairedBuildOf, shownManualSteps, planStartingSince, presentRun, runNoteLabel, stateText } from './run-presentation.js';
+import { externalReviewAuthor, groupCountsLabel, groupWaitLabel, groupStepOf, isExternalReview, isLocalReviewRun, isOrchestrationWorker, isPlanGroupRoot, isPlanningRun, isPlanRevealPending, isPlanTabHidden, openManualSteps, pairedBuildOf, shownManualSteps, planStartingSince, presentRun, runNoteLabel, stateText } from './run-presentation.js';
 import { waitForPaneClosed } from './session-close.js';
 import { shortcutMatches } from './shortcuts.js';
 import { playSettle, playSettleRow, playUnsettle } from './settle-scenes.js';
 import { flushManualSteps } from './manual-steps.js';
 import { paintedFunMode } from './fun-modes.js';
 import { mountRunRowSlot, mountSidebarHeadSlot, themeComponent } from './theme-components.js';
+import { SIDEBAR_INSIDE_ROWS, contentQuery, contentResult, insideHeading, insideHits, nextInsideHits, moreText, onContentResults, whereHtml } from './run-content-search.js';
 // [{ id, name, conds: [{ key, op: 'is'|'not'|'any', value }] }] —
 // persisted so filters survive a refresh. Single-value operators keep string
 // values; set operators use string arrays.
@@ -24,6 +25,8 @@ import { mountRunRowSlot, mountSidebarHeadSlot, themeComponent } from './theme-c
 // together across the view — so (session-status=running AND done=false) OR (session-status=running AND
 // project=rails). `groups` is an array of groups, each an array of conds.
 // orchestration.py's ROLES; each has a branch-line colour in index.html
+// The sidebar on a machine that has never started a run.
+const NO_RUNS_HTML = '<p><strong>No runs yet</strong></p><p>Your first plan will show up here.</p>';
 const WORKER_ROLE_LABELS = {
   research: 'Research', implementation: 'Implementation', review: 'Review',
   design: 'Design', test: 'Test', general: 'General',
@@ -1097,12 +1100,18 @@ const expandedForkRuns = new Set();
 // A search can match every run, so it draws its best rows a page at a time.
 const SEARCH_PAGE = 50;
 let searchLimit = SEARCH_PAGE;
-let searchPagedQuery = '';
+let listedQuery = '';
+let insideLimit = 0;
 let searchDrawn = 0;
 let searchMatched = 0;
 // Typing draws the list once it pauses this long, not on every key.
 const SEARCH_DEBOUNCE_MS = 150;
 let searchRenderTimer;
+function cancelSearchPause() {
+  if (searchRenderTimer === undefined) return;
+  clearTimeout(searchRenderTimer);
+  searchRenderTimer = undefined;
+}
 function searchShownText() {
   return searchDrawn < searchMatched ? `First ${searchDrawn} of ${searchMatched} matching runs shown`
     : `${$('count').textContent} runs shown`;
@@ -1146,8 +1155,11 @@ function settledShelfHtml(settled, trees, renderRun, count) {
     <div id="settled-body" role="group" aria-labelledby="settled-head">${page.map(row => renderRun(row, true, true)).join('')}${more > 0 ? `<button id="settled-more" class="settled-more" type="button" data-key="settled-more">Show ${Math.min(more, SETTLED_PAGE)} more</button>` : ''}</div></div>`;
 }
 function clearFilters({ clearSearch, cleared }) {
-  if (clearSearch) { $('search').value = ''; syncSearchClear(); }
-  else { activeViewId = fallbackViewId(); saveActiveViewId(); updateFilterBtn(); }
+  if (clearSearch) {
+    cancelSearchPause();
+    $('search').value = '';
+    syncSearchClear();
+  } else { activeViewId = fallbackViewId(); saveActiveViewId(); updateFilterBtn(); }
   renderList();
   announce(`${cleared} cleared — ${$('count').textContent} runs shown`);
   $('search').focus();
@@ -1162,7 +1174,7 @@ export function releaseOpenRunRow(openingId) {
   const leavingRun = !runs.some(run => run.id === openingId);
   const clearedWarnings = leavingRun && clearTransientRunWarnings();
   if (leavingRun) {
-    followedRunId = revealPending = heldRunId = null;
+    followedRunId = revealPending = null;
     cancelRevealAlign();
   }
   if ((listFollowsOpenRun && leavingRun) || clearedWarnings) renderList();
@@ -1178,6 +1190,7 @@ let shelfDrawerEl = null;
 let shelfDrawerBodyEl = null;
 let shelfMoreEl = null;
 let searchMoreEl = null;
+let insideSectionEl = null;
 let filterEmptyEl = null;
 let lastClearFiltersOpts = null;
 let lastSettledTotal = 0;
@@ -1250,21 +1263,20 @@ function invalidateRowDomCache(id) {
 // has to: on load the run opens before the list has drawn its row.
 let followedRunId = null;
 let revealPending = null;
-// The list changes height just after a run opens, as the Settled shelf and
-// the usage panel arrive, which can push the row back out of view. The row is
-// held in view through that until the reader moves the list themselves.
-let heldRunId = null;
+let glidingRunId = null;
 let revealAlignFrame = 0;
+let glidingScroller = null;
 function cancelRevealAlign() {
-  if (!revealAlignFrame) return;
-  cancelAnimationFrame(revealAlignFrame);
+  if (revealAlignFrame) cancelAnimationFrame(revealAlignFrame);
   revealAlignFrame = 0;
+  glidingRunId = null;
+  if (glidingScroller) {
+    glidingScroller.removeEventListener('wheel', cancelRevealAlign);
+    glidingScroller = null;
+  }
 }
 for (const moved of ['wheel', 'touchmove', 'pointerdown', 'keydown']) {
-  $('list')?.addEventListener?.(moved, () => {
-    heldRunId = null;
-    cancelRevealAlign();
-  }, { capture: true, passive: true });
+  $('list')?.addEventListener?.(moved, cancelRevealAlign, { capture: true, passive: true });
 }
 // Opening another run scrolls the list just far enough to show its whole row.
 // The same run opening again, on another tab or after a refresh moved its row,
@@ -1272,7 +1284,6 @@ for (const moved of ['wheel', 'touchmove', 'pointerdown', 'keydown']) {
 export function followOpenRun(id) {
   if (id === followedRunId) return;
   followedRunId = revealPending = id;
-  heldRunId = null;
   cancelRevealAlign();
   revealOpenRunRow();
 }
@@ -1286,67 +1297,36 @@ function rowRevealEdge(row, scroller) {
   const bottom = top - covered + scroller.clientHeight;
   return { top, bottom, box: row.getBoundingClientRect() };
 }
-let lastIntrinsicHeightKey = '';
-function syncRowIntrinsicHeight(force = false) {
-  const list = $('list');
-  if (!list) return;
-  const intrinsicKey = `${sidebarGroupBy}:${document.documentElement?.dataset?.theme || ''}:${document.documentElement?.dataset?.mode || ''}`;
-  if (!force && intrinsicKey === lastIntrinsicHeightKey) return;
-  const sample = list.querySelector(':scope > .run:not(.fork-child), :scope > .run-group > .run-group-body:not([hidden]) > .run:not(.fork-child)');
-  const height = sample?.getBoundingClientRect?.().height || 0;
-  if (height > 0) {
-    const value = `${height}px`;
-    if (list.style.getPropertyValue('--run-row-intrinsic-height') !== value) {
-      list.style.setProperty('--run-row-intrinsic-height', value);
-    }
-    lastIntrinsicHeightKey = intrinsicKey;
-  } else {
-    list.style.removeProperty('--run-row-intrinsic-height');
-    lastIntrinsicHeightKey = '';
-  }
-}
-function scheduleRevealAlign(id, row, scroller, fromTop, initialDelta, smooth) {
+function scheduleRevealAlign(id, row, scroller, fromTop, duration) {
   if (typeof requestAnimationFrame !== 'function') return;
-  let direction = Math.sign(initialDelta);
-  let gliding = smooth;
-  let framesLeft = smooth ? 90 : 6;
-  let idleFrames = 0;
-  let corrections = 0;
-  let lastScrollTop = scroller.scrollTop;
-  const edgeError = ({ top, bottom, box }) => (fromTop ? box.top - top : box.bottom - bottom);
-  const step = () => {
+  glidingRunId = id;
+  const end = performance.now() + duration;
+  let remaining = duration;
+  if (duration) {
+    // During a glide the wheel must reach the page before the compositor scrolls.
+    // Otherwise an alignment frame can move the list after the reader's wheel.
+    glidingScroller = scroller;
+    scroller.addEventListener('wheel', cancelRevealAlign, { passive: false });
+  }
+  let targetRow = row;
+  const step = now => {
     revealAlignFrame = 0;
-    if (heldRunId !== id || !row.isConnected || !row.getClientRects().length || framesLeft-- <= 0) return;
-    const currentScrollTop = scroller.scrollTop;
-    const moved = Math.abs(currentScrollTop - lastScrollTop) > 0.5;
-    lastScrollTop = currentScrollTop;
-    const err = edgeError(rowRevealEdge(row, scroller));
-    if (!gliding) {
-      if (Math.abs(err) > 0.5 && corrections < 4) {
-        scroller.scrollBy({ top: err, behavior: 'auto' });
-        if (Math.abs(scroller.scrollTop - currentScrollTop) > 0.5) corrections++;
-        lastScrollTop = scroller.scrollTop;
-      }
-    } else if (direction * err <= 0.5) {
-      // Stop once off-screen content-visibility sizing resolves past the target edge.
-      scroller.scrollBy({ top: err, behavior: 'auto' });
-      if (Math.abs(err) > 0.5 && Math.abs(scroller.scrollTop - currentScrollTop) > 0.5) corrections++;
-      gliding = false;
-      idleFrames = 0;
-      lastScrollTop = scroller.scrollTop;
-      framesLeft = Math.min(framesLeft, 6);
-    } else if (moved) {
-      idleFrames = 0;
-    } else if (++idleFrames >= 2 && Math.abs(err) > 0.5 && corrections < 4) {
-      const nudgeSmooth = Math.abs(err) > 24;
-      scroller.scrollBy({ top: err, behavior: nudgeSmooth ? 'smooth' : 'auto' });
-      if (Math.abs(scroller.scrollTop - currentScrollTop) > 0.5) corrections++;
-      gliding = nudgeSmooth;
-      direction = Math.sign(err);
-      idleFrames = 0;
-      lastScrollTop = scroller.scrollTop;
+    if (glidingRunId !== id) return cancelRevealAlign();
+    if (!targetRow.isConnected) {
+      targetRow = [...($('list')?.querySelectorAll('.run') || [])]
+        .find(el => el.dataset.id === id && el.getClientRects().length);
+      if (!targetRow || (targetRow.closest('#settled-body') || $('list')) !== scroller) return cancelRevealAlign();
+    } else if (!targetRow.getClientRects().length) {
+      return cancelRevealAlign();
     }
-    if (gliding || framesLeft > 0) revealAlignFrame = requestAnimationFrame(step);
+    const { top, bottom, box } = rowRevealEdge(targetRow, scroller);
+    const error = fromTop ? box.top - top : box.bottom - bottom;
+    const next = Math.max(0, Math.min(remaining, end - now));
+    const fraction = remaining ? 1 - (next / remaining) ** 3 : 1;
+    if (Math.abs(error) > 0.5) scroller.scrollBy({ top: error * fraction, behavior: 'instant' });
+    remaining = next;
+    if (remaining > 0) revealAlignFrame = requestAnimationFrame(step);
+    else cancelRevealAlign();
   };
   revealAlignFrame = requestAnimationFrame(step);
 }
@@ -1360,7 +1340,7 @@ function revealOpenRunRow(id = revealPending) {
     // and opening that later must not move the list. A run the list has not
     // heard of yet keeps waiting for its row.
     if (runs.some(run => run.id === id)) {
-      revealPending = heldRunId = null;
+      revealPending = null;
       cancelRevealAlign();
     }
     return;
@@ -1369,9 +1349,7 @@ function revealOpenRunRow(id = revealPending) {
   // A list still taking its place has no height to measure the row against.
   if (!scroller.clientHeight) return;
   revealPending = null;
-  heldRunId = id;
   cancelRevealAlign();
-  syncRowIntrinsicHeight(true);
   const { top, bottom, box } = rowRevealEdge(row, scroller);
   // A pixel of slack, so a row that fits by a fraction counts as in view.
   const above = box.top < top - 1;
@@ -1380,19 +1358,37 @@ function revealOpenRunRow(id = revealPending) {
   // The shortest way there, and a row taller than the list shows from its top.
   const fromTop = above || box.height > bottom - top;
   const initialDelta = fromTop ? box.top - top : box.bottom - bottom;
-  const smooth = !reducedMotion();
-  scroller.scrollBy({ top: initialDelta, behavior: smooth ? 'smooth' : 'auto' });
+  const smooth = !reducedMotion() && typeof requestAnimationFrame === 'function';
   if (!smooth) {
-    for (let i = 0; i < 3; i++) {
-      const next = rowRevealEdge(row, scroller);
-      const err = fromTop ? next.box.top - next.top : next.box.bottom - next.bottom;
-      if (Math.abs(err) <= 0.5) break;
-      const prevTop = scroller.scrollTop;
-      scroller.scrollBy({ top: err, behavior: 'auto' });
-      if (Math.abs(scroller.scrollTop - prevTop) <= 0.5) break;
-    }
+    scroller.scrollBy({ top: initialDelta, behavior: 'instant' });
+    return;
   }
-  scheduleRevealAlign(id, row, scroller, fromTop, initialDelta, smooth);
+  const duration = Math.min(550, Math.max(150, 12 * Math.sqrt(Math.abs(initialDelta))));
+  scheduleRevealAlign(id, row, scroller, fromTop, duration);
+}
+let lastListGroupBy = null;
+let lastListSortBy = null;
+function captureScrollAnchor(scroller) {
+  if (!scroller || scroller.scrollTop <= 0 || !scroller.isConnected || !scroller.clientHeight) return null;
+  const isDrawer = scroller.id === 'settled-body';
+  const topEdge = scroller.getBoundingClientRect().top + scroller.clientTop;
+  for (const el of scroller.querySelectorAll('.run')) {
+    if (Boolean(el.closest('#settled-body')) !== isDrawer) continue;
+    const rect = el.getBoundingClientRect();
+    if (!rect.height || rect.bottom <= topEdge) continue;
+    if (el.dataset.id) return { id: el.dataset.id, top: rect.top };
+  }
+  return null;
+}
+function restoreScrollAnchor(scroller, anchor) {
+  if (!scroller || !anchor || scroller.scrollTop <= 0 || !scroller.isConnected) return;
+  const isDrawer = scroller.id === 'settled-body';
+  const target = [...scroller.querySelectorAll('.run')].find(
+    el => el.dataset.id === anchor.id && Boolean(el.closest('#settled-body')) === isDrawer
+  );
+  if (!target || !target.getClientRects().length) return;
+  const delta = target.getBoundingClientRect().top - anchor.top;
+  if (Math.abs(delta) > 0.5) scroller.scrollTop += delta;
 }
 export function activateSidebarRun(id) {
   // A theme's own row draws the open state itself, so it needs the draw.
@@ -1477,16 +1473,13 @@ export function renderList({ trustRunRefs = false } = {}) {
     return;
   }
   listRenderPending = false;
-  if (searchRenderTimer !== undefined) {
-    clearTimeout(searchRenderTimer);
-    searchRenderTimer = undefined;
-  }
   const focusedBefore = typeof document !== 'undefined' ? document.activeElement : null;
   const focus = captureFocus();
   const drawerScroll = $('settled-drawer') && $('settled-body')?.scrollTop;
   const activeView = filterViews.find(v => v.id === activeViewId) || null;
   const conds = activeViewId === CUSTOM_VIEW_ID ? (customFilterGroups || []) : activeView ? activeView.groups : [];
-  const q = ($('search').value || '').trim().toLowerCase();
+  // A run refresh still updates the rows while the next query waits for its pause.
+  const q = searchRenderTimer === undefined ? ($('search').value || '').trim().toLowerCase() : listedQuery;
   const tagged = !q && (!!activeView || activeViewId === CUSTOM_VIEW_ID);
   const activeId = decodeURIComponent(location.hash.slice(1).split('/')[0] || '');
   const now = Date.now();
@@ -1534,7 +1527,11 @@ export function renderList({ trustRunRefs = false } = {}) {
   childRuns.forEach((children, pid) => {
     if (!expandedForkRuns.has(pid)) children.filter(child => isOrchestrationWorker(child.meta)).forEach(foldInto(foldedIds));
   });
-  const matched = q ? runs.filter(r => matchesQuery(r, q))
+  // A run found inside whose title only matches loosely is listed with the
+  // content matches, where it says what matched.
+  const insideResult = typeof contentResult === 'function' ? contentResult(q) : null;
+  const insideIds = new Set(insideResult ? insideResult.hits.map(hit => hit.id) : []);
+  const matched = q ? runs.filter(r => (insideIds.has(r.id) ? queryRank(r, q) === 0 : matchesQuery(r, q)))
     : runs.filter(r => !settledIds.has(r.id) && !collapsedIds.has(r.id) && matchesConds(filterMeta(r), conds, r.id, r.files || []));
   // A search spans every run. Say so when it finds one the filter would hide.
   const filterName = activeView ? activeView.name : activeViewId === CUSTOM_VIEW_ID ? 'Custom' : '';
@@ -1554,7 +1551,9 @@ export function renderList({ trustRunRefs = false } = {}) {
   // covers the list, so a run opened from it stays in the drawer rather than
   // leaving for the list behind. Settling ends a run's session, so a settled
   // child is listed without one.
+  // A search that finds the open run only inside it lists it there instead.
   const activeRun = activeId && activeId !== leavingRunId && !shown.some(r => r.id === activeId)
+    && !(q && insideIds.has(activeId))
     && runs.find(r => r.id === activeId
       && (q || !settledExpanded || !restsOnShelf(r))
       && (settledIds.has(r.id) || !parentOf(r) || sessionStatus(filterMeta(r)) !== 'offline'));
@@ -1717,12 +1716,28 @@ export function renderList({ trustRunRefs = false } = {}) {
   const settled = [...shelved.values()];
   const heldCount = shown.filter(run => heldOpen.has(run.id)).length;
   const visibleCount = shown.length;
+  // Below the title matches, the runs found by what is inside them. A run
+  // already listed by its title stays there, once, on top.
+  if (q !== listedQuery) insideLimit = 0;
+  const insideOptions = {
+    known: { has: id => byId.has(id) && !rowless(byId.get(id)) },
+    // A loose title match moves here when a later page finds it inside the run.
+    exclude: { has: id => shownIds.has(id) && (insideIds.has(id) || queryRank(byId.get(id), q) === 0) },
+  };
+  const inside = insideResult
+    ? insideHits(insideResult, { ...insideOptions, limit: insideLimit || SIDEBAR_INSIDE_ROWS })
+    : { hits: [], count: 0 };
+  const insideShown = !!insideResult && (insideResult.status === 'loading' || !!insideResult.indexing || inside.count > 0);
+  const insideEntries = inside.hits.map(hit => [byId.get(hit.id), 0, false, hit]);
+  const insideMore = Math.max(0, inside.count - insideEntries.length);
   listedCount = visibleCount;
   listSearched = !!q;
   const totalCount = runs.filter(run => !rowless(run)).length;
   $('count').textContent = !runsLoaded ? '' : q || tagged ? `${visibleCount}/${totalCount}` : totalCount;
+  // A machine with no runs yet has nothing for a filter to hide.
+  const noRuns = runsLoaded && !q && !totalCount;
   // search or filters active, nothing matches — explain the miss and offer recovery
-  const emptyMatch = runsLoaded && !visibleCount && (q || tagged);
+  const emptyMatch = runsLoaded && !visibleCount && (q || tagged) && !insideShown && !noRuns;
   // With every run settled or done, no filter is hiding one: the list is clear.
   // The open run's own rows are not work left in it.
   const cleared = runsLoaded && !q && visibleCount === heldCount && settled.length + heldCount > 0
@@ -1844,7 +1859,7 @@ export function renderList({ trustRunRefs = false } = {}) {
   syncRunWarnings(activeId);
   renderedRunIds = new Set();
   const rowSlotData = new Map();
-  const renderRun = ([r, depth, last], withProject = groupBy !== 'project', shelved = false) => {
+  const renderRun = ([r, depth, last, hit], withProject = groupBy !== 'project', shelved = false) => {
     if (r.waitingStep) return waitingStepRowHtml(r, last, withProject);
     renderedRunIds.add(r.id);
     const meta = r.meta || {};
@@ -1903,6 +1918,8 @@ export function renderList({ trustRunRefs = false } = {}) {
     const priorityRootId = !shelved && priorityRoot.get(r.id);
     // The reader is on this run already, and Chat reports it read.
     const unread = Boolean(badges.unread && !reviewing && !(r.id === activeId && document.hasFocus()));
+    const planMatch = hit?.where === 'plan' && r.files?.some(file => file.path === PLANNING_PAGE)
+      && (!isPlanTabHidden(meta) || isPlanRevealPending(meta));
     const forksLabel = `${nForks} fork${nForks > 1 ? 's' : ''}`;
     const forksOpen = expandedForkRuns.has(r.id);
     // A plan's group says how its runs are getting on in place of a fork count.
@@ -1911,8 +1928,9 @@ export function renderList({ trustRunRefs = false } = {}) {
       : `<span class="fork-tag" aria-label="${forksLabel}">⑂ ${nForks}</span>`;
     const openSteps = !shelved && !settledInList ? shownManualSteps(meta, r.files || []) : 0;
     const warning = runWarnings.get(r.id)?.message || '';
+    const mergeReadyLabel = state.key === 'ready' && state.want === 'merge' ? state.detail : '';
     rowSlotData.set(r.id, {
-      id: r.id, title, state: state.key, stateLabel: stateText(state), stateDetail: state.detail || '',
+      id: r.id, title, state: state.key, stateLabel: mergeReadyLabel || stateText(state), stateDetail: state.detail || '',
       active: r.id === activeId, settled: shelved || settledInList, depth, workerRole, forks: nForks,
       project: project ? (project.key === 'other' ? 'No project' : project.label) : '',
       questions: badges.questions || 0, attention: Boolean(badges.attention && !reviewing), unread,
@@ -1924,9 +1942,11 @@ export function renderList({ trustRunRefs = false } = {}) {
       <a class="run-link" href="#${encodeURIComponent(r.id)}" data-id="${esc(r.id)}"${priorityRootId && !depth ? ' draggable="false"' : ''} title="${esc(workerRole ? `${childKind}: ${title}` : candidate ? `${candidate}: ${title}` : title)}"${r.id === activeId ? ' aria-current="page"' : ''}>
       <div class="name" data-part="run-title">${selected ? '<span class="sr-only">Selected: </span>' : ''}${forkPrefix}${candidate ? `<span class="evals-candidate-tag">${highlightSearchMatch(candidate, q)}</span>` : highlightSearchMatch(title, q)}</div>
       </a>
+      ${planMatch ? `<a class="run-where run-plan-link" data-part="run-where" data-key="plan-match-${esc(r.id)}" href="#${encodeURIComponent(r.id)}/${PLANNING_PAGE}" aria-label="${esc(`Open plan for ${title}`)}">${whereHtml(hit, q)}</a>`
+        : hit ? `<div class="run-where" data-part="run-where">${whereHtml(hit, q)}</div>` : ''}
       <div class="sub" data-part="run-meta"><span class="sub-tags">
         ${['queued', 'paused'].includes(state.key) ? '' : sessionStatusHtml(reviewing ? latestReview.meta : meta)}
-        ${settledInList ? SETTLED_TAG : runStateTagHtml(reviewTag ? { ...state, key: 'reviewing' } : state)}
+        ${settledInList ? SETTLED_TAG : runStateTagHtml(reviewTag ? { ...state, key: 'reviewing' } : state, mergeReadyLabel)}
         ${groupRoot && !settledInList ? `<span class="run-group-counts">${esc(groupCountsLabel(meta.runGroup))}</span>` : ''}
         ${groupStep ? `<span class="run-group-step">Step ${groupStep}</span>` : ''}
         ${badges.questions && !state.countsQuestions ? `<span class="waiting-tag question-tag">${badges.questions} ${badges.questions === 1 ? 'question' : 'questions'}</span>` : ''}
@@ -1955,8 +1975,9 @@ export function renderList({ trustRunRefs = false } = {}) {
     return makeTrees(settled, () => 0).sort((a, b) => Math.min(...a.map(([r]) => settledOrder.get(r.id)))
       - Math.min(...b.map(([r]) => settledOrder.get(r.id))));
   };
-  if (q !== searchPagedQuery) {
-    searchPagedQuery = q;
+  const queryChanged = q !== listedQuery;
+  if (queryChanged) {
+    listedQuery = q;
     searchLimit = SEARCH_PAGE;
   }
   // Trees stay whole, so a page can end a few rows over.
@@ -1973,6 +1994,23 @@ export function renderList({ trustRunRefs = false } = {}) {
     searchDrawn += tree.length;
     return true;
   });
+  const insideMoreText = insideMore ? moreText(insideMore) : '';
+  const revealInside = async () => {
+    try {
+      const fresh = await nextInsideHits(q, insideOptions, inside.hits);
+      if (q !== contentQuery($('search').value)) return;
+      insideLimit = Math.max(insideLimit, inside.hits.length + fresh.length);
+      renderList();
+      const next = fresh[0] && $('list').querySelector(`.run-inside .run-link[data-id="${CSS.escape(fresh[0].id)}"]`);
+      (next || $('search')).focus();
+    } catch {
+      showToast('Could not load more runs. Try again.');
+    }
+  };
+  const insideClass = `run-inside${insideResult?.status === 'loading' ? ' is-pending' : ''}`;
+  const insideHtml = () => (insideShown
+    ? `<section class="${insideClass}" data-part="run-inside" aria-labelledby="run-inside-head"><p id="run-inside-head" class="run-inside-head">${esc(insideHeading(insideResult, inside.count))}</p><div class="run-inside-body">${insideEntries.map(entry => renderRun(entry, true)).join('')}</div><button type="button" class="search-more run-inside-more"${insideMore ? '' : ' hidden'}>${esc(insideMoreText)}</button></section>`
+    : '');
   const searchMoreHtml = () => (waiting
     ? `<button id="search-more" class="search-more" type="button" data-key="search-more">Show ${Math.min(waiting, SEARCH_PAGE)} more</button>` : '');
   const orderGroups = () => {
@@ -2010,7 +2048,9 @@ export function renderList({ trustRunRefs = false } = {}) {
   if (!realDom) {
     const shelf = settledShelfHtml(settled, shelfTrees, renderRun, settled.length + heldCount);
     const writeList = html => keepProjectIcons('#list', () => { listEl.innerHTML = html; });
-    if (allSettled) {
+    if (noRuns) {
+      writeList(`<div id="filter-empty">${NO_RUNS_HTML}</div>${shelf}`);
+    } else if (allSettled) {
       writeList(`<div id="filter-empty"><p>All settled</p></div>${shelf}`);
     } else if (emptyMatch) {
       const narrowing = tagged ? 'these filters' : 'your search';
@@ -2026,7 +2066,7 @@ export function renderList({ trustRunRefs = false } = {}) {
         cleared: tagged ? 'Filters' : 'Search',
       });
     } else if (groupBy === 'none') {
-      writeList(pageOf(trees).flat().map(entry => renderRun(entry)).join('') + searchMoreHtml() + shelf);
+      writeList(pageOf(trees).flat().map(entry => renderRun(entry)).join('') + searchMoreHtml() + insideHtml() + shelf);
     } else {
       const ordered = orderGroups();
       const drawnGroups = [];
@@ -2043,7 +2083,7 @@ export function renderList({ trustRunRefs = false } = {}) {
         const head = `<button class="run-group-head" type="button" data-group="${esc(storageKey)}" aria-expanded="${!collapsed}"><span class="chevron" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="m4 6 4 4 4-4"/></svg></span>${groupBy === 'project' ? projectIconHtml(group.path, group.label) : ''}<span class="run-group-label">${esc(group.label)}</span>${group.path ? unpushedMainHtml(group.path) : ''}</button>`;
         return `<section class="run-group" data-part="run-group">${head}<div class="run-group-body"${collapsed ? ' hidden' : ''}>${groupTrees.flat().map(entry => renderRun(entry)).join('')}</div></section>`;
       }).join('');
-      writeList(groupsHtml + searchMoreHtml() + shelf);
+      writeList(groupsHtml + searchMoreHtml() + insideHtml() + shelf);
       try { localStorage.setItem('orcSidebarCollapsedGroups', JSON.stringify(collapsedGroups)); } catch (e) {}
       watchRepoSync(drawnGroups.map(group => group.path), renderList);
     }
@@ -2056,25 +2096,7 @@ export function renderList({ trustRunRefs = false } = {}) {
     }
     document.querySelectorAll('.run').forEach(el => {
       el.classList.toggle('active', el.dataset.id === activeId);
-      // A plan's waiting step has no run yet: it opens the plan it waits in.
-      const opens = el.dataset.opens || el.dataset.id;
-      el.onclick = event => {
-        setFocusRunDestination(document.body.classList.contains('sidebar-open'));
-        const selectedRunId = decodeURIComponent(location.hash.slice(1).split('/')[0] || '');
-        const alreadySelected = opens === selectedRunId;
-        setSidebarOpen(false);
-        if (focusRunDestination && alreadySelected) {
-          event.preventDefault();
-          setFocusRunDestination(false);
-          $('title').focus();
-          return;
-        }
-        // Picking another run while Run Control is open opens that run's Run
-        // Control; picking the open run itself still leaves for its Chat.
-        const keepControl = !alreadySelected && location.hash.slice(1).split('/').slice(1).join('/') === CONTROL_KEY;
-        if (keepControl) event.preventDefault();
-        location.hash = encodeURIComponent(opens) + (keepControl ? `/${CONTROL_KEY}` : '');
-      };
+      el.onclick = event => openSidebarRow(el, event);
     });
     // Stop the click reaching .run's own onclick so it opens the PR, not the run.
     document.querySelectorAll('.pr-tag, a.pushed-tag').forEach(el => el.onclick = event => event.stopPropagation());
@@ -2127,6 +2149,8 @@ export function renderList({ trustRunRefs = false } = {}) {
       rows?.[firstNew]?.focus();
       announce(`${Math.min(settled.length, settledLimit)} of ${settled.length} settled runs shown`);
     };
+    const insideButton = listEl.querySelector?.('.run-inside-more');
+    if (insideButton) insideButton.onclick = revealInside;
     const searchMore = $('search-more');
     if (searchMore) searchMore.onclick = () => {
       const firstNew = searchDrawn;
@@ -2162,8 +2186,8 @@ export function renderList({ trustRunRefs = false } = {}) {
   const liveGroupKeys = new Set();
 
   const resolveRow = (entry, withProject, shelved) => {
-    const [r, depth, last] = entry;
-    const cacheKey = `${shelved ? 'shelf' : 'main'}:${r.id}`;
+    const [r, depth, last, hit] = entry;
+    const cacheKey = `${shelved ? 'shelf' : hit ? 'inside' : 'main'}:${r.id}`;
     liveRowKeys.add(cacheKey);
     const cached = rowDomCache.get(cacheKey);
     if (r.waitingStep) {
@@ -2190,7 +2214,7 @@ export function renderList({ trustRunRefs = false } = {}) {
     const canToggleForks = !q && (orchestrating(r.id) || startedPlanHosts.has(r.id));
     const warning = runWarnings.get(r.id)?.message || '';
     const iconState = withProject ? (projectIconState.get(runProjectPath(r)) || '') : '';
-    const contextKey = `${globalContextKey}|${depth ? 1 : 0}|${last ? 1 : 0}|${withProject ? 1 : 0}|${shelved ? 1 : 0}|${isActive ? 1 : 0}|${isActive ? docHasFocus : ''}|${q}|${parentId || ''}|${planHosts.has(r.id) ? 1 : 0}|${startedPlanHosts.has(r.id) ? 1 : 0}|${childCounts.get(r.id) || 0}|${canToggleForks ? 1 : 0}|${forksOpen ? 1 : 0}|${settledByHand ? 1 : 0}|${settledInList ? 1 : 0}|${revealed ? 1 : 0}|${selected ? 1 : 0}|${priorityRootId}|${warning}|${iconState}|${reviews.length}`;
+    const contextKey = `${globalContextKey}|${depth ? 1 : 0}|${last ? 1 : 0}|${withProject ? 1 : 0}|${shelved ? 1 : 0}|${isActive ? 1 : 0}|${isActive ? docHasFocus : ''}|${q}|${parentId || ''}|${planHosts.has(r.id) ? 1 : 0}|${startedPlanHosts.has(r.id) ? 1 : 0}|${childCounts.get(r.id) || 0}|${canToggleForks ? 1 : 0}|${forksOpen ? 1 : 0}|${settledByHand ? 1 : 0}|${settledInList ? 1 : 0}|${revealed ? 1 : 0}|${selected ? 1 : 0}|${priorityRootId}|${warning}|${iconState}|${reviews.length}|${hit ? `${hit.where}:${hit.path || ''}` : ''}`;
 
     if (trustRunRefs && cached && cached.el && cached.runRef === r && cached.parentRef === parentRun
         && cached.reviewRef === latestReview && cached.contextKey === contextKey && now < cached.nextAgeAt) {
@@ -2222,7 +2246,11 @@ export function renderList({ trustRunRefs = false } = {}) {
   let groupDescriptors = null;
   let emptyStateHtml = '';
 
-  if (allSettled) {
+  if (noRuns) {
+    lastClearFiltersOpts = null;
+    emptyStateHtml = NO_RUNS_HTML;
+    delete listEl.dataset.groupBy;
+  } else if (allSettled) {
     lastClearFiltersOpts = null;
     emptyStateHtml = '<p>All settled</p>';
     delete listEl.dataset.groupBy;
@@ -2301,6 +2329,16 @@ export function renderList({ trustRunRefs = false } = {}) {
     shelfRowSlots = page.map(row => resolveRow(row, true, true));
   }
 
+  const insideSlots = insideShown ? insideEntries.map(entry => resolveRow(entry, true, false)) : [];
+
+  const canAnchorList = !leavingRunId && !searchChanged && !queryChanged
+    && lastListGroupBy === groupBy && lastListSortBy === sidebarSortBy;
+  const listAnchor = canAnchorList ? captureScrollAnchor(listEl) : null;
+  const drawerAnchor = !leavingRunId && shelfDrawn && shelfDrawerBodyEl?.isConnected
+    ? captureScrollAnchor(shelfDrawerBodyEl) : null;
+  lastListGroupBy = groupBy;
+  lastListSortBy = sidebarSortBy;
+
   if (pendingCreations.length) {
     if (!htmlTemplateEl) htmlTemplateEl = document.createElement('template');
     htmlTemplateEl.innerHTML = pendingCreations.map(slot => slot.html).join('');
@@ -2370,6 +2408,21 @@ export function renderList({ trustRunRefs = false } = {}) {
     desiredListChildren.push(searchMoreEl);
   }
 
+  if (insideShown) {
+    if (!insideSectionEl) {
+      insideSectionEl = htmlToElement('<section data-part="run-inside" aria-labelledby="run-inside-head"><p id="run-inside-head" class="run-inside-head"></p><div class="run-inside-body"></div><button type="button" class="search-more run-inside-more"></button></section>');
+    }
+    const [headEl, bodyEl, moreEl] = insideSectionEl.children;
+    if (insideSectionEl.className !== insideClass) insideSectionEl.className = insideClass;
+    const heading = insideHeading(insideResult, inside.count);
+    if (headEl.textContent !== heading) headEl.textContent = heading;
+    reconcileChildren(bodyEl, insideSlots.map(syncReusedActive).filter(Boolean));
+    moreEl.onclick = revealInside;
+    if (moreEl.hidden !== !insideMore) moreEl.hidden = !insideMore;
+    if (moreEl.textContent !== insideMoreText) moreEl.textContent = insideMoreText;
+    desiredListChildren.push(insideSectionEl);
+  }
+
   if (shelfTotalCount > 0) {
     if (!shelfHeadingEl) {
       shelfHeadingEl = htmlToElement('<h2 id="settled-shelf" class="settled-heading" data-part="settled-shelf"><button id="settled-head" type="button" data-key="settled-toggle" aria-expanded="false" aria-controls="settled-body"><span class="chevron" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="m4 6 4 4 4-4"/></svg></span>Settled <span class="settled-count"></span></button></h2>');
@@ -2390,18 +2443,25 @@ export function renderList({ trustRunRefs = false } = {}) {
       const motionClass = shelfMotion ? (shelfMotion.dir === 'open' ? ' is-opening' : ' is-closing') : '';
       const scrimClass = `settled-scrim${motionClass}`;
       const drawerClass = `settled-drawer${motionClass}`;
-      if (!shelfScrimEl || shelfScrimEl.className !== scrimClass) {
+      const scrimClassChanged = !shelfScrimEl || shelfScrimEl.className !== scrimClass;
+      const drawerClassChanged = !shelfDrawerEl || shelfDrawerEl.className !== drawerClass;
+      if (!shelfScrimEl) {
         shelfScrimEl = htmlToElement(`<div id="settled-scrim" class="${scrimClass}" aria-hidden="true"></div>`);
+      } else if (scrimClassChanged) {
+        shelfScrimEl.className = scrimClass;
       }
-      if (!shelfDrawerEl || shelfDrawerEl.className !== drawerClass) {
+      if (!shelfDrawerEl) {
         shelfDrawerEl = htmlToElement(`<div id="settled-drawer" class="${drawerClass}" data-part="settled-drawer"></div>`);
+      } else if (drawerClassChanged) {
+        shelfDrawerEl.className = drawerClass;
       }
       if (!shelfDrawerBodyEl) shelfDrawerBodyEl = htmlToElement('<div id="settled-body" role="group" aria-labelledby="settled-head"></div>');
       const delay = shelfMotion ? `-${shelfMotion.elapsed}ms` : '';
-      for (const el of [shelfScrimEl, shelfDrawerEl]) {
-        if (el.style.getPropertyValue('--drawer-t') !== delay) {
-          if (delay) el.style.setProperty('--drawer-t', delay);
-          else el.style.removeProperty('--drawer-t');
+      for (const [el, changed] of [[shelfScrimEl, scrimClassChanged], [shelfDrawerEl, drawerClassChanged]]) {
+        if (!delay) {
+          if (el.style.getPropertyValue('--drawer-t')) el.style.removeProperty('--drawer-t');
+        } else if (changed || !el.isConnected) {
+          el.style.setProperty('--drawer-t', delay);
         }
       }
       const drawerBodyChildren = shelfRowSlots.map(syncReusedActive).filter(Boolean);
@@ -2413,12 +2473,16 @@ export function renderList({ trustRunRefs = false } = {}) {
       }
       reconcileChildren(shelfDrawerBodyEl, drawerBodyChildren);
       reconcileChildren(shelfDrawerEl, [shelfHeadingEl, shelfDrawerBodyEl]);
-      if (drawerScroll) shelfDrawerBodyEl.scrollTop = drawerScroll;
       desiredListChildren.push(shelfScrimEl, shelfDrawerEl);
     }
   }
 
   reconcileChildren(listEl, desiredListChildren);
+  if (shelfDrawn && drawerScroll && shelfDrawerBodyEl && shelfDrawerBodyEl.scrollTop !== drawerScroll) {
+    shelfDrawerBodyEl.scrollTop = drawerScroll;
+  }
+  restoreScrollAnchor(shelfDrawerBodyEl, drawerAnchor);
+  restoreScrollAnchor(listEl, listAnchor);
 
   for (const [key, entry] of rowDomCache) {
     if (!liveRowKeys.has(key)) {
@@ -2441,6 +2505,8 @@ export function renderList({ trustRunRefs = false } = {}) {
   return cleared;
 }
 let searchAnnounceTimer;
+// Content matches arrive after the title matches drawn from memory.
+onContentResults(term => { if (term === contentQuery($('search').value)) renderList(); });
 // ⌘Z takes back the last Settle. A text field keeps it for its own undo once
 // something has been typed since that Settle; until then it has nothing newer
 // to undo, and a Settle from a run's chat lands in the new-run composer.
@@ -2482,10 +2548,8 @@ function endPriorityDrag() {
 // the list, and every render draws a new one.
 const gutterSize = new ResizeObserver(entries => {
   for (const { target } of entries) target.style.setProperty('--list-gutter', `${target.offsetWidth - target.clientWidth}px`);
-  syncRowIntrinsicHeight(true);
-  // The sidebar opening from collapsed gives the list its first layout, and a
-  // list that changes height can cover the row it just showed.
-  revealOpenRunRow(revealPending || heldRunId);
+  // The sidebar opening from collapsed gives the list its first layout.
+  if (revealPending) revealOpenRunRow(revealPending);
 });
 gutterSize.observe($('list'));
 let gutterDrawer = null;
@@ -2542,7 +2606,6 @@ const fitVisibleRunTags = () => {
 };
 // A web font that arrives late widens every tag without resizing the line.
 document.fonts?.ready.then(() => {
-  syncRowIntrinsicHeight(true);
   fitVisibleRunTags();
 });
 
@@ -2562,7 +2625,6 @@ onRowRemoved = el => {
 };
 onListReconciled = () => {
   const list = $('list');
-  syncRowIntrinsicHeight();
   const shelf = list.querySelector(':scope > .settled-heading');
   if (shelf !== observedShelfEl) {
     shelfSize.disconnect();
@@ -2576,6 +2638,28 @@ onListReconciled = () => {
     if (drawer) gutterSize.observe(drawer);
   }
 };
+
+function openSidebarRow(row, event) {
+  const planLink = event?.target?.closest?.('.run-plan-link');
+  if (planLink && (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) return;
+  // A waiting step opens its plan until the step has a run of its own.
+  const opens = row.dataset.opens || row.dataset.id;
+  setFocusRunDestination(document.body.classList.contains('sidebar-open'));
+  const selectedRunId = decodeURIComponent(location.hash.slice(1).split('/')[0] || '');
+  const alreadySelected = opens === selectedRunId;
+  setSidebarOpen(false);
+  if (focusRunDestination && (planLink ? location.hash === planLink.hash : alreadySelected)) {
+    event.preventDefault();
+    setFocusRunDestination(false);
+    $('title').focus();
+    return;
+  }
+  if (planLink) return;
+  // Keep Run Control when switching runs from that tab.
+  const keepControl = !alreadySelected && location.hash.slice(1).split('/').slice(1).join('/') === CONTROL_KEY;
+  if (keepControl) event.preventDefault();
+  location.hash = encodeURIComponent(opens) + (keepControl ? `/${CONTROL_KEY}` : '');
+}
 
 $('list').addEventListener('click', async event => {
   const target = event.target instanceof Element ? event.target : null;
@@ -2619,7 +2703,7 @@ $('list').addEventListener('click', async event => {
     groupHead.parentElement.querySelector('.run-group-body').hidden = collapsed;
     collapsedGroups[groupHead.dataset.group] = collapsed;
     try { localStorage.setItem('orcSidebarCollapsedGroups', JSON.stringify(collapsedGroups)); } catch (e) {}
-    if (($('search').value || '').trim()) renderList();
+    if (listedQuery) renderList();
     return;
   }
   if (target.closest('#settled-head')) {
@@ -2652,20 +2736,7 @@ $('list').addEventListener('click', async event => {
   }
   const row = target.closest('.run');
   if (!row) return;
-  const opens = row.dataset.opens || row.dataset.id;
-  setFocusRunDestination(document.body.classList.contains('sidebar-open'));
-  const selectedRunId = decodeURIComponent(location.hash.slice(1).split('/')[0] || '');
-  const alreadySelected = opens === selectedRunId;
-  setSidebarOpen(false);
-  if (focusRunDestination && alreadySelected) {
-    event.preventDefault();
-    setFocusRunDestination(false);
-    $('title').focus();
-    return;
-  }
-  const keepControl = !alreadySelected && location.hash.slice(1).split('/').slice(1).join('/') === CONTROL_KEY;
-  if (keepControl) event.preventDefault();
-  location.hash = encodeURIComponent(opens) + (keepControl ? `/${CONTROL_KEY}` : '');
+  openSidebarRow(row, event);
 });
 
 $('list').addEventListener('keydown', event => {
@@ -2711,7 +2782,9 @@ $('list').addEventListener('dragend', endPriorityDrag);
 // Draws a search still waiting on its pause, so a key that acts on the
 // results acts on what was typed.
 function flushSearchRender() {
-  if (searchRenderTimer !== undefined) renderList();
+  if (searchRenderTimer === undefined) return;
+  cancelSearchPause();
+  renderList();
 }
 // The rows' links in `scope`, top to bottom, leaving out rows a closed group
 // hides. The list's own rows leave out the Settled shelf's.
@@ -2735,8 +2808,8 @@ const clearSearch = () => clearFilters({ clearSearch: true, cleared: 'Search' })
 // The list waits for a pause in typing; clearing the field draws at once.
 $('search').oninput = () => {
   syncSearchClear();
-  clearTimeout(searchRenderTimer);
-  if ($('search').value.trim()) searchRenderTimer = setTimeout(renderList, SEARCH_DEBOUNCE_MS);
+  cancelSearchPause();
+  if ($('search').value.trim()) searchRenderTimer = setTimeout(flushSearchRender, SEARCH_DEBOUNCE_MS);
   else renderList();
   clearTimeout(searchAnnounceTimer);
   searchAnnounceTimer = setTimeout(() => announce(searchShownText()), 500);
@@ -2815,7 +2888,7 @@ const FILTER_VALUES = {
   attention: () => ['true', 'false'],
   outcome: () => ['answered'],
   status: () => ['running', 'awaiting-gate', 'escalated', 'merging', 'merging-to-parent', 'complete', 'merged', 'merged-to-parent', 'cancelled'],
-  phase: () => ['clarification', 'plan', 'build', 'verify', 'ship', 'grilling', 'review', 'mvp', 'qa', 'recap', 'present', 'done'],
+  phase: () => ['launching', 'clarification', 'plan', 'build', 'verify', 'ship', 'grilling', 'review', 'mvp', 'qa', 'recap', 'present', 'done'],
   repo: () => [...new Set(runs.map(r =>
     ((r.meta || {}).mainRepoPath || (r.meta || {}).repoPath || '').split('/').pop().toLowerCase()
   ).filter(Boolean))].sort(),
@@ -2936,9 +3009,7 @@ function renderFilterMenu() {
   // phone's screen.
   filterMenu.floatingLayer?.update();
 }
-// The element dismisses itself on Escape, outside pointer and scroll, and
-// restores focus to its own trigger — but the shell still closes every overlay
-// on a route change, and that path must not steal focus back.
+// Route changes close the overlay without pulling focus back to its trigger.
 orcRegisterOverlayCloser('filter-menu', () => filterMenu.close('programmatic', false));
 export function selectFilterView(id) {
   activeViewId = id || fallbackViewId();

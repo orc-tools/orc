@@ -313,7 +313,7 @@ export function mountBoard(slot, { signal, saved, loadRules, saveRules, changed,
     const note = card.querySelector('[data-orch-note]');
     note.hidden = !(route && !found);
     note.textContent = note.hidden ? '' : job.id === LEAD
-      ? 'This model is not on offer here, so the composer keeps its own.'
+      ? 'This model is not on offer here, so this preset stays hidden from the model picker.'
       : job.id === PLANNER ? 'This model is not on offer here, so plans start on the Lead.'
       : 'This model is not on offer here, so tasks with this job fail until you change it.';
     jackOf(job.id).setAttribute('aria-label', found

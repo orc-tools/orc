@@ -24,6 +24,7 @@
   --z-tooltip: 20;
   --z-sidebar-backdrop: 80;
   --z-sidebar: 90;
+  --z-menu: 100;
   --control-border: color-mix(in srgb, var(--border) 65%, var(--heading));
   --focus: var(--green);
   --button-hover: color-mix(in srgb, var(--accent) 10%, var(--bg));

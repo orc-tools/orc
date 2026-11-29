@@ -452,7 +452,12 @@ def _delete(store, run_id, record, claude_home=None):
         record = _read(store, run_id)
     with contextlib.suppress(Exception):
         headless_session.interrupt(str(folder), wait=1.0)
-    shutil.rmtree(folder, ignore_errors=True)
+    # The turn can still record its exit after interrupt returns. Remove the
+    # name it knows before emptying the directory so it cannot recreate locks.
+    retired = folder.with_name(".closed-" + uuid.uuid4().hex)
+    with contextlib.suppress(FileNotFoundError):
+        folder.rename(retired)
+        shutil.rmtree(retired, ignore_errors=True)
     _forget_claude_session((record or {}).get("claudeSession"), claude_home)
 
 

@@ -80,6 +80,7 @@
 .nc-ticket-badge[data-tint="cyan"] { --tint: var(--cyan); }
 .nc-ticket-badge[data-tint="orange"] { --tint: var(--orange); }
 .nc-ticket-badge[data-tint="purple"] { --tint: var(--purple); }
+.nc-ticket-badge[data-tint="accent"] { --tint: var(--accent); }
 .nc-prompt-tickets { display: flex; flex-wrap: wrap; gap: 6px; padding: 12px 16px 0; }
 .nc-prompt-tickets[hidden] { display: none; }
 .newconv-prompt.has-tickets #nc-prompt { padding-top: 10px; }
@@ -93,18 +94,19 @@
   0% { transform: scale(.55); }
   60% { transform: scale(1.08); }
 }
-.nc-ticket-badge-link {
+.nc-ticket-badge-label, .nc-ticket-badge-link {
   display: inline-flex; align-items: center; gap: 6px; padding: 0 7px 0 8px;
   color: color-mix(in srgb, var(--tint) 40%, var(--heading));
   font: 650 11.5px/1 "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .04em;
   text-decoration: none;
 }
+.nc-ticket-badge-label { letter-spacing: .02em; }
 .nc-ticket-badge-link:hover { text-decoration: underline; text-underline-offset: 3px; }
 .nc-ticket-badge-glyph { width: 13px; height: 13px; flex: none; }
-/* A meeting's badge names it in full; a long title ends in an ellipsis. */
-.nc-meeting-badge { max-width: 100%; }
-.nc-meeting-badge .nc-ticket-badge-link { min-width: 0; letter-spacing: .02em; }
-.nc-meeting-badge .nc-ticket-badge-link > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A meeting's or plan's badge names it in full; a long title ends in an ellipsis. */
+.nc-meeting-badge, .nc-plan-badge { max-width: 100%; }
+.nc-meeting-badge .nc-ticket-badge-link, .nc-plan-badge .nc-ticket-badge-link { min-width: 0; letter-spacing: .02em; }
+.nc-meeting-badge .nc-ticket-badge-link > span, .nc-plan-badge .nc-ticket-badge-link > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nc-ticket-badge-remove {
   display: inline-flex; align-items: center; justify-content: center; width: 24px; padding: 0;
   border: 0; border-left: 1px solid color-mix(in srgb, var(--tint) 34%, transparent);
@@ -114,8 +116,8 @@
 .nc-ticket-badge-remove:hover { color: var(--heading); background: color-mix(in srgb, var(--tint) 18%, transparent); }
 .nc-ticket-badge-link:focus-visible, .nc-ticket-badge-remove:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .note-menu {
-  position: fixed; z-index: 80; display: flex; flex-direction: column; min-width: 200px; padding: 5px;
-  border: 1px solid var(--control-border); border-radius: 10px; background: var(--panel);
+  position: fixed; inset: auto; z-index: var(--z-menu); display: flex; flex-direction: column; min-width: 200px; margin: 0; padding: 5px;
+  border: 1px solid var(--control-border); border-radius: 10px; background: var(--panel); color: inherit;
   box-shadow: var(--float-shadow); transform-origin: 0 0;
 }
 .note-menu[hidden] { display: none; }
@@ -200,8 +202,10 @@
 /* Transparent borders keep the launch controls quiet until hovered or open. */
 .nc-startbar-config {
   --orc-control-border: transparent;
+  -webkit-user-select: none; user-select: none;
   display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0;
 }
+.nc-startbar-config[hidden] { display: none; }
 .nc-startbar-config > .newconv-field { flex-direction: row; align-items: center; gap: 4px; flex: none; min-width: 0; }
 .nc-startbar-config > .newconv-field ~ .newconv-field::before {
   content: ""; flex: none; width: 1px; height: 18px; margin-inline: 4px; background: var(--border);
@@ -335,6 +339,43 @@
 .nc-evals-head h3 { margin: 0; color: var(--heading); font-size: 13px; font-weight: 600; letter-spacing: normal; text-transform: none; }
 .nc-evals-hint { flex: 1 1 240px; margin: 0; color: var(--muted-strong); font-size: 12px; }
 .nc-evals-count { color: var(--muted-strong); font-size: 12px; font-variant-numeric: tabular-nums; }
+/* Lineups: the box's saved sets of rows. The trigger is a pill like Add
+   candidate; the panel, its placement and --float-shadow belong to <orc-menu>. */
+.nc-evals-lineups { align-self: center; --orc-menu-min-width: 300px; --orc-menu-max-width: 340px; }
+.nc-evals-lineups::part(trigger) {
+  height: 26px; block-size: 26px; min-block-size: 26px; padding: 0 8px 0 10px; gap: 4px;
+  border: 1px solid var(--control-border, var(--border)); border-radius: 999px; background: none;
+  color: var(--heading); font-size: 12px; font-weight: 500; cursor: var(--orc-cursor-pointer, pointer);
+}
+.nc-evals-lineups::part(trigger):hover, .nc-evals-lineups[open]::part(trigger) { border-color: var(--orc-green, var(--border)); }
+.nc-lineup-item {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 10px; align-items: center; width: 100%;
+  padding: 6px 10px; border: 0; border-radius: 6px; background: none; color: var(--heading);
+  font: inherit; text-align: left; cursor: var(--orc-cursor-pointer, pointer);
+}
+.nc-lineup-item:is(:hover, :focus-visible):not(:disabled) { background: var(--chip); }
+.nc-lineup-item:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.nc-lineup-item:disabled { cursor: default; }
+.nc-lineup-item:disabled .nc-lineup-name { color: var(--muted-strong); }
+.nc-lineup-name { min-width: 0; overflow: hidden; color: inherit; font-size: 13px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.nc-lineup-summary { grid-column: 1; min-width: 0; overflow: hidden; color: var(--muted-strong); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.nc-lineup-count { grid-row: 1 / span 2; grid-column: 2; color: var(--muted-strong); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.nc-lineup-sep { height: 1px; margin: 6px 4px; background: var(--border); }
+.nc-lineup-label { padding: 6px 10px 2px; color: var(--muted-strong); font-size: 11px; font-weight: 600; }
+.nc-lineup-empty { margin: 0; padding: 4px 10px 6px; color: var(--muted-strong); font-size: 12px; }
+.nc-lineup-empty[hidden] { display: none; }
+.nc-evals-lineup-note { margin: 0; color: var(--muted-strong); font-size: 12px; }
+.nc-evals-lineup-note[hidden] { display: none; }
+.nc-lineup-warn { margin: 6px 0 0; color: var(--muted-strong); font-size: 12px; }
+.nc-lineup-warn[hidden] { display: none; }
+.nc-lineup-actions { display: flex; justify-content: flex-end; gap: 6px; }
+.nc-lineup-manage { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.nc-lineup-manage-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 10px; align-items: center;
+  padding: 6px 0; border-top: 1px solid var(--border);
+}
+.nc-lineup-manage-row:first-child { border-top: 0; }
+.nc-lineup-manage-acts { grid-row: 1 / span 2; grid-column: 2; display: flex; gap: 4px; }
 .nc-evals-rows { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
 .nc-evals-row { padding: 5px 6px 5px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); }
 .nc-evals-row.is-unavailable { border-color: color-mix(in srgb, var(--red) 55%, var(--border)); }
@@ -394,6 +435,7 @@
   }
   .nc-evals-own { justify-self: end; }
   .nc-evals-own, .nc-evals-add { height: auto; min-height: 44px; }
+  .nc-evals-lineups::part(trigger) { height: 44px; block-size: 44px; min-block-size: 44px; padding-inline: 14px 12px; }
   .nc-evals-remove { width: 44px; height: 44px; }
 }
 @media (prefers-reduced-motion: reduce) { .nc-evals-own { transition: none; } }
@@ -403,24 +445,6 @@
   .nc-evals-own[aria-pressed="true"] svg { color: HighlightText; }
 }
 orc-effort-slider { display: block; width: 100%; min-width: 210px; height: 34px; }
-/* /orc is the only mode there is now, so the picker is a static label, not
-   a control — same flex-column shape as the field beside it (label font
-   size/weight matched to <orc-select>'s own shadow-DOM label so the two
-   line up), with no interactive affordance (no button, no focus ring, no
-   click target). */
-/* The transport picker is the design-system <orc-segmented> component. Its
-   theme bridge comes from the shared --orc-* layer at :root. Two things stay
-   local: the layout, and the one deliberate deviation from the shared layer —
-   segment labels take the heading colour, not the body text colour, so
-   unselected segments stay legible at 12px. */
-orc-segmented.newconv-transport {
-  display: inline-flex;
-  --orc-text: var(--heading);
-}
-/* The class selector above outranks the UA's bare [hidden] rule, so the
-   transport toggle needs its own override to actually disappear when
-   launchAvailable is false (In-5). */
-orc-segmented.newconv-transport[hidden] { display: none; }
 /* The new-conversation prompt owns this glowing-composer treatment. */
 .newconv-prompt {
   position: relative; isolation: isolate;
@@ -494,6 +518,32 @@ orc-segmented.newconv-transport[hidden] { display: none; }
 .nc-startbar .newconv-prompt { z-index: 1; border-radius: var(--composer-radius, 16px); }
 #nc-prompt { min-height: 0; max-height: 40vh; overflow-y: auto; padding: 16px 18px 6px; font-size: 15px; }
 .nc-startbar .newconv-prompt footer { border-top: 0; padding: 4px 10px 10px; }
+.nc-startbar .newconv-prompt footer:has(> .nc-startbar-config[hidden]) { justify-content: flex-end; }
+.nc-repeat {
+  position: absolute; inset: 0; display: flex; flex-direction: column;
+  padding: 16px 12px 10px 18px; overflow: auto;
+}
+.nc-repeat strong { font-weight: 600; font-size: 16px; line-height: 1.4; color: var(--heading); }
+.nc-repeat strong:focus { outline: none; }
+.nc-repeat-description {
+  flex: 1 1 auto; min-height: 1.5em; overflow: auto; margin: 4px 0 8px;
+  color: var(--muted-strong); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.nc-repeat-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.nc-repeat-actions a { margin-inline-end: auto; color: var(--accent); font-size: 13px; font-weight: 600; text-underline-offset: 3px; }
+.nc-repeat-edit {
+  padding: 6px 4px; border: 0; background: transparent; color: var(--text);
+  font: 600 13px/1.4 var(--orc-font-sans); cursor: var(--orc-cursor-pointer, pointer);
+}
+.nc-repeat-edit:hover { color: var(--heading); text-decoration: underline; }
+.nc-repeat-edit:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.newconv-prompt:has(> .nc-repeat) > :not(.nc-repeat) { visibility: hidden; }
+.nc-repeat-hint { display: none; }
+.newconv-prompt:has(> .nc-repeat) + .nc-tray { position: relative; }
+.newconv-prompt:has(> .nc-repeat) + .nc-tray > :not(.nc-repeat-hint) { visibility: hidden; }
+.newconv-prompt:has(> .nc-repeat) + .nc-tray > .nc-repeat-hint {
+  position: absolute; inset-inline: 14px; align-self: flex-start; display: block;
+}
 /* Soft always-on focus cue that lives in the beam itself: focus lights a
    faint green rim under the sweeping gradient (plus the speed-up in the
    motion block). Keyboard focus still gets the full ring above. */
@@ -558,6 +608,12 @@ orc-segmented.newconv-transport[hidden] { display: none; }
 #nc-status:is(.launching, .error, .needs-trust, .blocked, :not(.keys)) + .nc-newline-hint { display: none; }
 /* Enter writes a plan where it used to build, so the hint leads with that. */
 .nc-status > strong { color: var(--heading); font-weight: 600; }
+.nc-setup-link {
+  color: var(--accent-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.nc-setup-link:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 2px; }
 .nc-status.needs-trust { display: flex; flex-wrap: wrap; gap: 8px; color: var(--text); }
 .nc-status.needs-trust button { font: inherit; color: var(--accent); background: none; border: 1px solid currentColor; border-radius: 4px; padding: 6px 10px; min-height: 44px; cursor: var(--orc-cursor-pointer, pointer); }
 .nc-status.needs-trust button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
@@ -609,6 +665,40 @@ orc-segmented.newconv-transport[hidden] { display: none; }
 @media (min-width: 701px) {
   .nc-startbar .newconv-prompt footer > .nc-actions:has(> .prompt-dictation-progress:not([hidden])) { flex: 1 1 0; }
 }
+/* The Plan button's menu: Plan first or Build now. The chosen row carries a
+   tick and a tint, not the design system's checked-row edge, and each row
+   names its choice above the line saying what it does. */
+#nc-start::part(menu) { width: 250px; box-shadow: var(--float-shadow); }
+/* The joined edge stays square even where a theme rounds every button, and
+   with nothing to choose the arrow goes and the button is whole again. */
+#nc-start > #nc-send { --orc-button-radius: var(--orc-split-button-radius) 0 0 var(--orc-split-button-radius); }
+#nc-start[data-no-choice]::part(trigger) { display: none; }
+#nc-start[data-no-choice] > #nc-send { --orc-button-radius: var(--orc-split-button-radius); }
+/* Pointing at either half, or opening the menu, lights both halves: the arrow
+   takes the hover fill on its own, so the button takes it too, or the step
+   between the two fills reads as a second line beside the divider. */
+#nc-start:not([data-no-choice]):is(:hover, [open]) > #nc-send:not([disabled])::part(button) {
+  background: var(--orc-split-button-fill-hover); border-color: var(--orc-split-button-fill-hover);
+}
+/* While Start is disabled (empty draft, busy, or blocked), the arrow stays
+   clickable so you can pick Plan first or Build now before typing, but it
+   takes the same muted opacity and rest fill so both halves stay one colour
+   across the divider, including on hover and while the menu is open. */
+#nc-start:has(> #nc-send[disabled])::part(trigger) {
+  opacity: 0.5;
+  background: var(--orc-split-button-fill);
+}
+#nc-start .nc-start-choice {
+  align-items: flex-start; gap: 8px; padding: 7px 10px 7px 8px;
+  border-inline-start-color: transparent; border-radius: 6px;
+  color: var(--text); font-weight: 400;
+}
+#nc-start .nc-start-choice[aria-checked="true"] { background: var(--chip); }
+#nc-start .nc-start-choice:not([aria-checked="true"]) .nc-start-tick { visibility: hidden; }
+.nc-start-tick { flex: none; margin-top: 3px; color: var(--green-text); }
+.nc-start-choice-text { display: grid; gap: 1px; min-width: 0; }
+.nc-start-choice-name { color: var(--heading); font-size: 13px; font-weight: 600; line-height: 1.4; }
+.nc-start-choice-line { color: var(--muted-strong); font-size: 12px; line-height: 1.4; }
 .prompt-dictate.is-recording { background: color-mix(in srgb, var(--green) 16%, transparent); border-radius: 6px; }
 .prompt-dictate.is-recording svg { color: var(--green-text); }
 /* The composer's three actions are design-system buttons. Start and Create

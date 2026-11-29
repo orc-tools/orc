@@ -36,8 +36,11 @@ function fit(row) {
 
 export function fitLaunchBar(row) {
   if (!row) return;
-  // Waiting a frame lets the row settle after a change and keeps the
-  // observer from resizing what it is still reporting.
+  // The change bubbles on to the composer, which updates the launch label.
+  // Fit both changes together before the browser paints the wider controls.
+  row.addEventListener('change', () => queueMicrotask(() => fit(row)));
+
+  // Resize outside the observer's delivery loop.
   let frame = 0;
   const schedule = () => {
     if (!frame) frame = requestAnimationFrame(() => { frame = 0; fit(row); });

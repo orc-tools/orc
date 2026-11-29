@@ -6,6 +6,7 @@ import re
 import harness_context
 import headless_session
 import run_chat
+import run_lifecycle
 import run_tasks
 
 SHIP_NUDGE_FILE = ".ship-gate-nudged"
@@ -66,7 +67,7 @@ def evaluate_turn_exit_nudge(run_dir, meta, *, config_dir=None):
     # A deliberate stop must not trap the run in an endless nudge loop; touch a
     # one-shot marker per nudge kind so a second stop stays idle.
     root = Path(run_dir)
-    if meta.get("lifecycleVersion") == 4 and meta.get("branch") and meta.get("phase") != "ship":
+    if meta.get("lifecycleVersion") == 4 and meta.get("branch") and meta.get("phase") not in run_lifecycle.SHIP_GATE_PHASES:
         marker = root / SHIP_NUDGE_FILE
         if marker.exists():
             return None
@@ -77,13 +78,14 @@ def evaluate_turn_exit_nudge(run_dir, meta, *, config_dir=None):
         return (
             f"orc run `{run_id}` stopped with branch `{meta['branch']}` before opening the Ship gate, "
             "so Orc shows no Merge or PR button. Finish `minimal-shell.md` Ship now: write `pr-body.md` "
-            f"and run `orc-delivery-authority ship --run-dir {run_dir} --input <authority-json>` "
+            "and run `orc-delivery-authority review` for local review. Use `orc-delivery-authority ship` "
+            "only with a recorded advance Ship choice "
             "(or for a multi-repo run, publish and validate authority, run `orc-split-children`, and ship "
             "each child). To stop for the user's input instead, set `status=escalated` and ask one question."
         )
 
     if (not meta.get("branch")
-            and meta.get("phase") in ("grilling", "plan", "clarification")
+            and meta.get("phase") in (*run_lifecycle.LAUNCH_PHASES, "plan", "clarification")
             and (meta.get("lifecycleVersion") == 4 or meta.get("mode") in ("gated", "quick"))):
         marker = root / QUESTION_NUDGE_FILE
         if marker.exists() or not asks_question(last_turn_assistant_text(run_dir, meta)):

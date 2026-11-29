@@ -2,7 +2,7 @@
 
 import { $, announce, dotHtml, esc, runs, runState, toast } from './core.js';
 import { reducedMotion } from './motion.js';
-import { themeAllowsCharacterMotion } from './character-motion.js';
+import { SCENES } from './scene-poses.js';
 import { playingScene } from './page-scene.js';
 import { mountScene, playPrOpened, playYeet, recordScene } from './send-offs.js';
 import { defaultTheme, pickableFunModes } from './fun-modes.js';
@@ -10,8 +10,8 @@ import { formatBytes, revealInFinder } from './finder.js';
 // The full scenes tear the whole page, so the cards loop only the silent 3D
 // stage and the play button runs the silent full-screen scene.
 const GALLERY_DELIVERY_SCENES = [
-  { scene: 'pr', tag: 'Open PR', title: 'PR opened', when: 'Plays when Orc opens a pull request for a finished run.', play: theme => playPrOpened({ theme, force: true }) },
-  { scene: 'yeet', tag: 'Merged', title: 'Merged', when: 'Plays when a run is merged.', play: theme => playYeet({ theme, force: true }) },
+  { scene: 'pr', tag: 'Open PR', title: SCENES.pr.title, when: 'Plays when you choose Open PR on the Ship page.', play: theme => playPrOpened({ theme, force: true }) },
+  { scene: 'yeet', tag: 'Merge', title: SCENES.yeet.title, when: 'Plays when you choose to merge now or join the merge queue.', play: theme => playYeet({ theme, force: true }) },
 ];
 const deliveryTheme = el => el.closest('[data-delivery-theme]')?.dataset.deliveryTheme || null;
 const GALLERY_PLAY_ICON = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13l11-6.5z"/></svg>';
@@ -126,7 +126,7 @@ function buildGallery() {
   // The palette's theme tier, in the same order and words. Its label names
   // every card, so each Play button and export menu has its own accessible
   // name and each export its own filename.
-  $('gallery-delivery').innerHTML = pickableFunModes().filter(theme => themeAllowsCharacterMotion(theme.name)).map((theme, t) => `
+  $('gallery-delivery').innerHTML = pickableFunModes().map((theme, t) => `
     <div class="gallery-theme-group" role="group" aria-labelledby="gallery-delivery-${t}-h" data-delivery-theme="${esc(theme.name ?? '')}">
       <h4 id="gallery-delivery-${t}-h">${esc(theme.label)}</h4>
       <div class="gallery-scene-grid">${GALLERY_DELIVERY_SCENES.map(s => `

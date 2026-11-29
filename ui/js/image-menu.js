@@ -4,7 +4,7 @@
 // the image or its URL, and saving a copy.
 
 import { $, announce, esc, toast } from './core.js';
-import { bindContextMenu, placeContextMenu } from './context-menu.js';
+import { bindContextMenu, hideContextMenu, placeContextMenu } from './context-menu.js';
 import { fileManagerName, revealImageInFileManager, revealInFileManagerLabel } from './finder.js';
 
 const CHROME_IMAGE = [
@@ -235,8 +235,7 @@ export function wasImageMenuDismissedOverLightbox() {
 
 export function closeImageMenu({ refocus = false, fromOutside = false } = {}) {
   if (!imageMenu || imageMenu.hidden) return;
-  imageMenu.hidden = true;
-  if (imageMenu.matches?.(':popover-open')) imageMenu.hidePopover();
+  hideContextMenu(imageMenu);
   if (fromOutside && $('lightbox')?.classList.contains('open')) {
     dismissedOverLightboxAt = Date.now();
   }
@@ -255,8 +254,6 @@ function openImageMenu(img, url, x, y) {
   imageMenu.innerHTML = rows.map((row, index) => (row.separator
     ? '<div role="separator"></div>'
     : `<button type="button" role="menuitem" data-row="${index}" data-key="${row.key}" tabindex="-1"><span class="run-menu-label">${esc(row.label)}</span></button>`)).join('');
-  imageMenu.hidden = false;
-  imageMenu.showPopover?.();
   placeContextMenu(imageMenu, img, x, y);
 }
 

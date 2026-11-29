@@ -92,7 +92,7 @@ function projectsBody(listing, error) {
 
 export function homeHtml(listing, error) {
   return panelHtml('mcpc-projects-title', 'Projects',
-    '<orc-button size="compact" data-mcpc="add-project">Add project</orc-button>', projectsBody(listing, error));
+    '<orc-button variant="ghost" size="compact" data-mcpc="add-project">Add project</orc-button>', projectsBody(listing, error));
 }
 
 export function candidatesHtml(candidates, filter) {

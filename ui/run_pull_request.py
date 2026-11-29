@@ -17,7 +17,10 @@ import urllib.parse
 import urllib.request
 from typing import Any, Callable
 
+from run_lifecycle import SHIP_GATE_PHASES
+import github_cli
 import integrations
+import settings_backup
 import zerohands_review
 from stat_cache import keep_recent
 
@@ -221,14 +224,21 @@ def fetch(url: str, cwd: str | None = None, now: float | None = None) -> dict[st
             return hit[1]
     env = dict(os.environ, GH_PROMPT_DISABLED="1", GIT_TERMINAL_PROMPT="0")
     integrations.note("run-pr-panel")
+    gh = settings_backup.gh_path() or "gh"
     try:
         result = subprocess.run(
-            ["gh", "pr", "view", url, "--json", FIELDS],
+            [gh, "pr", "view", url, "--json", FIELDS],
             cwd=cwd if cwd and os.path.isdir(cwd) else None, env=env,
             capture_output=True, text=True, timeout=15, check=False)
+    except FileNotFoundError:
+        raise PullRequestError(502, github_cli.GH_MISSING_ERROR) from None
     except (OSError, subprocess.SubprocessError):
         raise PullRequestError(502, "couldn't run gh") from None
     if result.returncode != 0:
+        combined = "\n".join(part for part in (result.stderr, result.stdout) if part)
+        auth_error = github_cli.auth_error_message(combined)
+        if auth_error:
+            raise PullRequestError(502, auth_error)
         lines = (result.stderr or "").strip().splitlines()
         raise PullRequestError(502, lines[-1] if lines else "gh pr view failed")
     try:
@@ -254,14 +264,17 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 def _gh_token() -> str:
     env = dict(os.environ, GH_PROMPT_DISABLED="1")
     integrations.note("run-pr-panel")
+    gh = settings_backup.gh_path() or "gh"
     try:
-        result = subprocess.run(["gh", "auth", "token", "--hostname", "github.com"],
+        result = subprocess.run([gh, "auth", "token", "--hostname", "github.com"],
                                 env=env, capture_output=True, text=True, timeout=10, check=False)
+    except FileNotFoundError:
+        raise PullRequestError(502, github_cli.GH_MISSING_ERROR) from None
     except (OSError, subprocess.SubprocessError):
         raise PullRequestError(502, "couldn't run gh") from None
     token = result.stdout.strip()
     if result.returncode != 0 or not token:
-        raise PullRequestError(502, "gh is not signed in to github.com")
+        raise PullRequestError(502, github_cli.GH_SIGNED_OUT_ERROR)
     return token
 
 
@@ -374,11 +387,29 @@ def run_review_posts(urls: list[str], posts: dict[str, Any]) -> list[dict[str, A
     return result
 
 
-def review_approved(meta: dict[str, Any], approved: set[str]) -> bool:
-    """Whether a local review run's PR is one you have approved on GitHub."""
-    review = meta.get("review") if meta.get("route") == "local-review" else None
+def review_pr_key(meta: dict[str, Any]) -> str | None:
+    """The key_for_url of a local review run's PR, else None."""
+    if not isinstance(meta, dict) or meta.get("route") != "local-review":
+        return None
+    review = meta.get("review")
     url = review.get("prUrl") if isinstance(review, dict) else None
-    return isinstance(url, str) and key_for_url(url) in approved
+    return key_for_url(url) if isinstance(url, str) else None
+
+
+def waiting_review_key(meta: dict[str, Any]) -> str | None:
+    """The PR key of a review card still on Ready or Needs you: a finished
+    review at its gate with no review posted from Orc."""
+    key = review_pr_key(meta)
+    if key is None or meta.get("status") != "awaiting-gate" or meta["review"].get("posted"):
+        return None
+    return key
+
+
+def review_outcome(meta: dict[str, Any], outcomes: dict[str, str]) -> str | None:
+    """How a local review run's PR settled on GitHub ("approved", "merged"
+    or "closed"), from the Pull requests plugin's review_outcomes."""
+    key = review_pr_key(meta)
+    return outcomes.get(key) if key else None
 
 
 def runs_ready_to_open(runs_dir: str | os.PathLike[str],
@@ -400,7 +431,7 @@ def runs_ready_to_open(runs_dir: str | os.PathLike[str],
                 meta = json.load(handle)
         except (OSError, ValueError):
             continue
-        if (not isinstance(meta, dict) or meta.get("phase") != "ship" or meta.get("status") != "awaiting-gate"
+        if (not isinstance(meta, dict) or meta.get("phase") not in SHIP_GATE_PHASES or meta.get("status") != "awaiting-gate"
                 or meta.get("route") == "local-review" or linked_urls(meta)):
             continue
         bodies = [os.path.join(entry.path, "pr-body.md")] + glob.glob(os.path.join(entry.path, "pr-body-*.md")) \

@@ -4,11 +4,13 @@
 
 import { $, absoluteStamp, announce, esc, openSignIn } from './core.js';
 import { compactAge } from './filters.js';
+import { postGithubCliAction } from './github-cli.js';
 import { GITHUB_MARK_SVG } from './pr-badge.js';
 
 // The status is read again while the section is open, so a Check now or a
 // sign-in shows up without a reload. Nothing it reads starts a Slack call.
 const POLL_MS = 15000;
+const POLL_SIGNIN_MS = 3000;
 const SERVICES = ['slack', 'github', 'notion'];
 const SWITCH_LABELS = {
   slack: 'Read Slack for review requests',
@@ -171,10 +173,33 @@ export function slackBodyHtml(slack, github) {
 }
 
 export function githubBodyHtml(github, now = Date.now()) {
+  const remote = typeof window !== 'undefined' && Boolean(window.ORC_INSTANCE?.remote);
   let state;
-  if (!github.installed) state = stateHtml('warn', 'Not installed.', 'Install the GitHub CLI from <a href="https://cli.github.com" target="_blank" rel="noopener noreferrer">cli.github.com</a>, then run <code translate="no">gh auth login</code>.');
-  else if (!github.login) state = stateHtml('warn', 'Not signed in.', 'Run <code translate="no">gh auth login</code> in a terminal.');
-  else state = stateHtml('ok', 'Connected', `as <b>${esc(github.login)}</b>, through the GitHub CLI.`);
+  let setup = '';
+  if (!github.installed) {
+    if (remote) {
+      state = stateHtml('warn', 'Not installed.', 'Install the GitHub CLI on the host machine from <a href="https://cli.github.com" target="_blank" rel="noopener noreferrer">cli.github.com</a>.');
+    } else {
+      const cmd = github.install?.command || 'brew install gh';
+      state = stateHtml('warn', 'Not installed.', 'Install the GitHub CLI in a terminal, then check again.');
+      setup = `<div class="agent-account-install"><code translate="no">${esc(cmd)}</code><orc-copy-button variant="ghost" size="compact" value="${esc(cmd)}" aria-label="Copy the GitHub CLI install command">Copy</orc-copy-button><a href="https://cli.github.com" target="_blank" rel="noopener noreferrer">cli.github.com</a></div>`;
+    }
+    setup += '<div class="integration-actions"><orc-button size="compact" variant="ghost" data-gh-action="check">Check again</orc-button></div>';
+  } else if (!github.login) {
+    if (github.signingIn) {
+      state = stateHtml('warn', 'Waiting for sign-in…', 'Finish signing in in the Terminal window that opened. This updates on its own.');
+      setup = '<div class="integration-actions"><orc-button size="compact" variant="ghost" data-gh-action="check">Check again</orc-button></div>';
+    } else if (remote) {
+      state = stateHtml('warn', 'Not signed in.', 'Run <code translate="no">gh auth login</code> on the host machine.');
+      setup = '<div class="integration-actions"><orc-button size="compact" variant="ghost" data-gh-action="check">Check again</orc-button></div>';
+    } else {
+      state = stateHtml('warn', 'Not signed in.', 'Sign in to open pull requests and check their status from Orc.');
+      setup = '<div class="agent-account-install"><code translate="no">gh auth login</code><orc-copy-button variant="ghost" size="compact" value="gh auth login" aria-label="Copy the GitHub CLI sign-in command">Copy</orc-copy-button></div>'
+        + '<div class="integration-actions"><orc-button size="compact" variant="primary" data-gh-action="sign-in">Sign in</orc-button><orc-button size="compact" variant="ghost" data-gh-action="check">Check again</orc-button></div>';
+    }
+  } else {
+    state = stateHtml('ok', 'Connected', `as <b>${esc(github.login)}</b>, through the GitHub CLI.`);
+  }
   // A job the switch stops says so in its pace, so the table never claims a
   // check that is not running.
   const pace = job => (!github.enabled && job.switch
@@ -182,7 +207,7 @@ export function githubBodyHtml(github, now = Date.now()) {
     : `${esc(job.every)}${job.background ? `<small>${esc(job.background)}</small>` : ''}`);
   const rows = (github.jobs || []).map(job => `<tr${!github.enabled && job.switch ? ' data-off' : ''}><td>${esc(job.title)}<small>${esc(job.detail || '')}</small></td><td class="integration-num">${pace(job)}</td><td class="integration-num">${timeHtml(job.lastRan, now)}</td><td class="integration-num integration-count" data-unit=" calls this hour">${Number(job.pastHour) || 0}</td></tr>`).join('');
   const pollOff = github.mergePollOff ? '<p class="settings-note">Merge checks are off in <code translate="no">ui.prPoll</code>, so runs do not learn their pull request merged.</p>' : '';
-  return `${state}
+  return `${state}${setup}
     <hr class="integration-rule">
     <div class="integration-table-wrap"><table class="integration-table">
       <thead><tr><th scope="col">What Orc does</th><th scope="col">How often</th><th scope="col">Last ran</th><th scope="col" class="integration-count">Calls, past hour</th></tr></thead>
@@ -233,6 +258,13 @@ function showStatus(message, error = false) {
   note.classList.toggle('error', error);
 }
 
+function scheduleIntegrationsPoll() {
+  if (!mounted) return;
+  clearTimeout(mounted.timer);
+  const delay = mounted.data?.github?.signingIn ? POLL_SIGNIN_MS : POLL_MS;
+  mounted.timer = setTimeout(load, delay);
+}
+
 async function load() {
   const current = mounted;
   if (!current) return;
@@ -249,6 +281,30 @@ async function load() {
     showStatus(error.message || 'Couldn’t check integrations.', true);
   }
   current.grid.hidden = false;
+  scheduleIntegrationsPoll();
+}
+
+async function githubAction(button) {
+  const action = button.dataset.ghAction;
+  const held = document.activeElement === button;
+  button.disabled = true;
+  try {
+    const data = await postGithubCliAction(action);
+    showStatus('');
+    announce({ 'sign-in': 'Finish signing in to GitHub in the Terminal window that opened.', check: 'GitHub CLI checked.' }[action] || '');
+    button.blur();
+    if (mounted) {
+      mounted.data = data;
+      paint(data);
+      scheduleIntegrationsPoll();
+      if (held && action === 'check') {
+        mounted.slot.querySelector('[data-integration-body="github"] [data-gh-action="check"]')?.focus();
+      }
+    }
+  } catch (error) {
+    showStatus(error.message, true);
+    if (button.isConnected) button.disabled = false;
+  }
 }
 
 async function slackAction(button) {
@@ -283,11 +339,13 @@ export function activateIntegrations() {
   deactivateIntegrations();
   const controller = new AbortController();
   const grid = slot.querySelector('.integrations-grid');
-  mounted = { slot, grid, controller, timer: setInterval(load, POLL_MS) };
+  mounted = { slot, grid, controller, timer: null };
   if (grid.hidden) showStatus('Checking integrations…');
   slot.addEventListener('click', event => {
-    const button = event.target.closest('[data-slack-action]');
-    if (button && !button.disabled) slackAction(button);
+    const slackButton = event.target.closest('[data-slack-action]');
+    if (slackButton && !slackButton.disabled) return slackAction(slackButton);
+    const ghButton = event.target.closest('[data-gh-action]');
+    if (ghButton && !ghButton.disabled) githubAction(ghButton);
   }, { signal: controller.signal });
   // A switch flips its card at once; the saved config and the next poll agree.
   slot.addEventListener('change', event => {
@@ -302,7 +360,7 @@ export function activateIntegrations() {
 
 export function deactivateIntegrations() {
   if (!mounted) return;
-  clearInterval(mounted.timer);
+  clearTimeout(mounted.timer);
   mounted.controller.abort();
   mounted = null;
 }

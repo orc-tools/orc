@@ -7,8 +7,9 @@ import re
 from app_plugins import Registry, package_file
 
 
-def configuration():
-    providers = Registry().contributions('railsHelpers')
+def configuration(registry=None):
+    registry = Registry() if registry is None else registry
+    providers = registry.contributions('railsHelpers')
     if not providers:
         return {}
     root, config = providers[0]

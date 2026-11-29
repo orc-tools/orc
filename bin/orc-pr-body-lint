@@ -16,7 +16,7 @@ import re
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
 import project_settings
-from project_settings import MAX_BODY_LINES, MAX_CONTEXT_WORDS, MAX_QA_STEPS, MIN_QA_STEPS
+from project_settings import CODE_REVIEW_ONLY, MAX_BODY_LINES, MAX_CONTEXT_WORDS, MAX_QA_STEPS, MIN_QA_STEPS
 from project_setup import canonical_repo
 from pr_body_edits import user_authored
 from pr_body_images import (MARKDOWN_ANGLE_DEST, RAW_HTML_SCREENSHOT_TAG, image_identity,
@@ -141,6 +141,8 @@ def check_qa(qa_lines: list[str], errors: list[str]) -> None:
         if re.match(r"^(?:[-*]|\d+[.)])\s+\S", line.strip())
     ]
     if not steps:
+        if [line.strip().rstrip(".") for line in qa_lines] == [CODE_REVIEW_ONLY]:
+            return
         errors.append("no QA steps found")
         return
     if len(steps) > MAX_QA_STEPS:
@@ -155,8 +157,15 @@ def check_body_budget(lines: list[str], sections: list[tuple[str, int, int]], er
         if title in EXEMPT_FROM_BODY:
             exempt_from = min(exempt_from, start)
     counted = 0
+    in_details = False
     for line in lines[:exempt_from]:
         stripped = line.strip()
+        # Test data in a collapsed <details> block is exempt, like screenshots.
+        if stripped.lower().startswith("<details"):
+            in_details = True
+        if in_details:
+            in_details = not stripped.lower().endswith("</details>")
+            continue
         if not stripped or stripped.startswith("#"):
             continue
         # Template intro tips (a bare link line) are exempt scaffolding.

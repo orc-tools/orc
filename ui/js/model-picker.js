@@ -5,8 +5,8 @@ import { esc } from './core.js';
 import { reducedMotion } from './motion.js';
 import { numberPickIndex, numberPickLabel } from './shortcuts.js';
 import { harnessFor } from './harnesses.js';
-import { effortLabel, fastLabel, launchFastChoice, launchTakesEffort, ncAgentOptions } from './launch-options.js';
-import { launchModelSelection, launchModels } from './launch-selection.js';
+import { effortLabel, fastLabel, knownAgentLabel, launchFastChoice, launchTakesEffort, ncAgentOptions } from './launch-options.js';
+import { knownLaunchModel, launchModelSelection, launchModels } from './launch-selection.js';
 
 const STAR = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.2 2.7 5.5 6 .9-4.35 4.25 1.03 6L12 17l-5.38 2.85 1.03-6L3.3 9.6l6-.9Z"/></svg>';
 const EYE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>';
@@ -20,10 +20,10 @@ const FLOAT_MAX_HEIGHT = 360;
 const GLIDE = { duration: 180, easing: 'cubic-bezier(.2, .8, .2, 1)' };
 const REORDER_HINT = 'Drag to reorder. Alt+Up or Alt+Down to move with the keyboard.';
 
-const agentLabel = agent => ncAgentOptions().find(([id]) => id === agent)?.[1] || agent;
+const agentLabel = knownAgentLabel;
 const modelEntry = (agent, model) => {
   const selected = launchModelSelection({ agent, model });
-  return launchModels()[selected.agent]?.find(([id]) => id === selected.model);
+  return knownLaunchModel(selected.agent, selected.model);
 };
 const modelSetupParts = ({ agent, model, effort, fast }) => [
   modelEntry(agent, model)?.[1] || model,
@@ -292,7 +292,7 @@ class OrcModelPicker extends HTMLElement {
   connectedCallback() {
     this.unsubscribeCatalog = subscribeModelCatalog(() => {
       this.renderSummary();
-      if (this.details.open) this.renderList();
+      if (this.details.open) this.redrawKeepingFocus({ listOnly: true });
     });
     // The package says so whenever its rules are read again, changed or not,
     // and redrawing an open panel takes keyboard focus from its row.
@@ -310,6 +310,18 @@ class OrcModelPicker extends HTMLElement {
       if (!this.tabPicked && !this.query && this.presets().length > 1) this.tab = 'presets';
       this.redrawKeepingFocus();
     });
+    this.drawnAgentsKey = this.agentsKey();
+    this.onPluginsChanged = () => {
+      const key = this.agentsKey();
+      if (key === this.drawnAgentsKey) return;
+      const before = new Set(this.drawnAgentsKey ? this.drawnAgentsKey.split(',') : []);
+      const added = key.split(',').some(id => id && !before.has(id));
+      this.drawnAgentsKey = key;
+      this.renderSummary();
+      if (this.details.open) this.redrawKeepingFocus();
+      if (added) syncModelCatalog();
+    };
+    globalThis.addEventListener?.('orc-plugins-changed', this.onPluginsChanged);
     syncModelCatalog();
     document.addEventListener('pointerdown', this.closeOutside);
     document.addEventListener('focusin', this.closeOutside);
@@ -324,6 +336,7 @@ class OrcModelPicker extends HTMLElement {
     this.cancelDrag?.();
     this.unsubscribeCatalog?.();
     this.unsubscribePresets?.();
+    globalThis.removeEventListener?.('orc-plugins-changed', this.onPluginsChanged);
     this.resetPresentation();
     document.removeEventListener('pointerdown', this.closeOutside);
     document.removeEventListener('focusin', this.closeOutside);
@@ -337,12 +350,12 @@ class OrcModelPicker extends HTMLElement {
   set selection(state) {
     // The composer hands the same state over whenever anything nearby is
     // read again, and redrawing an open panel takes focus from its row.
-    const same = this.selected && JSON.stringify(state) === JSON.stringify(this.state);
+    const same = this.selected && this.agentsKey() === this.drawnAgentsKey && JSON.stringify(state) === JSON.stringify(this.state);
     this.selected = true;
     this.state = { ...state };
     if (same) return;
     this.renderSummary();
-    if (this.details.open) this.renderPanel();
+    if (this.details.open) this.redrawKeepingFocus();
   }
 
   // Whether Start writes a plan first. The composer sets it, and on a preset
@@ -427,11 +440,15 @@ class OrcModelPicker extends HTMLElement {
       && (!harnessFor(agent)?.cloud || !this.hasAttribute('independent-execution')));
   }
 
+  agentsKey() { return this.agentOptions().map(([id]) => id).join(','); }
+
   // The presets this picker lists: only a picker whose launch can orchestrate
   // (`presets`) offers them, and only while a package provides some. During
   // Evals this picker chooses the judge, which orchestrates nothing.
   presets() {
-    return this.hasAttribute('presets') && !this.state.evals ? launchPresets() : [];
+    return this.hasAttribute('presets') && !this.state.evals
+      ? launchPresets().filter(preset => !preset.sleeping)
+      : [];
   }
 
   // Which preset is chosen comes with the selection: the composer's and each
@@ -462,7 +479,7 @@ class OrcModelPicker extends HTMLElement {
 
   renderSummary() {
     const { agent, model, fast, evals, orchestration } = this.state;
-    const entry = modelEntry(agent, model);
+    const entry = agent ? modelEntry(agent, model) : null;
     const label = entry?.[1] || model || agentLabel(agent);
     // The pill always names the model that runs first: on a preset, its
     // lead's, or its planner's while Start writes a plan. The preset's name
@@ -480,12 +497,13 @@ class OrcModelPicker extends HTMLElement {
     summary.toggleAttribute('data-evals', Boolean(evals));
     summary.innerHTML = `${agentMarkHtml(planner ? planner.agent : agent)}<span class="value" part="value"${presetOrchestrates ? ' data-orchestrates' : ''}>${esc(shown)}</span>${presetOrchestrates ? ORCHESTRATES : ''}${evals ? '<span class="evals-pill">Judge</span>' : ''}${CHEVRON}`;
     const speed = fast ? `, ${fastLabel(fast).toLowerCase()} mode` : '';
-    summary.setAttribute('aria-label', evals
-      ? `Judge agent and model: ${agentLabel(agent)}, ${label}`
-      : planner
-        ? `Agent and model: planned by ${planner.name} on ${agentLabel(planner.agent)}, built by ${label} on ${agentLabel(agent)}${speed}${presetOrchestrates ? ', Orchestrate' : ''}, ${preset.name} preset`
-        : `Agent and model: ${agentLabel(agent)}, ${label}${presetOrchestrates ? ', Orchestrate' : ''}${speed}${preset ? `, ${preset.name} preset` : ''}`);
-    const about = entry ? `${agentLabel(agent)} · ${label} · ${entry[2]}` : agentLabel(agent);
+    summary.setAttribute('aria-label', !agent ? 'Agent and model: none connected'
+      : evals
+        ? `Judge agent and model: ${agentLabel(agent)}, ${label}`
+        : planner
+          ? `Agent and model: planned by ${planner.name} on ${agentLabel(planner.agent)}, built by ${label} on ${agentLabel(agent)}${speed}${presetOrchestrates ? ', Orchestrate' : ''}, ${preset.name} preset`
+          : `Agent and model: ${agentLabel(agent)}, ${label}${presetOrchestrates ? ', Orchestrate' : ''}${speed}${preset ? `, ${preset.name} preset` : ''}`);
+    const about = !agent ? '' : entry ? `${agentLabel(agent)} · ${label} · ${entry[2]}` : agentLabel(agent);
     // A preset with routed jobs plans and delegates; a lead-only preset or
     // plain model launches without Orchestrate.
     const led = planner ? `planned by ${planner.name}, built by ${about}` : `led by ${about}`;
@@ -496,21 +514,27 @@ class OrcModelPicker extends HTMLElement {
       : about;
   }
 
-  // Presets that arrive while the panel is open (they load after the page)
-  // redraw it, so focus goes back to the same control in the same place.
-  redrawKeepingFocus() {
+  redrawKeepingFocus({ listOnly = false } = {}) {
     const held = this.shadowRoot.activeElement;
     const kind = held?.classList?.[0];
-    const index = held?.dataset?.index;
+    let index = held?.dataset.index;
+    const entry = this.visible?.[index];
     const tab = held?.dataset?.tab;
-    this.renderPanel();
+    if (listOnly) this.renderList();
+    else this.renderPanel();
     if (!held || held.isConnected) return;
+    // A model can move to a different index when the catalogue changes.
+    if (entry?.kind === 'model') {
+      const movedTo = this.visible.findIndex(other => other.kind === 'model' && other.agent === entry.agent && other.model === entry.model);
+      index = movedTo < 0 ? undefined : movedTo;
+    }
     const selector = tab ? `.tab[data-tab="${tab}"]` : kind === 'add-preset' ? '.add-preset' : kind && index !== undefined ? `.${kind}[data-index="${index}"]` : '';
     this.shadowRoot.querySelector(selector || 'input')?.focus({ preventScroll: true });
   }
 
   renderPanel() {
     const options = this.agentOptions();
+    this.drawnAgentsKey = options.map(([id]) => id).join(',');
     const available = options.map(([id]) => id);
     const presets = this.presets().length > 0;
     if (this.tab === 'presets' ? !presets : !available.includes(this.tab)) {
@@ -580,7 +604,7 @@ class OrcModelPicker extends HTMLElement {
     const addPreset = !this.query && this.tab === 'presets' && canCreateLaunchPreset()
       ? (() => {
         const max = launchPresetsMax();
-        const full = entries.length >= max;
+        const full = launchPresets().length >= max;
         const title = full ? `Orchestrate keeps up to ${max} presets` : 'New preset';
         return `<button type="button" class="add-preset" aria-label="New preset" title="${esc(title)}"${full ? ' disabled' : ''}>${PLUS}</button>`;
       })()

@@ -58,6 +58,16 @@
 .mcpc-list > * { max-width: 1080px; }
 .mcpc-note, .mcpc-list-lead { font-size: 13px; color: var(--muted-strong); }
 
+/* The Projects page's first step: a URL to try, over the panels. */
+.mcpc-start {
+  display: grid; gap: 8px; max-width: 1400px; margin-bottom: 16px; padding: 14px 16px 16px;
+  border: 1px solid var(--border); border-radius: 10px; background: var(--panel);
+}
+.mcpc-start[hidden] { display: none; }
+.mcpc-start > * { max-width: 720px; }
+.mcpc-start h2 { font-size: 15px; font-weight: 600; line-height: 1.3; color: var(--heading); }
+.mcpc-start .mcpc-quick-add { margin-top: 4px; }
+
 /* The Projects page: its projects and its throwaway environments, each a
    bordered panel of rows with its own button, side by side until the page is
    too narrow for both. */

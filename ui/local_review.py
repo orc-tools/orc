@@ -47,11 +47,11 @@ def is_review(meta):
 
 def untouched_launch_stub(run_dir, meta):
     """A launch stub nothing has advanced yet."""
-    clarification = path_at(run_dir, "grilling.mdx")
-    return (not meta.get("route") and meta.get("phase") == "grilling"
+    legacy_brief = path_at(run_dir, "grilling.mdx")
+    return (not meta.get("route") and meta.get("phase") in run_lifecycle.LAUNCH_PHASES
             and meta.get("status") == "running"
             and not any(meta.get(key) for key in ("branch", "outcome", "repositories"))
-            and not (clarification.exists() and clarification.stat().st_size))
+            and not (legacy_brief.exists() and legacy_brief.stat().st_size))
 
 
 def path_at(run_dir, name):

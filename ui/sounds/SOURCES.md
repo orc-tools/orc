@@ -24,6 +24,9 @@ Original notes and timbres rendered offline. Each MP3 is mono, 44.1 kHz and
 | `clockwork.mp3` | Clockwork | Three short metallic ticks with a pause before the last |
 | `steam-whistle.mp3` | Steam whistle | Two high whistle notes swelling together |
 | `bass-bloom.mp3` | Bass bloom | Two rounded bass notes rising a fifth |
+| `brush-sweep.mp3` | Brush sweep | A soft, unpitched snare-brush swish |
+| `cuckoo-call.mp3` | Cuckoo call | Two hollow flute notes, the second lower than the first |
+| `power-down.mp3` | Power down | An electronic buzz sliding down in pitch to a clean stop |
 
 ## Generated sound effects
 

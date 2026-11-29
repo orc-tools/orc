@@ -240,6 +240,23 @@
   border-color: color-mix(in srgb, var(--yellow) 60%, transparent); background: color-mix(in srgb, var(--yellow) 12%, var(--bg));
   color: var(--heading); font-weight: 600;
 }
+.orch-preset.is-sleeping { border-style: dashed; background: transparent; color: var(--muted-strong); }
+.orch-preset.is-sleeping .orch-preset-badge,
+.orch-preset.is-sleeping .orch-preset-number { opacity: .45; filter: grayscale(1); }
+.orch-preset.is-sleeping[aria-pressed="true"] {
+  border-color: color-mix(in srgb, var(--yellow) 55%, var(--border));
+  background: color-mix(in srgb, var(--yellow) 8%, var(--bg));
+  color: var(--heading);
+}
+.orch-preset-sleep {
+  display: inline-flex; align-items: center; gap: 3px; flex: none; padding: 1px 6px; border-radius: 999px;
+  background: color-mix(in srgb, var(--muted) 14%, transparent); color: var(--muted-strong);
+  font-size: 11px; font-weight: 600; line-height: 1.35;
+}
+.orch-preset.is-sleeping[aria-pressed="true"] .orch-preset-sleep {
+  background: color-mix(in srgb, var(--yellow) 16%, transparent); color: var(--yellow-text, var(--yellow));
+}
+.orch-sleep-icon { width: 12px; height: 12px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .orch-preset.is-renaming { padding-right: 8px; cursor: text; }
 /* A tab is dragged to a new place. A sideways touch drags it; an upward one
    still scrolls the page. */
@@ -265,6 +282,7 @@
   color: var(--muted-strong); font: inherit; font-size: 12.5px; cursor: var(--orc-cursor-pointer, pointer);
 }
 .orch-presets-act:hover { background: var(--chip); color: var(--heading); }
+[data-orch-presets-delete]:hover { background: color-mix(in srgb, var(--red) 14%, transparent); color: var(--red-text, var(--red)); }
 .orch-presets-act[hidden] { display: none; }
 .orch-presets-side .settings-note.is-quiet {
   position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
@@ -295,12 +313,38 @@
 }
 .orch-presets-share textarea:focus-visible { outline: var(--orc-focus-ring, 2px solid var(--focus, var(--green))); outline-offset: 2px; }
 .orch-presets-share-actions { display: flex; gap: 4px; }
+.orch-preset-sleep-banner {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; max-width: 92ch; padding: 10px 12px;
+  border: 1px dashed color-mix(in srgb, var(--yellow) 45%, var(--border)); border-radius: 8px;
+  background: color-mix(in srgb, var(--yellow) 10%, var(--bg));
+}
+.orch-preset-sleep-banner[hidden] { display: none; }
+.orch-preset-sleep-mark {
+  display: inline-grid; place-items: center; flex: none; width: 28px; height: 28px; border-radius: 999px;
+  background: color-mix(in srgb, var(--yellow) 15%, transparent); color: var(--yellow);
+}
+.orch-preset-sleep-mark .orch-sleep-icon { width: 15px; height: 15px; }
+.orch-preset-sleep-copy { flex: 1 1 260px; min-width: 0; display: grid; gap: 2px; }
+.orch-preset-sleep-title { margin: 0; color: var(--heading); font-size: 13px; font-weight: 600; line-height: 1.35; }
+.orch-preset-sleep-detail { margin: 0; color: var(--muted-strong); font-size: 12.5px; line-height: 1.45; }
+.orch-preset-sleep-delete {
+  flex: none; height: 30px; padding: 0 12px;
+  border: 1px solid color-mix(in srgb, var(--red) 45%, var(--border)); border-radius: 8px;
+  background: color-mix(in srgb, var(--red) 12%, transparent); color: var(--red-text, var(--red));
+  font: inherit; font-size: 12.5px; font-weight: 600; cursor: var(--orc-cursor-pointer, pointer);
+  transition: background-color .15s ease-out, border-color .15s ease-out;
+}
+.orch-preset-sleep-delete:hover { background: color-mix(in srgb, var(--red) 20%, transparent); border-color: var(--red); }
+.orch-preset-sleep-delete:focus-visible { outline: var(--orc-focus-ring, 2px solid var(--focus, var(--green))); outline-offset: 2px; }
+.orch-preset-sleep-delete[hidden] { display: none; }
 @media (pointer: coarse), (max-width: 700px) {
-  .orch-preset, .orch-presets-add, .orch-presets-act { min-height: 44px; }
+  .orch-preset, .orch-presets-add, .orch-presets-act, .orch-preset-sleep-delete { min-height: 44px; }
 }
 @media (forced-colors: active) {
-  .orch-preset[aria-pressed="true"], .orch-preset.is-renaming { border-color: Highlight; }
+  .orch-preset[aria-pressed="true"], .orch-preset.is-renaming, .orch-preset.is-sleeping[aria-pressed="true"] { border-color: Highlight; }
   .orch-preset[aria-pressed="true"] .orch-preset-number { border-color: Highlight; background: Highlight; color: HighlightText; }
+  .orch-preset-sleep-banner { border-color: CanvasText; }
+  .orch-preset-sleep-delete { border-color: ButtonBorder; color: ButtonText; }
   .orch-preset-icon:has(input:checked) { border-color: Highlight; }
 }
 

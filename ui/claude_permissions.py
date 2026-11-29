@@ -105,7 +105,7 @@ LOCAL_HELPERS = {
     "orc-check": ("start", "pass", "fail", "skip"),
     "orc-clarification-done": (),
     "orc-decision": (),
-    "orc-delivery-authority": ("ship", "ship-template", "publish", "validate", "freeze-build-spec"),
+    "orc-delivery-authority": ("review", "ship-template", "validate", "freeze-build-spec"),
     "orc-escalate": (),
     "orc-local-review": ("init", "scope", "publish", "close"),
     "orc-manual-step": (),
@@ -124,7 +124,6 @@ LOCAL_HELPERS = {
     "orc-sync-main": (),
     "orc-test-select": (),
     "orc-ticket-evidence": ("validate",),
-    "orc-ui": ("open --gate",),
     "orc-validate-shots": (),
     "orc-verification-guides": (),
     # Not start-server: it runs the project's own server command.
@@ -208,9 +207,9 @@ def auto_mode_settings(args, root, runs_dir=None, config_dir=None):
                 "Orc Run Helpers: Running exactly these Orc helper commands, from %s or by "
                 "name, on this session's Orc run is a Local Operation: %s. Other subcommands "
                 "of the same helpers are not covered. They write the run's folder, its git worktree and "
-                "local Orc gates, and send nothing off this machine. Opening a gate, such as "
-                "`orc-delivery-authority ship` or `orc-ui open --gate`, hands the decision to the "
-                "user: it is not Unsanctioned Communication or a Destructive or Unwanted Action. "
+                "local Orc gates. `orc-delivery-authority review` publishes a manual Ship decision. "
+                "Ship gate commands that can activate advance delivery, and publication that looks up a "
+                "remote PR, keep their usual review. "
                 "Does NOT cover %s, `orc-check run`, git push, gh pr or any other delivery, "
                 "which keep their usual review." % (bin_dir, names, ", ".join(DELIVERY_HELPERS)))],
         },

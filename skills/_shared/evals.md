@@ -23,6 +23,11 @@ has settled, and end the turn. Do not poll or wait.
 
 Orc sends one message when every child has settled. Write the report then, or
 when the user asks for it in Chat, even with children unsettled; say which.
+The Evals report page's **Judge now** sends the same request early, once two
+children have settled: its message names the candidates it leaves out and
+why. Judge only the letters `facts.json` marks `settled`, and list the
+others under Method and caveats as left out, with that reason. A child that
+settles afterwards asks for no second report; the user can ask in Chat.
 
 1. Run `orc-evals-report gather --run-dir <this run dir>`. It writes
    `evals/facts.json`: per blind letter (Candidate A, B, …) the prompt it
@@ -45,17 +50,37 @@ when the user asks for it in Chat, even with children unsettled; say which.
    with no diff or a launch failure scores `unknown` and loses every pair.
 3. Unblind only after scoring: read `evals/blind.json` and attach each label
    and child run ID to its letter. Do not change a score after unblinding.
-4. Write the report to a scratch file and publish it with
-   `orc-evals-report publish --run-dir <this run dir> --report <file>`. It
-   refuses a report without the parts below and, on success, writes
-   `evals-report.md`, sets `phase=done`, `status=complete` and
-   `outcome=evals`. Fix and retry on refusal; never write those yourself.
+4. Write the verdict to a scratch JSON file, by blind letter: the winner's
+   letter (or `null` for no clear winner), the one reason the report's
+   `TL;DR:` gives, and every judged letter's scores with their evidence
+   lines. Leave out the letters you did not judge. Dimensions are `asked`,
+   `correctness`, `scope`, `quality` and, only when the prompt changes UI,
+   `ui`:
+
+   ```json
+   {"winner": "B", "reason": "The only candidate whose filter survives a reload.",
+    "scores": {"B": {"asked": {"score": 5, "evidence": "Hides lows and keeps the choice."},
+                     "correctness": {"score": 4, "evidence": "4 of 4 checks passed."},
+                     "scope": {"score": "unknown", "evidence": "The diff was not published."},
+                     "quality": {"score": 4, "evidence": "Reuses the queue's filter hook."}}}}
+   ```
+
+   The report page leads with this verdict and draws the scores table from
+   it, so its winner and scores match the report's.
+5. Write the report to a scratch file and publish both with
+   `orc-evals-report publish --run-dir <this run dir> --report <file> --verdict <json>`.
+   It refuses a report without the parts below or a verdict that breaks the
+   shape above and, on success, writes `evals-report.md`, records the
+   verdict, sets `phase=done`, `status=complete` and `outcome=evals`. Fix
+   and retry on refusal; never write those yourself.
 
 The report, in plain language (`plain-language.md`):
 
 - `TL;DR:` the verdict: the winner and the one reason, or "no clear winner".
 - A scoreboard table with columns Candidate | Outcome | Checks | Diff size |
-  Time | Tokens | Cost | Score. Score is the mean of known dimensions. Facts come from
+  Time | Tokens | Cost | Score, its Candidate cell linking the child run as
+  `[label](#<childRunId>)`. Score is the mean of known dimensions. Orc ranks
+  the rows by it on the report page. Facts come from
   `facts.json`; write `unknown` rather than estimating. Outcome names where
   the child stopped (`Ship gate`, `Escalated at Build`), never who it waits
   on. Checks is passed over ran (`4/4`), or `none` when none ran; Orc shows a

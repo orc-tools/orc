@@ -10,6 +10,11 @@ export function activate({ base, signal, settings }) {
   const style = document.createElement('link');
   style.rel = 'stylesheet';
   style.href = base + 'files-browser.css';
+  const stylesReady = new Promise(resolve => {
+    style.addEventListener('load', resolve, { once: true });
+    style.addEventListener('error', resolve, { once: true });
+    signal.addEventListener('abort', resolve, { once: true });
+  });
   document.head.append(style);
   let value = { actions: [], defaultAction: '', presets: [] };
   let browser = null;
@@ -43,7 +48,7 @@ export function activate({ base, signal, settings }) {
     announce(`Opened with ${name}.`);
     return data;
   };
-  browser = mountBrowser({ signal, actions, execute });
+  browser = mountBrowser({ signal, actions, execute, stylesReady });
   const unmount = mountFilesPanel({ ...browser, actions, execute });
   settings(slot => mountSettings(slot, {
     signal, read: request, presets: () => value.presets,

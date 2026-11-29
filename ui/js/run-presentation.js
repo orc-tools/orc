@@ -14,7 +14,7 @@ const QUESTION_FORBIDDEN_META = [
   'techDocUrl', 'techDocPublic', 'delivery', 'prUrl', 'prUrls', 'prState', 'prFeedback', 'notionUrl',
   'forks', 'forkLaunches', 'parentRunId', 'forkFile', 'contextBrief', 'contextPackage',
   'relationshipLaunchToken', 'gitProvenance', 'mergedIntoRunId', 'mergedIntoBranch', 'mergeCommit', 'mergedAt',
-  'mergeConflict',
+  'mergeConflict', 'deliveryHistory', 'reopenedAt',
 ];
 const QUESTION_FORBIDDEN_ARTIFACTS = [
   'inputs/grilling-brief.md', 'inputs/clarification-brief.md',
@@ -55,6 +55,8 @@ export function isQuestionRun(value, files = []) {
     && !forbiddenArtifact && !nonemptyGrilling;
 }
 export const isMergedToParent = meta => meta.status === 'merged-to-parent';
+// Merged into main or into a parent run: both read Merged, in purple.
+export const isMerged = meta => meta?.status === 'merged' || isMergedToParent(meta || {});
 
 // BEGIN TESTABLE: flashcard runs
 // Calendar's Generate flashcard starts these (ui/meeting_prep.py). Their
@@ -162,6 +164,14 @@ export const conflictResolutionWaitingText = (meta, locale) => {
   }
   return 'Waiting to resolve merge conflicts. Orc continues automatically when ready.';
 };
+// A live headless turn waiting on background commands it started to wake
+// Claude back up inside the same turn (leftover tasks after a gate,
+// question, or finished reply carry replied: true).
+export const waitingOnBackgroundTasks = meta => isHeadlessRun(meta)
+  && meta.headlessTurn?.state === 'running'
+  && !meta.headlessTurn.replied
+  && Array.isArray(meta.headlessTurn.backgroundTasks)
+  && meta.headlessTurn.backgroundTasks.length > 0;
 // A v4 run that built a branch and went idle short of Ship has no delivery
 // path: the Yeet and Merge buttons render only at phase=ship,status=awaiting-gate.
 // Background work that resumes the run by itself is not that stop, and nor is
@@ -169,12 +179,13 @@ export const conflictResolutionWaitingText = (meta, locale) => {
 export const shipGateMissing = (meta, working) => !!meta && !working
   && meta.lifecycleVersion === 4 && !!meta.branch && meta.status === 'running'
   && meta.phase !== 'ship' && !meta.pendingQuestion && !tasksRunning(meta)
+  && !waitingOnBackgroundTasks(meta)
   && !meta.runPause && !meta.focusQueue?.paused && meta.startAfter?.waiting !== true;
 
 // Routes that build nothing, as ui/run_relationships.py names them
 // (tests/test-run-presentation.js compares the two).
 const NON_BUILD_ROUTES = ['planning-session', 'local-review', 'evals', 'meeting-prep', 'qa'];
-export const isBuildRun = meta => !!meta && !NON_BUILD_ROUTES.includes(meta.route);
+export const isBuildRun = meta => !!meta && meta.outcome !== 'question' && !NON_BUILD_ROUTES.includes(meta.route);
 // Planning sessions (skills/_shared/planning-session.md) are keyed on their
 // route stamp, never on lifecycleVersion: they have no Plan, Build or Ship.
 export const isPlanningRun = meta => !!meta && meta.route === 'planning-session';
@@ -290,7 +301,7 @@ export const groupStepOf = (meta, id) => {
 };
 const GROUP_SHIP_STATUSES = ['merging', 'merged', 'merged-to-parent', 'complete'];
 export const groupMemberAtShip = member => member.state === 'launched'
-  && (['ship', 'done'].includes(member.phase) || GROUP_SHIP_STATUSES.includes(member.status));
+  && (['ship', 'ship-review', 'done'].includes(member.phase) || GROUP_SHIP_STATUSES.includes(member.status));
 const GROUP_DONE_STATUSES = ['merged', 'merged-to-parent', 'complete'];
 export function groupCounts(group) {
   const counts = { working: 0, waiting: 0, ship: 0, done: 0, total: group.members.length };
@@ -385,10 +396,9 @@ function ordinal(n) {
 // merge-to-main off (offerMergeToMain === false) -> the delivery path is a PR,
 // so the mergeable label would mislead. Queue membership still wins.
 export const finalReadyLabel = meta => isMergeQueued(meta)
-  ? (meta.mergeQueueConflict ? 'Merge conflict'
-    : meta.mergeCheckoutWait ? 'Waiting for checkout'
-      : Number.isInteger(meta.mergeQueuePosition) && meta.mergeQueuePosition >= 2
-        ? `${ordinal(meta.mergeQueuePosition)} in line to merge` : 'In merge queue')
+  ? (meta.mergeCheckoutWait ? 'Waiting for checkout'
+    : Number.isInteger(meta.mergeQueuePosition) && meta.mergeQueuePosition >= 2
+      ? `${ordinal(meta.mergeQueuePosition)} in line to merge` : 'In merge queue')
   : (meta.offerMergeToMain === false ? 'Ready for PR' : 'Ready to merge');
 export const isReadOnlyRun = meta => isMergedToParent(meta) || meta.remote === true
   || Object.prototype.hasOwnProperty.call(meta || {}, 'outcome')
@@ -415,8 +425,8 @@ export const isDone = (meta, files = []) => isQuestionRun(meta, files)
   || meta.status === 'complete' || meta.status === 'merged' || isMergedToParent(meta) || meta.phase === 'done';
 // Opening a PR records the run as complete, but review follow-ups still happen
 // in its chat, so it stays listed until the PR poller sees it merge or close.
-export const hasOpenPullRequest = meta => meta.status === 'complete' && meta.prState !== 'closed'
-  && (typeof meta.prUrl === 'string' || (Array.isArray(meta.prUrls) && meta.prUrls.length > 0));
+const hasPrLink = meta => typeof meta.prUrl === 'string' || (Array.isArray(meta.prUrls) && meta.prUrls.length > 0);
+export const hasOpenPullRequest = meta => meta.status === 'complete' && meta.prState !== 'closed' && hasPrLink(meta);
 // Commits the open PR doesn't have yet: a feedback round waiting on its push,
 // or work committed from chat after the PR opened, such as a merge-conflict
 // fix. deliveryStatus is the server's check of the branch against the remote.
@@ -501,9 +511,10 @@ export const attentionActive = (meta, now = Date.now()) => attentionWhile(meta, 
 const deployFailed = meta => meta.status === 'merged' && meta.deploy?.state === 'failed' && !meta.deploy.dismissedAt;
 // The Needs attention filter: the attention tag's and sound's rule, plus the
 // Ship gates and failed deploys that have their own sound or label. A Ship
-// gate already in the merge queue waits on nobody until it conflicts.
+// gate already in the merge queue waits on Orc (even if a trial merge predicts
+// a conflict, since Orc resolves it at the front) until a real escalation stops it.
 export const needsAttention = (meta, now = Date.now()) => attentionActive(meta, now)
-  || (isShipReady(meta) && (!isMergeQueued(meta) || !!meta.mergeQueueConflict))
+  || (isShipReady(meta) && !isMergeQueued(meta))
   || deployFailed(meta);
 // A finished planning session, or a run stopped at its Plan gate, that no run
 // builds yet. While Start work is on its way the gate stays open, so a launch
@@ -568,7 +579,7 @@ export const statusColor = (meta, now = Date.now()) => STATE_COLORS[runState(met
 
 const ACTIVE_PHASE_LABELS = {
   clarification: 'Clarifying', verify: 'Verifying', ship: 'Shipping', planning: 'Planning',
-  grilling: 'Planning', plan: 'Planning', build: 'Building', ponytail: 'Simplifying', review: 'Reviewing',
+  launching: 'Starting', grilling: 'Starting', plan: 'Planning', build: 'Building', ponytail: 'Simplifying', review: 'Reviewing',
   a11y: 'Checking a11y', analytics: 'Checking analytics', audit: 'Auditing',
   mvp: 'Preparing MVP', qa: 'Running QA', recap: 'Recapping', docs: 'Writing docs', present: 'Shipping', pr: 'Opening PR', done: 'Done',
 };
@@ -577,7 +588,7 @@ const ACTIVE_PHASE_LABELS = {
 // longer "Reviewing" — the answers are being applied. gatedPhases is written
 // by bin/orc-ui + the gate-link hook at every awaiting-gate flip.
 const GATED_ACTIVE_LABELS = {
-  grilling: 'Revising grilling', plan: 'Revising plan',
+  plan: 'Revising plan',
   mvp: 'Applying MVP feedback', review: 'Applying review fixes',
   qa: 'Applying QA picks',
 };
@@ -657,7 +668,7 @@ export const RUN_STATE_LABELS = {
   done: 'Done', cancelled: 'Cancelled', superseded: 'Superseded',
 };
 export const STATE_COLORS = {
-  working: 'var(--state-working, var(--accent))', queued: 'var(--muted)', paused: 'var(--muted)', idle: 'var(--muted)', blocked: 'var(--orange)', ready: 'var(--green)', started: 'var(--orange)',
+  working: 'var(--state-working, var(--accent))', queued: 'var(--muted)', paused: 'var(--muted)', idle: 'var(--yellow)', blocked: 'var(--orange)', ready: 'var(--green)', started: 'var(--orange)',
   done: 'var(--purple)', cancelled: 'var(--red)', superseded: 'var(--purple)',
 };
 const state = (key, detail = '', label = RUN_STATE_LABELS[key], want = '', { join = ' · ' } = {}) => ({
@@ -669,9 +680,6 @@ export const stateWantText = s => (s?.want ? `${s.wantJoin ?? ' · '}${s.want}` 
 export const stateText = s => `${s?.label || ''}${stateWantText(s)}`;
 // The detail adds to the label, so it is left out when it only repeats it.
 const busy = (meta, detail) => {
-  if (isDraftingPlan(meta)) {
-    return state('working', detail === 'Planning' ? '' : detail, RUN_STATE_LABELS.working, 'planning');
-  }
   const label = busyLabel(meta);
   return state('working', detail === label ? '' : detail, label);
 };
@@ -718,16 +726,21 @@ function ownRunState(meta, files = [], now = Date.now(), { pending = false } = {
   }
   if (pending) return busy(meta, 'Starting');
   if (isLocalReviewRun(meta)) {
-    // ui/serve.py sets reviewApproved once you approve the PR on GitHub, which
-    // settles the review whatever its verdict said.
-    if (meta.reviewApproved && reviewHasResult(meta)
-      && (meta.status === 'awaiting-gate' || isLocalReviewClosed(meta))) {
+    // ui/serve.py sets reviewOutcome from GitHub: "approved" once you approve
+    // the PR there, which settles the review whatever its verdict said, else
+    // "merged" or "closed" once the PR leaves the open state.
+    const settled = reviewHasResult(meta) && (meta.status === 'awaiting-gate' || isLocalReviewClosed(meta));
+    if (meta.reviewOutcome === 'approved' && settled) {
       return state('done', 'You approved this pull request on GitHub.', 'Done', 'approved');
     }
     // bin/orc-pr-review records the review you posted from Chat's Your review card.
     const postedWant = { APPROVE: 'approved', REQUEST_CHANGES: 'changes requested', COMMENT: 'commented' }[meta.review?.posted?.event];
-    if (postedWant && reviewHasResult(meta) && (meta.status === 'awaiting-gate' || isLocalReviewClosed(meta))) {
+    if (postedWant && settled) {
       return state('done', 'You posted your review on GitHub.', 'Done', postedWant);
+    }
+    if (meta.status === 'awaiting-gate' && reviewHasResult(meta)) {
+      if (meta.reviewOutcome === 'merged') return state('done', 'The pull request merged on GitHub.', 'Done', 'PR merged');
+      if (meta.reviewOutcome === 'closed') return state('done', 'The pull request closed without merging.', 'Done', 'PR closed');
     }
     if (isLocalReviewClosed(meta)) {
       if (!reviewHasResult(meta)) {
@@ -757,7 +770,7 @@ function ownRunState(meta, files = [], now = Date.now(), { pending = false } = {
     }
     if (showsWaitingOnYou(meta)) return state('blocked', 'Open the review conversation to respond.', 'Needs you', 'reply');
     if (meta.sessionActivity === 'idle') return state('blocked', 'Open the review conversation to continue.', 'Needs you', 'continue review');
-    return state('working', 'Review in progress. Wait for the result.', 'Working', 'reviewing');
+    return state('working', 'Review in progress. Wait for the result.', 'Reviewing');
   }
   if (isQaRun(meta)) {
     if (meta.status === 'complete') return state('done', 'QA finished');
@@ -765,14 +778,14 @@ function ownRunState(meta, files = [], now = Date.now(), { pending = false } = {
       return state('blocked', 'The QA steps are ready. Press QA to walk through them.', 'Needs you', 'walk through QA');
     }
     if (meta.status === 'running') {
-      return state('working', 'Starting the app and writing the QA steps.', 'Working', 'writing QA steps');
+      return state('working', 'Starting the app and writing the QA steps.', 'Writing QA steps');
     }
   }
   if (isQuestionRun(meta, files)) return state(meta.sessionActivity === 'running' ? 'working' : 'idle', 'Answered');
   if (meta.parentCompletion && isOpenConversation(meta, files)) return state('idle', 'Child work completed');
   if (isPlanningClosed(meta)) return state('done', 'Planned');
   // The plan's own row stands in for its build until that run is listed.
-  if (planStartingSince(meta, now) !== null) return state('working', 'Orc is launching a run to build this plan.', 'Working', 'starting');
+  if (planStartingSince(meta, now) !== null) return state('working', 'Orc is launching a run to build this plan.', 'Starting');
   if (planningWorkStarted(meta)) {
     const unstarted = planStepsUnstarted(meta);
     // A plan that lists its runs beneath it reads as their group: Plan,
@@ -785,15 +798,20 @@ function ownRunState(meta, files = [], now = Date.now(), { pending = false } = {
         'Started', `${meta.planProgress.started} of ${meta.planProgress.steps} steps`)
       : state('started', 'Work started');
   }
-  if (isPlanningComplete(meta)) return state('ready', 'Plan ready', 'Ready', 'start plan');
+  if (isPlanningComplete(meta)) return state('ready', '', 'Plan ready');
   if (Object.prototype.hasOwnProperty.call(meta, 'outcome')) return state('done');
   // A live headless turn is still reporting the result, so the run is not done yet.
   // A merged run keeps reading Merging through that report, so it goes straight to Done
   // (a run merged to its parent is read-only, so its only live turn is that report).
   const steps = openManualSteps(meta);
+  // A merged run says Merged; with steps left it still sorts as needing you,
+  // and reads Merged · 2 steps for you.
+  const merged = isMerged(meta);
+  const stepsWant = `${steps === 1 ? '1 step' : `${steps} steps`}${merged ? ' for you' : ''}`;
   const finished = (detail, reporting = state('working', 'Finishing up')) => isHeadlessRun(meta) && sessionStatus(meta) === 'running'
     ? reporting
-    : steps ? { ...state('blocked', manualStepsText(steps), 'Needs you', steps === 1 ? '1 step' : `${steps} steps`), countsSteps: true } : state('done', detail);
+    : steps ? { ...state('blocked', manualStepsText(steps), merged ? 'Merged' : 'Needs you', stepsWant), countsSteps: true, ...(merged ? { merged } : {}) }
+      : merged ? { ...state('done', detail, 'Merged'), merged } : state('done', detail);
   if (isMergedToParent(meta)) return finished('Merged to parent', merging('Finishing up'));
   if (isForking(meta, now)) return state('working', 'Forking');
   if (meta.status === 'merging-to-parent') return merging('Merging to parent');
@@ -811,17 +829,19 @@ function ownRunState(meta, files = [], now = Date.now(), { pending = false } = {
     // The project's Deploy after merge (ui/deploys.py) runs once the merge reaches origin.
     const deploy = meta.deploy?.state;
     if (deployFailed(meta)) return state('blocked', 'The deploy after this merge failed. Open Chat to retry it.', 'Needs you', 'retry deploy');
-    if (deploy === 'queued' || deploy === 'running') return state('working', 'Deploying', 'Working', 'deploying');
+    if (deploy === 'queued' || deploy === 'running') return state('working', 'Deploying', 'Deploying');
     return finished('Merged', reportingSinceMerge(meta) ? merging('Finishing up') : undefined);
   }
   if (isMergeQueued(meta) && (isFinalReady(meta) || meta.status === 'running')) {
-    if (meta.mergeQueueConflict) {
-      const files = Array.isArray(meta.mergeQueueConflict.files) ? meta.mergeQueueConflict.files : [];
-      return state('blocked', files.length ? `Conflicts with main in ${files.slice(0, 3).join(', ')}` : 'Merge conflict with main', 'Needs you', 'merge conflict');
-    }
     const pos = Number.isInteger(meta.mergeQueuePosition) && meta.mergeQueuePosition >= 2 ? meta.mergeQueuePosition : null;
     const want = meta.mergeCheckoutWait ? 'waiting for checkout' : pos ? `${ordinal(pos)} in line` : '';
-    return merging(finalReadyLabel(meta), want);
+    const files = Array.isArray(meta.mergeQueueConflict?.files) ? meta.mergeQueueConflict.files : [];
+    const detail = meta.mergeQueueConflict
+      ? (files.length
+        ? `Will conflict with main in ${files.slice(0, 3).join(', ')}. Orc resolves it at the front.`
+        : 'Will conflict with main. Orc resolves it at the front.')
+      : finalReadyLabel(meta);
+    return merging(detail, want);
   }
   if (isFinalReady(meta)) return state('ready', finalReadyLabel(meta), 'Ready', meta.offerMergeToMain === false ? 'open PR' : 'merge');
   if (meta.startAfter?.waiting === true && meta.status === 'running') {
@@ -859,7 +879,7 @@ function ownRunState(meta, files = [], now = Date.now(), { pending = false } = {
   return busy(meta, meta.status === 'running' && meta.phase ? runningLabel(meta) : '');
 }
 const GATE_NOUNS = {
-  grilling: 'grilling decision', plan: 'plan gate', mvp: 'MVP checkpoint',
+  plan: 'plan gate', mvp: 'MVP checkpoint',
   review: 'review gate', qa: 'QA gate', recap: 'recap decision',
   present: 'ship decision',
   ship: 'ship decision', clarification: 'clarification decision',
@@ -879,7 +899,7 @@ export const gateNoun = meta => {
 // What a run waiting on you needs, as its sidebar row says it. A wait is not a
 // fault, so none of these reads Blocked.
 const GATE_WANTS = {
-  grilling: 'answer questions', clarification: 'answer questions', planning: 'answer questions',
+  clarification: 'answer questions', planning: 'answer questions',
   plan: 'approve plan', mvp: 'check MVP', review: 'read review', qa: 'walk through QA',
   recap: 'read recap', present: 'approve ship', ship: 'approve ship',
 };
@@ -926,8 +946,9 @@ export function presentRun(run, { now = Date.now() } = {}) {
   const session = headerSession(meta, { merging: runStateNow.merging === true });
   const badges = {
     answered, attention: showsWaitingOnYou(meta),
-    // The host's mark for a run that stopped and has not been opened since.
-    unread: meta.unread === true && ['idle', 'blocked', 'ready'].includes(runStateNow.key),
+    // Older hosts mark every stopped turn. Only their actionable states qualify.
+    unread: meta.unread === true && (['blocked', 'ready'].includes(runStateNow.key)
+      || !!meta.unreadVersion && (runStateNow.key === 'idle' || !!meta.pendingQuestion || showsWaitingOnYou(meta))),
     questions: meta.questionCount > 0 ? meta.questionCount : 0,
   };
   return {

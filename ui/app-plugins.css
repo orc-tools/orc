@@ -153,7 +153,6 @@
   border-color: var(--red);
   color: var(--red-text);
 }
-.app-plugin-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 0; }
 .app-plugin-empty { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0; padding: 12px 0; }
 .app-plugin-empty[hidden] { display: none; }
 .app-plugin-empty .settings-note { margin: 0; }
@@ -194,6 +193,21 @@
 .plugin-git-follow .settings-label { margin: 0; }
 .plugin-git-follow .settings-hint { margin: 0; }
 .plugin-git .plugin-zip-warn, .plugin-git .plugin-zip-error { margin: 0; }
+/* The repository row: its label with HTTPS or SSH beside it, the address, and
+   what a lookup of it found. Branch and folder share the next row. */
+.plugin-git-field { display: flex; flex-direction: column; gap: 6px; }
+.plugin-git-field-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+.plugin-git-field-top .settings-label { margin: 0; }
+.plugin-git-found { margin: 0; }
+.plugin-git-found.pending-status { margin: 0; }
+.plugin-git-found code { padding: 1px 5px; border-radius: 4px; background: var(--code); font: 12px var(--orc-font-mono); overflow-wrap: anywhere; }
+.plugin-git-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.plugin-git-error:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.plugin-git-error p { flex: 1 1 220px; margin: 0; }
+.plugin-git-error orc-button { flex: none; }
+@media (max-width: 520px) {
+  .plugin-git-pair { grid-template-columns: minmax(0, 1fr); }
+}
 /* Install a plugin: the confirm screen for a dropped zip. */
 .plugin-zip-dialog { --orc-dialog-max-width: 560px; }
 .plugin-zip-who { display: flex; align-items: center; gap: 14px; margin-bottom: 12px; }
@@ -215,21 +229,13 @@
 .plugin-zip-error { background: color-mix(in srgb, var(--red) 12%, transparent); color: var(--red-text); }
 .plugin-zip-error[hidden] { display: none; }
 .plugin-zip-actions { display: flex; justify-content: flex-end; gap: 10px; }
-.app-plugin-choice { display: flex; align-items: start; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--border); cursor: var(--orc-cursor-pointer, pointer); }
-.app-plugin-choice input { margin-top: 4px; accent-color: var(--green); }
-.app-plugin-choice .settings-hint { display: block; margin-top: 3px; }
-.app-plugin-setup { box-sizing: border-box; width: min(560px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow: auto; padding: 24px; border: 1px solid var(--border); border-radius: 12px; background: var(--panel); color: var(--text); font: inherit; }
-.app-plugin-setup::backdrop { background: rgb(0 0 0 / .5); }
-.app-plugin-setup h2 { margin: 0; font-size: 20px; color: var(--heading); }
-.app-plugin-setup p { font-size: 13px; line-height: 1.55; }
-.app-plugin-setup orc-accordion, .app-plugin-hub orc-accordion { margin-top: 8px; font-size: 12px; }
-.app-plugin-setup pre, .app-plugin-hub pre { overflow-wrap: anywhere; white-space: pre-wrap; }
-.app-plugin-setup button, .app-plugin-setup orc-accordion::part(summary), .app-plugin-actions button { min-height: 36px; }
+.app-plugin-hub orc-accordion { margin-top: 8px; font-size: 12px; }
+.app-plugin-hub pre { overflow-wrap: anywhere; white-space: pre-wrap; }
 @media (max-width: 700px), (pointer: coarse) {
   .app-plugin-hub .app-plugin-icon-btn { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
   .app-plugin-hub .app-plugin-git-check { width: 44px; height: 44px; min-width: 44px; min-height: 44px; margin: -12px -8px -12px -6px; }
   .app-plugin-switch { min-width: 44px; min-height: 44px; box-sizing: border-box; justify-content: center; }
-  .app-plugin-setup button, .app-plugin-setup orc-accordion::part(summary), .app-plugin-actions button, .app-plugin-search, .app-plugin-foot .settings-btn-inline, .app-plugin-git-actions .settings-btn-inline, .app-plugin-tab-jump { min-height: 44px; }
+  .app-plugin-search, .app-plugin-foot .settings-btn-inline, .app-plugin-git-actions .settings-btn-inline, .app-plugin-tab-jump { min-height: 44px; }
 }
 @media (max-width: 700px) {
   .app-plugin-tools .app-plugin-search-box { max-width: none; flex-basis: 100%; }

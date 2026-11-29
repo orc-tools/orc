@@ -9,6 +9,8 @@ import re
 
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 _SECTION = re.compile(r"^##\s+(.+?)\s*#*\s*$")
+_FRONT_MATTER = re.compile(r"\A---[ \t]*\r?\n.*?\r?\n---[ \t]*(?:\r?\n|\Z)", re.S)
+_TOP_HEADING = re.compile(r"^#\s+(.+?)\s*#*\s*$")
 _ITEM = re.compile(r"^ {0,3}\d{1,3}[.)]\s+(\S.*)$")
 _INLINE = (
     (re.compile(r"!?\[([^\]]*)\]\([^)]*\)"), r"\1"),
@@ -22,6 +24,21 @@ def _plain(text):
     for pattern, replacement in _INLINE:
         text = pattern.sub(replacement, text)
     return text.strip()
+
+
+def heading(text):
+    """The plan's top `#` heading, plain text, or '' when there is none.
+    Mirrors `planOutline` in ui/js/plan-page.js: only a top heading before
+    any intro prose (after optional YAML front matter) counts."""
+    if not isinstance(text, str):
+        return ""
+    body = _FRONT_MATTER.sub("", text.lstrip("\ufeff"), count=1)
+    for row in body.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        if not row.strip():
+            continue
+        top = _TOP_HEADING.match(row)
+        return _plain(top.group(1)) if top else ""
+    return ""
 
 
 def _title(first_line):

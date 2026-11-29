@@ -5,6 +5,8 @@
   orc-skills show <slug> [--json]
   orc-skills add <source> [--skill <subdir-or-slug>] [--project <repo-id>] [--json]
   orc-skills sync [<slug> | --all] [--prefer <store|newest|target-id>] [--json]
+  orc-skills tidy [--apply] [--json]
+  orc-skills undo <token> [--json]
   orc-skills check-updates [<slug>] [--json]
   orc-skills update [<slug> | --all] [--json]
   orc-skills remove <slug> --confirm [--json]
@@ -67,6 +69,32 @@ def _print_list(snap: dict) -> None:
         print(f"    synced: {where}{drift}")
 
 
+_KIND_WORDS = {
+    "keep-newest": "keep the newest copy",
+    "remove-duplicate": "remove duplicate links",
+    "link": "link where missing",
+    "update": "apply the upstream update",
+}
+
+
+def _describe_tidy(entry: dict) -> str:
+    tidy = entry["tidy"]
+    parts = []
+    for kind in entry["kinds"]:
+        words = _KIND_WORDS.get(kind, kind)
+        if kind == "keep-newest" and tidy.get("newest"):
+            words += f" ({tidy['newest']['label']})"
+        elif kind == "remove-duplicate" and tidy.get("duplicates"):
+            words += f" ({', '.join(tidy['duplicates'])})"
+        elif kind == "link" and (tidy.get("missing") or tidy.get("extra")):
+            bits = [*(tidy.get("missing") or []), *(f"-{t}" for t in tidy.get("extra") or [])]
+            words += f" ({', '.join(bits)})"
+        elif kind == "update" and entry.get("locallyModified"):
+            words += " (skipped: local edits)"
+        parts.append(words)
+    return "; ".join(parts)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="orc-skills",
@@ -95,6 +123,12 @@ def main(argv: list[str] | None = None) -> int:
     sync.add_argument("slug", nargs="?")
     sync.add_argument("--all", action="store_true", dest="sync_all")
     sync.add_argument("--prefer", help="store, newest, or a target id such as claude:.claude")
+
+    tidy = commands.add_parser("tidy", parents=[sub_common], help="show what Sync all would fix per skill, or --apply it")
+    tidy.add_argument("--apply", action="store_true", help="run Sync all and print its undo token")
+
+    undo = commands.add_parser("undo", parents=[sub_common], help="undo a Sync all or a single fix by its token")
+    undo.add_argument("token")
 
     check = commands.add_parser("check-updates", parents=[sub_common], help="check upstream Git/URL sources for newer versions")
     check.add_argument("slug", nargs="?")
@@ -174,6 +208,40 @@ def main(argv: list[str] | None = None) -> int:
                     print(json.dumps(result, indent=2, ensure_ascii=False))
                 else:
                     print(f"Synced {args.slug} across configured harnesses.")
+            return 0
+
+        if args.command == "tidy":
+            if not args.apply:
+                plan = store.tidy_plan()
+                if args.json:
+                    print(json.dumps({"plan": plan}, indent=2, ensure_ascii=False))
+                elif not plan:
+                    print("Nothing to fix.")
+                else:
+                    for entry in plan:
+                        print(f"- {entry['slug']}: {_describe_tidy(entry)}")
+                    print("Run `orc-skills tidy --apply` to fix these; it prints a token for `orc-skills undo`.")
+                return 0
+            result = store.sync_all(strategy="tidy")
+            if args.json:
+                print(json.dumps(result, indent=2, ensure_ascii=False))
+            else:
+                report = result["tidyReport"]
+                print("Fixed %d skill(s)%s." % (len(report["fixed"]), f": {', '.join(report['fixed'])}" if report["fixed"] else ""))
+                for slug, reason in report["skipped"].items():
+                    print(f"  skipped {slug}: {reason}")
+                for slug, message in report["errors"].items():
+                    print(f"  failed {slug}: {message}")
+                if result.get("undo"):
+                    print(f"Undo with: orc-skills undo {result['undo']['token']}")
+            return 0
+
+        if args.command == "undo":
+            result = store.undo(args.token)
+            if args.json:
+                print(json.dumps(result, indent=2, ensure_ascii=False))
+            else:
+                print(f"Undid {args.token}; the replaced files are in ~/.orc/skills-manager/.trash.")
             return 0
 
         if args.command == "check-updates":

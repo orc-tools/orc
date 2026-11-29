@@ -20,6 +20,7 @@ Python 3.9 runs this on a Mac with only Apple's Command Line Tools.
 """
 
 import argparse
+from http.server import ThreadingHTTPServer
 import os
 from pathlib import Path
 import signal
@@ -45,10 +46,30 @@ REQUEST_SECONDS = 5
 LOG_TAIL = 1200
 
 
-def spare_port():
-    with socket.socket() as probe:
-        probe.bind(('127.0.0.1', 0))
-        return probe.getsockname()[1]
+def launch_probe(serve, **options):
+    """Give the release the bound socket so another process cannot take its port."""
+    with socket.socket() as listener:
+        listener.bind(('127.0.0.1', 0))
+        port = listener.getsockname()[1]
+        fd = listener.fileno()
+        process = subprocess.Popen([sys.executable, str(serve), str(port), '--listen-fd', str(fd)],
+                                   pass_fds=(fd,), stdin=subprocess.DEVNULL,
+                                   start_new_session=True, **options)
+    return process, 'http://127.0.0.1:%d/' % port
+
+
+def server_from_fd(fd, handler):
+    """Start the HTTP server on the loopback socket supplied by launch_probe."""
+    listener = socket.socket(fileno=fd)
+    listener.set_inheritable(False)
+    address = listener.getsockname()
+    server = ThreadingHTTPServer(address, handler, bind_and_activate=False)
+    server.socket.close()
+    server.socket = listener
+    server.server_name = socket.getfqdn(address[0])
+    server.server_port = address[1]
+    server.server_activate()
+    return server
 
 
 def timed_out(error):
@@ -121,7 +142,6 @@ def boot_problem(release, **timing):
         return 'the release has no ui/serve.py'
     with tempfile.TemporaryDirectory(prefix='orc-release-health-') as home:
         log_path = Path(home) / 'serve.log'
-        port = spare_port()
         env = {'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'HOME': home,
                'LANG': os.environ.get('LANG', 'en_US.UTF-8'),
                # The release is immutable and shared; bytecode beside it
@@ -130,11 +150,9 @@ def boot_problem(release, **timing):
                # An empty home would otherwise download the radio library.
                'ORC_RADIO_MEDIA_URL': 'http://127.0.0.1:9/media'}
         with log_path.open('wb') as log:
-            process = subprocess.Popen([sys.executable, str(serve), str(port)], cwd=home, env=env,
-                                       stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                                       start_new_session=True)
+            process, url = launch_probe(serve, cwd=home, env=env, stdout=log, stderr=subprocess.STDOUT)
         try:
-            reason = serving('http://127.0.0.1:%d/' % port, lambda: process.poll() is None, **timing)
+            reason = serving(url, lambda: process.poll() is None, **timing)
         finally:
             stop(process)
         if not reason:

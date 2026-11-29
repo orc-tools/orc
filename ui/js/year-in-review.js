@@ -786,16 +786,24 @@ export function yearInReviewRemember(store, figures) {
   const kept = Object.entries(store.figures).filter(([k]) => k !== key);
   return { ...store, figures: Object.fromEntries([...kept, [key, figures]].slice(-YIR_CACHE)) };
 }
+// How far each in-between GIF frame has slid the next card up, in pixels of
+// a card `height` tall. Twelve steps at 25 frames a second start gently and
+// settle gently (ease in and out), so the move reads as one glide; the held
+// card that follows is the thirteenth step.
+const YIR_GIF_SLIDE_STEPS = 12;
+const YIR_GIF_SLIDE_CS = 4;
+function yearInReviewGifSlide(height) {
+  const ease = t => (t < 0.5 ? 4 * t ** 3 : 1 - (2 - 2 * t) ** 3 / 2);
+  return Array.from({ length: YIR_GIF_SLIDE_STEPS }, (_, i) => Math.round(height * ease((i + 1) / (YIR_GIF_SLIDE_STEPS + 1))));
+}
 // END TESTABLE: year in review figures
 
 const STORE_KEY = 'orcYearInReview';
 const COLOR_TOKENS = ['bg', 'panel', 'border', 'heading', 'text', 'muted', 'accent', 'green', 'purple', 'cyan', 'orange', 'yellow'];
 // The GIF is drawn at half size, which keeps it small enough to post. Each
-// card holds, then slides up into the next like a story.
+// card holds, then slides up into the next like a story (yearInReviewGifSlide).
 const GIF_SCALE = 0.5;
 const GIF_HOLD_CS = 240;
-const GIF_SLIDE = [0.3, 0.72];
-const GIF_SLIDE_CS = 8;
 
 function readStore() {
   try { return yearInReviewStore(JSON.parse(localStorage.getItem(STORE_KEY) || '{}')); } catch { return yearInReviewStore({}); }
@@ -1056,16 +1064,16 @@ async function gifFrames() {
   canvas.width = w; canvas.height = h;
   const ctx = canvas.getContext('2d');
   const frames = [], delaysCs = [];
-  const frame = (from, to, t, delay) => {
-    const shift = Math.round(h * (1 - (1 - t) ** 3));
+  const frame = (from, to, shift, delay) => {
     ctx.drawImage(from, 0, -shift, w, h);
     if (to) ctx.drawImage(to, 0, h - shift, w, h);
     frames.push(canvas.toDataURL('image/png'));
     delaysCs.push(delay);
   };
+  const slide = yearInReviewGifSlide(h);
   cards.forEach((card, i) => {
     frame(card, null, 0, GIF_HOLD_CS);
-    if (cards.length > 1) GIF_SLIDE.forEach(t => frame(card, cards[(i + 1) % cards.length], t, GIF_SLIDE_CS));
+    if (cards.length > 1) slide.forEach(shift => frame(card, cards[(i + 1) % cards.length], shift, YIR_GIF_SLIDE_CS));
   });
   return { frames, delaysCs };
 }

@@ -268,6 +268,35 @@ async function fillControlTickets(run) {
   line.hidden = false;
 }
 
+const DELIVERY_HISTORY_TIME = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+
+// TESTABLE: delivery history table on Run Control
+export function controlDeliveryHistoryHtml(meta) {
+  const entries = Array.isArray(meta?.deliveryHistory) ? meta.deliveryHistory.filter(e => e && typeof e === 'object') : [];
+  if (!entries.length) return '';
+  const rows = entries.map((entry, index) => {
+    const round = Number.isInteger(entry.round) && entry.round > 0 ? entry.round : index + 1;
+    const branch = typeof entry.branch === 'string' && entry.branch.trim() ? entry.branch.trim() : '';
+    const commit = typeof entry.mergeCommit === 'string' && entry.mergeCommit.trim() ? entry.mergeCommit.trim() : '';
+    const prUrl = typeof entry.prUrl === 'string' && /^https?:\/\//i.test(entry.prUrl.trim()) ? entry.prUrl.trim() : '';
+    const prNum = prUrl ? (prUrl.match(/github\.com\/[^/]+\/[^/]+\/pull\/(\d+)/) || [])[1] : null;
+    const mergedDate = typeof entry.mergedAt === 'string' && entry.mergedAt ? new Date(entry.mergedAt) : null;
+    const mergedText = mergedDate && !Number.isNaN(mergedDate.getTime()) ? DELIVERY_HISTORY_TIME.format(mergedDate) : '';
+    const primaryParts = [];
+    if (commit) primaryParts.push(`<code title="${esc(commit)}" translate="no">${esc(commit.slice(0, 7))}</code>`);
+    if (prUrl) primaryParts.push(`<a href="${esc(prUrl)}" target="_blank" rel="noopener">${esc(prNum ? `PR #${prNum}` : 'PR')} ↗</a>`);
+    if (!primaryParts.length) primaryParts.push('<span>Merged</span>');
+    return `<tr><th scope="row" class="control-table-role">Round ${round}${branch ? `<span class="control-table-sub" translate="no">${esc(branch)}</span>` : ''}</th>`
+      + `<td class="control-table-cell"><span class="control-history-links">${primaryParts.join(' · ')}</span>${mergedText ? `<span class="control-table-sub">${esc(mergedText)}</span>` : ''}</td></tr>`;
+  }).join('');
+  return `<fieldset class="settings-fieldset control-section" id="control-delivery-history">`
+    + `<legend class="settings-label"><h5 id="control-delivery-history-title">Delivery history</h5></legend>`
+    + `<p class="control-help">Earlier merged deliveries kept on record for this run.</p>`
+    + `<table class="control-table"><thead><tr><th scope="col">Round</th><th scope="col">Merge / PR</th></tr></thead>`
+    + `<tbody>${rows}</tbody></table>`
+    + `</fieldset>`;
+}
+
 export function renderControlCenter(run, scrollTop = readScroll(run.id + '/' + CONTROL_KEY)) {
   const c = $('content'), meta = run.meta || {}, wt = meta.worktree || {};
   const readOnly = isReadOnlyRun(meta);
@@ -381,6 +410,7 @@ export function renderControlCenter(run, scrollTop = readScroll(run.id + '/' + C
         ${controlCopyRow('Run ID', run.id)}
       </dl>
     </fieldset>
+    ${controlDeliveryHistoryHtml(meta)}
     <fieldset class="settings-fieldset control-section">
       <legend class="settings-label"><h5 id="control-links-title" tabindex="-1">Linked runs</h5></legend>
       <p class="control-help">All relationship types are informational. They never change lifecycle state, gates, or delivery.</p>

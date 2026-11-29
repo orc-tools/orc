@@ -14,6 +14,9 @@
 // on-main failure or a finished run starts a separate run instead. A failure
 // fixed in a separate run spins in the panel while that run works on it and
 // turns into a tick once it merges.
+// Each row in Chat's card can be hidden, remembered in this browser for that
+// run; the card then counts only the rows still showing, and a hidden check
+// comes back once the agent reports it again.
 import { CARD_CHEVRON, animateCardFold, cardPreference, flipCardPreference, selectingTextIn, wireCardHead } from './chat-card.js';
 import { announce, esc, fileUrl } from './core.js';
 
@@ -126,7 +129,12 @@ document.addEventListener('click', event => {
   window.postMessage({ type: 'orc-lightbox', items, i: 0 }, location.origin);
 });
 
-function checkRowHtml(runId, check) {
+// A crossed-out eye: hides a row from Chat's card.
+const HIDE_ICON = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.7 5.1A10 10 0 0 1 12 5c5 0 9 4.5 10 7a13 13 0 0 1-2.2 3.2M6.6 6.6C4.1 8 2.6 10.3 2 12c1 2.5 5 7 10 7a9.7 9.7 0 0 0 5.4-1.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/><path d="M3 3l18 18"/></svg>';
+
+const checkKey = check => check.id || check.label;
+
+function checkRowHtml(runId, check, { hideable = false } = {}) {
   const detail = checkDetail(check);
   const label = check.kind === 'command' ? `<code translate="no">${esc(check.label)}</code>` : esc(check.label);
   const pictures = checkPictures(runId, check);
@@ -153,14 +161,58 @@ function checkRowHtml(runId, check) {
       ? `<span class="run-check-detail-text">${textParts.join(' · ')}</span><span class="run-check-detail-sep"> · </span>${open}`
       : open)
     : textParts.join(' · ');
-  return `<li class="run-check" data-status="${check.status}" data-check-id="${esc(check.id || check.label)}">
+  const hide = hideable
+    ? `<button type="button" class="run-check-hide" data-check-hide title="Hide this check" aria-label="Hide: ${esc(check.label)}" data-focus-key="hide:${esc(checkKey(check))}">${HIDE_ICON}</button>` : '';
+  return `<li class="run-check" data-status="${check.status}" data-check-id="${esc(checkKey(check))}">
       <span class="run-check-mark">${CHECK_MARKS[check.status]}<span class="sr-only">${['main', 'fixing'].includes(check.status) ? 'Failed' : CHECK_NAMES[check.status]}:</span></span>
       <span class="run-check-label">${label}</span>
-      ${detailHtml ? `<span class="run-check-detail"${said.length ? ` title="${esc(said.join(' · '))}"` : ''}>${detailHtml}</span>` : ''}
+      ${detailHtml ? `<span class="run-check-detail"${said.length ? ` title="${esc(said.join(' · '))}"` : ''}>${detailHtml}</span>` : ''}${hide}
     </li>`;
 }
 
-export const checkRowsHtml = (runId, checks) => checks.map(check => checkRowHtml(runId, check)).join('');
+export const checkRowsHtml = (runId, checks, options) => checks.map(check => checkRowHtml(runId, check, options)).join('');
+
+// The rows hidden from Chat's card, by run, kept in this browser like the
+// card's fold. Each hidden check keeps the report it was hidden at, so a new
+// report of it (its own time, or a new result) brings it back.
+const hiddenKey = runId => `orc-checks-hidden:${runId}`;
+const hiddenRuns = new Map();
+const reportOf = check => JSON.stringify([check.status, check.detail || '', check.updatedAt || '']);
+
+function hiddenChecks(runId) {
+  if (!hiddenRuns.has(runId)) {
+    let saved;
+    try { saved = JSON.parse(localStorage.getItem(hiddenKey(runId))); } catch {}
+    hiddenRuns.set(runId, saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {});
+  }
+  return hiddenRuns.get(runId);
+}
+
+function saveHiddenChecks(runId, hidden) {
+  hiddenRuns.set(runId, hidden);
+  try {
+    if (Object.keys(hidden).length) localStorage.setItem(hiddenKey(runId), JSON.stringify(hidden));
+    else localStorage.removeItem(hiddenKey(runId));
+  } catch {}
+}
+
+// Splits the card's checks into the rows that show and the ones hidden, and
+// forgets a hidden check once it comes in with a new report. One that is not
+// listed now (before Ship, or passing for a while) stays remembered.
+function splitHidden(runId, view) {
+  const hidden = hiddenChecks(runId);
+  const kept = { ...hidden };
+  const shown = [];
+  let hiddenCount = 0;
+  for (const check of view) {
+    const key = checkKey(check);
+    if (!(key in hidden)) shown.push(check);
+    else if (hidden[key] === reportOf(check)) hiddenCount += 1;
+    else { delete kept[key]; shown.push(check); }
+  }
+  if (Object.keys(kept).length !== Object.keys(hidden).length) saveHiddenChecks(runId, kept);
+  return { shown, hiddenCount };
+}
 
 // The rows the reader opened in Chat's card, by run, for as long as Orc is open.
 const openRows = new Map();
@@ -249,7 +301,7 @@ function fixRequest(view, { inRun = false } = {}) {
 // The card's foot whenever a check failed, the agent working or not: what Fix it
 // will do, its button, and beside it either a way to start a separate run (when
 // Fix it stays in this run) or to track a run that may already be fixing it.
-function checksFootHtml(summary, failed, listed, { working = false, fixInRun = false, fixInNewRun = false, canLinkRelated = false } = {}) {
+function checksFootHtml(summary, failed, listed, { working = false, fixable = true, fixInRun = false, fixInNewRun = false, canLinkRelated = false, hiddenCount = 0 } = {}) {
   const own = failed.filter(check => check.status === 'fail');
   const one = (fixInRun ? own.length : failed.length) === 1;
   const related = failed.filter(check => check.relatedFix);
@@ -262,6 +314,8 @@ function checksFootHtml(summary, failed, listed, { working = false, fixInRun = f
       note = allRelatedMerged ? 'This run didn\'t break it; a merged run may already have fixed it.'
         : 'This run didn\'t break it; another run may already be fixing it.';
     } else note = 'This run didn\'t break it; another run may already be fixing part of it.';
+  } else if (!fixable) {
+    note = '';
   } else if (fixInRun) {
     note = working
       ? `Fix it queues a message here to fix ${one ? 'it' : 'them'} once this turn ends.`
@@ -276,15 +330,20 @@ function checksFootHtml(summary, failed, listed, { working = false, fixInRun = f
     ? (fixInNewRun ? '\n        <button type="button" class="chat-checks-link" data-checks-fix-new data-focus-key="fix-new">Fix in a new run</button>' : '')
     : (canLinkRelated && related.length
       ? `\n        <button type="button" class="chat-checks-link" data-checks-link-fix data-focus-key="link">${linkLabel}</button>` : '');
+  const showHidden = hiddenCount
+    ? `\n        <button type="button" class="chat-checks-link" data-checks-show-hidden data-focus-key="show-hidden">Show ${hiddenCount} hidden</button>` : '';
+  const fixButton = fixable
+    ? '\n        <orc-button variant="ghost" size="compact" data-checks-fix data-focus-key="fix">Fix it</orc-button>' : '';
   return `<div class="chat-checks-foot" ${listed ? '' : 'hidden'}>
       <p class="chat-checks-note">${note}</p>
-      <div class="chat-checks-actions">${secondary}
-        <orc-button variant="ghost" size="compact" data-checks-fix data-focus-key="fix">Fix it</orc-button>
+      <div class="chat-checks-actions">${secondary}${showHidden}${fixButton}
       </div>
     </div>`;
 }
 
 const checksFoldKey = runId => `orc-checks:${runId}`;
+// The control to focus once a hide or show repaints the card.
+const pendingFocus = new WeakMap();
 
 // `onFixInRun(text)` sends Fix it's request in this run's Chat (used for red
 // failures while the run is open), `onFixInNewRun(text, checkIds)` (or legacy
@@ -298,8 +357,11 @@ export function renderChecksCard(host, options) {
   const { runId, checks, working, show = true, onFixInRun, onFixInNewRun, onFix, onLinkFixRun, onToggle, onAfterFold } = options;
   const fixNew = onFixInNewRun || onFix;
   const repaint = () => (onToggle ? onToggle() : renderChecksCard(host, options));
-  const view = chatChecks(checks, working, { show });
+  const failed = chatChecks(checks, working, { show });
+  // Rows the reader hid leave the card; with none left the card goes, as if none failed.
+  const { shown: view, hiddenCount } = splitHidden(runId, failed);
   if (!view.length) {
+    pendingFocus.delete(host);
     host.hidden = true;
     for (const name of ['signature', 'folded', 'listed']) delete host.dataset[name];
     // Kept once Chat has drawn, so a check failing later is announced.
@@ -315,14 +377,15 @@ export function renderChecksCard(host, options) {
   const fixable = fixInRun || fixInNewRun;
   const canLinkRelated = !fixInRun && fixInNewRun && !!onLinkFixRun;
   const result = { open: listed, fold() { if (listed) flipCardPreference(checksFoldKey(runId), 'minimized'); } };
-  const signature = JSON.stringify([runId, view, summary.state, preference, working, fixInRun, fixInNewRun, canLinkRelated]);
+  const signature = JSON.stringify([runId, view, hiddenCount, summary.state, preference, working, fixInRun, fixInNewRun, canLinkRelated]);
   if (host.dataset.signature === signature) return result;
   const paint = () => {
     host.dataset.signature = signature;
     host.dataset.listed = String(listed);
     host.hidden = false;
     host.toggleAttribute('data-folded', !listed);
-    const focusKey = host.contains(document.activeElement) ? document.activeElement.dataset.focusKey : null;
+    const focusKey = pendingFocus.get(host) || (host.contains(document.activeElement) ? document.activeElement.dataset.focusKey : null);
+    pendingFocus.delete(host);
     host.innerHTML = `<section class="chat-card chat-checks-card" data-state="${summary.state}" ${listed ? '' : 'data-folded'} aria-labelledby="chat-checks-title">
       <div class="chat-card-head">
         <span class="chat-card-dot" aria-hidden="true"></span>
@@ -330,8 +393,8 @@ export function renderChecksCard(host, options) {
         <span class="chat-card-count">${esc(summary.count)}</span>
         <button type="button" class="chat-card-toggle chat-card-fold chat-steps-toggle" aria-expanded="${listed}" aria-controls="chat-checks-list" aria-label="${listed ? 'Minimize checks' : 'Show checks'}" data-focus-key="toggle">${CARD_CHEVRON}</button>
       </div>
-      <ul id="chat-checks-list" class="chat-card-body chat-card-list run-checks" ${listed ? '' : 'hidden'}>${checkRowsHtml(runId, view)}</ul>
-      ${fixable ? checksFootHtml(summary, view, listed, { working, fixInRun, fixInNewRun, canLinkRelated }) : ''}
+      <ul id="chat-checks-list" class="chat-card-body chat-card-list run-checks" ${listed ? '' : 'hidden'}>${checkRowsHtml(runId, view, { hideable: true })}</ul>
+      ${fixable || hiddenCount ? checksFootHtml(summary, view, listed, { working, fixable, fixInRun, fixInNewRun, canLinkRelated, hiddenCount }) : ''}
     </section>`;
     if (fixable) {
       host.querySelector('[data-checks-fix]').onclick = fixInRun
@@ -347,7 +410,28 @@ export function renderChecksCard(host, options) {
           .map(check => ({ checkId: check.id, fixRunId: check.relatedFix.id })));
       }
     }
+    const showHidden = host.querySelector('[data-checks-show-hidden]');
+    if (showHidden) {
+      showHidden.onclick = () => {
+        saveHiddenChecks(runId, {});
+        announce(`Showing ${hiddenCount} hidden check${hiddenCount === 1 ? '' : 's'}.`);
+        repaint();
+      };
+    }
     const list = host.querySelector('#chat-checks-list');
+    for (const button of list.querySelectorAll('[data-check-hide]')) {
+      button.onclick = () => {
+        const row = button.closest('.run-check');
+        const check = view.find(item => checkKey(item) === row.dataset.checkId);
+        if (!check) return;
+        saveHiddenChecks(runId, { ...hiddenChecks(runId), [checkKey(check)]: reportOf(check) });
+        // Focus moves to the next row's hide button, or the one before, or Show hidden.
+        const next = row.nextElementSibling || row.previousElementSibling;
+        pendingFocus.set(host, next ? `hide:${next.dataset.checkId}` : 'show-hidden');
+        announce(`Hid ${check.label}.`);
+        repaint();
+      };
+    }
     if (listed) markCheckRows(list, runId);
     wireCheckRows(list, runId);
     watchCheckRows(host, runId);

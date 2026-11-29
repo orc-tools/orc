@@ -1,8 +1,7 @@
-/* Factory tab (ui/js/factory.js): the 3D floor fills the pane and the roster
-   of agents sits beside it on its own opaque panel. Themes restyle the floor
-   through their scene's factory skin and the chrome here through the usual
-   tokens; a theme may set --factory-stage-bg for the backdrop behind the
-   canvas. */
+/* Factory tab (ui/js/factory.js): the flat floor fills the pane and the
+   roster of agents sits beside it on its own opaque panel. Themes restyle the
+   floor through their scene's factory skin and the chrome here through the
+   usual tokens; a skin sets --factory-stage-bg, the ground behind the floor. */
 
 #content:has(> .factory) { display: flex; padding: 0; overflow: hidden; }
 #content-shell:has(> #content > .factory) { display: flex; flex-direction: column; overflow: hidden; }
@@ -15,6 +14,7 @@
 .factory {
   position: relative; z-index: 1; flex: 1; min-width: 0; min-height: 0;
   display: grid; grid-template-columns: minmax(0, 1fr) minmax(248px, 308px);
+  grid-template-rows: minmax(0, 1fr);
   background: var(--bg);
 }
 
@@ -28,14 +28,14 @@
       color-mix(in srgb, var(--panel) 72%, var(--accent) 10%) 44%,
       var(--bg) 100%));
 }
-.factory-stage[data-main-state="done"] { --factory-dim: 1; }
+.factory-stage[data-main-state="done"]:not([data-needs-you]) { --factory-dim: 1; }
 .factory-stage::after {
   content: ''; position: absolute; inset: 0; pointer-events: none; z-index: 0;
   background-color: rgb(10 18 30 / calc(.46 * var(--factory-dim)));
   box-shadow: inset 0 1px 0 color-mix(in srgb, var(--heading) 6%, transparent),
     inset 0 0 42px color-mix(in srgb, var(--bg) 28%, transparent);
 }
-.factory-stage > canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.factory-stage > .factory-floor { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 .factory-stage-note {
   position: absolute; inset: auto 0 0; margin: 0; padding: 16px 22px; z-index: 2;
   color: var(--muted-strong); font-size: 13px; text-align: center;
@@ -99,11 +99,13 @@
   background: var(--panel); color: var(--heading); font: inherit; text-align: start;
   cursor: var(--orc-cursor-pointer, pointer);
 }
+/* Wide enough for the whole run's tokens, time and cost on one line. */
 .factory-chart-node[data-agent-id="main"] {
-  width: min(248px, 100%); margin-inline: auto; padding: 14px 16px;
+  width: min(310px, 100%); margin-inline: auto; padding: 14px 16px;
   border-color: color-mix(in srgb, var(--accent) 47%, var(--border));
 }
 .factory-chart-node:is(:hover, .is-hot, .is-selected) { border-color: var(--accent); }
+a.factory-chart-node { text-decoration: none; }
 .factory-chart-node.is-selected { background: var(--accent-soft); }
 .factory-chart-node:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .factory-chart-name { display: block; font-size: 13.5px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
@@ -128,6 +130,14 @@
 }
 .factory-chart-engine { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .factory-chart-meta .factory-stat { flex: none; margin-inline-start: auto; }
+/* What the agent has used so far, under its model and status, with the
+   estimated cost in heading ink at the right edge. */
+.factory-chart-figures {
+  display: flex; align-items: baseline; gap: 12px; margin-top: 3px;
+  font-size: 11.5px; line-height: 1.4; color: var(--muted-strong); font-variant-numeric: tabular-nums;
+}
+.factory-chart-figures > :first-child { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.factory-chart-cost { flex: none; margin-inline-start: auto; color: var(--heading); font-weight: 600; }
 .factory-chart-branches {
   --reach: clamp(28px, 5.5cqw, 48px); --fork: 12px;
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: calc(2 * var(--reach));
@@ -174,7 +184,17 @@
   .factory-chart-top { grid-template-columns: minmax(0, 1fr); row-gap: 10px; }
   .factory-chart-top > [data-agent-id="main"] { grid-column: 1; }
   .factory-chart-top > [data-agent-id="advisor"] { grid-column: 1; grid-row: 2; justify-self: stretch; width: auto; margin: 0 0 0 30px; }
-  .factory-chart-top > [data-agent-id="advisor"]::after { display: none; }
+  .factory-chart-top > [data-agent-id="advisor"]::before {
+    content: ''; position: absolute; pointer-events: none;
+    left: -20px; top: -11px; bottom: -1px;
+    border-left: 1.5px solid var(--wire);
+  }
+  .factory-chart-top:last-child > [data-agent-id="advisor"]::before {
+    bottom: 50%; border-left-style: dashed;
+  }
+  .factory-chart-top > [data-agent-id="advisor"]::after {
+    left: -20px; width: 19px;
+  }
   .factory-chart-branches { --reach: 19px; --fork: 0px; display: block; padding: 0 0 0 30px; }
   .factory-chart-branches::before, .factory-chart-branches::after { display: none; }
   .factory-chart-branches > .factory-chart-branch {
@@ -272,7 +292,7 @@
   max-width: 232px;
   border-color: color-mix(in srgb, var(--factory-cloud) 66%, var(--border));
 }
-.factory-labels.is-crowded .factory-label:not(.is-main, .is-advisor, .is-hot) .factory-label-meta { display: none; }
+.factory-labels.is-crowded .factory-label:not(.is-main, .is-advisor, .is-island, .is-hot) .factory-label-meta { display: none; }
 /* A decommissioned station keeps its label, quieter and with its lamp out,
    until it is pointed at or picked. */
 .factory-label[data-retired]:not(.is-hot, .is-selected) { opacity: .74; }
@@ -285,6 +305,13 @@
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 36%, transparent);
 }
 .factory-label:is(.is-hot, .is-selected)::after { border-color: var(--accent); }
+/* An evals candidate's island label travels to its Factory, like the island
+   under it. One that needs you is drawn in the gate's orange. */
+.factory-label.is-island { pointer-events: auto; cursor: var(--orc-cursor-pointer, pointer); }
+.factory-label-head .factory-agent-arrow { margin-left: 1px; }
+.factory-label.is-island[data-state="waiting"]:not(.is-hot) { border-color: color-mix(in srgb, var(--orc-gate) 55%, var(--border)); }
+.factory-label.is-island[data-state="waiting"]:not(.is-hot)::after { border-color: color-mix(in srgb, var(--orc-gate) 55%, var(--border)); }
+.factory-label.is-island[data-state="waiting"] .factory-label-meta { color: var(--orc-orange-text); font-weight: 600; }
 
 /* The picked agent's job ticket, laid over the foot of the floor. */
 .factory-ticket {
@@ -477,13 +504,19 @@
 button.factory-agent-name {
   margin: 0; padding: 0; border: 0; background: none; font-family: inherit; text-align: left; cursor: inherit;
 }
+/* A candidate's name is the way to its own Factory: the arrow follows it. */
+a.factory-agent-name { display: flex; align-items: center; gap: 6px; text-decoration: none; }
+a.factory-agent-name > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+a.factory-agent-name:hover > span { text-decoration: underline; text-underline-offset: 2px; }
+a.factory-agent-name:hover .factory-agent-arrow { color: var(--accent-text); opacity: 1; transform: translate(1px, -1px); }
+.factory-candidate { cursor: var(--orc-cursor-pointer, pointer); }
 .factory-agent-open { flex: none; align-self: center; display: inline-flex; padding: 2px; margin: -2px -3px -2px -5px; border-radius: 4px; }
 .factory-agent-arrow {
   flex: none; width: 11px; height: 11px; color: var(--muted-strong); opacity: .78;
   transition: transform .12s ease, color .12s ease, opacity .12s ease;
 }
 .factory-agent-open:hover .factory-agent-arrow { color: var(--accent-text); opacity: 1; transform: translate(1px, -1px); }
-:is(button.factory-agent-name, .factory-agent-open):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
+:is(button.factory-agent-name, a.factory-agent-name, .factory-agent-open):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
 
 .factory-agent-meta {
   margin-top: 2px; color: var(--muted-strong); font-size: 11.5px; line-height: 1.35;
@@ -517,9 +550,35 @@ button.factory-agent-name {
   background: var(--factory-dot);
 }
 .factory-stat[data-state="stopped"]::before { background: none; border: 1.5px solid var(--muted-strong); }
-.factory-stat-sep {
+.factory-stat-sep, .factory-tally-words {
   position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
 }
+
+/* The run's tally under the main agent: each figure sits whole on one plate,
+   its unit letters and currency sign the size of its digits. Every cell is one
+   line tall, so a digit's reel rolls inside it without moving its neighbours. */
+.factory-tally { display: flex; gap: 6px; margin: 8px 0 10px; padding: 0 10px; }
+.factory-counter { flex: 1 1 0; min-width: 0; }
+.factory-counter dt {
+  padding-left: 1px; color: var(--muted-strong); font-size: 11px; line-height: 1.35;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.factory-counter dd { position: relative; margin: 3px 0 0; }
+.factory-plate {
+  --factory-cell: 28px;
+  display: flex; justify-content: center; height: 30px; padding: 0 6px; overflow: hidden; border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--heading) 11%, transparent);
+  background: color-mix(in srgb, var(--heading) 6%, var(--bg) 40%);
+  color: var(--heading); font-family: var(--orc-font-mono); font-size: 17px; font-weight: 600;
+  line-height: var(--factory-cell); font-variant-numeric: tabular-nums; letter-spacing: -.01em; white-space: nowrap;
+}
+.factory-tally[data-fit="tight"] .factory-plate { padding: 0 4px; font-size: 14px; }
+.factory-plate > * { flex: none; height: var(--factory-cell); }
+.factory-plate i { font-style: normal; }
+.factory-plate s { width: .3em; text-decoration: none; }
+.factory-digit { overflow: hidden; }
+.factory-reel { display: block; }
+.factory-reel > span { display: block; height: var(--factory-cell); }
 
 .factory-group { margin-top: 10px; }
 .factory-group + .factory-group {
@@ -563,7 +622,7 @@ button.factory-agent-name {
 }
 
 @media (max-width: 900px) {
-  .factory { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(250px, 1fr) minmax(0, 40%); }
+  .factory { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 3fr) minmax(0, 2fr); }
   .factory-roster {
     padding-top: 8px; border-left: 0; border-top: 1px solid var(--border);
   }

@@ -59,6 +59,6 @@ of guessing.
 
 When the user asks during a run for a Notion doc or tech doc ("draft me a
 Notion doc for this", "write a tech doc"), run `/orc-docs notion <run-id>` or
-`/orc-docs techdoc <run-id>`. Orc UI has no Notion button; this request is the
-only route. It writes a private draft, saves its link, leaves `phase`,
+`/orc-docs techdoc <run-id>`. The plan page also offers **Share → Export to Notion…**.
+The chat request writes a private draft, saves its link, leaves `phase`,
 `status`, and gate unchanged, and never authorizes delivery.

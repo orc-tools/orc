@@ -208,7 +208,7 @@ def _read_protocol(command, provider, env, cwd, reset_key=None, prepare_reset=No
         process.stdin.write((json.dumps(message) + '\n').encode())
         process.stdin.flush()
 
-    def response(request_id):
+    def response(request_id, allow_error=False):
         nonlocal pending, total
         while True:
             while b'\n' in pending:
@@ -221,6 +221,8 @@ def _read_protocol(command, provider, env, cwd, reset_key=None, prepare_reset=No
                     continue
                 if provider == 'codex' and message.get('id') == request_id:
                     if 'error' in message:
+                        if allow_error:
+                            return None
                         raise ProbeError('Usage is unavailable. Check your Codex sign-in and try again.')
                     result = message.get('result')
                     if not isinstance(result, dict):
@@ -253,7 +255,17 @@ def _read_protocol(command, provider, env, cwd, reset_key=None, prepare_reset=No
             send({'method': 'initialized'})
             if not reset_key:
                 send({'id': 2, 'method': 'account/rateLimits/read'})
-                limits = response(2)
+                limits = response(2, allow_error=not prepare_reset)
+                if limits is None:
+                    send({'id': 4, 'method': 'account/read', 'params': {'refreshToken': False}})
+                    account_reply = response(4, allow_error=True)
+                    if isinstance(account_reply, dict) and 'account' in account_reply:
+                        account = account_reply.get('account')
+                        if account is None:
+                            raise SignInError('Sign in to Codex to see your allowance.')
+                        if isinstance(account, dict) and account.get('type') == 'apiKey':
+                            return {}
+                    raise ProbeError('Usage is unavailable. Check your Codex sign-in and try again.')
                 if not prepare_reset:
                     return limits
                 reset_key = prepare_reset(limits)
@@ -336,7 +348,8 @@ _INSTALL_NAMES = {'claude': 'Claude Code', 'codex': 'Codex', 'agy': 'Antigravity
 def _probe(provider, account=None, **reset_options):
     executable = shutil.which(provider)
     if not executable:
-        raise ProbeError(f'Install {_INSTALL_NAMES.get(provider, provider)} and sign in to see your allowance.')
+        error = SignInError if provider == 'codex' else ProbeError
+        raise error(f'Install {_INSTALL_NAMES.get(provider, provider)} and sign in to see your allowance.')
     env = os.environ.copy()
     if provider == 'agy':
         home = Path(env.get('HOME') or Path.home())
@@ -508,13 +521,23 @@ def read_provider(provider, refresh=False, account=None):
             _LAST_GOOD[key] = (email(provider, account), result)
         elif signed_out:
             _LAST_GOOD.pop(key, None)
-            result = {**result, 'message': failure}
+            result = {**result, 'signedOut': True, 'message': failure}
         elif failure:
             last = _LAST_GOOD.get(key)
             result = ({**last[1], 'stale': True, 'message': failure}
                       if last and last[0] == email(provider, account) else {**result, 'message': failure})
         _CACHE[key] = (time.monotonic(), result)
         return result
+
+
+def invalidate(provider, account=None):
+    """Drop cached usage for one login after Orc signs it in or out."""
+    if provider == 'codex' or account == claude_accounts.DEFAULT:
+        account = None
+    key = f'{provider}:{account}' if account else provider
+    with _provider_lock(key):
+        _CACHE.pop(key, None)
+        _LAST_GOOD.pop(key, None)
 
 
 def _reset_outcome(result):

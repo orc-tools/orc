@@ -194,10 +194,23 @@ def turn_prompt(meta, text, **kwargs):
 
 
 def turn_event_outcome(event):
-    if event.get('event') == 'result':
-        error = transcript.empty_reply_permission_error(event.get('result'))
-        if error:
-            return True, error
+    if event.get('event') == transcript.SETTLED:
+        return False, None
+    if event.get('event') != 'result':
+        return None
+    result = transcript._object(event.get('result'))
+    error = transcript.empty_reply_permission_error(result)
+    if error:
+        return True, error
+    status = result.get('status')
+    if status == 'SUCCESS':
+        return False, None
+    if status is not None:
+        response = result.get('response')
+        # Antigravity repeats an earlier turn's error on a clean reply's result event.
+        if isinstance(response, str) and response.strip() and result.get('error') != 'interrupted':
+            return False, None
+        return True, str(result.get('error') or 'Antigravity ended with status %s' % status)
     return None
 
 

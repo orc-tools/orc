@@ -4,6 +4,7 @@ import { createThemeController } from '../vendor/orc-ds.min.js';
 import { availableThemes, paintedFunMode, wireFunModeHost } from './fun-modes.js';
 import { renderThemeHtmlSlot } from './theme-components.js';
 import { esc, announce } from './dom-text.js';
+import { reducedMotion } from './motion.js';
 
 export function $(id) { return document.getElementById(id); }
 export const syncArtifactTheme = frame => {
@@ -78,7 +79,65 @@ export function restoreTabIndicator(instant = false) {
   const target = tabList.querySelector('button:focus-visible') || tabList.querySelector('button.active');
   moveTabIndicator(target, instant);
 }
-window.addEventListener('resize', () => restoreTabIndicator(true));
+function placeTabHoverIndicator(hover, button) {
+  hover.style.setProperty('--tab-hover-x', `${button.offsetLeft}px`);
+  hover.style.setProperty('--tab-hover-width', `${button.offsetWidth}px`);
+}
+export function moveTabHoverIndicator(button, instant = false) {
+  const tabList = $('tabs');
+  const hover = tabList && tabList.querySelector('.tab-hover-indicator');
+  if (!hover || !button) return;
+  if (button.classList.contains('active')) {
+    hideTabHoverIndicator(instant);
+    return;
+  }
+  const snap = instant || reducedMotion();
+  if (snap) {
+    hover.classList.add('instant');
+    placeTabHoverIndicator(hover, button);
+    hover.classList.add('visible');
+    requestAnimationFrame(() => hover.classList.remove('instant'));
+    return;
+  }
+  // When emerging from rest, start parked behind the active pill so the hover
+  // pill glides out from it; when mid-tuck (opacity > 0), redirect smoothly.
+  if (!hover.classList.contains('visible') && parseFloat(getComputedStyle(hover).opacity) === 0) {
+    const active = tabList.querySelector('button.active');
+    if (active) {
+      hover.classList.add('instant');
+      placeTabHoverIndicator(hover, active);
+      void hover.offsetWidth;
+      hover.classList.remove('instant');
+    }
+  }
+  placeTabHoverIndicator(hover, button);
+  hover.classList.add('visible');
+}
+export function hideTabHoverIndicator(instant = false) {
+  const tabList = $('tabs');
+  const hover = tabList && tabList.querySelector('.tab-hover-indicator');
+  if (!hover) return;
+  const active = tabList.querySelector('button.active');
+  const snap = instant || reducedMotion();
+  if (snap) {
+    hover.classList.add('instant');
+    hover.classList.remove('visible');
+    if (active) placeTabHoverIndicator(hover, active);
+    requestAnimationFrame(() => hover.classList.remove('instant'));
+    return;
+  }
+  hover.classList.remove('visible');
+  if (active) placeTabHoverIndicator(hover, active);
+}
+window.addEventListener('resize', () => {
+  restoreTabIndicator(true);
+  const tabList = $('tabs');
+  const hover = tabList && tabList.querySelector('.tab-hover-indicator');
+  if (!hover) return;
+  const hovered = tabList.querySelector('button:not(.active):hover');
+  if (hovered && hover.classList.contains('visible')) moveTabHoverIndicator(hovered, true);
+  else if (!hover.classList.contains('visible')) hideTabHoverIndicator(true);
+});
 // One tab per pipeline step. The gate pages ARE their step's page: serve.py
 // composes review.html from build-summary + ponytail + review + a11y +
 // analytics, and qa-review.html from qa-review.mdx + qa-report — digest on
@@ -92,7 +151,6 @@ export const LABELS = {
   'answer.md': 'Answer',
   'evals-report.md': 'Evals report',
   'clarification/clarification.html': 'Clarification',
-  'grilling.html': 'Grilling',
   'plan.html': 'Plan',
   // A planning session's one page: rounds of questions, then Next steps
   // (skills/_shared/planning-session.md).
@@ -136,6 +194,8 @@ export const CONTROL_KEY = '__control__';
 // The Chat tab has no file behind it: it reads the run's agent transcript
 // (ui/js/chat.js). It leads every run's strip that has a conversation.
 export const CHAT_KEY = '__chat__';
+export const CLARIFICATION_PAGE = 'clarification/clarification.html';
+export const PLANNING_PAGE = 'planning/planning.html';
 // Phosphor "gear" (regular weight) — the same markup the header's settings-btn
 // carries, kept inline so the Run Control chip needs no DOM read at import.
 export const GEAR_ICON = '<svg width="16" height="16" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M128,82a46,46,0,1,0,46,46A46.06,46.06,0,0,0,128,82Zm0,80a34,34,0,1,1,34-34A34,34,0,0,1,128,162ZM214,130.84c.06-1.89.06-3.79,0-5.68L229.33,106a6,6,0,0,0,1.11-5.29A105.34,105.34,0,0,0,219.76,74.9a6,6,0,0,0-4.53-3l-24.45-2.71q-1.93-2.07-4-4l-2.72-24.46a6,6,0,0,0-3-4.53,105.65,105.65,0,0,0-25.77-10.66A6,6,0,0,0,150,26.68l-19.2,15.37c-1.89-.06-3.79-.06-5.68,0L106,26.67a6,6,0,0,0-5.29-1.11A105.34,105.34,0,0,0,74.9,36.24a6,6,0,0,0-3,4.53L69.23,65.22q-2.07,1.94-4,4L40.76,72a6,6,0,0,0-4.53,3,105.65,105.65,0,0,0-10.66,25.77A6,6,0,0,0,26.68,106l15.37,19.2c-.06,1.89-.06,3.79,0,5.68L26.67,150.05a6,6,0,0,0-1.11,5.29A105.34,105.34,0,0,0,36.24,181.1a6,6,0,0,0,4.53,3l24.45,2.71q1.94,2.07,4,4L72,215.24a6,6,0,0,0,3,4.53,105.65,105.65,0,0,0,25.77,10.66,6,6,0,0,0,5.29-1.11L125.16,214c1.89.06,3.79-.06,5.68,0l19.21,15.38a6,6,0,0,0,3.75,1.31,6.2,6.2,0,0,0,1.54-.2,105.34,105.34,0,0,0,25.76-10.68,6,6,0,0,0,3-4.53l2.71-24.45q2.07-1.93,4-4l24.46-2.72a6,6,0,0,0,4.53-3,105.49,105.49,0,0,0,10.66-25.77,6,6,0,0,0-1.11-5.29Zm-3.1,41.63-23.64,2.63a6,6,0,0,0-3.82,2,75.14,75.14,0,0,1-6.31,6.31,6,6,0,0,0-2,3.82l-2.63,23.63A94.28,94.28,0,0,1,155.14,218l-18.57-14.86a6,6,0,0,0-3.75-1.31h-.36a78.07,78.07,0,0,1-8.92,0,6,6,0,0,0-4.11,1.3L100.87,218a94.13,94.13,0,0,1-17.34-7.17L80.9,187.21a6,6,0,0,0-2-3.82,75.14,75.14,0,0,1-6.31-6.31,6,6,0,0,0-3.82-2l-23.63-2.63A94.28,94.28,0,0,1,38,155.14l14.86-18.57a6,6,0,0,0,1.3-4.11,78.07,78.07,0,0,1,0,8.92,6,6,0,0,0-1.3-4.11L38,100.87a94.13,94.13,0,0,1,7.17-17.34L68.79,80.9a6,6,0,0,0,3.82-2,75.14,75.14,0,0,1,6.31-6.31,6,6,0,0,0,2-3.82l2.63-23.63A94.28,94.28,0,0,1,100.86,38l18.57,14.86a6,6,0,0,0,4.11,1.3,78.07,78.07,0,0,1,8.92,0,6,6,0,0,0,4.11-1.3L155.13,38a94.13,94.13,0,0,1,17.34,7.17l2.63,23.64a6,6,0,0,0,2,3.82,75.14,75.14,0,0,1,6.31,6.31,6,6,0,0,0,3.82,2l23.63,2.63A94.28,94.28,0,0,1,218,100.86l-14.86,18.57a6,6,0,0,0-1.3,4.11,78.07,78.07,0,0,1,0,8.92,6,6,0,0,0,1.3,4.11L218,155.13A94.13,94.13,0,0,1,210.85,172.47Z"/></svg>';
@@ -340,7 +400,7 @@ export function submitChord(textarea, pick, plainEnter = false) {
 // A console rail (.cp-rail) scrolls sideways on a narrow window: bring the
 // lit key into it without moving the page.
 export function revealRailKey(key) {
-  const rail = key?.closest('.cp-rail');
+  const rail = key?.closest('[role="tablist"]');
   if (!rail) return;
   // Inside the rail's border, which would otherwise cover the key's edge.
   const left = rail.getBoundingClientRect().left + rail.clientLeft;
@@ -504,7 +564,8 @@ export function restoreFocus(saved) {
   const sel = prefix + `[${saved.attr}="${value}"]`;
   const el = document.querySelector(sel);
   if (el) {
-    el.focus();
+    if (typeof document !== 'undefined' && document.activeElement === el) return el;
+    el.focus({ preventScroll: true });
     return el;
   }
   return null;
@@ -594,15 +655,10 @@ export function linkedMarkdownTab(run, path) {
 
 export function tabsFor(run) {
   const paths = run.files.map(f => f.path);
-  // ultraquick never grills — the run-init stub still drops an empty
-  // grilling.mdx in every run dir, and its synthesized page is the Grilling
-  // loading animation. No tab for it on this mode.
-  const ultraquick = (run.meta || {}).mode === 'ultraquick';
   // Delivery authority is internal proof; the PR body is the result to read.
   const minimalShell = (run.meta || {}).route === 'minimal-shell';
   // PR bodies live in the side panel's Pull request view (pr-panel.js).
-  const hidden = p => (ultraquick && p === 'grilling.html')
-    || (minimalShell && p === 'delivery-authority.json')
+  const hidden = p => (minimalShell && p === 'delivery-authority.json')
     || p === 'pr-body.md'
     || p === 'clarification/clarification.html';
   const tabs = ORDER.filter(p => paths.includes(p) && !hidden(p))
@@ -715,7 +771,7 @@ function isStandaloneHtmlPath(pathname) {
   const match = path.match(/^\/runs\/[^/]+\/(.+)$/);
   if (!match) return true;
   return ![
-    'clarification/clarification.html', 'grilling.html', 'plan.html',
+    'clarification/clarification.html', 'plan.html',
     'planning/planning.html', 'mvp/mvp.html',
     'review.html', 'audit.html', 'build-review.html', 'qa-review.html',
     'recap/recap.html', 'review/recap.html', 'present/present.html', 'ship/ship.html',
@@ -944,12 +1000,12 @@ export function runTimesHtml(run, now = new Date()) {
     .map(([label, date], index, all) => `<span class="run-time">${label} <time datetime="${date.toISOString()}" title="${absoluteStamp(date)}">${esc(relativeStamp(date, now).replace(/^(Just now|Yesterday)/, word => word.toLowerCase()))}</time>${index < all.length - 1 ? '<span class="run-time-sep" aria-hidden="true">·</span>' : ''}</span>`)
     .join('');
 }
-import { isOpenConversation, isSidebarDone, isQuestionRun, isMergedToParent, isFlashcardRun, flashcardMeeting, flashcardWhen, meetingBadgeLabel, parseFlashcardPrompt, FLASHCARD_ASK, isPlanningRun, isLocalReviewRun, isLocalReviewClosed, isPlanningComplete, isPlanningClosed, canonicalPhase, isBuildRun, isPresentReady, isShipReady, isFinalReady, isMergeQueued, isConflictResolutionPending, conflictResolutionWaitingText, finalReadyLabel, isReadOnlyRun, strandedQuestionKeys, isDone, isRunning, statusActivity, sessionActivity, sessionBackend, hasOwnedLivePane, isHeadlessRun, sessionStatus, sessionStatusLabel, MERGE_WRAP_UP_MS, mergeWrappingUpUntil, mergeWrappingUp, showsMergedTerminalLabel, doneSettled, isForking, showsWaitingOnYou, attentionActive, needsAttention, soundStateOf, carrySoundState, soundKindForStates, soundKindForTransition, statusColor, busyLabel, runningLabel, prPushPending, prRepliesPending, gateNoun, runState, stateWantText, stateText, RUN_STATE_LABELS, STATE_COLORS, presentRun } from './run-presentation.js';
-export { isOpenConversation, isSidebarDone, isQuestionRun, isMergedToParent, isFlashcardRun, flashcardMeeting, flashcardWhen, meetingBadgeLabel, parseFlashcardPrompt, FLASHCARD_ASK, isPlanningRun, isLocalReviewRun, isLocalReviewClosed, isPlanningComplete, isPlanningClosed, canonicalPhase, isBuildRun, isPresentReady, isShipReady, isFinalReady, isMergeQueued, isConflictResolutionPending, conflictResolutionWaitingText, finalReadyLabel, isReadOnlyRun, strandedQuestionKeys, isDone, isRunning, statusActivity, sessionActivity, sessionBackend, hasOwnedLivePane, isHeadlessRun, sessionStatus, sessionStatusLabel, MERGE_WRAP_UP_MS, mergeWrappingUpUntil, mergeWrappingUp, showsMergedTerminalLabel, doneSettled, isForking, showsWaitingOnYou, attentionActive, needsAttention, soundStateOf, carrySoundState, soundKindForStates, soundKindForTransition, statusColor, busyLabel, runningLabel, prPushPending, prRepliesPending, gateNoun, runState, stateWantText, stateText, RUN_STATE_LABELS, STATE_COLORS, presentRun };
+import { isOpenConversation, isSidebarDone, isQuestionRun, isMerged, isMergedToParent, isFlashcardRun, flashcardMeeting, flashcardWhen, meetingBadgeLabel, parseFlashcardPrompt, FLASHCARD_ASK, isPlanningRun, isLocalReviewRun, isLocalReviewClosed, isPlanningComplete, isPlanningClosed, canonicalPhase, isBuildRun, isPresentReady, isShipReady, isFinalReady, isMergeQueued, isConflictResolutionPending, conflictResolutionWaitingText, finalReadyLabel, isReadOnlyRun, strandedQuestionKeys, isDone, isRunning, statusActivity, sessionActivity, sessionBackend, hasOwnedLivePane, isHeadlessRun, sessionStatus, sessionStatusLabel, MERGE_WRAP_UP_MS, mergeWrappingUpUntil, mergeWrappingUp, showsMergedTerminalLabel, doneSettled, isForking, showsWaitingOnYou, attentionActive, needsAttention, soundStateOf, carrySoundState, soundKindForStates, soundKindForTransition, statusColor, busyLabel, runningLabel, prPushPending, prRepliesPending, gateNoun, runState, stateWantText, stateText, RUN_STATE_LABELS, STATE_COLORS, presentRun } from './run-presentation.js';
+export { isOpenConversation, isSidebarDone, isQuestionRun, isMerged, isMergedToParent, isFlashcardRun, flashcardMeeting, flashcardWhen, meetingBadgeLabel, parseFlashcardPrompt, FLASHCARD_ASK, isPlanningRun, isLocalReviewRun, isLocalReviewClosed, isPlanningComplete, isPlanningClosed, canonicalPhase, isBuildRun, isPresentReady, isShipReady, isFinalReady, isMergeQueued, isConflictResolutionPending, conflictResolutionWaitingText, finalReadyLabel, isReadOnlyRun, strandedQuestionKeys, isDone, isRunning, statusActivity, sessionActivity, sessionBackend, hasOwnedLivePane, isHeadlessRun, sessionStatus, sessionStatusLabel, MERGE_WRAP_UP_MS, mergeWrappingUpUntil, mergeWrappingUp, showsMergedTerminalLabel, doneSettled, isForking, showsWaitingOnYou, attentionActive, needsAttention, soundStateOf, carrySoundState, soundKindForStates, soundKindForTransition, statusColor, busyLabel, runningLabel, prPushPending, prRepliesPending, gateNoun, runState, stateWantText, stateText, RUN_STATE_LABELS, STATE_COLORS, presentRun };
 
-// pushed and live happen in that order, so a run shows only the furthest one
-// it has reached; merged is the Done state's job, and live waits until the run
-// is no longer working.
+// pushed, merged and live happen in that order. The header shows Merged in
+// place of pushed, with live beside it once the run stops working; a sidebar
+// row leaves both pushed and Merged out, as its state tag already says Merged.
 // Text rather than color alone, so a screen reader reads the place out with the row.
 export function focusTagHtml(meta) {
   const focus = meta?.focusQueue;
@@ -977,10 +1033,12 @@ export function pullRequestKey(url) {
 
 const githubCommit = url => String(url || '').match(/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/commit\/([0-9a-f]{40,64})$/)?.[1];
 
-// A sidebar row leaves `pushed` out: it only reports what already happened, and
-// the open run's header still shows it beside the title with the commit link.
 export function deliveryTagHtml(meta, { linkLive = true, withPushed = true, files = [], working = runState(meta, files).key === 'working' } = {}) {
   const status = meta.deliveryStatus && typeof meta.deliveryStatus === 'object' ? meta.deliveryStatus : {};
+  const merged = withPushed && isMerged(meta) ? '<span class="merged-tag" title="This run’s changes are merged">Merged</span>' : '';
+  return merged + liveOrPushedTagHtml(status, { linkLive, withPushed: withPushed && !merged, working });
+}
+function liveOrPushedTagHtml(status, { linkLive, withPushed, working }) {
   if (!working && status.live && typeof status.live === 'object') {
     const label = typeof status.live.label === 'string' ? status.live.label : 'deployment';
     const title = esc(`Live in ${label}`);
@@ -1029,7 +1087,18 @@ export function applyStatusPatch(meta, status) {
   }
 }
 export const stateWantHtml = state => (state?.want ? `<span class="state-want">${esc(state.wantJoin ?? ' · ')}${esc(state.want)}</span>` : '');
-export const runStateTagHtml = state => `<span class="state-tag state-${state.key}" data-part="state-tag" data-state="${esc(state.key)}"${state.detail ? ` title="${esc(state.detail)}"` : ''}>${esc(state.label)}${stateWantHtml(state)}${state.detail ? `<span class="sr-only">: ${esc(state.detail)}</span>` : ''}</span>`;
+// A merged run with steps left keeps the orange of needing you for its steps,
+// and says Merged in purple before them.
+const mergedStepsHtml = state => `<span class="merged-word">${esc(state.label)}</span>`
+  + `<span class="state-want">${esc(state.wantJoin ?? ' · ')}</span>${esc(state.want)}`;
+export const runStateTagHtml = (state, standaloneLabel = '') => {
+  const label = standaloneLabel ? esc(standaloneLabel)
+    : state.merged && state.key === 'blocked' && state.want ? mergedStepsHtml(state)
+      : esc(state.label) + stateWantHtml(state);
+  const title = state.detail ? ` title="${esc(state.detail)}"` : '';
+  const detail = state.detail && state.detail !== (standaloneLabel || state.label) ? `<span class="sr-only">: ${esc(state.detail)}</span>` : '';
+  return `<span class="state-tag state-${state.key}" data-part="state-tag" data-state="${esc(state.key)}"${title}>${label}${detail}</span>`;
+};
 export const dotHtml = meta => {
   const state = runState(meta);
   const pulse = ['working', 'blocked', 'ready'].includes(state.key);
@@ -1048,23 +1117,3 @@ export const sessionStatusHtml = meta => {
     ? renderThemeHtmlSlot('statusLamp', { state: 'working', running: true, pulse: true, color: 'var(--green)', label }, stock, { part: 'status-lamp', state: 'working', srLabel: label })
     : stock;
 };
-
-// Shell-only Grilling lifecycle. Question-form details (saved draft,
-// submitting, stale generation, send failure) stay inside the synthesized
-// gate page, beside the controls they describe. Do not add a second durable
-// state field: files plus existing phase/status/gate metadata are canonical.
-export function grillingShellState(meta, paths = []) {
-  const phase = canonicalPhase(meta.phase, meta.lifecycleVersion);
-  const hasSource = paths.includes('grilling.mdx') || paths.includes('grilling.html');
-  const hasQuestions = paths.includes('grilling-questions.json');
-  const completed = !!(meta.grillingApproval || meta.grillingCompletion);
-  if (phase === 'plan' && meta.status === 'running' && completed) return 'transition';
-  if (completed || (hasSource && phase !== 'grilling')) return 'locked';
-  if (phase !== 'grilling') return null;
-  if (meta.status === 'escalated') return 'failure';
-  if (meta.status === 'running'
-      && (meta.gatedPhases || []).map(p => canonicalPhase(p, meta.lifecycleVersion)).includes('grilling')) return 'revision';
-  if (meta.status === 'awaiting-gate' && hasQuestions) return 'active-question';
-  if (meta.status === 'running' && !hasSource) return 'loading';
-  return hasSource ? 'draft' : 'loading';
-}

@@ -41,29 +41,69 @@
 .prs-settings-btn, #prs-refresh { display: inline-flex; align-items: center; gap: 6px; border-radius: 999px; }
 .prs-search { position: relative; display: inline-flex; align-items: center; }
 .prs-search .prs-icon { position: absolute; left: 12px; color: var(--muted-strong); pointer-events: none; }
-.prs-search input { font: inherit; font-size: 13px; width: 270px; max-width: 100%; padding: 6px 14px 6px 32px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg); color: var(--text); }
+.prs-search input { font: inherit; font-size: 13px; width: 190px; max-width: 100%; padding: 6px 14px 6px 32px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg); color: var(--text); }
 .prs-search input:focus { border-color: var(--green); outline: none; }
 .prs-search input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 #prs-refresh[aria-disabled="true"] { opacity: .5; cursor: default; }
+/* Filters: a pill like Refresh, with how many are applied; its menu drops below it. */
+.prs-filters { position: relative; }
+.prs-filters-btn { display: inline-flex; align-items: center; gap: 6px; border-radius: 999px; }
+.prs-filters-btn[aria-expanded="true"] { border-color: var(--accent); color: var(--accent-text); }
+.prs-filter-count { font-size: 11px; font-weight: 600; line-height: 1.5; padding: 0 6px; border-radius: 999px; background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent-text); font-variant-numeric: tabular-nums; }
+.prs-filter-menu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 20; width: 286px; max-width: calc(100vw - 32px); max-height: min(70vh, 560px); overflow-y: auto; padding: 6px; border: 1px solid var(--border); border-radius: var(--dialog-radius, 12px); background: var(--panel); box-shadow: var(--float-shadow); text-align: left; }
+.prs-menu-label { margin: 0; padding: 8px 10px 4px; font-size: 12px; font-weight: 600; color: var(--muted-strong); }
+.prs-menu-sep { height: 1px; margin: 6px 8px; background: var(--border); }
+.prs-filter-menu button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 10px; border: 0; border-radius: 6px; background: none; font: inherit; font-size: 13px; color: var(--heading); text-align: left; cursor: var(--orc-cursor-pointer, pointer); }
+.prs-filter-menu button:is(:hover, :focus-visible) { background: var(--chip); }
+.prs-filter-menu button[aria-checked="true"] { background: color-mix(in srgb, var(--heading) 6%, transparent); }
+#pr-manager-view .prs-filter-menu button:focus-visible { outline-offset: -2px; }
+.prs-tick { display: inline-flex; width: 14px; flex: none; color: var(--accent-text); }
+.prs-menu-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prs-filter-menu small { margin-left: auto; padding-left: 8px; font-size: 12px; color: var(--muted-strong); font-variant-numeric: tabular-nums; }
+/* What is applied, under the heading: one chip each, and Clear filters. */
+.prs-applied { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 18px; }
+.prs-applied[hidden] { display: none; }
+.prs-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; font-size: 12px; font-weight: 600; line-height: 1.5; padding: 2px 2px 2px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--chip); color: var(--heading); overflow-wrap: anywhere; }
+.prs-chip em { font-style: normal; font-weight: 400; color: var(--muted-strong); white-space: nowrap; }
+.prs-chip-x { display: inline-grid; place-items: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--muted-strong); cursor: var(--orc-cursor-pointer, pointer); }
+.prs-chip-x:hover { background: color-mix(in srgb, var(--heading) 10%, transparent); color: var(--heading); }
+.prs-chip-x .prs-icon { width: 12px; height: 12px; }
+.prs-clear-filters { margin-left: 4px; padding: 2px 4px; border: 0; background: none; font: inherit; font-size: 12px; color: var(--accent-text); cursor: var(--orc-cursor-pointer, pointer); }
+.prs-clear-filters:hover { text-decoration: underline; }
+.prs-hidden-note { margin: 6px 0 10px; font-size: 13px; color: var(--muted-strong); }
+/* Advanced search: labels beside their fields, the match count beside Search. */
+.prs-advanced-dialog { --orc-dialog-max-width: 560px; }
+.prs-advanced { display: grid; gap: 10px; }
+.prs-advanced-lead { margin: 0 0 6px; font-size: 13px; color: var(--muted-strong); }
+.prs-advanced-field { display: grid; grid-template-columns: 150px minmax(0, 1fr); align-items: center; gap: 12px; font-size: 13px; color: var(--heading); }
+.prs-advanced input { box-sizing: border-box; width: 100%; min-height: 34px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; font-size: 13px; font-variant-numeric: tabular-nums; color-scheme: light dark; }
+.prs-advanced input:focus { border-color: var(--green); outline: none; }
+.prs-advanced input:focus-visible { outline: 2px solid var(--focus, var(--green)); outline-offset: 2px; }
+.prs-advanced-range { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--muted-strong); }
+.prs-advanced-range input { flex: 1; min-width: 0; }
+.prs-advanced-foot { display: flex; align-items: center; gap: 8px; width: 100%; }
+.prs-advanced-count { margin-right: auto; font-size: 13px; color: var(--muted-strong); }
 #prs-refresh[aria-disabled="true"]:hover { background: var(--chip); border-color: var(--border); }
 .prs-notices { list-style: none; margin: 14px 0 0; padding: 0; display: grid; gap: 6px; }
 .prs-notices:empty { display: none; }
 .prs-notices li { display: flex; align-items: flex-start; gap: 8px; font-size: 12.5px; color: var(--yellow-text); background: color-mix(in srgb, var(--yellow) 12%, transparent); border: 1px solid color-mix(in srgb, var(--yellow) 40%, transparent); border-radius: 8px; padding: 7px 10px; }
 .prs-notices .prs-icon { color: var(--yellow); margin-top: 2px; }
 /* The lists are folder tabs on one panel: the open tab stands on the panel's top edge and its foot covers that edge.
-   The strip scrolls sideways when the tabs outgrow it, so the 1px the open tab hangs over the edge sits in its padding. */
-.prs-lists { --prs-edge: var(--border); margin-top: 28px; min-width: 0; }
+   The strip scrolls sideways when the tabs outgrow it, so the 1px the open tab hangs over the edge sits in its padding.
+   Its end padding holds the open last tab's foot and the panel's rounded corner, so the foot lands on the straight edge;
+   each tab's scroll margin does the same for a tab scrolled into view. */
+.prs-lists { --prs-edge: var(--border); --prs-foot: 14px; --prs-corner: 18px; margin-top: 28px; min-width: 0; }
 .prs-lists[data-loud="true"] { --prs-edge: color-mix(in srgb, var(--red) 45%, var(--border)); }
-.prs-tabs { display: flex; align-items: flex-end; gap: 6px; margin-bottom: -1px; padding: 0 16px 1px 0; overflow-x: auto; scrollbar-width: none; position: relative; z-index: 1; }
+.prs-tabs { display: flex; align-items: flex-end; gap: 6px; margin-bottom: -1px; padding: 0 calc(var(--prs-foot) + var(--prs-corner)) 1px 0; overflow-x: auto; scrollbar-width: none; position: relative; z-index: 1; }
 .prs-tabs::-webkit-scrollbar { display: none; }
-.prs-tab { flex: none; display: flex; align-items: center; gap: 9px; margin: 0 0 -1px; padding: 7px 14px 7px 10px; border: 1px solid transparent; border-bottom: 0; border-radius: 16px 16px 0 0; background: none; font: inherit; font-size: 15px; font-weight: 600; line-height: 1.3; color: var(--muted-strong); white-space: nowrap; position: relative; cursor: var(--orc-cursor-pointer, pointer); }
+.prs-tab { flex: none; display: flex; align-items: center; gap: 9px; margin: 0 0 -1px; padding: 7px 14px 7px 10px; border: 1px solid transparent; border-bottom: 0; border-radius: 16px 16px 0 0; background: none; font: inherit; font-size: 15px; font-weight: 600; line-height: 1.3; color: var(--muted-strong); white-space: nowrap; position: relative; scroll-margin-inline: calc(var(--prs-foot) + var(--prs-corner)); cursor: var(--orc-cursor-pointer, pointer); }
 .prs-tab:hover { color: var(--heading); }
 .prs-tab[aria-selected="true"] { border-color: var(--prs-edge); background: var(--panel); color: var(--heading); cursor: default; }
 /* The tab's feet curve out into the top edge. The ring of each gradient is that edge, drawn round the corner. */
-.prs-tab[aria-selected="true"]::after, .prs-lists[data-lead="false"] .prs-tab[aria-selected="true"]::before { content: ""; position: absolute; bottom: 0; width: 14px; height: 14px; }
+.prs-tab[aria-selected="true"]::after, .prs-lists[data-lead="false"] .prs-tab[aria-selected="true"]::before { content: ""; position: absolute; bottom: 0; width: var(--prs-foot); height: var(--prs-foot); }
 .prs-tab[aria-selected="true"]::after { left: 100%; background: radial-gradient(circle at 100% 0, transparent 12.5px, var(--prs-edge) 13px, var(--prs-edge) 14px, var(--panel) 14.5px); }
 .prs-lists[data-lead="false"] .prs-tab[aria-selected="true"]::before { right: 100%; background: radial-gradient(circle at 0 0, transparent 12.5px, var(--prs-edge) 13px, var(--prs-edge) 14px, var(--panel) 14.5px); }
-.prs-section { border: 1px solid var(--prs-edge); border-radius: 18px; background: var(--panel); padding: 10px 16px 8px; min-width: 0; }
+.prs-section { border: 1px solid var(--prs-edge); border-radius: var(--prs-corner); background: var(--panel); padding: 10px 16px 8px; min-width: 0; }
 .prs-lists[data-lead="true"] .prs-section { border-top-left-radius: 0; }
 .prs-section-mark { --prs-shape-size: 30px; }
 .prs-section-mark .prs-icon { width: 15px; height: 15px; }
@@ -197,6 +237,8 @@ a.prs-link-btn { color: var(--heading); text-decoration: none; }
 .prs-step:is([data-state="dismissed"], [data-state="off"]) .prs-step-title { color: var(--muted-strong); font-weight: 500; }
 .prs-step-detail, .prs-step-note { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--muted-strong); overflow-wrap: anywhere; }
 .prs-step-note:empty { display: none; }
+/* A step at work says what it is doing in the accent, apart from the grey detail. */
+.prs-step[data-state="working"] .prs-step-note { color: var(--accent-text); }
 .prs-step-note[data-error="true"] { color: var(--red-text); }
 .prs-step[data-state="done"] .prs-step-note { color: var(--green-text); }
 /* Its own row under the text and the buttons, so the order pills reach the card's right edge. */
@@ -212,6 +254,9 @@ a.prs-link-btn { color: var(--heading); text-decoration: none; }
 .prs-step-actions { display: flex; align-items: center; gap: 8px; }
 .prs-step-actions:empty { display: none; }
 .prs-step-actions [aria-disabled="true"] { opacity: .5; cursor: default; }
+/* Busy rather than refused: Start review fades and waits, and the model picks fade with it. */
+.prs-step[data-state="working"] .prs-step-actions [aria-disabled="true"] { cursor: progress; }
+.prs-step-model[inert] { opacity: .5; }
 .prs-review-note { margin: 0; font-size: 12px; color: var(--muted-strong); }
 .prs-review-note:empty { display: none; }
 .prs-review-note[data-error="true"], .prs-error { color: var(--red-text); }
@@ -370,16 +415,23 @@ a.prs-link-btn { color: var(--heading); text-decoration: none; }
   .prs-heading { flex: none; }
   .prs-header-actions { justify-content: flex-start; flex-wrap: wrap; }
   .prs-search { flex: 1 1 100%; min-width: 0; }
+  .prs-advanced-field { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .prs-advanced input, .prs-filter-menu button { min-height: 44px; }
+  .prs-chip-x { position: relative; }
+  /* Stretches the chip's remove button to a 44px touch target. */
+  .prs-chip-x::after { content: ""; position: absolute; inset: -12px; }
+  .prs-clear-filters { min-height: 44px; }
   .prs-search input { width: 100%; }
   .prs-header h2, .prs-detail-head h2 { font-size: 20px; }
-  /* The tabs outgrow a phone, so they shrink and the strip fades at its end to show there are more. */
-  .prs-tabs { gap: 2px; mask-image: linear-gradient(to right, #000 calc(100% - 32px), transparent); }
+  /* The tabs outgrow a phone, so they shrink and the strip fades at its end to show there are more.
+     The fade stays inside the corner's share of the end padding, so the open last tab's foot is never faded. */
+  .prs-tabs { gap: 2px; mask-image: linear-gradient(to right, #000 calc(100% - var(--prs-corner)), transparent); }
   .prs-tab { font-size: 14px; gap: 7px; padding: 5px 10px 5px 8px; }
   .prs-tab .prs-section-mark { --prs-shape-size: 24px; }
   .prs-tab .prs-section-mark .prs-icon { width: 12px; height: 12px; }
   .prs-row-title { padding: 4px 0; }
   .prs-icon-link { width: 44px; height: 44px; }
-  #prs-refresh, #prs-settings, .prs-primary, a.prs-link-btn, .prs-search input, .prs-team orc-select::part(trigger), .prs-tab, .prs-step-actions button { min-height: 44px; }
+  #prs-refresh, #prs-settings, #prs-filters, .prs-primary, a.prs-link-btn, .prs-search input, .prs-team orc-select::part(trigger), .prs-tab, .prs-step-actions button { min-height: 44px; }
   .prs-row a.prs-start, .prs-row a.prs-open-slack { display: inline-flex; align-items: center; min-height: 44px; }
   a.prs-link-btn { display: inline-flex; align-items: center; }
   .prs-row-actions .prs-link-btn { position: relative; min-height: 30px; padding: 4px 10px; display: inline-flex; align-items: center; }

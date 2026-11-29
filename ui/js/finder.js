@@ -10,6 +10,14 @@ export function formatBytes(size) {
 
 export const fileManagerName = () => (window.ORC_INSTANCE?.windows ? 'Explorer' : 'Finder');
 
+// Finder and the clipboard take a path on disk, and Chat and the Assets tab
+// name a file from the run's checkout.
+export function checkoutPathOnDisk(run, path) {
+  if (/^(?:\/|~(?:\/|$))/.test(path)) return path;
+  const checkout = run.meta?.worktree?.path || run.meta?.repoPath || run.meta?.mainRepoPath;
+  return checkout ? `${checkout.replace(/\/$/, '')}/${path.replace(/^\.\//, '')}` : null;
+}
+
 export const revealInFileManagerLabel = () => (window.ORC_INSTANCE?.windows ? 'Show in Explorer' : 'Reveal in Finder');
 
 export function revealInFinder(path) {

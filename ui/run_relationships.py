@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -60,6 +61,7 @@ QUESTION_FORBIDDEN_META = frozenset({
     "contextBrief", "contextPackage", "relationshipLaunchToken",
     "gitProvenance", "mergedIntoRunId",
     "mergedIntoBranch", "mergeCommit", "mergedAt", "mergeConflict",
+    "deliveryHistory", "reopenedAt",
 })
 QUESTION_FORBIDDEN_ARTIFACTS = frozenset({
     "inputs/grilling-brief.md", "inputs/clarification-brief.md",
@@ -110,7 +112,7 @@ def retired_lifecycle(meta):
     # An agent may retitle one, dropping titlePending, and never classify it,
     # and may escalate, wait at a gate or pause it before classifying; only a
     # stub that finished is history.
-    if (meta.get("phase") == "grilling" and meta.get("status") in LIVE_LAUNCH_STUB_STATUSES
+    if (meta.get("phase") in run_lifecycle.LAUNCH_PHASES and meta.get("status") in LIVE_LAUNCH_STUB_STATUSES
             and (meta.get("titlePending") or meta.get("mode") in ("gated", "quick"))
             and not any(key in meta for key in ("branch", "buildBaseCommit", "phaseDispatch"))):
         return False
@@ -656,6 +658,27 @@ def add_question_media(config_dir, run_dir, media):
 
 FOLLOW_UP_BRIEF = "inputs/follow-up-brief.md"
 LAUNCH_DELIVERY = "inputs/launch-delivery.json"
+
+
+def launch_delivery_matches(consent, run_id, meta, prompt_digest):
+    return (isinstance(consent, dict)
+            and consent.get("runId") == run_id
+            and consent.get("schemaVersion") == 1
+            and consent.get("action") == "merge-and-push"
+            and consent.get("promptDigest") == prompt_digest
+            and consent.get("mainRepoPath") == os.path.realpath(meta.get("mainRepoPath") or ""))
+
+
+def has_launch_delivery(run_dir, meta):
+    root = Path(run_dir)
+    try:
+        consent = json.loads((root / LAUNCH_DELIVERY).read_bytes())
+        digest = hashlib.sha256((root / "inputs/start-prompt.txt").read_bytes()).hexdigest()
+    except (OSError, ValueError):
+        return False
+    return launch_delivery_matches(consent, root.name, meta, digest)
+
+
 # Composer Ship consent was given for the question; set aside, it stays on
 # record but never queues a merge of work the user has not seen.
 ANSWERED_LAUNCH_DELIVERY = "inputs/answer-launch-delivery.json"
@@ -666,12 +689,217 @@ def _follow_up_request(message):
 
 
 def awaiting_build(meta):
-    """Whether a continued answer has not yet entered Build: the state a
-    retried takeover may report again, and a later turn must finish."""
-    return (isinstance(meta, dict) and bool(meta.get("answerContinuedAt"))
+    """Whether a continued answer or reopened merged run has not yet entered
+    Build: the state a retried takeover may report again, and a later turn must
+    finish."""
+    return (isinstance(meta, dict)
+            and bool(meta.get("answerContinuedAt") or meta.get("reopenedAt"))
             and "outcome" not in meta
-            and (meta.get("phase"), meta.get("status")) == ("grilling", "running")
+            and meta.get("phase") in run_lifecycle.LAUNCH_PHASES and meta.get("status") == "running"
             and not any(key in meta for key in ("lifecycleVersion", "branch", "route")))
+
+
+_REOPEN_CLEAR_KEYS = (
+    "lifecycleVersion", "route", "branch", "buildBaseCommit", "worktree",
+    "repositoriesVersion", "repositories", "phaseDispatch", "gatedPhases",
+    "mergeCommit", "mergedAt", "mergeMainTransaction", "postMergePending",
+    "mergeConflict", "mergeHookWarning", "broughtToMainAt", "prUrl", "prUrls",
+    "prState", "prFeedback", "prReview", "slackReviewPosts", "releaseVersion",
+    "desktopUpdate", "deploy", "participantMerges", "shipReadyAt", "shipClaim",
+    "shipHold", "shipFeedback", "noDiffCompletion", "escalation",
+    "revalidationRequired", "parentBranch", "gitProvenance", "sourcePrUrl",
+)
+
+_REOPEN_ARCHIVE_PATHS = (
+    "inputs/build-spec", "inputs/launch-delivery.json", "inputs/follow-up-brief.md",
+    "delivery-authority.json", "diff.patch", "pr-body.md", "ship-input.json",
+    "merge-main-transaction.json", "merge-main.log", ".pr-body-published.json",
+    "pr-comments.mdx", "pr-comments.html", "pr-replies.json", "pr-updates.json",
+    "checks.json", "checks", "verification-receipt.json", "ship", "recap",
+    "present", "build-summary.md", "build-progress.md", "shots", ".turn-diff",
+)
+
+_REOPEN_SUMMARIES = (
+    "pr-body.md", "ship/ship.mdx", "present/present.mdx", "recap/recap.mdx", "build-summary.md",
+)
+
+
+def can_reopen_merged(meta, run_dir=None):
+    """Whether a merged run can reopen in place for a follow-up fix."""
+    if not isinstance(meta, dict):
+        return False
+    if (meta.get("status") != "merged" or meta.get("lifecycleVersion") != 4
+            or "outcome" in meta or meta.get("route") not in (None, "minimal-shell")
+            or meta.get("mode") == "review" or meta.get("source") == "pr"
+            or meta.get("postMergePending") is True):
+        return False
+    if (meta.get("delivery") is not None
+            or len(meta.get("repositories") or []) > 1
+            or len(meta.get("prUrls") or []) > 1
+            or len(meta.get("participantMerges") or []) > 1):
+        return False
+    if run_dir is not None and os.path.exists(os.path.join(run_dir, "plan.mdx")):
+        return False
+    return True
+
+
+def _reopen_delivery_entry(meta, round_num, reopened_at):
+    entry = {"round": round_num, "reopenedAt": reopened_at}
+    for key in ("mergedAt", "mergeCommit", "branch", "buildBaseCommit", "releaseVersion", "title"):
+        value = meta.get(key)
+        if isinstance(value, str) and value.strip():
+            entry[key] = value.strip()
+    pr_url = meta.get("prUrl")
+    if not (isinstance(pr_url, str) and pr_url.strip()):
+        pr_urls = meta.get("prUrls")
+        if isinstance(pr_urls, list):
+            pr_url = next((item for item in pr_urls if isinstance(item, str) and item.strip()), None)
+    if isinstance(pr_url, str) and pr_url.strip():
+        entry["prUrl"] = pr_url.strip()
+    return entry
+
+
+def _format_delivery_history(history):
+    lines = []
+    for item in history:
+        parts = []
+        if isinstance(item.get("branch"), str):
+            parts.append("branch `%s`" % item["branch"])
+        if isinstance(item.get("mergeCommit"), str):
+            parts.append("merge `%s`" % item["mergeCommit"][:7])
+        if isinstance(item.get("prUrl"), str):
+            parts.append(item["prUrl"])
+        detail = ", ".join(parts) if parts else "merged"
+        lines.append("- Round %s: %s" % (item.get("round", "?"), detail))
+    return "\n".join(lines)
+
+
+def reopen_merged(config_dir, run_dir, project, message):
+    """Reopen a single-repository v4 merged run in place for a follow-up fix.
+
+    Archives prior round delivery artifacts into `.deliveries/round-N/` and
+    records the landed metadata into `meta.deliveryHistory`, then resets the
+    run to `phase=launching, status=running` with `inputs/follow-up-brief.md`
+    so the follow-up branches fresh off main and goes back through Ship.
+    Repeating the same request before Build starts is idempotent.
+    """
+    if not isinstance(message, str) or not message.strip():
+        raise ValueError("follow-up text is empty")
+    canonical = _canonical_project(project)
+    if canonical is None:
+        raise ValueError("invalid project")
+    resolved = os.path.realpath(run_dir)
+    with run_lifecycle.locked_run(resolved):
+        return _reopen_merged_locked(resolved, canonical, message)
+
+
+def _reopen_merged_locked(resolved, canonical, message):
+    run_dir = resolved
+    run_id = os.path.basename(resolved)
+    meta_path = os.path.join(run_dir, "meta.json")
+    try:
+        with open(meta_path, encoding="utf-8") as handle:
+            current = json.load(handle)
+    except (OSError, ValueError):
+        current = None
+    if isinstance(current, dict) and current.get("reopenedAt") and current.get("status") != "merged":
+        try:
+            with open(os.path.join(run_dir, FOLLOW_UP_BRIEF), encoding="utf-8") as handle:
+                same = _follow_up_request(message) in handle.read()
+        except (OSError, UnicodeDecodeError):
+            same = False
+        if not (awaiting_build(current) and same):
+            raise ValueError("this merged run already reopened as a change run")
+        return {"runId": run_id, "state": "continued", "reopened": True,
+                "project": current.get("mainRepoPath")}
+    if not can_reopen_merged(current, run_dir=run_dir):
+        raise ValueError("run cannot be reopened in place")
+
+    meta = dict(current)
+    original = dict(current)
+    original_bytes = Path(meta_path).read_bytes()
+    history = [dict(item) for item in (current.get("deliveryHistory") or [])
+               if isinstance(item, dict)]
+    round_num = len(history) + 1
+    now_ts = utc_now()
+    history.append(_reopen_delivery_entry(current, round_num, now_ts))
+
+    def read_text(relative, limit=32768):
+        try:
+            with open(os.path.join(run_dir, relative), encoding="utf-8") as handle:
+                return handle.read(limit).strip()
+        except (OSError, UnicodeDecodeError):
+            return ""
+
+    start_prompt = read_text("inputs/start-prompt.txt", limit=16384)
+    summary_text = ""
+    for rel in _REOPEN_SUMMARIES:
+        summary_text = read_text(rel)
+        if summary_text:
+            break
+    history_md = _format_delivery_history(history)
+    brief = "\n\n".join(part for part in (
+        "# Follow-up fix in a merged run\n\n"
+        "This run already landed earlier work and reopened in place for a "
+        "follow-up fix. Branch fresh off the default branch using a new branch "
+        "name so this follow-up has a clean diff.",
+        _follow_up_request(message).rstrip(),
+        start_prompt and "## Original request\n\n" + start_prompt,
+        history_md and "## Prior deliveries\n\n" + history_md,
+        summary_text and "## Last delivery summary\n\n" + summary_text,
+    ) if part) + "\n"
+
+    archive_root = os.path.join(run_dir, ".deliveries", f"round-{round_num}")
+    moved = []
+    wrote_brief = False
+    wrote_meta = False
+    brief_path = os.path.join(run_dir, FOLLOW_UP_BRIEF)
+    try:
+        for rel in _REOPEN_ARCHIVE_PATHS:
+            src = os.path.join(run_dir, rel)
+            if not os.path.lexists(src):
+                continue
+            dst = os.path.join(archive_root, rel)
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            os.replace(src, dst)
+            moved.append((src, dst))
+        os.makedirs(os.path.join(run_dir, "inputs"), exist_ok=True)
+        _atomic_bytes(brief_path, brief.encode())
+        wrote_brief = True
+        for key in _REOPEN_CLEAR_KEYS:
+            meta.pop(key, None)
+        meta.update({
+            "phase": "launching",
+            "status": "running",
+            "mainRepoPath": canonical,
+            "repoPath": canonical,
+            "reopenedAt": now_ts,
+            "deliveryHistory": history,
+        })
+        if meta.get("mode") not in ("gated", "quick"):
+            meta["mode"] = "gated"
+        run_lifecycle.write_locked(
+            Path(meta_path), meta, expected=original, caller="reopen merged run")
+        wrote_meta = True
+    except Exception:
+        if wrote_meta:
+            with contextlib.suppress(Exception):
+                run_lifecycle.write_locked(
+                    Path(meta_path), original, expected=meta,
+                    caller="restore merged run", original_bytes=original_bytes)
+        if wrote_brief:
+            with contextlib.suppress(OSError):
+                os.unlink(brief_path)
+        for src, dst in reversed(moved):
+            if os.path.lexists(dst) and not os.path.lexists(src):
+                with contextlib.suppress(OSError):
+                    os.makedirs(os.path.dirname(src), exist_ok=True)
+                    os.replace(dst, src)
+        with contextlib.suppress(OSError):
+            if os.path.isdir(archive_root):
+                shutil.rmtree(archive_root, ignore_errors=True)
+        raise
+    return {"runId": run_id, "state": "continued", "reopened": True, "project": canonical}
 
 
 def continue_question(config_dir, run_dir, project, message):
@@ -739,7 +967,7 @@ def _continue_question_locked(config_dir, resolved, canonical, message):
     if os.path.lexists(consent):
         os.replace(consent, set_aside)
     meta.pop("outcome", None)
-    meta.update({"phase": "grilling", "status": "running",
+    meta.update({"phase": "launching", "status": "running",
                  "mainRepoPath": canonical, "repoPath": canonical,
                  "answerContinuedAt": utc_now()})
     # A launch stub is gated or quick; anything else reads as retired history.

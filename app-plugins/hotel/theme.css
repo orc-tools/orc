@@ -419,6 +419,7 @@
 :root[data-hotel] .run:has(.state-reviewing, .state-done) .name::before { color: var(--purple); }
 :root[data-hotel] .run:has(.state-ready) .name::before { color: var(--green); }
 :root[data-hotel] .run:has(.state-started, .state-waiting) .name::before { color: var(--orange); }
+:root[data-hotel] .run:has(.state-idle) .name::before { color: var(--yellow); }
 :root[data-hotel] .run:has(.state-blocked) .name::before { color: var(--hotel-gold); }
 :root[data-hotel] .run:has(.state-cancelled) .name::before { color: var(--red); }
 /* The light says a session is live by blinking, so the row's own dot goes. */

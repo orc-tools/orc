@@ -3,6 +3,10 @@ import { $, announce, esc } from '/js/core.js';
 import { GITHUB_MARK_SVG, openCancel } from '/js/dialogs.js';
 import { createLaunchSelection } from '/js/launch-selection.js';
 import { BOARD_LISTS, SLACK_SIGN_IN, mountBoardSetup } from './board-setup.js';
+import {
+  ADVANCED_FIELDS, MENU_GROUPS, activeCount, chips, emptyFilters, matchesFilters, matchesRunFilters, menuOptions,
+  normalizeFilters, readFilters, toggled, uniqueRows, without, writeFilters,
+} from './pr-filters.js';
 import '/js/model-picker.js';
 import '/js/effort-slider.js';
 
@@ -62,6 +66,8 @@ const ICON_PATHS = {
   launch: '<path d="M8 13V3.4M4.2 7 8 3.2 11.8 7"/><path d="M3 13.4h10"/>',
   bell: '<path d="M4 11V7.5a4 4 0 0 1 8 0V11l1.2 1.5H2.8z"/><path d="M6.8 14a1.3 1.3 0 0 0 2.4 0"/>',
   megaphone: '<path d="M2.5 6.5v3h2l5 3v-9l-5 3z"/><path d="M12 6.2a2.6 2.6 0 0 1 0 3.6"/>',
+  filter: '<path d="M2 4h12M4.5 8h7M7 12h2"/>',
+  tick: '<path d="m3 8.5 3.2 3L13 4.5"/>',
 };
 // Drawn on a 40px grid. An outline says what kind of thing sits in it before
 // the words are read; its colour is the tone.
@@ -128,7 +134,12 @@ let disposeSetup = null;
 let openOnboardingNext = false;
 let settingsSlot = null;
 let pickedTab = readStore(TAB_KEY);
+let filters = readFilters(storage());
 const frames = new Map();
+
+function storage() {
+  try { return localStorage; } catch { return null; }
+}
 
 function readStore(key) {
   try { return localStorage.getItem(key); } catch { return null; }
@@ -212,8 +223,13 @@ function repoRef(row) {
   return `<span class="prs-repo">${mark}<span class="prs-ref">${esc(prRef(row))}</span></span>`;
 }
 
+// Whether the signed-in GitHub user wrote this pull request.
+function isOwn(author, viewer) {
+  return !!author && !!viewer && String(author).toLowerCase() === String(viewer).toLowerCase();
+}
+
 function authorName(row) {
-  if (row.author && String(row.author).toLowerCase() === String(snapshot?.viewer?.login || '').toLowerCase()) {
+  if (isOwn(row.author, snapshot?.viewer?.login)) {
     return '<span class="prs-author prs-mine">You</span>';
   }
   return `<span class="prs-author">${logo('person', row.author, [safeUrl(row.authorAvatarUrl)])}${esc(row.author || 'unknown')}</span>`;
@@ -300,7 +316,9 @@ function slackSignal(row) {
   const counted = name => (row.slack.state === 'approved' ? name.includes('check') : name === 'eyes');
   const count = (row.slack.reactions || []).reduce((sum, reaction) => sum + (counted(String(reaction.name)) ? reaction.count || 0 : 0), 0);
   const by = slackBy(row.slack);
-  return signal(tone, count > 1 && mark ? `${text} · ${count}` : text, emoji(mark), by && `${text} ${by}`);
+  const label = row.slack.byYou && row.slack.state === 'picked-up' ? 'Picked up by you'
+    : count > 1 && mark ? `${text} · ${count}` : text;
+  return signal(tone, label, emoji(mark), by && `${text} ${by}`);
 }
 
 // How long since anything happened on the PR or its Slack post. Slack does not
@@ -452,9 +470,12 @@ function loadingShell() {
 
 function dashboardShell() {
   return `<div class="prs-wrap"><header class="prs-header">${headingHtml()}
-      <div class="prs-header-actions"><label class="prs-search">${icon('search')}<span class="sr-only">Search pull requests</span><input id="prs-search" type="search" placeholder="Search title, repo, #number, author, ticket" autocomplete="off" spellcheck="false"></label>
+      <div class="prs-header-actions"><label class="prs-search">${icon('search')}<span class="sr-only">Search pull requests</span><input id="prs-search" type="search" placeholder="Search pull requests" title="Searches the title, repository, #number, author and ticket" autocomplete="off" spellcheck="false"></label>
+      <div class="prs-filters"><button type="button" id="prs-filters" class="settings-btn-inline prs-filters-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="prs-filter-menu">${icon('filter')}<span>Filters</span><span id="prs-filter-count" class="prs-filter-count" hidden></span></button>
+        <div id="prs-filter-menu" class="prs-filter-menu" role="menu" aria-label="Filter pull requests" hidden></div></div>
       <button type="button" id="prs-refresh" class="settings-btn-inline">${icon('refresh')}<span>Refresh</span></button>
       <button type="button" id="prs-settings" class="settings-btn-inline prs-settings-btn" aria-label="Settings">${icon('settings')}<span>Settings</span></button></div></header>
+    <div id="prs-applied" class="prs-applied" role="group" aria-label="Filters applied" hidden></div>
     <ul id="prs-notices" class="prs-notices"></ul>
     ${listsHtml()}<p id="prs-no-lists" class="prs-empty" hidden>Your selected lists need Slack. Connect Slack or choose a GitHub list in Settings.</p></div>`;
 }
@@ -757,9 +778,25 @@ function renderNotices() {
   replaceHtml($('prs-notices'), notices.map(text => `<li>${icon('warn')}<span>${text}</span></li>`).join(''));
 }
 
-function waitingGroup(id, shape, title, hint, rows) {
-  return `<section class="prs-sub" aria-label="${esc(title)}"><h4 id="${id}" tabindex="-1" data-focus-key="group:${id}">${shaped(shape, '', 'prs-sub-mark')}${esc(title)} <span class="prs-count">${rows.length}</span></h4>
-    ${hint ? `<p class="prs-hint">${hint}</p>` : ''}<ul class="prs-rows">${rowsHtml(rows, reviewRow)}</ul></section>`;
+function waitingGroup(id, shape, title, hint, rows, render = reviewRow) {
+  return `<section class="prs-sub" aria-label="${esc(title)}"><h4 id="${id}" tabindex="-1" data-focus-key="group:${id}">${shape ? shaped(shape, '', 'prs-sub-mark') : ''}${esc(title)} <span class="prs-count">${rows.length}</span></h4>
+    ${hint ? `<p class="prs-hint">${hint}</p>` : ''}<ul class="prs-rows">${rowsHtml(rows, render)}</ul></section>`;
+}
+
+// Your team's posts by who has them: nobody yet, you, then a colleague. A
+// stack stays together, under the group of its most urgent PR.
+const TEAM_GROUPS = [['prs-group-unpicked', 'Not picked up yet'], ['prs-group-yours', 'Picked up by you'], ['prs-group-others', 'With someone else']];
+
+function teamGroupsHtml(rows) {
+  const rank = row => (!row.slack || row.slack.state === 'waiting' ? 0 : row.slack.byYou ? 1 : 2);
+  const stacks = new Map();
+  for (const row of rows) if (row.group) stacks.set(row.group.id, Math.min(stacks.get(row.group.id) ?? 2, rank(row)));
+  const groupOf = row => (row.group ? stacks.get(row.group.id) : rank(row));
+  const render = (row, near) => reviewRow(row, near, true);
+  return TEAM_GROUPS.map(([id, title], index) => {
+    const members = rows.filter(row => groupOf(row) === index);
+    return members.length ? waitingGroup(id, '', title, '', members, render) : '';
+  }).join('');
 }
 
 function matchesRunQuery(run) {
@@ -768,14 +805,260 @@ function matchesRunQuery(run) {
   return terms.every(term => haystack.includes(term));
 }
 
+// Every pull request on the page once, for the menu's counts and the dialog's.
+function pagePullRequests() {
+  if (!snapshot) return [];
+  return uniqueRows([...(snapshot.sections || []).map(section => section.items || []),
+    snapshot.waiting || [], snapshot.posted || [], snapshot.stale || [], snapshot.reviewed || []]);
+}
+
+function setFilters(next, { announceCount = true } = {}) {
+  filters = normalizeFilters(next);
+  writeFilters(storage(), filters);
+  renderDashboard();
+  if (announceCount) {
+    const shown = pagePullRequests().filter(keepRow).length;
+    announce(`${plural(shown, 'pull request')} shown`);
+  }
+}
+
+function menuItemHtml(key, option, role = 'menuitemcheckbox') {
+  const count = option.count === undefined ? '' : `<small>${option.count}</small>`;
+  return `<button type="button" role="${role}" aria-checked="${option.on}" data-filter-key="${key}" data-filter-value="${esc(option.value)}" data-focus-key="filter:${key}:${esc(option.value)}" tabindex="-1">
+    <span class="prs-tick">${option.on ? icon('tick') : ''}</span><span class="prs-menu-text">${esc(option.label)}</span>${count}</button>`;
+}
+
+function filterMenuHtml() {
+  const options = menuOptions(pagePullRequests(), filters, snapshot?.viewer?.login);
+  const group = (id, label, items, role) => (items.length
+    ? `<div role="group" aria-labelledby="prs-menu-${id}"><h3 class="prs-menu-label" id="prs-menu-${id}">${label}</h3>${items.map(option => menuItemHtml(id, option, role)).join('')}</div><div class="prs-menu-sep" role="separator"></div>`
+    : '');
+  return MENU_GROUPS.map(({ id, label }) => group(id, label, options[id])).join('')
+    + group('updated', 'Last updated', options.updated, 'menuitemradio')
+    + '<button type="button" role="menuitem" data-advanced-search data-focus-key="filter:advanced" tabindex="-1"><span class="prs-tick"></span><span class="prs-menu-text">Advanced search…</span></button>';
+}
+
+function chipsHtml() {
+  const list = chips(filters, snapshot?.viewer?.login);
+  if (!list.length) return '';
+  return list.map((chip, index) => `<span class="prs-chip"><em>${esc(chip.group)}</em>${esc(chip.label)}<button type="button" class="prs-chip-x" data-chip="${index}" data-focus-key="chip:${esc(chip.group)}:${esc(chip.label)}" aria-label="Remove ${esc(chip.group)}: ${esc(chip.label)}" title="Remove">${icon('fail')}</button></span>`).join('')
+    + '<button type="button" class="prs-clear-filters" data-clear-filters data-focus-key="clear-filters">Clear filters</button>';
+}
+
+function renderFilterControls() {
+  const total = activeCount(filters);
+  const badge = $('prs-filter-count');
+  if (!badge) return;
+  badge.hidden = !total;
+  badge.textContent = total || '';
+  $('prs-filters').setAttribute('aria-label', total ? `Filters, ${plural(total, 'filter')} applied` : 'Filters');
+  const applied = $('prs-applied');
+  applied.hidden = !total;
+  replaceHtml(applied, chipsHtml());
+  if (!$('prs-filter-menu').hidden) replaceHtml($('prs-filter-menu'), filterMenuHtml());
+}
+
+const menuItems = () => [...$('prs-filter-menu').querySelectorAll('[role^="menuitem"]')];
+
+function openFilterMenu(focusLast = false) {
+  const menu = $('prs-filter-menu');
+  replaceHtml(menu, filterMenuHtml());
+  menu.hidden = false;
+  $('prs-filters').setAttribute('aria-expanded', 'true');
+  const items = menuItems();
+  (focusLast ? items.at(-1) : items[0])?.focus();
+}
+
+function closeFilterMenu({ refocus = false } = {}) {
+  const menu = $('prs-filter-menu');
+  if (!menu || menu.hidden) return;
+  menu.hidden = true;
+  $('prs-filters').setAttribute('aria-expanded', 'false');
+  if (refocus) $('prs-filters').focus();
+}
+
+// Ticking an option keeps the menu open, so you can pick several in a row.
+function pickFilterOption(item) {
+  setFilters(toggled(filters, item.dataset.filterKey, item.dataset.filterValue));
+}
+
+function removeChip(index) {
+  const chip = chips(filters, snapshot?.viewer?.login)[index];
+  if (!chip) return;
+  const buttons = [...$('prs-applied').querySelectorAll('button')];
+  setFilters(without(filters, chip.remove));
+  // Focus moves to the chip that took this one's place, else Clear filters,
+  // else back to Filters once nothing is left.
+  const next = [...$('prs-applied').querySelectorAll('button')][Math.min(index, buttons.length - 2)];
+  (activeCount(filters) && next ? next : $('prs-filters')).focus();
+}
+
+function filterMenuKeydown(event) {
+  const items = menuItems();
+  const at = items.indexOf(document.activeElement);
+  const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+  if (step) items[(at + step + items.length) % items.length].focus();
+  else if (event.key === 'Home') items[0].focus();
+  else if (event.key === 'End') items.at(-1).focus();
+  else if (event.key === 'Escape') closeFilterMenu({ refocus: true });
+  else if (event.key === 'Tab') closeFilterMenu();
+  else return;
+  if (event.key !== 'Tab') event.preventDefault();
+  event.stopPropagation();
+}
+
+// Advanced search: a dialog on the page's body, made once. It starts from what
+// is applied, counts the matches as you type, and applies only on Search.
+const ADVANCED_TEXT = ADVANCED_FIELDS.map(field => field.id);
+let advancedDialog = null;
+
+function advancedDraft() {
+  const form = advancedDialog.querySelector('form');
+  const advanced = {};
+  for (const id of [...ADVANCED_TEXT, 'from', 'to']) advanced[id] = form.elements[id].value;
+  return normalizeFilters({ ...filters, advanced });
+}
+
+function countAdvanced() {
+  const draft = advancedDraft();
+  const context = filterContext();
+  const matches = pagePullRequests().filter(row => matchesQuery(row) && matchesFilters(row, draft, context)).length;
+  advancedDialog.querySelector('[data-advanced-count]').textContent = `${plural(matches, 'pull request')} ${matches === 1 ? 'matches' : 'match'}`;
+}
+
+function datalistHtml(id, values) {
+  return `<datalist id="${id}">${[...new Set(values)].sort().map(value => `<option value="${esc(value)}"></option>`).join('')}</datalist>`;
+}
+
+function advancedFormHtml() {
+  const rows = pagePullRequests();
+  const lists = {
+    repo: datalistHtml('prs-advanced-repos', rows.map(row => row.repo).filter(Boolean)),
+    author: datalistHtml('prs-advanced-authors', rows.map(row => row.author).filter(Boolean)),
+  };
+  const field = ({ id, label, placeholder }) => `<label class="prs-advanced-field"><span>${label}</span>
+      <input type="text" name="${id}" value="${esc(filters.advanced[id])}" placeholder="${esc(placeholder)}" autocomplete="off" spellcheck="false"${lists[id] ? ` list="prs-advanced-${id === 'repo' ? 'repos' : 'authors'}"` : ''}></label>`;
+  return `<form class="prs-advanced" novalidate>
+    <p class="prs-advanced-lead">Fill in any of these. A pull request must match every one you fill in.</p>
+    ${ADVANCED_FIELDS.map(field).join('')}
+    <div class="prs-advanced-field" role="group" aria-labelledby="prs-advanced-dates"><span id="prs-advanced-dates">Last updated</span>
+      <span class="prs-advanced-range"><input type="date" name="from" value="${esc(filters.advanced.from)}" aria-label="Updated on or after">to<input type="date" name="to" value="${esc(filters.advanced.to)}" aria-label="Updated on or before"></span></div>
+    ${lists.repo}${lists.author}<button type="submit" hidden></button>
+  </form>
+  <div slot="footer" class="prs-advanced-foot"><span class="prs-advanced-count" data-advanced-count role="status"></span>
+    <orc-button variant="secondary" data-advanced-clear>Clear</orc-button><orc-button variant="primary" data-advanced-apply>Search</orc-button></div>`;
+}
+
+function applyAdvanced() {
+  const draft = advancedDraft();
+  advancedDialog.close();
+  setFilters(draft);
+}
+
+function openAdvancedSearch() {
+  closeFilterMenu();
+  if (!advancedDialog) {
+    advancedDialog = document.createElement('orc-dialog');
+    advancedDialog.id = 'prs-advanced-dialog';
+    advancedDialog.className = 'prs-advanced-dialog';
+    advancedDialog.setAttribute('heading', 'Advanced search');
+    document.body.append(advancedDialog);
+    advancedDialog.addEventListener('input', countAdvanced);
+    advancedDialog.addEventListener('submit', event => {
+      event.preventDefault();
+      applyAdvanced();
+    });
+    advancedDialog.addEventListener('click', event => {
+      if (event.target.closest('[data-advanced-apply]')) applyAdvanced();
+      else if (event.target.closest('[data-advanced-clear]')) {
+        const form = advancedDialog.querySelector('form');
+        for (const id of [...ADVANCED_TEXT, 'from', 'to']) form.elements[id].value = '';
+        countAdvanced();
+        form.elements[ADVANCED_TEXT[0]].focus();
+      }
+    });
+    // It opened from the menu, which is gone, so focus goes back to Filters.
+    advancedDialog.addEventListener('close', () => {
+      if (active && (!document.activeElement || document.activeElement === document.body)) $('prs-filters')?.focus();
+    });
+  }
+  advancedDialog.innerHTML = advancedFormHtml();
+  countAdvanced();
+  advancedDialog.show();
+  requestAnimationFrame(() => advancedDialog.querySelector('input')?.focus());
+}
+
+const filterContext = () => ({ viewer: snapshot?.viewer?.login || '' });
+const filtering = () => activeCount(filters) > 0;
+const keepRow = row => matchesQuery(row) && matchesFilters(row, filters, filterContext());
+const keepRun = run => matchesRunQuery(run) && matchesRunFilters(run, filters);
+
+// Every list's rows, kept by `keep` (a pull request) and `keepRuns` (a run
+// waiting to open its PR). The page draws one pass with the search and your
+// filters, and counts another with the search alone to say what the filters hide.
+function collectLists(keep, keepRuns, { team, splitActions, usesTeamList }) {
+  const sections = (snapshot.sections || [])
+    .map(section => ({ ...section, items: (section.items || []).filter(keep) }));
+  const top = id => (splitActions && sections.find(section => section.id === id))?.items || [];
+
+  // Do next leads with what one click finishes: your PRs that can merge now.
+  // Then what blocks you most: your PRs that need a fix or an answer, runs
+  // ready to open, reviews an author came back on, approved PRs whose checks
+  // still run, then reviews of yours gone quiet.
+  const mergeable = row => ownStatus(row).id === 'ready';
+  const chasing = row => splitActions && ownStatus(row).id === 'chase';
+  const others = sections.filter(section => !splitActions || !TOP_SECTIONS.includes(section.id));
+  const reviewed = (snapshot.reviewed || []).filter(keep);
+  const teamRows = team ? (snapshot.posted || []).filter(row => tagged(row, team) && keep(row)) : [];
+  // A row shows once: a team post stays in the team list, marked when it is
+  // also requested from you.
+  const inTeam = new Set(usesTeamList ? teamRows.map(row => row.url) : []);
+  const waiting = (snapshot.waiting || []).filter(row => !inTeam.has(row.url) && keep(row));
+  const lists = {
+    ready: top('ready').filter(mergeable),
+    action: top('needs-action'),
+    opening: (snapshot.readyToOpen || []).filter(keepRuns),
+    rereview: reviewed.filter(row => reviewedStatus(row).tone === 'gate'),
+    approved: top('ready').filter(row => !mergeable(row)),
+    chase: others.flatMap(section => section.items.filter(chasing)),
+    quiet: reviewed.filter(row => reviewedStatus(row).tone !== 'gate'),
+    stale: (snapshot.stale || []).filter(keep),
+    team: teamRows,
+    requested: waiting.filter(row => row.reviewRequestedFromYou),
+    open: waiting.filter(row => !row.reviewRequestedFromYou && tagged(row, 'All')),
+    rest: others.map(section => ({ ...section, items: section.items.filter(row => !chasing(row)) })).filter(section => section.items.length),
+  };
+  lists.counts = {
+    now: lists.ready.length + lists.action.length + lists.opening.length + lists.rereview.length + lists.approved.length + lists.chase.length,
+    stale: lists.stale.length,
+    'team-reviews': lists.team.length,
+    waiting: lists.requested.length + lists.open.length,
+    reviewed: lists.quiet.length,
+    own: lists.rest.reduce((sum, section) => sum + section.items.length, 0),
+  };
+  return lists;
+}
+
+// Below a list your filters cut short, how much they hide. A list they empty
+// says so in place of its usual empty note.
+function hiddenNote(count, label) {
+  return count ? `<p class="prs-hidden-note">${count} more in ${label} ${count === 1 ? 'is' : 'are'} hidden by your filters.</p>` : '';
+}
+
+function filteredEmpty(count, label) {
+  return emptyHtml(`Nothing in ${label} matches your filters.`, ` ${count} ${count === 1 ? 'is' : 'are'} hidden by them.`, 'search');
+}
+
 function renderDashboard() {
   if (!active || mode !== 'dashboard' || shellKind !== 'dashboard') return;
   renderStatus();
   if (!snapshot) return;
   renderNotices();
+  renderFilterControls();
   const onTab = $('prs-tabs').contains(document.activeElement);
   const loading = snapshot.refreshing && !snapshot.fetchedAt;
   const searching = !!query.trim();
+  const narrowed = filtering();
   const team = selectedTeam();
   replaceHtml($('prs-team-pick'), teamPickHtml(team));
   const selected = snapshot.visibleLists || TABS;
@@ -788,8 +1071,6 @@ function renderDashboard() {
     tab(id).innerHTML = `${shaped(shape, icon(mark), 'prs-section-mark')}${title} <span class="prs-count">${total}</span>`;
   };
 
-  const sections = (snapshot.sections || [])
-    .map(section => ({ ...section, items: (section.items || []).filter(matchesQuery) }));
   // A configured prManager.sections without the default ids gives Do next
   // none of your own PRs, so your tab leads the page instead. The server
   // decides this from the config: it sends only sections with rows, so the
@@ -801,76 +1082,55 @@ function renderDashboard() {
     else tab('reviewed').after(tab('own'));
   }
   const splitActions = !custom && usesList('now');
-  const top = id => (splitActions && sections.find(section => section.id === id))?.items || [];
+  const options = { team, splitActions, usesTeamList: usesList('team-reviews') };
+  const lists = collectLists(keepRow, keepRun, options);
+  const searched = narrowed ? collectLists(matchesQuery, matchesRunQuery, options).counts : lists.counts;
+  const hidden = id => searched[id] - lists.counts[id];
+  const labels = {
+    now: BOARD_LISTS.now.label, stale: BOARD_LISTS.stale.label, waiting: BOARD_LISTS.waiting.label, reviewed: BOARD_LISTS.reviewed.label,
+    'team-reviews': team ? `${esc(team)} reviews` : BOARD_LISTS['team-reviews'].label,
+    own: splitActions ? 'Your other pull requests' : BOARD_LISTS.own.label,
+  };
+  // What a list shows with no rows: what your filters hide, else what your
+  // search found nothing for, else its own quiet note.
+  const empty = (id, searchText, quiet) => (hidden(id) ? filteredEmpty(hidden(id), labels[id])
+    : searching ? emptyHtml(searchText, '', 'search') : quiet);
+  const fill = (id, html, emptied) => replaceHtml($(`prs-${id}`), lists.counts[id] ? html + hiddenNote(hidden(id), labels[id]) : emptied);
+  for (const id of TABS) count(id, labels[id], lists.counts[id]);
 
-  // Do next leads with what one click finishes: your PRs that can merge now.
-  // Then what blocks you most: your PRs that need a fix or an answer, runs
-  // ready to open, reviews an author came back on, approved PRs whose checks
-  // still run, then reviews of yours gone quiet.
-  const action = top('needs-action');
-  const mergeable = row => ownStatus(row).id === 'ready';
-  const ready = top('ready').filter(mergeable);
-  const approved = top('ready').filter(row => !mergeable(row));
-  const chasing = row => splitActions && ownStatus(row).id === 'chase';
-  const others = sections.filter(section => !splitActions || !TOP_SECTIONS.includes(section.id));
-  const chase = others.flatMap(section => section.items.filter(chasing));
-  const opening = (snapshot.readyToOpen || []).filter(matchesRunQuery);
-  const reviewed = (snapshot.reviewed || []).filter(matchesQuery);
-  const rereview = reviewed.filter(row => reviewedStatus(row).tone === 'gate');
-  const quiet = reviewed.filter(row => reviewedStatus(row).tone !== 'gate');
-  const now = ready.length + action.length + opening.length + rereview.length + approved.length + chase.length;
-  count('now', BOARD_LISTS.now.label, now);
-  replaceHtml($('prs-now'), now
-    ? `<ul class="prs-rows">${rowsHtml(ready, nextRow)}${rowsHtml(action, nextRow)}${opening.map(readyToOpenRow).join('')}${rowsHtml(rereview, reviewedRow)}${rowsHtml(approved, nextRow)}${rowsHtml(chase, nextRow)}</ul>`
-    : loading ? '' : searching ? emptyHtml('Nothing that needs you matches your search.', '', 'search')
-      : emptyHtml('Nothing needs you right now.', ' No merges, conflicts, new feedback, runs to open, re-reviews or quiet reviews to chase.', 'clear'));
+  fill('now', `<ul class="prs-rows">${rowsHtml(lists.ready, nextRow)}${rowsHtml(lists.action, nextRow)}${lists.opening.map(readyToOpenRow).join('')}${rowsHtml(lists.rereview, reviewedRow)}${rowsHtml(lists.approved, nextRow)}${rowsHtml(lists.chase, nextRow)}</ul>`,
+    loading ? '' : empty('now', 'Nothing that needs you matches your search.',
+      emptyHtml('Nothing needs you right now.', ' No merges, conflicts, new feedback, runs to open, re-reviews or quiet reviews to chase.', 'clear')));
 
   const days = snapshot.slack?.lookbackDays;
   const checked = ` Checked ${channelNames()}${days ? ` for the last ${plural(days, 'day')}` : ''}`;
   const slack = slackOn();
-  const stale = (snapshot.stale || []).filter(matchesQuery);
-  count('stale', BOARD_LISTS.stale.label, stale.length);
-  replaceHtml($('prs-stale'), stale.length
-    ? `<p class="prs-hint">Posted in ${channelNames()} 4+ days ago with no 👀 or ✅ yet, oldest first. Every team, yours included.</p><ul class="prs-rows">${stale.map(staleRow).join('')}</ul>`
-    : loading ? '' : searching ? emptyHtml('No stale Slack posts match your search.', '', 'search')
-      : emptyHtml('No stale review posts.', `${checked}: every post from 4+ days ago has a 👀 or ✅.`, 'clear'));
+  fill('stale', `<p class="prs-hint">Posted in ${channelNames()} 4+ days ago with no 👀 or ✅ yet, oldest first. Every team, yours included.</p><ul class="prs-rows">${lists.stale.map(staleRow).join('')}</ul>`,
+    loading ? '' : empty('stale', 'No stale Slack posts match your search.',
+      emptyHtml('No stale review posts.', `${checked}: every post from 4+ days ago has a 👀 or ✅.`, 'clear')));
 
-  const teamRows = team ? (snapshot.posted || []).filter(row => tagged(row, team) && matchesQuery(row)) : [];
-  count('team-reviews', team ? `${esc(team)} reviews` : BOARD_LISTS['team-reviews'].label, teamRows.length);
-  replaceHtml($('prs-team-reviews'), teamRows.length
-    ? `<p class="prs-hint">Posted in ${channelNames()}, oldest first.</p><ul class="prs-rows">${rowsHtml(teamRows, (row, near) => reviewRow(row, near, true))}</ul>`
-    : loading ? '' : !team ? emptyHtml('Pick your team to list its review requests here.', '', 'watch')
-      : searching ? emptyHtml(`No ${esc(team)} review requests match your search.`, '', 'search')
-        : emptyHtml(`No open ${esc(team)} review requests.`, `${checked}.`, 'watch'));
+  fill('team-reviews', `<p class="prs-hint">Posted in ${channelNames()}. Oldest first in each group.</p>${teamGroupsHtml(lists.team)}`,
+    loading ? '' : !team ? emptyHtml('Pick your team to list its review requests here.', '', 'watch')
+      : empty('team-reviews', `No ${esc(team)} review requests match your search.`, emptyHtml(`No open ${esc(team)} review requests.`, `${checked}.`, 'watch')));
 
-  // A row shows once: a team post stays in the team list, marked when it is
-  // also requested from you.
-  const inTeam = new Set(usesList('team-reviews') ? teamRows.map(row => row.url) : []);
-  const waiting = (snapshot.waiting || []).filter(row => !inTeam.has(row.url) && matchesQuery(row));
-  const requested = waiting.filter(row => row.reviewRequestedFromYou);
-  const open = waiting.filter(row => !row.reviewRequestedFromYou && tagged(row, 'All'));
-  count('waiting', BOARD_LISTS.waiting.label, requested.length + open.length);
-  replaceHtml($('prs-waiting'), requested.length + open.length
-    ? (requested.length ? waitingGroup('prs-group-requested', 'bubble', 'Requested from you', '', requested) : '')
-      + (open.length ? waitingGroup('prs-group-queue', 'ticket', 'Open to all', `Tagged All in ${channelNames()} and not picked up yet, oldest first.`, open) : '')
-    : loading ? '' : searching ? emptyHtml('No waiting pull requests match your search.', '', 'search')
-      : emptyHtml('Nothing waiting for a reviewer.', slack ? `${checked} and your GitHub review requests.` : ' Checked your GitHub review requests.', 'watch'));
+  const { requested, open } = lists;
+  fill('waiting', (requested.length ? waitingGroup('prs-group-requested', 'bubble', 'Requested from you', '', requested) : '')
+      + (open.length ? waitingGroup('prs-group-queue', 'ticket', 'Open to all', `Tagged All in ${channelNames()} and not picked up yet, oldest first.`, open) : ''),
+    loading ? '' : empty('waiting', 'No waiting pull requests match your search.',
+      emptyHtml('Nothing waiting for a reviewer.', slack ? `${checked} and your GitHub review requests.` : ' Checked your GitHub review requests.', 'watch')));
 
-  count('reviewed', BOARD_LISTS.reviewed.label, quiet.length);
-  replaceHtml($('prs-reviewed'), quiet.length ? `<ul class="prs-rows">${rowsHtml(quiet, reviewedRow)}</ul>`
-    : searching ? emptyHtml('No reviewed pull requests match your search.', '', 'search') : emptyHtml('No reviews waiting on authors.', '', 'clear'));
+  fill('reviewed', `<ul class="prs-rows">${rowsHtml(lists.quiet, reviewedRow)}</ul>`,
+    empty('reviewed', 'No reviewed pull requests match your search.', emptyHtml('No reviews waiting on authors.', '', 'clear')));
 
-  const rest = others.map(section => ({ ...section, items: section.items.filter(row => !chasing(row)) })).filter(section => section.items.length);
-  const ownCount = rest.reduce((sum, section) => sum + section.items.length, 0);
-  count('own', splitActions ? 'Your other pull requests' : BOARD_LISTS.own.label, ownCount);
-  replaceHtml($('prs-own'), rest.length
-    ? rest.map(section => `<section class="prs-sub" aria-label="${esc(section.title)}"><h4${section.id ? ` id="prs-own-${esc(section.id)}" tabindex="-1" data-focus-key="group:own-${esc(section.id)}"` : ''}>${esc(section.title)} <span class="prs-count">${section.items.length}</span></h4>
-        <ul class="prs-rows">${rowsHtml(section.items, ownRow)}</ul></section>`).join('')
-    : searching ? emptyHtml(`None of your ${splitActions ? 'other ' : ''}pull requests match your search.`, '', 'search') : emptyHtml('No open pull requests here.', '', 'clear'));
+  fill('own', lists.rest.map(section => `<section class="prs-sub" aria-label="${esc(section.title)}"><h4${section.id ? ` id="prs-own-${esc(section.id)}" tabindex="-1" data-focus-key="group:own-${esc(section.id)}"` : ''}>${esc(section.title)} <span class="prs-count">${section.items.length}</span></h4>
+        <ul class="prs-rows">${rowsHtml(section.items, ownRow)}</ul></section>`).join(''),
+    empty('own', `None of your ${splitActions ? 'other ' : ''}pull requests match your search.`, emptyHtml('No open pull requests here.', '', 'clear')));
 
+  // Your other pull requests and Waiting on authors leave the page when
+  // empty, unless a search or a filter emptied them.
   const available = TABS.filter(usesList);
-  const nonempty = { own: ownCount, reviewed: quiet.length };
-  const visible = available.filter(id => searching || nonempty[id] !== 0);
+  const quietWhenEmpty = ['own', 'reviewed'];
+  const visible = available.filter(id => searching || narrowed || !quietWhenEmpty.includes(id) || lists.counts[id] !== 0);
   if (!visible.length && available.length) visible.push(available[0]);
   for (const id of TABS) tab(id).hidden = !visible.includes(id);
   $('prs-no-lists').hidden = !!visible.length;
@@ -1381,8 +1641,7 @@ function slackSummary(slack) {
 function headline(pr) {
   if (pr.state === 'MERGED') return { tone: 'merged', text: 'Merged', mark: 'merged' };
   if (pr.state === 'CLOSED') return { tone: 'fail', text: 'Closed without merging' };
-  const viewer = pr.viewer?.login;
-  if (viewer && pr.author && viewer.toLowerCase() === pr.author.toLowerCase()) return ownStatus(pr);
+  if (isOwn(pr.author, pr.viewer?.login)) return ownStatus(pr);
   if (pr.reviewRequestedFromYou) return { tone: 'gate', text: 'Your review is requested', detail: pr.waitingSince ? `waiting ${shortAge(pr.waitingSince)}` : '' };
   if (pr.waitingSince) {
     const waited = shortAge(pr.waitingSince);
@@ -1441,8 +1700,9 @@ function detailRefHtml(pr) {
 
 const MERGE_LABELS = { MERGE: 'Merge', SQUASH: 'Squash and merge', REBASE: 'Rebase and merge' };
 
+// Only your own pull requests get a merge button: someone else's merges on GitHub.
 function mergeHtml(pr) {
-  if (pr.state !== 'OPEN' || !pr.merge) return '';
+  if (pr.state !== 'OPEN' || !pr.merge || !isOwn(pr.author, pr.viewer?.login)) return '';
   const { available, reason, method } = pr.merge;
   return `<button type="button" id="prs-merge" class="settings-btn-inline prs-link-btn" aria-describedby="prs-merge-note"${available ? '' : ' disabled'}>${esc(MERGE_LABELS[method] || 'Merge')}</button>
       <p id="prs-merge-note" class="prs-review-note" role="status">${available ? '' : esc(reason || '')}</p>`;
@@ -1552,7 +1812,7 @@ const stepOrder = pr => STEP_ORDER.filter(id => id !== 'eyes' || pr?.slackShown 
 const STEP_TEXT = {
   eyes: { mark: '👀', title: 'Put your eyes on the Slack post', approve: 'Approve', working: 'Adding your reaction in Slack…', done: 'Your eyes are on the post.' },
   reviewer: { mark: icon('gate'), title: 'Assign yourself as a reviewer on GitHub', approve: 'Approve', working: 'Asking GitHub…', done: 'You are a reviewer on GitHub.' },
-  start: { mark: icon('search'), title: 'Start the review and QA', approve: 'Start review', working: 'Preparing a review checkout…', done: '' },
+  start: { mark: icon('search'), title: 'Start the review and QA', approve: 'Start review', starting: 'Starting…', working: 'Preparing a review checkout…', done: '' },
 };
 
 // What Start review sets going, in the order it happens: the app is what you
@@ -1563,7 +1823,7 @@ const START_ORDER = `<ol class="prs-step-order" aria-label="What starts, in orde
 // `off` is a step this pull request has no use for; it says why and asks nothing.
 function reviewSteps(pr) {
   const viewer = String(pr.viewer?.login || '').toLowerCase();
-  const own = !!viewer && String(pr.author || '').toLowerCase() === viewer;
+  const own = isOwn(pr.author, viewer);
   const asked = !!viewer && (pr.requestedReviewers || []).some(login => login.toLowerCase() === viewer);
   return {
     eyes: pr.slack ? { state: 'open' } : { state: 'off', note: `Not posted in ${channelNames(pr)}, so there is no post to react to.` },
@@ -1589,13 +1849,16 @@ function stepHtml(id) {
   const text = STEP_TEXT[id];
   const note = step.error || step.note || (step.state === 'working' ? text.working : step.state === 'done' ? text.done : step.state === 'dismissed' ? 'Skipped.' : '');
   const busy = step.state === 'working';
+  // A step that takes a while to start says so on its button, with the plan
+  // page's turning ring, so the press visibly took.
+  const label = busy && text.starting ? `<span class="plan-start-ring" aria-hidden="true"></span>${text.starting}` : text.approve;
   const actions = step.state === 'open' || busy
-    ? `<button type="button" class="prs-primary" data-step-act="approve"${busy ? ' aria-disabled="true"' : ''}>${text.approve}<span class="sr-only">: ${esc(text.title)}</span></button>
+    ? `<button type="button" class="prs-primary" data-step-act="approve"${busy ? ' aria-disabled="true"' : ''}>${label}<span class="sr-only">: ${esc(text.title)}</span></button>
        <button type="button" class="settings-btn-inline" data-step-act="dismiss"${busy ? ' aria-disabled="true"' : ''}>Dismiss<span class="sr-only">: ${esc(text.title)}</span></button>`
     : step.state === 'dismissed'
       ? `<button type="button" class="settings-btn-inline" data-step-act="undo">Undo<span class="sr-only"> skipping: ${esc(text.title)}</span></button>` : '';
   const picker = id === 'start' && (step.state === 'open' || busy)
-    ? `<div class="prs-step-model"><orc-model-picker id="prs-review-model"></orc-model-picker>${START_ORDER}<orc-effort-slider id="prs-review-effort"></orc-effort-slider></div>` : '';
+    ? `<div class="prs-step-model"${busy ? ' inert' : ''}><orc-model-picker id="prs-review-model"></orc-model-picker>${START_ORDER}<orc-effort-slider id="prs-review-effort"></orc-effort-slider></div>` : '';
   return `<span class="prs-step-mark" aria-hidden="true">${step.state === 'done' ? icon('ok') : text.mark}</span>
     <div class="prs-step-body"><p class="prs-step-title">${esc(text.title)}</p>
       ${step.state === 'open' || busy ? `<p class="prs-step-detail">${stepDetail(id, reviewSetup.pr)}</p>` : ''}
@@ -1797,9 +2060,39 @@ function wireView(view) {
     else if (button.id === 'prs-conflict') startConflictRun(button);
     else if (button.dataset.cancelRun) cancelReadyRun(button.dataset.cancelRun);
     else if (button.dataset.tab) pickTab(button);
+    else if (button.id === 'prs-filters') {
+      if ($('prs-filter-menu').hidden) openFilterMenu();
+      else closeFilterMenu();
+    } else if (button.dataset.filterKey) pickFilterOption(button);
+    else if ('advancedSearch' in button.dataset) openAdvancedSearch();
+    else if (button.dataset.chip) removeChip(Number(button.dataset.chip));
+    else if ('clearFilters' in button.dataset) {
+      setFilters(emptyFilters());
+      $('prs-filters').focus();
+    }
+  });
+  // A press anywhere outside the Filters menu and its button closes it.
+  document.addEventListener('pointerdown', event => {
+    if (active && !event.target.closest?.('.prs-filters')) closeFilterMenu();
+  }, true);
+  // WebKit leaves focus where it was when an option is clicked, so Escape
+  // from anywhere on the page closes an open menu too.
+  document.addEventListener('keydown', event => {
+    if (!active || event.key !== 'Escape' || $('prs-filter-menu')?.hidden !== false) return;
+    event.preventDefault();
+    closeFilterMenu({ refocus: true });
   });
   // Arrows, Home and End move between the tabs that are showing and open the one they reach.
   view.addEventListener('keydown', event => {
+    if (event.target.closest?.('#prs-filter-menu')) {
+      filterMenuKeydown(event);
+      return;
+    }
+    if (event.target.id === 'prs-filters' && ['ArrowDown', 'ArrowUp'].includes(event.key)) {
+      event.preventDefault();
+      openFilterMenu(event.key === 'ArrowUp');
+      return;
+    }
     if (event.target.getAttribute?.('role') !== 'tab') return;
     const tabs = visibleTabs();
     const at = tabs.indexOf(event.target);

@@ -1,6 +1,7 @@
-// The MCP client screen (#mcp-client). Its first tab, Projects, lists Global,
-// the projects an agent keeps MCP servers for, and the throwaway environments
-// open now. A project opens as a tab that lists its servers with the agents
+// The MCP client screen (#mcp-client). Its first tab, Projects, starts with
+// Try server, which opens a throwaway environment on a pasted URL, then lists
+// Global, the projects an agent keeps MCP servers for, and the throwaway
+// environments open now. A project opens as a tab that lists its servers with the agents
 // that have each one. Picking a server with a URL opens the same inspector as
 // a run's MCP tab (ui/js/mcp-tab.js) on it. The plugin's backend.py reads the
 // agents' config, holds Orc's own sign-in and forwards each inspector action.
@@ -17,7 +18,7 @@
 // it opens. This browser remembers the tabs and their names, and every Orc
 // window shows the same tabs, each with its own one open.
 import { $, SIGN_IN_WAIT_MS, announce, esc, openSignIn, watchSignIn } from '/js/core.js';
-import { bindContextMenu, placeContextMenu } from '/js/context-menu.js';
+import { bindContextMenu, hideContextMenu, placeContextMenu } from '/js/context-menu.js';
 import { toast } from '/js/toast.js';
 import {
   copyMcpScope, forgetMcpScope, mcpFetchJson, mcpMounted, mountMcpInspector, pickMcpServer, reloadMcp, selectMcpServer,
@@ -250,7 +251,7 @@ function shellHtml() {
   return `<div class="mcpc-head">
       <div class="mcpc-title-row">
         <h1 id="mcp-client-title" class="mcpc-title" tabindex="-1">MCP client</h1>
-        <p class="mcpc-sub">See the MCP servers Claude and Codex have for each project, sign in, and try their tools. Or try servers in a throwaway environment with an agent that loads only those.</p>
+        <p class="mcpc-sub">Connect to an MCP server, sign in, and try its tools.</p>
       </div>
       <div class="mcpc-head-actions"></div>
     </div>
@@ -259,7 +260,19 @@ function shellHtml() {
     </div>
     <div class="mcpc-panel" id="mcpc-panel" role="tabpanel">
       <div class="mcpc-env-bar" hidden></div>
-      <div class="mcpc-home" hidden></div>
+      <div class="mcpc-home" hidden>
+        <section class="mcpc-start" aria-labelledby="mcpc-start-title" hidden>
+          <h2 id="mcpc-start-title">Try an MCP server</h2>
+          <p class="mcpc-note">Paste its URL to sign in and try its tools. It opens in a throwaway environment, so nothing is added to Claude or Codex.</p>
+          <div class="mcpc-quick-add">
+            <input type="url" id="mcpc-start-url" placeholder="https://example.com/mcp" aria-label="URL of the MCP server to try" autocomplete="off" spellcheck="false">
+            <orc-button data-mcpc="try-server">Try server</orc-button>
+          </div>
+          <p class="mcpc-field-error" data-mcpc-error="start" hidden></p>
+          <p class="mcpc-note">Or pick a project below to try the servers Claude and Codex already have.</p>
+        </section>
+        <div class="mcpc-home-panels"></div>
+      </div>
       <div class="mcpc-list" hidden></div>
       <div class="mcpc-empty" hidden>
         <div class="mcpc-empty-card">
@@ -317,11 +330,13 @@ function paintPanels() {
   section.querySelector('#mcpc-panel').dataset.kind = environment ? 'environment' : tab ? 'project' : 'home';
   pane('sub').hidden = Boolean(tab?.server);
   pane('home').hidden = Boolean(tab);
+  // Only this Mac can open an environment, so a paired device is not offered one.
+  pane('start').hidden = !listing?.canManage;
   pane('list').hidden = !listed || prompt;
   pane('empty').hidden = !prompt;
   pane('crumb').hidden = pane('inspector').hidden = !tab?.server;
   pane('env-bar').hidden = pane('env-chat').hidden = !environment || !view.environment;
-  if (!tab) setHtml(pane('home'), `<div class="mcpc-home-panels">${homeHtml(listing, listingError)}${environmentsHtml(listing?.environments)}</div>`);
+  if (!tab) setHtml(pane('home-panels'), `${homeHtml(listing, listingError)}${environmentsHtml(listing?.environments)}`);
   else if (listed && !prompt) setHtml(pane('list'), serversHtml(view, environment));
   if (environment && view.environment) {
     setHtml(pane('env-bar'), environmentBarHtml(view.environment, { canManage: view.canManage }));
@@ -652,16 +667,10 @@ function agentsChanged(tab, reply, verb, was = '', unchanged) {
   if (activeId === tab.id) show();
 }
 
-// The add form, with `url` already in it. From the Projects page it asks
-// which project, starting on Global.
+// The open project's add form, with `url` already in it.
 function addToAgents(url = '') {
   const tab = currentTab();
-  if (!tab) {
-    const projects = listing?.projects || [];
-    if (!listing?.canManage || !projects.length) return;
-    return openAgentEditor(agentDialog(), { project: projects[0], projects, agents: listing.agents, url,
-      done: (reply, verb) => agentsChanged(null, reply, verb) });
-  }
+  if (!tab) return;
   const view = viewOf(tab.id);
   if (!view.project || !view.canManage) return;
   openAgentEditor(agentDialog(), { project: view.project, agents: view.agents, url, taken: takenNames(view),
@@ -711,16 +720,39 @@ async function sync(tab, serverId = '') {
 // it the same tab.
 const environmentTab = key => newTab({ id: environmentId(key), project: key });
 
-async function openEnvironment() {
+// Opens a new throwaway environment on its tab. With a `url`, from the
+// Projects page's Try server, the server is added to it too and opens; when
+// that fails the environment's own form keeps the URL and says why.
+async function openEnvironment(url = '') {
   const { response, data: reply } = await mcpFetchJson(`${API}/environments`, json());
-  if (!response?.ok) return setNotice(errorOf(response, reply, 'Orc could not open a throwaway environment.'), true);
+  if (!response?.ok) {
+    const failed = errorOf(response, reply, 'Orc could not open a throwaway environment.');
+    return url ? showError('start', failed) : setNotice(failed, true);
+  }
   adoptListing(reply);
   setNotice('Opened a throwaway environment. Closing its tab deletes it.');
   const tab = tabs.find(item => item.project === reply.created);
   if (!tab) return;
+  if (url) section.querySelector('#mcpc-start-url').value = '';
   showTab(tab.id, { focus: true });
   await loadView(tab);
-  if (active && activeId === tab.id) section.querySelector('#mcpc-quick-url')?.focus();
+  if (!active || activeId !== tab.id) return;
+  const input = section.querySelector('#mcpc-quick-url');
+  if (!url) return input.focus();
+  input.value = url;
+  await quickAdd();
+}
+
+// The Projects page's first step: try the server at the URL typed or pasted.
+let trying = false;
+async function tryServer() {
+  const value = section.querySelector('#mcpc-start-url').value;
+  const url = pastedUrl(value);
+  if (!url) return showError('start', "Paste the server's URL, starting with https:// or http://.");
+  if (trying) return;
+  trying = true;
+  showError('start', '');
+  try { await openEnvironment(url); } finally { trying = false; }
 }
 
 // Closing an environment deletes it, so one that holds something asks first.
@@ -797,8 +829,8 @@ async function copyFolder() {
 }
 
 // A URL pasted on the page, outside any field, starts adding that server:
-// to the open project, to the open environment, or to a project picked in
-// the form from the Projects page.
+// to the open project or the open environment. On the Projects page it goes
+// into Try server, which says what trying it does.
 function onPaste(event) {
   if (!active || document.querySelector('dialog[open]')) return;
   const origin = event.composedPath?.()[0];
@@ -808,7 +840,13 @@ function onPaste(event) {
   const tab = currentTab();
   if (tab?.server) return;
   event.preventDefault();
-  if (tab && isEnvironment(tab.project)) {
+  if (!tab) {
+    const input = section.querySelector('#mcpc-start-url');
+    if (input.closest('[hidden]')) return;
+    input.value = url;
+    showError('start', '');
+    input.focus();
+  } else if (isEnvironment(tab.project)) {
     if (viewOf(tab.id).canManage) openEditor(null, url);
   } else addToAgents(url);
 }
@@ -1163,7 +1201,7 @@ function openTabMenu(tabId, x, y) {
 
 function closeTabMenu({ refocus = false } = {}) {
   if (!menu || menu.hidden) return;
-  menu.hidden = true;
+  hideContextMenu(menu);
   if (refocus) focusTab(menuTab);
   menuTab = '';
 }
@@ -1244,6 +1282,7 @@ function onClick(event) {
   const action = target.dataset.mcpc;
   if (action === 'add') openEditor();
   else if (action === 'quick-add') quickAdd();
+  else if (action === 'try-server') tryServer();
   else if (action === 'back') closeServer(currentTab());
   else if (action === 'add-project') openAddProject();
   else if (action === 'add-agent-server') addToAgents();
@@ -1278,6 +1317,9 @@ function onKeydown(event) {
   if (event.target.id === 'mcpc-quick-url') {
     event.preventDefault();
     quickAdd();
+  } else if (event.target.id === 'mcpc-start-url') {
+    event.preventDefault();
+    tryServer();
   } else if (event.target.closest('#mcpc-add-project')) {
     event.preventDefault();
     addProject(event.target.closest('dialog'), event.target.value);
@@ -1287,8 +1329,10 @@ function onKeydown(event) {
   }
 }
 
-// Typing a path narrows the folders the Add project dialog offers.
+// Typing a new URL clears Try server's complaint, and typing a path narrows
+// the folders the Add project dialog offers.
 function onInput(event) {
+  if (event.target.id === 'mcpc-start-url') return showError('start', '');
   const dialog = event.target instanceof HTMLInputElement ? event.target.closest('#mcpc-add-project') : null;
   if (!dialog) return;
   dialog.querySelector('.mcpc-candidates').innerHTML = candidatesHtml(listing?.candidates || [], event.target.value);
@@ -1364,6 +1408,7 @@ export async function activate({ signal, base, commands, view }) {
   menu.id = 'mcpc-tab-menu';
   menu.setAttribute('role', 'menu');
   menu.setAttribute('aria-label', 'Tab actions');
+  menu.setAttribute('popover', 'manual');
   menu.hidden = true;
   document.body.append(menu);
   menu.addEventListener('click', onMenuClick, { signal });

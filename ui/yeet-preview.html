@@ -36,7 +36,7 @@
   <div class="row"><span class="number">01</span><div><b>Paperwork meets brute force</b><p>Your orc tears through the run, shoulders first.</p></div></div>
   <div class="row"><span class="number">02</span><div><b>Compact the context</b><p>The whole thing becomes one extremely throwable ball.</p></div></div>
   <div class="row"><span class="number">03</span><div><b>Special delivery</b><p>A wind-up, a throw, and a satisfying exit.</p></div></div>
-  <footer><button type="button" id="replay">Preview merged</button><button type="button" id="replay-pr">Preview PR opened</button><small id="note" role="status">Escape skips the scene. </small></footer>
+  <footer><button type="button" id="replay">Preview Merging</button><button type="button" id="replay-pr">Preview Opening PR</button><small id="note" role="status">Escape skips the scene. </small></footer>
 </main>
 <script src="/app-plugin-state.js"></script>
 <script type="module">
@@ -48,7 +48,7 @@
   // Reduce animations, or the system's reduced motion, holds send-offs off, previews too.
   const held = reducedMotion();
   if (held) document.getElementById('note').textContent = 'Send-offs are off while animations or motion are reduced.';
-  for (const [id, play, again] of [['replay', () => playYeet({ force: true }), 'Replay merged'], ['replay-pr', () => playPrOpened({ force: true }), 'Replay PR opened']]) {
+  for (const [id, play, again] of [['replay', () => playYeet({ force: true }), 'Replay Merging'], ['replay-pr', () => playPrOpened({ force: true }), 'Replay Opening PR']]) {
     const button = document.getElementById(id);
     button.disabled = held;
     button.addEventListener('pointerenter', () => preloadSendOffs(undefined, { force: true }), { once:true });

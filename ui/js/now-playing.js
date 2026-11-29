@@ -1,4 +1,5 @@
 import { announce, esc } from '/js/core.js';
+import { hideContextMenu, showContextMenu } from '/js/context-menu.js';
 
 const UNMUTE_VOLUME = 50;
 const svg = (className, body) => `<svg class="${className}" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
@@ -142,7 +143,7 @@ export function openSongMenu(anchor, x, y, items) {
   if (!menu || !items.length) return;
   menuReturn = document.activeElement;
   menuTrail = [];
-  menu.hidden = false;
+  showContextMenu(menu);
   const at = anchor.getBoundingClientRect();
   // A keyboard menu event carries zero pointer coordinates.
   menu.style.left = `${x || y ? x : at.left + 18}px`;
@@ -152,7 +153,7 @@ export function openSongMenu(anchor, x, y, items) {
 
 function closeMenu({ refocus = false } = {}) {
   if (!menu || menu.hidden) return;
-  menu.hidden = true;
+  hideContextMenu(menu);
   menuItems = [];
   menuTrail = [];
   if (refocus) menuReturn?.focus?.();
@@ -220,6 +221,7 @@ function bindMenu(signal) {
   menu = document.createElement('div');
   menu.className = 'note-menu radio-menu';
   menu.setAttribute('role', 'menu');
+  menu.setAttribute('popover', 'manual');
   menu.hidden = true;
   document.body.append(menu);
   document.addEventListener('contextmenu', event => {

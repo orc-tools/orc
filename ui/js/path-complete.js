@@ -28,6 +28,13 @@ export function attachPathComplete(orcInput, { after = orcInput, repos = null } 
   let active = -1;
   let request = 0;
   let timer = 0;
+  let finishOutsidePress;
+  let pendingUpdate;
+
+  const updateList = update => {
+    if (finishOutsidePress) pendingUpdate = update;
+    else update();
+  };
 
   const options = () => [...list.children];
   const setActive = index => {
@@ -40,13 +47,17 @@ export function attachPathComplete(orcInput, { after = orcInput, repos = null } 
   const close = () => {
     request++;
     clearTimeout(timer);
-    items = [];
-    list.replaceChildren();
-    list.hidden = true;
-    setActive(-1);
-    field.setAttribute('aria-expanded', 'false');
+    updateList(() => {
+      items = [];
+      list.replaceChildren();
+      list.hidden = true;
+      setActive(-1);
+      field.setAttribute('aria-expanded', 'false');
+    });
   };
-  const render = () => {
+  const render = (nextItems, keepActive = false) => updateList(() => {
+    const kept = active;
+    items = nextItems;
     list.replaceChildren(...items.map(({ path, repo }, i) => {
       const option = document.createElement('li');
       option.id = `${list.id}-${i}`;
@@ -67,8 +78,8 @@ export function attachPathComplete(orcInput, { after = orcInput, repos = null } 
     }));
     list.hidden = !items.length;
     field.setAttribute('aria-expanded', String(Boolean(items.length)));
-    setActive(-1);
-  };
+    setActive(keepActive ? kept : -1);
+  });
   const fill = ({ path, repo }, { descend = false } = {}) => {
     if (repo) {
       close();
@@ -98,30 +109,64 @@ export function attachPathComplete(orcInput, { after = orcInput, repos = null } 
       const searching = repos.search(name);
       const paths = (await folders(name)).map(path => ({ path }));
       if (mine !== request) return;
-      if (paths.length) {
-        items = paths;
-        render();
-      }
+      if (paths.length) render(paths);
       const found = await searching;
       if (mine !== request || !found.length) return;
-      const kept = active;
-      items = [...paths, ...found.map(repo => ({ repo }))];
-      render();
-      if (kept >= 0) setActive(kept);
+      render([...paths, ...found.map(repo => ({ repo }))], true);
       return;
     }
     const found = await folders(prefix);
     if (mine !== request) return;
     // A list holding only what is already typed has nothing left to offer.
-    items = (found.length === 1 && found[0] === prefix.replace(/\/+$/, '') ? [] : found).map(path => ({ path }));
-    render();
+    const paths = found.length === 1 && found[0] === prefix.replace(/\/+$/, '') ? [] : found;
+    render(paths.map(path => ({ path })));
   };
 
   field.addEventListener('input', () => {
     close();
     timer = setTimeout(suggest, 120);
   });
-  field.addEventListener('blur', close);
+  // The list is in flow. Keep its layout stable until an outside press has
+  // resolved into a click, even if blur or a search response arrives first.
+  const onPointerDown = event => {
+    if (!field.matches(':focus')) {
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      return;
+    }
+    if (!event.isPrimary || event.button !== 0) return;
+    const path = event.composedPath();
+    if (path.includes(orcInput) || path.includes(list)) return;
+    finishOutsidePress?.();
+    const controller = new AbortController();
+    const options = { capture: true, signal: controller.signal };
+    let fallback;
+    const finish = () => {
+      clearTimeout(fallback);
+      controller.abort();
+      finishOutsidePress = null;
+      const update = pendingUpdate;
+      pendingUpdate = null;
+      update?.();
+    };
+    finishOutsidePress = finish;
+    window.addEventListener('click', click => {
+      if (click.detail) finish();
+    }, options);
+    const endPointer = end => {
+      if (end.pointerId !== event.pointerId) return;
+      // A release without activation (such as a drag) produces no click.
+      if (end.type === 'pointerup') fallback = setTimeout(finish, 0);
+      else finish();
+    };
+    window.addEventListener('pointerup', endPointer, options);
+    window.addEventListener('pointercancel', endPointer, options);
+    window.addEventListener('blur', finish, { signal: controller.signal });
+  };
+  field.addEventListener('focus', () => window.addEventListener('pointerdown', onPointerDown, true));
+  field.addEventListener('blur', () => {
+    window.removeEventListener('pointerdown', onPointerDown, true);
+    close();
+  });
   field.addEventListener('keydown', e => {
     if (list.hidden) return;
     const count = items.length;

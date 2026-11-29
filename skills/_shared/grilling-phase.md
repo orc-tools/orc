@@ -82,6 +82,6 @@ creates a branch, worktree, commit, diff, receipt, or delivery action. It
 never substitutes for Plan
 approval.
 
-Historical Grilling artifacts render read-only, including unfinished pre-v3
+Historical Grilling briefs open as read-only Markdown, including unfinished pre-v3
 runs. Start a fresh run for unfinished work; this file never resumes or
 mutates the legacy route.

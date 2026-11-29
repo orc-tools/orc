@@ -1,9 +1,27 @@
-// orc-ui: what Orc's right-click menus share: where one opens, its arrow
-// keys, and what dismisses it.
+// orc-ui: what Orc's right-click menus share: top-layer promotion, where one
+// opens, its arrow keys, and what dismisses it.
+
+export function showContextMenu(menu) {
+  menu.hidden = false;
+  if (typeof menu.showPopover !== 'function') return;
+  if (!menu.hasAttribute('popover')) menu.setAttribute('popover', 'manual');
+  if (menu.matches?.(':popover-open')) {
+    try { menu.hidePopover(); } catch {}
+  }
+  try { menu.showPopover(); } catch {}
+}
+
+export function hideContextMenu(menu) {
+  if (!menu) return;
+  if (typeof menu.hidePopover === 'function' && menu.matches?.(':popover-open')) {
+    try { menu.hidePopover(); } catch {}
+  }
+  menu.hidden = true;
+}
 
 // A keyboard-opened menu has no pointer position, so it opens under `anchor`.
 export function placeContextMenu(menu, anchor, x, y) {
-  menu.hidden = false;
+  showContextMenu(menu);
   const box = menu.getBoundingClientRect();
   const under = anchor.getBoundingClientRect();
   const left = x || under.left + 16, top = y || under.bottom;

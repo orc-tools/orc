@@ -648,11 +648,11 @@ def capture_turn_base(run_dir: str, meta: dict | None = None) -> TurnBase | None
     probe = _probe_live_checkout(resolved)
     if probe is None:
         return None
-    shown = _read_diff_resolved(run_dir, resolved, scope="turn", live_probe=probe).patch
     run_id = resolved.get("runId") or os.path.basename(os.path.normpath(run_dir))
     snap = _working_tree_from_probe(probe, pin_ref=str(run_id))
     if snap is None:
         return None
+    shown = _read_diff_resolved(run_dir, resolved, scope="turn", live_probe=probe, working=snap).patch
     head, tree = snap
     return TurnBase({
         "schemaVersion": 1,
@@ -929,10 +929,12 @@ def _settled_last_change(run_dir: str, meta: dict) -> DiffSnapshot:
 
 
 def _read_diff_resolved(run_dir: str, resolved: dict, *, scope: str,
-                        live_probe: _LiveProbe | None = None) -> DiffSnapshot:
+                        live_probe: _LiveProbe | None = None,
+                        working: tuple[str, str] | None = None) -> DiffSnapshot:
     probe = live_probe if live_probe is not None else _probe_live_checkout(resolved)
     if probe is not None:
-        working = _working_tree_from_probe(probe)
+        if working is None:
+            working = _working_tree_from_probe(probe)
         base = _branch_base(probe.cwd, resolved, working[0], info=probe.info) if working else None
         if working and base:
             head, tree = working

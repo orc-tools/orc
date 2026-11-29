@@ -269,6 +269,9 @@ a.control-task-title:hover { text-decoration: underline; }
 .control-table .control-table-phase + tr > * { border-top: 0; }
 .control-table tfoot > tr > * { border-top: 1px solid var(--border); color: var(--heading); font-weight: 600; }
 .control-table tfoot .control-table-sub { font-weight: 400; }
+.control-history-links a { color: var(--accent); text-decoration: none; }
+.control-history-links a:hover { text-decoration: underline; }
+.control-history-links a:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .control-actions, .control-danger { display: flex; align-items: center; flex-wrap: wrap; gap: 14px 8px; }
 .control-script-icon { flex: none; margin-inline-end: 6px; vertical-align: -2px; }
 .control-status-now { display: grid; gap: 4px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }

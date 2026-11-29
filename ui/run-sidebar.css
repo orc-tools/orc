@@ -163,8 +163,7 @@ orc-chip[hidden] { display: none; }
 /* Bridges the gap down from the badge, so the pointer can reach the path to
    select it without the tooltip closing on the way. */
 #preview-root::before { content: ""; position: absolute; left: 0; right: 0; bottom: 100%; height: 6px; }
-#preview-anchor:not([data-dismissed]):hover #preview-root,
-#preview-anchor:not([data-dismissed]):focus-within #preview-root { visibility: visible; }
+#preview-anchor:not([data-dismissed]):is(:hover, :focus-within, [data-crossing-title]) #preview-root { visibility: visible; }
 /* T3 Code's header row: search spans it, then the icon actions. No divider
    under it, so the first card reads as the start of the list. */
 #search-wrap { padding: 0 8px 8px; display: flex; gap: 4px; align-items: center; }
@@ -320,6 +319,8 @@ orc-chip[hidden] { display: none; }
   color: var(--muted-strong); font-size: 13px;
 }
 #filter-empty p { margin: 0; }
+#filter-empty p + p { margin-top: -8px; }
+#filter-empty strong { color: var(--text); font-weight: 500; }
 /* few-results hint: filters active, a handful of matches, more behind them */
 #filter-hint {
   display: flex; flex-direction: column; align-items: center; gap: 8px;
@@ -366,17 +367,6 @@ orc-chip[hidden] { display: none; }
   background: var(--run-row-bg, transparent); box-shadow: var(--run-row-shadow, none);
   cursor: var(--orc-cursor-pointer, pointer);
   position: relative;
-}
-/* Skip layout and paint for off-screen rows. Fork children and drag-drop
-   targets stay uncontained so branch elbows and drop indicators outside
-   the card box are never clipped. */
-#list > .run:not(.fork-child, .drop-before, .drop-after),
-#list .run-group-body > .run:not(.fork-child, .drop-before, .drop-after) {
-  content-visibility: auto;
-  contain-intrinsic-block-size: auto var(--run-row-intrinsic-height, 76px);
-}
-#list[data-group-by="project"] .run-group-body > .run:not(.fork-child, .drop-before, .drop-after) {
-  contain-intrinsic-block-size: auto var(--run-row-intrinsic-height, 55px);
 }
 .run:hover { background: var(--run-row-hover-bg, color-mix(in srgb, var(--heading) 6%, transparent)); }
 .run.active {
@@ -433,6 +423,33 @@ orc-chip[hidden] { display: none; }
   background: var(--accent-strong); border-radius: 4px;
   color: var(--bg); padding: 0 1px;
 }
+/* A content match says where it was found, under the title. */
+.run .run-where {
+  margin-top: 3px; color: var(--muted-strong); font-size: 12px; line-height: 1.4;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.run .run-plan-link {
+  display: block; width: fit-content; max-width: 100%;
+  color: var(--accent-text); text-decoration: underline; text-underline-offset: 2px;
+}
+/* A changed path is its own box, so "changed" stays and the path ends in an
+   ellipsis; inline, WebKit scrolled a long one sideways instead. */
+.run .run-where:has(> code) { display: flex; gap: .3em; }
+.run .run-where code {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font: 400 11.5px/1.4 var(--orc-font-mono); color: var(--text);
+}
+/* Runs found by what is inside them, below the title matches. */
+.run-inside { margin-top: 10px; }
+.run-inside-head {
+  margin: 0 var(--run-row-end) 0 var(--run-row-inset, 8px); padding: 8px 10px 4px;
+  border-top: 1px solid var(--border);
+  color: var(--muted-strong); font-size: 12px; line-height: 1.4;
+}
+.run-inside-more[hidden] { display: none; }
+/* A quick answer never flashes the loading line: it waits a moment first. */
+.run-inside.is-pending .run-inside-head { animation: run-inside-wait 1ms 160ms both; }
+@keyframes run-inside-wait { from { opacity: 0; } to { opacity: 1; } }
 /* the tags keep to one line in their own column, so the age and agent hold
    its right edge; fitRunTags drops whole tags from the end when it is full */
 .run .sub { color: var(--muted-strong); font-size: 12px; margin-top: 3px; display: flex; gap: 8px; align-items: flex-start; }
@@ -551,15 +568,12 @@ orc-chip[hidden] { display: none; }
 }
 #merge-selection-bar[hidden] { display: none; }
 #merge-selection-count { flex: 1; color: var(--heading); font-size: 12px; font-weight: 600; }
-#cmdk-menu, #image-menu { inset: auto; margin: 0; color: inherit; }
 :is(#run-menu, #chat-link-menu, #image-menu, #cmdk-menu, .orc-menu) {
-  position: fixed; z-index: var(--z-tooltip); min-width: 208px; max-width: 280px; padding: 4px;
-  border: 1px solid var(--border); border-radius: 8px; background: var(--panel);
+  position: fixed; inset: auto; z-index: var(--z-menu); min-width: 208px; max-width: 280px; margin: 0; padding: 4px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: inherit;
   box-shadow: var(--float-shadow);
 }
 :is(#run-menu, #chat-link-menu, #image-menu, #cmdk-menu, .orc-menu)[hidden] { display: none; }
-/* The floating bot sits at 80, where a phone's link menu can open. */
-#chat-link-menu { z-index: 81; }
 /* Image actions can open over the full-screen lightbox (z-index 1000). */
 #image-menu { z-index: 1010; }
 :is(#run-menu, #chat-link-menu, #image-menu, #cmdk-menu, .orc-menu) button {
@@ -570,14 +584,18 @@ orc-chip[hidden] { display: none; }
 :is(#run-menu, #chat-link-menu, #image-menu, #cmdk-menu, .orc-menu) button:hover, :is(#run-menu, #chat-link-menu, #image-menu, #cmdk-menu, .orc-menu) button:focus-visible { background: var(--chip); }
 :is(#run-menu, #chat-link-menu, #image-menu, #cmdk-menu, .orc-menu) button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 :is(#run-menu, #chat-link-menu, #image-menu, #cmdk-menu, .orc-menu) button[aria-disabled="true"] { color: var(--muted-strong); cursor: default; }
-#run-menu button.is-danger:not([aria-disabled="true"]) { color: var(--red-text); }
+:is(#run-menu, .orc-menu) button.is-danger:not([aria-disabled="true"]) { color: var(--red-text); }
 :is(#run-menu, #chat-link-menu, #image-menu, #cmdk-menu, .orc-menu) button[aria-checked="true"]::before { content: '✓'; position: absolute; left: 9px; top: 7px; color: var(--accent-text); }
-#run-rename-form { display: grid; gap: 8px; }
-#run-rename-title { width: 100%; min-height: 36px; box-sizing: border-box; padding: 6px 10px; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 8px; font: inherit; }
-#run-rename-status { margin: 0; color: var(--muted-strong); font-size: 12px; }
-#run-rename-status:empty { display: none; }
-#run-rename-status[data-error] { color: var(--red-text); }
-#run-rename-actions { display: flex; justify-content: flex-end; gap: 8px; }
+#run-rename-form, #asset-rename-form { display: grid; gap: 8px; }
+#run-rename-title, #asset-rename-name { width: 100%; min-height: 36px; box-sizing: border-box; padding: 6px 10px; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 8px; font: inherit; }
+#run-rename-status, #asset-rename-status { margin: 0; color: var(--muted-strong); font-size: 12px; }
+#run-rename-status:empty, #asset-rename-status:empty { display: none; }
+#run-rename-status[data-error], #asset-rename-status[data-error] { color: var(--red-text); }
+#run-rename-actions, #asset-rename-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.asset-rename-field { display: flex; align-items: center; gap: 6px; }
+#asset-rename-name { flex: 1; min-width: 0; }
+#asset-rename-ext { flex: none; color: var(--muted-strong); font-size: 13px; }
+#asset-rename-ext[hidden] { display: none; }
 .run-menu-sub { color: var(--muted-strong); font-size: 11px; }
 :is(#run-menu, #chat-link-menu, #image-menu, #cmdk-menu, .orc-menu) [role="separator"] { height: 1px; margin: 4px 6px; background: var(--border); }
 #merge-plan-dialog { --orc-dialog-max-width: 560px; }
@@ -660,13 +678,15 @@ orc-chip[hidden] { display: none; }
 .session-status:not(.running) .dot { box-sizing: border-box; background: none; border: 1.5px solid var(--muted-strong); }
 .state-tag { font-size: 11px; font-weight: 600; }
 .state-want { font-weight: 400; color: var(--muted-strong); }
-.state-idle, .state-queued, .state-paused { color: var(--muted-strong); }
+.state-queued, .state-paused { color: var(--muted-strong); }
+.state-idle { color: var(--yellow-text); }
 .state-working { color: var(--blue-text); }
 .state-reviewing { color: var(--purple-text); }
 .state-blocked { color: var(--gate); }
 .state-ready { color: color-mix(in srgb, var(--ready-text) 75%, var(--heading)); }
 .state-started { color: var(--orange-text); }
 .state-done { color: var(--purple-text); }
+.merged-word { color: var(--purple-text); }
 .state-cancelled { color: var(--red-text); }
 /* A plan's group: Plan, then how its runs are getting on, each run's step,
    a step still waiting on another, and the latest note a run sent or took. */
@@ -685,14 +705,16 @@ orc-chip[hidden] { display: none; }
 .servers-task-tag { display: inline-block; vertical-align: middle; color: var(--accent-text); background: var(--chip); border-radius: 999px; padding: 0 7px; font-size: 11px; font-weight: 600; line-height: 16px; white-space: nowrap; }
 .focus-tag { color: var(--muted-strong); font-size: 11px; font-weight: 600; white-space: nowrap; }
 .focus-tag.is-focused { color: var(--accent-text); }
-.pushed-tag, .live-tag { font-size: 11px; font-weight: 600; white-space: nowrap; }
+.pushed-tag, .live-tag, .merged-tag { font-size: 11px; font-weight: 600; white-space: nowrap; }
+.merged-tag { color: var(--purple-text); }
 .pushed-tag { color: var(--blue-text); }
 .live-tag { color: var(--green-text); }
 a.pushed-tag, a.live-tag { text-decoration: none; }
 a.pushed-tag:focus-visible, a.live-tag:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; border-radius: 4px; }
-#title .pushed-tag, #title .live-tag { display: inline-block; vertical-align: middle; margin-left: 10px; padding: 2px 8px; border-radius: 999px; }
+#title .pushed-tag, #title .live-tag, #title .merged-tag { display: inline-block; vertical-align: middle; margin-left: 10px; padding: 2px 8px; border-radius: 999px; }
 #title .pushed-tag { color: color-mix(in srgb, var(--blue-text) 80%, var(--heading)); background: color-mix(in srgb, var(--accent) 15%, transparent); }
 #title .live-tag { background: color-mix(in srgb, var(--green) 15%, transparent); }
+#title .merged-tag { background: color-mix(in srgb, var(--purple) 16%, transparent); }
 .sr-only {
   position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
   overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
@@ -759,9 +781,82 @@ a.pushed-tag:focus-visible, a.live-tag:focus-visible { outline: 2px solid curren
 .evals-detail { color: var(--muted-strong); font-size: 12px; }
 .evals-note { color: var(--muted-strong); font-size: 13px; }
 .evals-own-prompt { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; max-width: 36ch; margin-top: 2px; font-weight: 400; white-space: pre-wrap; }
-.evals-pick-others { margin: 0 0 10px; padding-left: 18px; }
-.evals-report { margin-top: 20px; }
-.evals-report .evals-figure { white-space: nowrap; }
+/* The pick dialog: the candidate that ships, then the ones it cancels, one row each. */
+.evals-pick-row { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; gap: 4px 12px; padding: 10px 12px; }
+.evals-pick-row.is-ship { border: 1px solid var(--border); border-radius: 8px; background: color-mix(in srgb, var(--green) 8%, var(--panel)); }
+.evals-pick-row.is-ship .evals-pick-icon { color: var(--green-text); }
+.evals-pick-row.is-cancel .evals-pick-icon { color: var(--red-text); }
+.evals-pick-icon { display: inline-flex; }
+.evals-pick-what { display: flex; flex-direction: column; min-width: 0; gap: 1px; }
+.evals-pick-what strong { color: var(--heading); font-size: 15px; }
+.evals-pick-note { color: var(--muted-strong); font-size: 12.5px; }
+.evals-pick-what a { width: fit-content; color: var(--accent-text); font-weight: 600; text-decoration: none; }
+.evals-pick-what a:hover { text-decoration: underline; }
+.evals-pick-score { gap: 8px; }
+.evals-pick-row.is-cancel .evals-bar i { background: var(--muted-strong); }
+.evals-pick-row.is-ship .evals-bar i { background: var(--heading); }
+.evals-pick-then { margin: 14px 0 4px; color: var(--text); }
+.evals-pick-others { margin: 0 0 10px; padding: 0; list-style: none; border: 1px solid var(--border); border-radius: 8px; }
+.evals-pick-others .evals-pick-row + .evals-pick-row { border-top: 1px solid var(--border); }
+.md.evals-page { max-width: 1120px; margin-inline: auto; padding: clamp(8px, 2vw, 28px); border: 0; }
+.evals-report, .evals-progress { margin-bottom: 28px; }
+.evals-report-body > :is(p, ul, ol, blockquote), .evals-lead > :is(.evals-prompt, .evals-summary) { max-width: 64ch; text-wrap: pretty; }
+.evals-lead > h1 { margin-bottom: 2px; text-wrap: balance; }
+.evals-lead > .evals-prompt { margin: 0 0 14px; color: var(--muted-strong); white-space: pre-wrap; }
+/* The verdict: the winner as the heading, the judge's reason, and the pick beside it. */
+.evals-verdict {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px 24px;
+  margin: 0 0 14px; padding: 16px 18px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel);
+}
+.md .evals-verdict h2 { margin: 0 0 4px; font-size: 20px; line-height: 1.25; }
+.md .evals-verdict p { margin: 0; max-width: 62ch; text-wrap: pretty; }
+.evals-verdict-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.evals-verdict-actions .evals-action.is-quiet { display: inline-flex; align-items: center; min-height: 26px; padding: 0 10px; color: var(--muted-strong); font-size: 12px; font-weight: 500; white-space: nowrap; }
+.evals-verdict-actions .evals-action.is-quiet:hover { color: var(--heading); text-decoration: none; }
+.evals-verdict-actions .evals-action:focus-visible { outline: 2px solid var(--focus, var(--green)); outline-offset: 2px; }
+@media (max-width: 640px) { .evals-verdict { grid-template-columns: minmax(0, 1fr); } }
+/* The ranked board and the judge's scores: full width, scrolling sideways on a phone. */
+.evals-scroll { overflow-x: auto; margin: 0 0 16px; }
+.md .evals-scroll > table { display: table; width: 100%; margin: 0; border-collapse: separate; border-spacing: 0; overflow: hidden; }
+.md .evals-scroll :is(th, td) { padding: 8px 10px; vertical-align: middle; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.md .evals-scroll tbody tr:last-child > * { border-bottom: none; }
+.md .evals-scroll tbody th { background: none; color: var(--heading); font-size: inherit; font-weight: 600; letter-spacing: normal; text-transform: none; }
+.md .evals-board tbody th { font-weight: 400; }
+/* The names and states wrap before the board scrolls; the figures never do. */
+.md .evals-board :is(tbody th, td.evals-outcome) { white-space: normal; }
+.md .evals-board tbody th { min-width: 12em; }
+.md .evals-board td.evals-outcome { min-width: 8em; }
+.evals-board .evals-winner-tag { white-space: nowrap; }
+.md .evals-scroll tr.is-winner > * { background: color-mix(in srgb, var(--heading) 7%, transparent); }
+.evals-rank { display: inline-block; width: 18px; color: var(--muted-strong); font-weight: 600; }
+.is-winner .evals-rank, .evals-best { color: var(--heading); font-weight: 600; }
+.evals-winner-tag {
+  display: inline-block; margin-left: 8px; padding: 1px 8px; border: 1px solid var(--border); border-radius: 12px;
+  background: var(--chip); color: var(--heading); font-size: 11px; font-weight: 600; line-height: 1.5;
+}
+.evals-board .evals-own-prompt { margin-left: 18px; }
+.evals-score-cell { display: flex; align-items: center; gap: 10px; }
+.evals-score-cell b { color: var(--heading); font-weight: 600; }
+.evals-bar { flex: none; width: 64px; height: 8px; border-radius: 4px; background: var(--chip); overflow: hidden; }
+.evals-bar i { display: block; height: 100%; border-radius: 4px; background: var(--muted-strong); }
+.is-winner .evals-bar i { background: var(--heading); }
+.evals-unknown { color: var(--muted-strong); }
+.md .evals-scroll td.evals-board-actions { text-align: right; }
+/* The judge's scores: five pips a cell, each score a button that opens its evidence. */
+.evals-score {
+  display: inline-flex; align-items: center; gap: 8px; margin: -3px -6px; padding: 3px 6px; border: 0; border-radius: 4px;
+  background: none; color: inherit; font: inherit; cursor: var(--orc-cursor-pointer, pointer);
+}
+.evals-score:hover { background: var(--button-hover-chip, color-mix(in srgb, var(--accent) 12%, var(--chip))); }
+.evals-score[aria-expanded="true"] { background: var(--chip); }
+.evals-score:focus-visible { outline: 2px solid var(--focus, var(--green)); outline-offset: 2px; }
+.evals-pips { display: inline-flex; align-items: center; gap: 3px; }
+.evals-pips i { width: 9px; height: 9px; border: 1px solid var(--border); border-radius: 2px; }
+.evals-pips i.on { border-color: var(--muted-strong); background: var(--muted-strong); }
+.is-winner .evals-pips i.on { border-color: var(--heading); background: var(--heading); }
+.md .evals-scroll .evals-evidence-row td { padding: 8px 12px 10px; background: var(--panel); color: var(--text); white-space: normal; }
+.evals-evidence-row strong { margin-right: 6px; }
+.evals-lead > .evals-note { margin: -8px 0 0; }
 .evals-diff { display: inline-flex; align-items: center; gap: 5px; font-variant-numeric: tabular-nums; }
 .evals-diff svg { color: var(--muted-strong); }
 .evals-checks { display: inline-flex; align-items: center; gap: 5px; font-variant-numeric: tabular-nums; }
@@ -771,6 +866,50 @@ a.pushed-tag:focus-visible, a.live-tag:focus-visible { outline: 2px solid curren
 .evals-waiting p { margin: 0; }
 .evals-waiting-title { display: flex; align-items: center; gap: 10px; color: var(--heading); font-size: 15px; font-weight: 600; }
 .evals-waiting .evals-note { margin: 4px 0 0 26px; }
+/* Judge now sits beside the status, and the skeleton runs under both. */
+.evals-waiting { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 16px; }
+.evals-waiting .evals-skeleton { grid-column: 1 / -1; }
+.evals-judge { white-space: nowrap; }
+@media (max-width: 520px) {
+  .evals-waiting { grid-template-columns: minmax(0, 1fr); }
+  .evals-judge { justify-self: start; margin: 10px 0 0 26px; }
+}
+/* A candidate's row actions, under its status. */
+.evals-row-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
+.evals-row-actions .evals-action {
+  display: inline-flex; align-items: center; min-height: 26px; padding: 0 10px;
+  border: 1px solid var(--control-border, var(--border)); border-radius: 6px;
+  background: var(--chip); color: var(--heading); font-size: 12px; font-weight: 500;
+  line-height: 1; text-decoration: none; white-space: nowrap;
+}
+.evals-row-actions .evals-action:hover { text-decoration: none; background: var(--button-hover-chip, color-mix(in srgb, var(--accent) 12%, var(--chip))); }
+.evals-row-actions .evals-action:focus-visible { outline: 2px solid var(--focus, var(--green)); outline-offset: 2px; }
+.evals-row-actions .evals-action.is-quiet { border-color: transparent; background: none; color: var(--muted-strong); }
+.evals-row-actions .evals-action.is-quiet:hover { background: none; color: var(--heading); }
+.evals-picked { color: var(--green-text); font-size: 12px; font-weight: 600; }
+/* Compare: one candidate at a time, its diff or its screenshots. */
+.evals-compare { margin-top: 28px; }
+.evals-compare-head, .evals-compare-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin-bottom: 10px; }
+.evals-compare-head h2 { margin: 0; }
+.evals-compare orc-segmented { font-family: inherit; }
+.evals-compare-pick { max-width: 100%; overflow-x: auto; }
+.evals-compare-facts { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--muted-strong); font-size: 12px; }
+.evals-file { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.evals-file + .evals-file { margin-top: 8px; }
+.evals-file-head { display: flex; justify-content: space-between; gap: 12px; padding: 6px 12px; background: var(--panel); color: var(--heading); font: 500 12px var(--orc-font-mono); }
+.evals-file-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.evals-file-stat { flex: none; }
+.evals-compare-body .evals-file pre { margin: 0; padding: 6px 0; overflow-x: auto; border: 0; border-top: 1px solid var(--border); border-radius: 0; background: none; color: var(--text); font: 400 12px/1.6 var(--orc-font-mono); }
+.evals-line { display: block; min-width: max-content; padding: 0 12px; white-space: pre; }
+.evals-line.is-add { background: color-mix(in srgb, var(--green) 13%, transparent); }
+.evals-line.is-del { background: color-mix(in srgb, var(--red) 13%, transparent); }
+.evals-line.is-hunk { color: var(--muted-strong); }
+.evals-file .evals-note { margin: 0; padding: 6px 12px; border-top: 1px solid var(--border); }
+.evals-compare-body > .evals-note { margin: 10px 0 0; }
+.evals-shots { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
+.evals-shot { margin: 0; }
+.evals-shot img { display: block; width: 100%; height: auto; border: 1px solid var(--border); border-radius: 8px; }
+.evals-shot figcaption { margin-top: 4px; color: var(--muted-strong); font-size: 12px; }
 .evals-spinner {
   flex: none; width: 16px; height: 16px; border: 2px solid var(--border); border-top-color: var(--accent); border-radius: 50%;
   animation: evals-spin .8s linear infinite;

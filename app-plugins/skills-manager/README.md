@@ -18,18 +18,22 @@ Skills contributed by Orc's own application plugins (`ownedLinks` in `~/.orc/app
 
 ## The screen
 
-`#settings/skills` opens on two tables (old `#skills` links land there). Global skills are a grid: a row per skill and a column per harness, with a cell where they cross. A filled cell is a link that is in place, a dashed hole is one that is missing, and a red cell is a copy that has diverged. Each column heading names its harness, counts what is wrong there, and narrows the tables to that harness when pressed; its folder is the tooltip. Project skills have their own table, which lists the repositories each skill is linked into and which of them are missing it.
+`#settings/skills` (old `#skills` links land there) opens on one line: how many skills, linked into how many harnesses and projects, with **Add a skill** beside it. Below it you pick the **harnesses you care about** (`settings.defaultTargets`) as chips; the rest sit dashed under **Hidden**. A hidden harness is never linked into, never removed from and never flagged. Until you choose, Skills cares about the harnesses that already hold one of your skills (all of them on a Mac with none yet).
 
-A row carries the skill's state in words, a Sync or Update button where one applies, and a bin, and the whole row opens the skill. The bin shows wherever Sync could: not on a device that only reads, and not on a skill an Orc plugin owns. One press removes the skill from every harness and project with no dialog; a "Removed <skill>" toast offers Undo, which puts back its files, links, targets and upstream source. The removal's backup stays in the trash folder after the toast has gone. The defaults card (default harnesses, new Claude logins, update checks) sits at the foot of the list. The headings stay in view while a table scrolls. In a window too narrow for the columns, each skill's cells sit in a strip under it.
+When anything needs tidying, a box says how many skills and what **Sync all** does about them: it links what is missing, removes duplicate links, keeps the newest of any copies that differ and applies upstream updates. It offers one **Undo** that puts back every link, copy and registry entry it touched. Nothing is ever deleted: replaced copies go to `~/.orc/skills-manager/.trash/`, along with each fix's undo record.
 
-A skill's own page sets its crest, its `SKILL.md` with the front matter as a table, where it is linked, its upstream source, and Remove, which also removes at once and offers Undo. When copies have diverged, the page shows them side by side and marks the lines only one of them has.
+The list has a **Needs tidying** section and an **All good** section, filtered by All, Global or Project and a search. Each row says its state in words ("Missing in .agents", "Two different copies", "Twice in Codex", "Update ready", "In all 4"), and a skill that needs tidying carries its own fix (Link, Update, Remove duplicate or Keep newest, with the same Undo) and **Ignore**, which keeps that skill off your plate until its problem changes; the foot of the list counts ignored skills and shows them. Codex reads `~/.agents/skills` as well as its own folder, so when `.agents` holds the link Codex needs none of its own, and a second link in `~/.codex/skills` is a duplicate. A chip beside each name says where the skill lives; its menu moves a global skill into one project (its global links go), adds a project while keeping it global, or moves it back. The whole row opens the skill. The defaults (new Claude logins, update checks and Check now) open from **Defaults** at the foot of the list.
+
+A skill's own page holds the per-harness detail: its crest, its `SKILL.md` with the front matter as a table, where it is linked in each harness and project, its upstream source, and Remove, which removes at once and offers Undo. When copies have diverged, the page shows them side by side and marks the lines only one of them has.
 
 ## Features
 
 - **Paste Anywhere to Install**: Paste a GitHub repo/tree/blob URL, `skills.sh` URL, `npx skills add ...` snippet, `owner/repo` shorthand, raw `SKILL.md` link, or local folder path anywhere on the Skills tab (or into the top quick-add bar). Multi-skill repositories open a skill picker so you can install one or all of them.
-- **Global & Per-Skill Controls**: Choose which harnesses receive global skills by default, or customize target harnesses, pause a skill, attach it to specific projects, and edit `SKILL.md` inline.
-- **Cross-Instance Drift & Conflict Repair**: Flags missing links, broken symlinks, and diverged copies across instances, and repairs them with one Sync press (the store copy wins, or the newest copy for a skill Orc does not manage yet). A skill's page can pick a different copy instead. Replaced directories are backed up to `~/.orc/skills-manager/.trash/`.
-- **Daily Auto-Checks & One-Click Updates**: Checks upstream Git repositories and raw URLs on a configurable schedule (`daily` by default, `6h`, `weekly`, or `manual`) and updates individual skills or all outdated skills at once.
+- **Harnesses You Care About**: Pick the harnesses global skills link into; the rest are left exactly as they are. Per skill you can still customize harnesses, pause it, attach it to projects, and edit `SKILL.md` inline.
+- **Sync All with One Undo**: One press links what is missing, removes duplicates, keeps the newest of differing copies (the store, a harness or a project copy, whichever is newest) and applies updates. Undo restores every path and registry entry it changed; the record lives in the trash folder.
+- **Per-Row Fixes and Ignore**: Link, Update, Remove duplicate or Keep newest one skill at a time, each undoable. Ignore quiets a skill until its problem changes.
+- **Codex Duplicates via `.agents`**: Codex reads `~/.agents/skills`, so its own link is not needed when `.agents` has one; extra copies in `~/.codex/skills` count as duplicates.
+- **Daily Auto-Checks & One-Click Updates**: Checks upstream Git repositories and raw URLs on a configurable schedule (`daily` by default, `6h`, `weekly`, or `manual`). A skill with local edits is skipped by Sync all and updated only from its own row.
 
 ## CLI
 
@@ -39,6 +43,9 @@ Orc links `orc-skills` into `~/.local/bin/orc-skills`:
 orc-skills list
 orc-skills add owner/repo
 orc-skills sync --all
+orc-skills tidy            # what Sync all would fix, per skill
+orc-skills tidy --apply    # run it; prints an undo token
+orc-skills undo <token>
 orc-skills check-updates
 orc-skills update --all
 ```

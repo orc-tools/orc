@@ -29,6 +29,7 @@ import re
 import secrets
 import select
 import shutil
+import signal
 import socket
 import ssl
 import subprocess
@@ -255,6 +256,38 @@ class PeerHandle:
         return self.link.heartbeat(self.fingerprint)
 
 
+ADVERTISERS = ("dns-sd", "avahi-publish-service")
+
+
+def list_processes():
+    """(pid, ppid, argv) for this user's processes, from `ps`."""
+    try:
+        output = subprocess.run(["ps", "-axo", "pid=,ppid=,command="], capture_output=True,
+                                text=True, errors="replace", timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    rows = []
+    for line in output.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit():
+            rows.append((int(parts[0]), int(parts[1]), parts[2].split()))
+    return rows
+
+
+def orphan_adverts(processes, port, fp):
+    """Pids of adverts an earlier Orc on this port left behind.
+
+    A server killed without running its cleanup leaves its `dns-sd -R`
+    child running under launchd (ppid 1), still advertising. Only those
+    whose port and fingerprint are this Orc's own match: another live
+    Orc's advert has its server as parent, and one on another port
+    (ORC_LINK_PORT) belongs to someone else."""
+    wanted = "fp=%s" % fp
+    return [pid for pid, ppid, argv in processes
+            if ppid == 1 and argv and os.path.basename(argv[0]) in ADVERTISERS
+            and SERVICE in argv and str(port) in argv and wanted in argv]
+
+
 class Link:
     """This laptop's half of every link: identity, pairing, listener, tunnels.
 
@@ -262,7 +295,8 @@ class Link:
 
     def __init__(self, directory, orc_port, version=lambda: None, tunnel_ports=lambda: (),
                  on_forget=lambda reason, peer: 0, openssl=None, link_port=LINK_PORT, dns_sd="dns-sd",
-                 checkout=lambda: None, remote_url=lambda: None, on_nudge=lambda: None):
+                 checkout=lambda: None, remote_url=lambda: None, on_nudge=lambda: None,
+                 processes=list_processes):
         self.dir = directory
         self.orc_port = orc_port
         self.link_port = link_port
@@ -274,6 +308,8 @@ class Link:
         self.on_nudge = on_nudge
         self.openssl = openssl
         self.dns_sd = dns_sd
+        self.processes = processes
+        self._swept = False
         self._lock = threading.RLock()
         self._incoming = None
         self._live = {}
@@ -951,6 +987,7 @@ class Link:
         self._stop_advert()
         if self.server is None or not self.dns_sd:
             return
+        self.clear_orphan_adverts()
         if shutil.which(self.dns_sd):
             command = [self.dns_sd, "-R", self.self_name(), SERVICE, "local"]
         elif self.dns_sd == "dns-sd" and shutil.which("avahi-publish-service"):
@@ -967,8 +1004,41 @@ class Link:
 
     def _stop_advert(self):
         advert, self._advert = self._advert, None
-        if advert is not None:
-            advert.terminate()
+        if advert is None:
+            return
+        advert.terminate()
+        try:
+            advert.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            advert.kill()
+            advert.wait()
+
+    def clear_orphan_adverts(self):
+        """Stop adverts that earlier runs of this Orc left behind. Once per process."""
+        if self._swept:
+            return 0
+        self._swept = True
+        try:
+            fp = peer_id(self.own_fingerprint())
+        except (OSError, LinkError, subprocess.SubprocessError, ValueError):
+            return 0
+        killed = 0
+        for pid in orphan_adverts(self.processes(), self.link_port, fp):
+            try:
+                os.kill(pid, signal.SIGTERM)
+                killed += 1
+            except OSError:
+                pass
+        return killed
+
+    def close(self):
+        """Stop the listener and the advert; the server calls this on exit."""
+        with self._lock:
+            server, self.server = self.server, None
+            if server is not None:
+                server.shutdown()
+                server.server_close()
+            self._stop_advert()
 
     def discover(self, seconds=2.0):
         if not self.dns_sd:

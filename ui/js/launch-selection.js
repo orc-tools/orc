@@ -1,8 +1,9 @@
 import { syncModelCatalog } from './model-catalog.js';
 import { announce } from './core.js';
 import { mountEvalsCandidates } from './evals-candidates.js';
+import { deleteEvalsLineup, evalsLineupCount, evalsLineupSkipNotice, evalsLineupSummary, planEvalsLineup, readEvalsLineups, rememberLastEvalsLineup, renameEvalsLineup, saveEvalsLineup } from './evals-lineups.js';
 import { cliCompatLaunchNotice, cliCompatStatus } from './cli-compat.js';
-import { cloudHarness, enabledHarnesses, harnessEffortLevels, harnessFixedEffort, harnessFor, harnessRunsIn, knownHarness } from './harnesses.js';
+import { claudeSignedIn, cloudHarness, codexSignedIn, enabledHarnesses, harnessEffortLevels, harnessFixedEffort, harnessFor, harnessRunsIn, knownHarness } from './harnesses.js';
 import { currentLaunchPreset, launchPreset, launchPresets, pickLaunchPreset, subscribeLaunchPresets } from './launch-presets.js';
 import { browserLaunchStorage, effortLabel, fastLabel, isFastChoice, launchFastChoice, launchPermissionMode, launchTakesEffort, launchTakesFast, launchTakesPermissions, ncAgents, NC_DEFAULT_EFFORT, NC_EFFORT_OPTIONS, ncSavedAgent, ncSavedClaudeAccount, ncSupportsUltra, permissionDefaultSkips, rememberClaudeAccount, rememberLaunchAgent } from './launch-options.js';
 
@@ -35,8 +36,11 @@ const harnessRows = harness => harness.modes.map(mode => {
   return shared ? [mode.id, mode.label, ...shared.slice(2)] : [mode.id, mode.label];
 });
 export const launchModels = () => {
-  const models = { ...LOCAL_MODELS,
-    ...Object.fromEntries(enabledHarnesses().map(harness => [harness.id, harnessRows(harness)])) };
+  const models = {
+    ...claudeSignedIn() && { claude: LOCAL_MODELS.claude },
+    ...codexSignedIn() && { codex: LOCAL_MODELS.codex },
+    ...Object.fromEntries(enabledHarnesses().map(harness => [harness.id, harnessRows(harness)])),
+  };
   for (const [agent, rows] of Object.entries((globalThis.ORC_DISCOVERED_MODELS || {}))) {
     if (!models[agent] || !Array.isArray(rows) || !rows.length) continue;
     const aliases = new Set((knownHarness(agent)?.modes || []).flatMap(mode => mode.aliases || []));
@@ -47,6 +51,17 @@ export const launchModels = () => {
   }
   return models;
 };
+
+// Known model catalog entry for any agent (offered now or signed out), so
+// cloud-harness execution, saved lineups and old-run labels still name it.
+export function knownLaunchModel(agent, model) {
+  const offered = launchModels()[agent]?.find(([id]) => id === model);
+  if (offered) return offered;
+  const local = LOCAL_MODELS[agent]?.find(([id]) => id === model);
+  if (local) return local;
+  const harness = knownHarness(agent);
+  return harness ? harnessRows(harness).find(([id]) => id === model) : undefined;
+}
 
 // Tickets and running sessions retain their wire format; only the
 // shared selection boundary translates harness modes into independent controls.
@@ -294,6 +309,20 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
     ...candidate,
     effort: effortControlState(candidate.effort, ncSupportsUltra(capabilities, candidate.agent, candidate.model), harnessEffortLevels(candidate.agent, candidate.model)).value,
   };
+  // A lineup row's model as the picker names it, or as it read when kept.
+  const lineupRowName = row => knownLaunchModel(row.agent, row.model)?.[1]
+    || row.name || row.model || harnessFor(row.agent)?.label || row.agent;
+  // A lineup row as a candidate, or null when this project does not offer it:
+  // a hidden or unavailable agent, or a model no longer in the catalog. Its
+  // effort and speed are clamped to what the model takes now.
+  const lineupCandidate = row => {
+    if (unavailable[row.agent]) return null;
+    // normalizeCandidate reads only the fields a row has, so the kept name stays behind.
+    const candidate = normalizeCandidate(row);
+    return candidate && clampCandidateEffort(candidate);
+  };
+  // What the last lineup load said, for the box to show.
+  let lineupLoad = null;
   const composerCandidate = () => ({ ...current(), fast: selectedFast(), orchestration: orchestrates(),
     ...presetActive() && composerPreset() && { preset: composerPreset().id } });
   // A row draws its controls from the same fields the composer's state has.
@@ -325,6 +354,7 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
     if (unavailable[agent]) return unavailable[agent];
     if (!evals) {
       if (!orchestration || !takesOrchestration()) return '';
+      if (composerPreset()?.sleeping) return '';
       if (restoredPreset && launchPresets().length) return '';
       return presetCheck(composerPreset());
     }
@@ -341,7 +371,9 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
   const composerPreset = () => restoredPreset
     ? launchPresets().find(preset => preset.id === restoredPreset) || null
     : launchPreset(pickedHere ?? currentLaunchPreset());
-  const presetActive = () => orchestration && takesOrchestration() && (!restoredPreset || Boolean(composerPreset()));
+  const presetActive = () => orchestration && takesOrchestration()
+    && !composerPreset()?.sleeping
+    && (!restoredPreset || Boolean(composerPreset()));
   const orchestrates = () => presetActive() && presetOrchestrates(composerPreset());
   // The lead route as a setup this composer can launch, or null. A harness
   // this project does not offer runs as the same model on this machine.
@@ -372,7 +404,8 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
   };
   const syncLead = () => {
     if (restoredPreset) return;
-    const route = composerPreset()?.lead || null;
+    const active = composerPreset();
+    const route = active && !active.sleeping ? active.lead || null : null;
     const want = orchestration ? leadSetup(route) : null;
     if (led && !(want && sameLead(want, led.want))) {
       if (sameModel(setup(), led.to)) ({ agent, model, effort, fast } = led.from);
@@ -425,6 +458,15 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
   // same model on this machine. Nothing is saved: the preference still holds
   // wherever the harness is offered.
   function settle() {
+    if (!ncAgents().includes(agent)) {
+      led = null;
+      restoredPreset = null;
+      displaced = null;
+      const saved = ncSavedAgent(storage);
+      const fallback = saved && !hidden.has(saved) ? saved : (ncAgents().find(id => !hidden.has(id)) || null);
+      restoreAgent(fallback, true);
+      return;
+    }
     if (!hidden.has(agent)) return;
     const from = { agent, model };
     const local = launchModelSelection(from);
@@ -433,8 +475,10 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
     ({ agent, model } = local);
     if (!tookEffort) restoreEffort();
     displaced = { from, to: { agent, model } };
+    if (!ncAgents().includes(agent)) restoreAgent(ncAgents().find(id => !hidden.has(id)) || null, true);
   }
   function restoreEffort(defaultEffort = null) {
+    if (!agent) { effort = NC_DEFAULT_EFFORT; return; }
     const available = effortControlState(effort, ultraAvailable(), harnessEffortLevels(agent, model));
     const saved = read(`orcNewConvEffort:${agent}:${model}`);
     effort = available.options.some(([key]) => key === saved) ? saved
@@ -442,6 +486,13 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
         : modelDefaults[model] || available.value);
   }
   function restoreAgent(nextAgent, force = false) {
+    if (!nextAgent) {
+      agent = null;
+      model = null;
+      fast = false;
+      effort = NC_DEFAULT_EFFORT;
+      return;
+    }
     if (nextAgent !== agent) {
       agent = nextAgent;
       let saved = read(`orcNewConvModel:${agent}`);
@@ -449,8 +500,8 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
       const savedEffort = read(`orcNewConvEffort:${agent}:${saved}`);
       const legacy = resolveHarnessModel(agent, saved);
       if (legacy) saved = legacy.model;
-      const models = launchModels()[agent];
-      model = models.some(([id]) => id === saved) ? saved : models[0][0];
+      const models = launchModels()[agent] || [];
+      model = models.some(([id]) => id === saved) ? saved : models[0]?.[0];
       fast = savedFast();
       restoreEffort(legacy?.effort ?? savedEffort);
     } else if (force) restoreEffort();
@@ -512,6 +563,8 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
         effort = effortControlState(leadOverrides.effort || led.effort, ultraAvailable(), harnessEffortLevels(agent, model)).value;
         fast = leadOverrides.fast ?? led.fast;
       } else if (evals) fast = savedFast();
+      // The rows go once the launch is accepted, so Use last lineup can bring them back.
+      if (evals && candidates.length) rememberLastEvalsLineup(storage, candidates, lineupRowName);
       evals = false;
       candidates = [];
       saveDraft();
@@ -553,6 +606,43 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
       if (next) candidates = candidates.map((entry, at) => at === index ? { key, ...next } : entry);
       return snapshot();
     },
+    // Replaces the rows with a lineup's, turning Evals on. `which` is 'last' or
+    // a saved lineup's id. Rows this project cannot offer are skipped, and when
+    // none is left the rows stay as they were. lineupLoad says what happened.
+    loadLineup(which) {
+      const { last, saved } = readEvalsLineups(storage);
+      const lineup = which === 'last' ? last : saved.find(entry => entry.id === which);
+      if (!lineup) {
+        lineupLoad = null;
+        return snapshot();
+      }
+      const { picks, skipped } = planEvalsLineup(lineup.candidates, lineupCandidate, EVALS_MAX_CANDIDATES);
+      const name = lineup.name || 'the last lineup';
+      const notice = evalsLineupSkipNotice(skipped, lineupRowName, EVALS_MAX_CANDIDATES);
+      lineupLoad = { name, loaded: picks.length, skipped: skipped.length,
+        notice: picks.length ? notice : `Nothing in ${name} is offered here, so the rows stay as they were.` };
+      if (!picks.length) return snapshot();
+      candidates = picks.map(pick => ({ key: ++candidateKeys, ...pick }));
+      evals = true;
+      return snapshot();
+    },
+    // The Lineups menu: the last lineup and the saved ones, each with the
+    // summary and count it shows, and whether these rows can be saved.
+    get lineups() {
+      const { last, saved } = readEvalsLineups(storage);
+      const describe = rows => ({ summary: evalsLineupSummary(rows, lineupRowName, effortLabel), count: evalsLineupCount(rows) });
+      return {
+        last: last && describe(last.candidates),
+        saved: saved.map(entry => ({ id: entry.id, name: entry.name, ...describe(entry.candidates) })),
+        canSave: evals && candidates.length >= 2,
+      };
+    },
+    get lineupLoad() { return lineupLoad; },
+    saveLineup(name) {
+      return evals && candidates.length >= 2 ? saveEvalsLineup(storage, name, candidates, lineupRowName) : null;
+    },
+    renameLineup: (id, name) => renameEvalsLineup(storage, id, name),
+    deleteLineup: id => deleteEvalsLineup(storage, id),
     removeCandidate(index) {
       candidates = candidates.filter((_, at) => at !== index);
       if (!candidates.length) return selection.choose({ evals: false });
@@ -607,6 +697,7 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
         return snapshot();
       }
       if (typeof choice.cloud === 'boolean') {
+        if (!agent) return snapshot();
         const selected = launchModelSelection({ agent, model });
         if (choice.cloud === selected.cloud) return snapshot();
         takeOver(remember);
@@ -663,7 +754,7 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
         takeOver(remember);
         if (remember) rememberLaunchAgent(choice.agent, storage);
         restoreAgent(choice.agent, true);
-      } else if (launchModels()[agent].some(([id]) => id === pickedModel)) {
+      } else if ((launchModels()[agent] || []).some(([id]) => id === pickedModel)) {
         takeOver(remember);
         if (remember) write(`orcNewConvModel:${agent}`, pickedModel);
         if (pickedModel !== model) {
@@ -706,6 +797,14 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
         accounts = [...nextAccounts];
         account = ncSavedClaudeAccount(accounts, storage);
       }
+      const offered = new Set(ncAgents());
+      if (displaced && !offered.has(displaced.from.agent)) displaced = null;
+      if (evals) {
+        candidates = candidates.filter(candidate => offered.has(candidate.agent));
+        if (!candidates.length) evals = false;
+      }
+      syncLead();
+      settle();
       // Config can arrive after a user selection. It changes availability, not
       // preferences. In particular, losing Ultra clamps to Max without saving it.
       if (isLed()) {
@@ -757,7 +856,7 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
   // restore() picks an agent and then its model, so only the
   // outermost call settles.
   let depth = 0;
-  for (const name of ['open', 'reset', 'restore', 'choose', 'lead', 'addCandidate', 'updateCandidate', 'removeCandidate', 'setHidden']) {
+  for (const name of ['open', 'reset', 'restore', 'choose', 'lead', 'addCandidate', 'updateCandidate', 'removeCandidate', 'loadLineup', 'setHidden']) {
     const run = selection[name];
     selection[name] = (...args) => {
       depth += 1;
@@ -804,6 +903,31 @@ export function mountLaunchSelection(root, { capabilities = {}, presetAgent, acc
     remove: index => {
       // Removing the last row leaves Evals, and takes the panel's focus with it.
       if (!editCandidates(selection.removeCandidate(index)).evals) evalsToggle.focus();
+    },
+    lineups: () => selection.lineups,
+    // Each returns what the box shows next to its rows; screen readers hear it too.
+    loadLineup: which => {
+      editCandidates(selection.loadLineup(which));
+      const load = selection.lineupLoad;
+      if (!load) return '';
+      if (load.loaded) announce([`Loaded ${load.name}: ${load.loaded} candidate${load.loaded === 1 ? '' : 's'}.`, load.notice].filter(Boolean).join(' '));
+      else announce(load.notice);
+      return load.notice;
+    },
+    saveLineup: name => {
+      const saved = selection.saveLineup(name);
+      if (saved) announce(`Saved lineup ${saved.name}`);
+      return saved;
+    },
+    renameLineup: (id, name) => {
+      const renamed = selection.renameLineup(id, name);
+      if (renamed) announce(`Renamed lineup to ${renamed.name}`);
+      return renamed;
+    },
+    deleteLineup: id => {
+      const removed = selection.deleteLineup(id);
+      if (removed) announce(`Deleted lineup ${removed.name}`);
+      return removed;
     },
   });
   function renderEvals(state) {
@@ -870,22 +994,13 @@ export function mountLaunchSelection(root, { capabilities = {}, presetAgent, acc
   });
   syncModelCatalog();
   cloudToggle.addEventListener('change', () => render(selection.choose({ cloud: cloudToggle.checked })));
-  let lastCloudId = cloudHarness()?.id || '';
   if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
     const onPluginsChanged = () => {
       if (picker.isConnected === false) {
         window.removeEventListener('orc-plugins-changed', onPluginsChanged);
         return;
       }
-      const nextCloudId = cloudHarness()?.id || '';
-      const state = selection.refresh(capabilities);
-      if (nextCloudId !== lastCloudId) {
-        lastCloudId = nextCloudId;
-        render(state);
-      } else {
-        syncPackageToggles(state);
-        renderEvals(state);
-      }
+      render(selection.refresh(capabilities));
     };
     window.addEventListener('orc-plugins-changed', onPluginsChanged);
     const onConfigChanged = () => {

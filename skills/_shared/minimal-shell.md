@@ -5,7 +5,7 @@ separate phase workers. **The PR body is the final result. There is no Ship
 page.** This route never writes `plan.mdx`; `diff.patch` and
 `delivery-authority.json` still back delivery validation.
 
-**Every run that builds ends at the Ship gate (`phase=ship,status=awaiting-gate`), at any effort level** — never hand-write terminal status; delivery helpers settle the run in step 6.
+**Every run that builds ends at the Ship gate (manual `phase=ship-review` or advance choice `phase=ship`, with `status=awaiting-gate`), at any effort level** — never hand-write terminal status; delivery helpers settle the run in step 6.
 
 ## 1. Classify, clarify, or settle without a diff
 
@@ -22,34 +22,31 @@ When answered, run `orc-clarification-done --run-dir "$RUN_DIR" --brief <brief.m
 never `rm` them) and pass the brief in
 `start-minimal --source <json>`.
 
-Keep branchless parent conversations open after child runs finish; run
+Keep branchless parent conversations open after children finish; run
 `bin/orc-complete-parent --run-dir "$RUN_DIR" --confirmed-close --summary "..."`
-only when the user explicitly asks to close a parent whose children are merged.
+only when asked to close a parent with merged children.
 
-When an operational, deployment, or already-landed task finishes completely with
-no repository diff, open question, gate, background work, or child runs, log one
-`bin/orc-decision` row, settle via
+When a non-code task finishes with no diff, open question, gate, background work,
+or child runs, log one `bin/orc-decision` row, settle via
 `bin/orc-record-delivery --run-dir "$RUN_DIR" --no-diff --summary "<what completed>" --title "<title>"`
-(which also tears down any untouched branch/worktree), and print the
-`[Open in Orc.app](http://127.0.0.1:4173/#<run-id>)` link it outputs, one
-terminal `Next:` line, and the `quick-recap` line.
+(tears down untouched branch/worktree), and print its
+`[Open in Orc.app](http://127.0.0.1:4173/#<run-id>)` link, one
+`Next:` line, and the `quick-recap` line.
 
 ## 2. Freeze and branch
 
-Apply conditional synthesis/slicing from
-[engineering-workflows.md](engineering-workflows.md) only when warranted; a
-bounded request needs no extra file. Enter Build in one command:
+For complex requests, apply [engineering-workflows.md](engineering-workflows.md).
+Start work on a settled plan authorizes local Build setup:
 
 ```bash
 orc-worktree start-minimal --run-dir "$RUN_DIR" --title "<title>" --branch "<branch>"
 ```
 
-Pass `--source <json>` when `inputs/clarification-brief.md` or custom provenance
-applies, and `--model <model>` only when overriding `meta.launchModel`.
-`start-minimal` sets `title`, clears `titlePending`, ensures project
-registration, records `subagentModels`, logs the route decision, freezes
-`inputs/build-spec/`, and prepares the worktree (or in-place branch when
-`worktree:false`).
+Pass `--source <json>` for `inputs/clarification-brief.md` or custom provenance,
+and `--model <model>` only to override `meta.launchModel`. It registers the
+project, freezes `inputs/build-spec/`, and prepares the worktree (or branches in
+place if `worktree:false`). Report permission denials with operation and reason.
+Settled plans need no chat reconfirmation.
 
 ## 3. Build inline
 
@@ -61,15 +58,13 @@ the design: open its HTML and build the real screen to match its layout,
 wording and states, using the product's own components where the sketch only
 approximates them. Name any place the build departs from it in the PR body.
 
-When the change needs another repository, build only this repository and open
-a sibling run there with
-`orc-sibling --run-dir "$RUN_DIR" --repo <folder-or-path> --task "<what it builds>"`
-(grouped under the plan or this run; it opens its own PR). In a grouped run,
-coordinate with `orc-note ask|tell --run-dir "$RUN_DIR" --to <repo|step N|run-id> "<note>"`
-(`ask` waits; `orc-note list` shows the group), answer incoming `<orc-note>`
-asks with `orc-note answer <id> "<answer>"`, and never build another run's
-part. In-flight runs with `orc-worktree add-repo` keep the multi-repo Ship
-path below; new runs open siblings.
+If another repo needs changes, build only this one and open a sibling with
+`orc-sibling --run-dir "$RUN_DIR" --repo <folder-or-path> --task "<what it builds>"`.
+In grouped runs, coordinate via
+`orc-note ask|tell --run-dir "$RUN_DIR" --to <repo|step N|run-id> "<note>"`
+(`ask` waits; `orc-note list` lists the group), reply to `<orc-note>` asks with
+`orc-note answer <id> "<answer>"`, and never build another run's part. In-flight
+`orc-worktree add-repo` runs keep the multi-repo Ship path below; new runs open siblings.
 
 Read `~/.orc/review/learned-checks.md` before the first edit when present and
 apply matching guidance. Implement in the worktree (applying
@@ -112,67 +107,65 @@ unverified limitations into `pr-body.md` (no extra gate).
 
 ### Comment pass
 
-Skip this pass (no `repository-rules` lookup or `bin/orc-decision` log) when a
-check after the last code commit already recorded `comments` as `skip` or `pass`
-for that checkout. Otherwise inspect `git diff <buildBaseCommit>..HEAD` after
-the last code commit. If the diff adds, edits, removes, or borders comments, run
-`orc-app-plugin repository-rules --repo <checkout>` for that participant.
-Read and apply the returned rules only to that checkout. Repository standards
-take precedence. An empty list means there are no plugin rules to apply.
-Commit fixes separately and rerun affected targeted checks. Record the pass
-via `bin/orc-decision` with the head and number of fixes.
+Skip this pass (no `repository-rules` lookup or `bin/orc-decision` log) if a
+post-commit check recorded `comments` as `skip` or `pass` for that checkout.
+Otherwise check `git diff <buildBaseCommit>..HEAD` after the last code commit;
+if it adds, edits, removes, or borders comments, run
+`orc-app-plugin repository-rules --repo <checkout>`, apply returned rules to
+that checkout (repo standards win), commit fixes separately, rerun affected
+checks, and log the head and fix count via `bin/orc-decision`.
 
 ## 4. Evidence & PR body
 
 - Read `../_shared/ship-worktree-links.md` only when visible UI changed,
-  `worktree.url` is set, or the run changed an MCP server's tools, resources
-  or prompts.
-- Read `secrets-and-manual-steps.md` whenever the user still has to do
-  something after delivery (deploy, migrate, change a setting, run a command
-  elsewhere), and record each such step with `orc-manual-step` so it shows in
-  the steps card above the composer. A `Next:` line alone leaves it in plain
-  chat.
+  `worktree.url` is set, or MCP tools, resources, or prompts changed.
+- Read `secrets-and-manual-steps.md` whenever post-delivery user action remains
+  (deploy, migrate, setting, external command), and record each step with
+  `orc-manual-step` for the composer steps card (a `Next:` line alone stays in chat).
 
 Do not write `ship/ship.mdx` or render a Ship page. Invoke `/orc-docs pr` to
 draft `$RUN_DIR/pr-body.md`, and stop ephemeral background tasks.
 
 ## 5. Ship
 
-For a single-repo run, generate the input using the registered participant ID
-and live commit from the run:
+For one repository, use its registered participant ID and live commit:
 
 ```bash
-bin/orc-delivery-authority ship-template --run-dir "$RUN_DIR" --out "$RUN_DIR/ship-input.json"
+orc-delivery-authority ship-template --run-dir "$RUN_DIR" --out "$RUN_DIR/ship-input.json"
 ```
 
 `--out` replaces the file on every rerun, so never redirect it with `>`.
 
-The template fills each `buildProof[].commands` from the `orc-check run`
-checks that passed at that entry's `head`, and names on stderr any it left out
-for running at an older commit: rerun those with `orc-check run` and generate
-it again. Add by hand only a check you ran at that `head` some other way
-(`command`, `status: "pass"`, `exitCode: 0`, `result`). Keep the template's `handsOn` for non-UI changes. For UI changes use
-`applicable: true`, 1–3 `flows`, `state: "ready"`, and
-`shots: {path: "shots/manifest.json", sha256}`. Use `state: "blocked"` on capture
-failure, which never disables delivery.
+The template fills `buildProof[].commands` from `orc-check run` passes at that
+`head` and lists older-commit omissions on stderr: rerun those with `orc-check run`
+and regenerate. Add manually only other checks run at `head` (`command`,
+`status: "pass"`, `exitCode: 0`, `result`). Keep `handsOn` for non-UI changes;
+for UI use `applicable: true`, 1–3 `flows`, `state: "ready"`, and
+`shots: {path: "shots/manifest.json", sha256}` (`state: "blocked"` on capture
+failure never blocks delivery).
 
-Publish evidence, lint `pr-body.md`, and open the Ship gate in one command:
+For manual Ship, publish evidence and lint `pr-body.md`:
 
 ```bash
-bin/orc-delivery-authority ship --run-dir "$RUN_DIR" --input "$RUN_DIR/ship-input.json"
+orc-delivery-authority review --run-dir "$RUN_DIR" --input "$RUN_DIR/ship-input.json"
 ```
 
-If Ship rejects the proof, regenerate the template, fix the reported field,
-and retry once; if the same error repeats, stop and inspect the validator and
-run state. Report Ship open only on `phase: "ship"` and
-`status: "awaiting-gate"`. When `ship` returns `"linkedPrUrl"`, name that PR
-link and **Push to PR** in `Next:`, never Open PR.
+Use `orc-delivery-authority ship` with the same arguments only for a recorded
+composer Ship choice or enabled Ship when done (watchers recheck consent). Local
+review stays manual even if consent changes during publication; never switch to
+`ship` after an approval refusal.
 
-For a **multi-repo** run: write non-empty root `diff.patch`, run
+If rejected, regenerate the template, fix the field, and retry once; on a
+repeat failure, stop and inspect validator and run state. Report manual gates on
+`phase: "ship-review"` and advance-choice gates on `phase: "ship"`, both with
+`status: "awaiting-gate"`. On `"linkedPrUrl"`, name that link and **Push to PR**
+in `Next:`, never Open PR.
+
+For **multi-repo** runs: write non-empty root `diff.patch`, run
 `bin/orc-delivery-authority publish --run-dir "$RUN_DIR" --input <json>`,
 `bin/orc-delivery-authority validate --run-dir "$RUN_DIR"`, and
-`bin/orc-split-children --run-dir "$RUN_DIR"`, then draft `pr-body.md` and run
-`bin/orc-delivery-authority ship` for each child without a parent `pr-body.md`.
+`bin/orc-split-children --run-dir "$RUN_DIR"`, then draft `pr-body.md` and
+open manual review per child unless it has its own advance Ship choice.
 
 Print `[Open in Orc.app](http://127.0.0.1:4173/#<run-id>/pr-body.md)`, the
 asks table from [asks-table.md](asks-table.md), one `Next:` line, and the
@@ -182,8 +175,8 @@ only when executing post-gate delivery after explicit consent.
 
 ## 6. After the gate
 
-Composer Ship (`inputs/launch-delivery.json`) auto-queues once Ship validates;
-Start never grants consent. A queued merge that conflicts is still approved:
+At the advance-choice gate Orc honors composer Ship (`inputs/launch-delivery.json`) or an active
+Ship when done choice. Start alone grants no consent. A queued merge that conflicts is still approved:
 on `resolve merge conflicts`, follow [resolve-conflicts.md](resolve-conflicts.md)
 and land it in that turn, never by merging the default branch into the run
 branch or reopening the gate. Ship feedback repeats steps 3–5 on the same

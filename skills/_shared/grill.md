@@ -7,8 +7,7 @@ workflows and earlier `grill-with-docs` / `wayfinder` patterns. Those projects
 are attribution and design references, not vendored text or runtime
 dependencies; this file is Orc's complete contract.
 
-The mandatory pre-plan lifecycle lives in `grilling-phase.md`. The rules below
-govern that internal stage and any legacy question-round refine loop.
+Open Clarification when a decision needs the user (`grilling-phase.md`).
 Planning sessions (`planning-session.md`) keep every rule here except the
 first: they ask the whole settled frontier as one batched round.
 
@@ -54,23 +53,10 @@ Every question the user reads, in a form or in chat, follows these rules:
 This staging applies to lifecycle planning; it does not change standalone
 `orc-init` or other workflows that use question-like prompts.
 
-**Grilling owns every user-facing question — product and technical.** A
-user-owned technical choice that affects visible behavior, safety/rollout, or
-a hard-to-reverse contract is asked during Grilling (one at a time, per
-`grilling-phase.md`), never deferred to Plan. Grilling researches deep enough
-to surface those choices before approval.
-
-1. Consume the approved Grilling brief as direction authority, then perform
-   targeted repo/docs research and the plan-skeptic pass. Plan never reopens a
-   routine direction round and never asks questions.
-2. **Flagged assumption** — when planning research still uncovers a genuine
-   user-owned choice Grilling missed, take the recommended answer as a
-   reversible default and record it as a flagged `Locked decisions` row
-   (provenance: `flagged assumption`). The plan gate's Request revision
-   textarea is the correction channel; a wrong default costs one revision
-   cycle, never a question round.
-3. Show a concrete, question-free build plan for explicit approval. Earlier
-   Grilling answers never approve a plan version.
+Clarification settles product and technical choices that the user owns.
+Carry its answers into the plan. If later research turns up a reversible
+assumption, record it under Locked decisions so the user can correct it at
+the Plan gate. The user approves the finished plan separately.
 
 Fresh plans never write `plan-questions.json`. Historical runs holding one
 resume their recorded question round unchanged (legacy compat only).

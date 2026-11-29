@@ -5,14 +5,14 @@
 
 #content:has(> .plan-page) { padding-bottom: 20px; }
 /* The chat box's foot is the page's foot, so nothing scrolls under it. */
-#content:has(> .plan-page > .plan-layout > .plan-chat:not([hidden])) { padding-bottom: 0; }
+#content:has(> .plan-page > .plan-layout > .plan-chat:not([hidden], .plan-history)) { padding-bottom: 0; }
 
 .plan-page { container: plan-page / inline-size; color: var(--text); }
 .plan-layout {
   display: grid; align-items: start; justify-content: center;
   grid-template-columns: minmax(0, 46rem) minmax(17rem, 21rem);
   grid-template-rows: auto auto 1fr;
-  /* The title row runs across both columns, so a plugin's Share sits at the
+  /* The title row runs across both columns, so Share sits at the
      page's top right and the steps start level with the lede. */
   grid-template-areas: "head head" "lede work" "doc work";
   column-gap: clamp(28px, 4cqi, 56px);
@@ -25,6 +25,14 @@
 .plan-lede { grid-area: lede; }
 .plan-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex: none; margin-left: auto; }
 .plan-actions:empty { display: none; }
+.plan-share-menu [slot="trigger"] { display: inline-flex; align-items: center; gap: 6px; }
+.plan-export-dialog { --orc-dialog-max-width: 460px; }
+.plan-export-dialog p { margin: 0; }
+.plan-export-dialog a { color: var(--accent-text); text-underline-offset: 2px; }
+.plan-export-row, .plan-export-result { display: flex; align-items: center; gap: 8px; }
+.plan-export-dialog .plan-export-note, .plan-export-result p { color: var(--muted-strong); font-size: 13px; line-height: 1.5; }
+.plan-export-dialog .plan-export-note:not(:empty), .plan-export-result:not(:empty) { margin-top: 10px; }
+.plan-export-result { flex-wrap: wrap; font-size: 13px; }
 .plan-doc { grid-area: doc; min-width: 0; }
 .plan-work {
   grid-area: work; min-width: 0;
@@ -245,7 +253,9 @@ orc-button[data-plan-starting]::part(button) { cursor: progress; }
   min-height: var(--plan-builds-h, 46px); margin: 0; padding-top: 12px; border-top: 1px solid var(--border);
   color: var(--text);
 }
-.plan-building-label { color: var(--accent-text); font-weight: 600; }
+/* The label takes its state's colour from the sidebar's .state-* rules, so
+   Working here reads as it does in the run list. */
+.plan-building-label { font-weight: 600; }
 /* A build ready to merge reads green, one waiting on you in the gate colour,
    and its call to Chat is the box's one primary button. */
 .plan-building[data-tone="ready"] .plan-building-label { color: var(--ready-text, var(--green-text)); }
@@ -284,6 +294,15 @@ orc-button.plan-chat-call[data-tone="ask"] { --orc-green: var(--orange); }
   grid-column: 1; grid-row: 1 / -1; align-self: end; min-width: 0;
   position: sticky; bottom: 0; z-index: 3;
 }
+.plan-layout:has(> .plan-history) {
+  grid-template-rows: auto auto auto 1fr;
+  grid-template-areas: "head head" "lede work" "doc work" "history work";
+}
+.plan-layout:has(> .plan-history) .plan-doc { padding-bottom: 24px; }
+.plan-chat.plan-history { grid-area: history; position: static; align-self: start; }
+.plan-history .plan-chat-lane { padding: 0; background: none; }
+.plan-history .plan-chat-lane::after { display: none; }
+.plan-history .plan-notes { max-height: none; }
 .plan-chat[hidden], .plan-chat .newconv-prompt[hidden] { display: none; }
 /* The foot runs up behind the box's bottom corners. */
 .plan-chat-lane {
@@ -544,6 +563,10 @@ button.plan-notes-quote:hover { color: var(--accent-text); }
     grid-template-rows: auto;
     grid-template-areas: "head" "lede" "work" "doc";
     padding-top: 6px;
+  }
+  .plan-layout:has(> .plan-history) {
+    grid-template-rows: auto;
+    grid-template-areas: "head" "lede" "work" "doc" "history";
   }
   .plan-work { position: static; max-height: none; margin-top: 20px; overflow: visible; }
   /* The document follows straight on, so its own headings do the finding. */

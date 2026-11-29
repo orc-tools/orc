@@ -7,9 +7,30 @@
 .welcome-head p { margin: 0; color: var(--muted-strong); }
 .welcome-steps { margin: 0; padding: 0; list-style: none; counter-reset: welcome; display: grid; gap: 14px; }
 .welcome-step { counter-increment: welcome; display: grid; gap: 10px; padding: 16px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); }
-.welcome-step > h3 { margin: 0; font-size: 15px; font-weight: 600; color: var(--heading); }
-.welcome-step > h3::before { content: counter(welcome) ". "; color: var(--muted-strong); }
-.welcome-step > p { margin: 0; }
+.welcome-step :is(.welcome-step-body, .welcome-done) > h3 { margin: 0; font-size: 15px; font-weight: 600; color: var(--heading); }
+.welcome-step :is(.welcome-step-body, .welcome-done) > h3::before { content: counter(welcome) ". "; color: var(--muted-strong); }
+.welcome-step :is(.welcome-step-body, .welcome-done, .welcome-restore-panel) > p { margin: 0; }
+.welcome-step-body .settings-hint a { color: var(--accent-text); text-decoration: none; }
+.welcome-step-body .settings-hint a:hover { text-decoration: underline; text-underline-offset: .2em; }
+.welcome-step-body { display: grid; gap: 10px; }
+/* A finished step: its heading, what it settled, and a way back in. */
+.welcome-done { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+.welcome-done > p { flex: 1 1 auto; }
+.welcome-done > button { align-self: center; margin: -4px 0; }
+.welcome-project { display: flex; align-items: center; gap: 10px; }
+/* Doubled class: .settings-btn-inline comes later in this file. */
+.settings-btn-inline.welcome-primary { border-color: var(--accent); background: var(--accent); color: var(--bg); font-weight: 600; }
+.settings-btn-inline.welcome-primary:not(:disabled):hover { border-color: var(--accent); background: var(--accent); color: var(--bg); filter: brightness(1.08); }
+.welcome-restore {
+  justify-self: start; display: inline-flex; align-items: center; gap: 6px; padding: 2px 0; border: 0; background: none;
+  font: inherit; font-size: 12px; color: var(--accent-text); cursor: var(--orc-cursor-pointer, pointer);
+}
+.welcome-restore svg { flex: none; transition: transform .15s ease; }
+.welcome-restore[aria-expanded="true"] svg { transform: rotate(90deg); }
+.welcome-restore:hover { text-decoration: underline; text-underline-offset: .2em; }
+.welcome-restore:focus-visible, .welcome-primary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.welcome-restore-panel { display: grid; gap: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
+.welcome-step-body[hidden], .welcome-done[hidden], .welcome-restore-panel[hidden] { display: none; }
 .welcome-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 .welcome-continue {
   min-height: 40px; padding: 10px 18px; border: 0; border-radius: 8px; background: var(--accent); color: var(--bg);
@@ -53,7 +74,8 @@ orc-dialog > [slot="description"] { padding: 8px 1rem 0; }
    is per-dialog sizing, which the component exposes through
    --orc-dialog-max-width. */
 #queue-dialog, #queue-mode-dialog, #export-dialog, #delete-dialog, #project-delete-dialog, #view-delete-dialog, #account-confirm-dialog,
-#settle-confirm-dialog, #terminal-close-dialog, #cancel-dialog, #wt-cleanup-dialog, #link-pr-dialog, #add-project-dialog, #run-rename-dialog {
+#settle-confirm-dialog, #terminal-close-dialog, #cancel-dialog, #wt-cleanup-dialog, #link-pr-dialog, #add-project-dialog, #run-rename-dialog,
+#asset-rename-dialog, #asset-delete-dialog {
   --orc-dialog-max-width: 480px;
 }
 #queue-mode-dialog { --orc-dialog-body-padding: 12px 16px 16px; }
@@ -93,15 +115,6 @@ orc-dialog > [slot="description"] { padding: 8px 1rem 0; }
 #queue-mode-actions { display: flex; justify-content: flex-end; align-items: center; gap: 8px; }
 #project-delete-dialog { --orc-dialog-max-width: 480px; max-height: min(82vh, 720px); }
 #view-dialog { --orc-dialog-max-width: 520px; }
-#theme-generate-dialog { --orc-dialog-max-width: 640px; }
-.theme-generate-field { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--muted-strong); }
-.theme-generate-field textarea {
-  box-sizing: border-box; width: 100%; min-height: 220px; resize: vertical; padding: 8px 10px;
-  background: var(--bg); color: var(--text); border: 1px solid var(--control-border); border-radius: 8px;
-  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.55;
-}
-.theme-generate-field textarea:focus { border-color: var(--focus); }
-#theme-generate-status:empty { display: none; }
 /* Year in review: the card sits beside its data controls when there is room
    and stacks above them on narrow windows. The card SVG carries its own
    theme colours, resolved when it is drawn. */
@@ -151,7 +164,7 @@ orc-dialog > [slot="description"] { padding: 8px 1rem 0; }
    through the font token the element reads rather than a <code> beside it */
 #export-list orc-checkbox { --orc-font-sans: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 #export-list .export-count { color: var(--muted-strong); font-size: 12px; }
-#export-actions, #delete-actions, #project-delete-actions, #cancel-actions, #view-delete-actions, #account-confirm-actions, #settle-confirm-actions, #terminal-close-actions, #wt-cleanup-actions, #link-pr-actions, #add-project-actions, #theme-generate-actions { display: flex; flex-wrap: wrap; gap: 10px; justify-content: flex-end; }
+#export-actions, #delete-actions, #project-delete-actions, #cancel-actions, #view-delete-actions, #account-confirm-actions, #asset-delete-actions, #settle-confirm-actions, #terminal-close-actions, #wt-cleanup-actions, #link-pr-actions, #add-project-actions { display: flex; flex-wrap: wrap; gap: 10px; justify-content: flex-end; }
 /* the other modals get breathing room from an input/list between hint and
    actions; this dialog is hint-then-buttons, so space the row itself */
 #wt-cleanup-actions { margin-top: 16px; }

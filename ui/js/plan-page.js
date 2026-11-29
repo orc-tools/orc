@@ -9,11 +9,11 @@
 // and names what Orc assumed and left out. A plan with no `## Work` is one step.
 import { refresh, reportSeen } from './panel-navigation.js';
 import { harnessMark } from './agent-marks.js';
-import { PLANNING_PAGE } from './answer-mode.js';
-import { CHAT_KEY, announce, dotHtml, esc, externalizeLinks, fileUrl, markMockupLinks, mediaSignature, queueMode, resolveRelativeUrls, runs, startWorkLabel } from './core.js';
+import { CHAT_KEY, PLANNING_PAGE, announce, dotHtml, esc, externalizeLinks, fileUrl, markMockupLinks, mediaSignature, queueMode, resolveRelativeUrls, runs, startWorkLabel } from './core.js';
 import { markdownHtml, stripFrontMatter } from './diff.js';
 import { mountPlanBuilds } from './plan-builds.js';
 import { mountPlanNotes } from './plan-notes.js';
+import { planShareMenu, sharePlan } from './plan-share.js';
 import { runModelLabel } from './launch-options.js';
 import { holdPlanStart, planStartAccepted, planStartFailed } from './plan-starts.js';
 import { compactAge, groupedPlanBuild, projectMonogramHtml } from './filters.js';
@@ -21,7 +21,7 @@ import { groupWaitLabel, isPlanningClosed, isPlanningComplete, pairedBuildOf, pl
 
 export const PLAN_SOURCE = 'planning/planning.mdx';
 
-// Plugins add their own controls to the page (the Tailscale plugin's Share).
+// Plugins add controls to the page and update the actions they handle.
 // A renderer runs after every paint with the plan run, the layout, the
 // `.plan-actions` row at the top right beside the plan's title, the
 // `.plan-tools` row of links at the foot of the steps (null when it has none)
@@ -451,7 +451,7 @@ function planBuildingHtml(build) {
   return {
     title: call ? call.title : 'Building',
     html: `<div class="plan-building"${call ? ` data-tone="${call.tone}"` : ''}>
-    <p class="plan-building-state">${dotHtml(meta)}<span class="plan-building-label">${esc(call?.label || stateText(shown))}</span><span class="plan-building-model">· ${esc(runModelLabel(meta, agentOf(meta)))}</span></p>
+    <p class="plan-building-state">${dotHtml(meta)}<span class="plan-building-label state-${esc(shown.key)}">${esc(call?.label || stateText(shown))}</span><span class="plan-building-model">· ${esc(runModelLabel(meta, agentOf(meta)))}</span></p>
     ${call ? `<p class="plan-building-call">${esc(call.text)}</p>${planChatButtonHtml(call, build.id)}`
       : `<orc-button variant="ghost" data-plan-open-chat="${esc(build.id)}">Open Chat</orc-button>`}
   </div>`,
@@ -568,9 +568,8 @@ function planHtml(view, planRun) {
   const work = planWorkHtml(view, planRun);
   // Kept as written, so the next repaint can tell whether anything changed.
   view.workHtml = planWorkKey(work);
-  // Plugins put their page-wide actions at the top right, beside the title.
   return `<div class="plan-layout">
-    <header class="plan-head"><h1 class="plan-title">${esc(title)}</h1><div class="plan-actions"></div></header>
+    <header class="plan-head"><h1 class="plan-title">${esc(title)}</h1><div class="plan-actions">${view.layout === 'page' ? planShareMenu() : ''}</div></header>
     ${lede ? `<div class="plan-lede md">${lede}</div>` : ''}
     <div class="plan-work" role="complementary" aria-label="Work on this plan">
       <div class="plan-work-steps">${work.steps}</div>
@@ -608,8 +607,7 @@ function planFinish(view, planRun) {
   // The row keeps what was picked, so one element outlives each repaint.
   if (view.buildsHost) root.querySelector('[data-plan-builds-slot]')?.replaceWith(view.buildsHost);
   const notesSlot = root.querySelector('[data-plan-notes-slot]');
-  if (view.notesHost) notesSlot?.replaceWith(view.notesHost);
-  else notesSlot?.remove();
+  notesSlot.replaceWith(view.notesHost);
   markMockupLinks(root.querySelectorAll('[data-plan-section="mockup"] a[href]'), 'mockups');
   root.querySelectorAll('.plan-doc, .plan-lede').forEach(node => resolveRelativeUrls(node, planRun.id, PLAN_SOURCE));
   externalizeLinks(root);
@@ -623,7 +621,7 @@ function planFinish(view, planRun) {
     if (today) today.textContent = 'Today';
     if (mockup) mockup.textContent = 'Mockup';
   });
-  view.notes?.paint();
+  view.notes.paint();
   planRunExtensions(view, planRun);
   planSpy(view);
 }
@@ -828,27 +826,24 @@ export function planMount(root, { planRun, viewer, layout, scroller, onPainted }
   view.buildsHost.className = 'plan-builds';
   view.builds = mountPlanBuilds(view.buildsHost, { meta: planRun.meta || {}, labelId: `${view.prefix}-builds`, labelHidden: true });
   view.buildsHost.addEventListener('plan-builds-ready', () => { if (view.alive && view.model) view.repaint(); });
-  // Notes are left on the plan's own page, while nothing has started from it.
-  if (layout === 'page' && viewer.id === planRun.id) {
-    view.notesHost = document.createElement('div');
-    view.notes = mountPlanNotes({
-      root, dock: view.notesHost, runId: planRun.id, meta: () => view.planRun.meta || {},
-      source: () => view.source, changed: () => { if (view.alive) update(view.planRun, { id: view.viewerId }); },
-    });
-  }
+  view.notesHost = document.createElement('div');
+  view.notes = mountPlanNotes({
+    root, dock: view.notesHost, runId: planRun.id, meta: () => view.planRun.meta || {},
+    source: () => view.source, changed: () => { if (view.alive) update(view.planRun, { id: view.viewerId }); },
+  });
   // The stylesheet needs the room in view, the height of the chat box that
   // floats over the foot of the plan, and the model row's last height, which
   // the build's state keeps when it takes the row's place.
   const setSizes = () => {
     root.style.setProperty('--plan-view-h', `${scroller.clientHeight}px`);
-    root.style.setProperty('--plan-chat-h', `${view.notesHost?.getBoundingClientRect().height || 0}px`);
+    root.style.setProperty('--plan-chat-h', `${view.notesHost.getBoundingClientRect().height}px`);
     const row = view.buildsHost.hidden ? 0 : view.buildsHost.getBoundingClientRect().height;
     if (row) root.style.setProperty('--plan-builds-h', `${row}px`);
   };
   const sizes = new ResizeObserver(setSizes);
   sizes.observe(scroller);
   sizes.observe(view.buildsHost);
-  if (view.notesHost) sizes.observe(view.notesHost);
+  sizes.observe(view.notesHost);
   let spyFrame = 0;
   const onScroll = () => {
     if (spyFrame) return;
@@ -867,13 +862,15 @@ export function planMount(root, { planRun, viewer, layout, scroller, onPainted }
   document.addEventListener('orc:power-mode', onPowerMode);
   const markPlanRead = () => {
     if (view.alive && view.viewerId === view.planId && view.planRun?.meta?.unread === true) {
-      reportSeen(view.planId, 'read');
+      reportSeen(view.planId, 'read', view.planRun.meta.unreadVersion);
     }
   };
   window.addEventListener('focus', markPlanRead);
   document.addEventListener('visibilitychange', markPlanRead);
   for (const type of ['wheel', 'touchmove', 'keydown']) scroller.addEventListener(type, onReaderScroll, { passive: true });
   root.addEventListener('click', event => {
+    const share = event.target.closest?.('[data-plan-export]');
+    if (share) return sharePlan(view, share);
     const start = event.target.closest?.('[data-plan-start]');
     if (start && !start.hasAttribute('disabled')) {
       return void planStart(view, Number(start.dataset.planStart), false, start.hasAttribute('data-plan-start-now'));
@@ -948,12 +945,12 @@ export function planMount(root, { planRun, viewer, layout, scroller, onPainted }
     const meta = run.meta || {};
     // Nothing starts from a plan its run is rewriting.
     const open = isPlanningComplete(meta) && meta.status !== 'cancelled' && meta.remote !== true;
-    view.revising = open && Boolean(view.notes?.revising);
-    view.canStart = open && !view.revising;
-    view.notes?.update({
-      enabled: open && !isPlanningClosed(meta) && !planHasWork(run),
+    view.notes.update({
+      enabled: view.viewerId === run.id && open && !isPlanningClosed(meta) && !planHasWork(run),
       key: `${planSourceKey(run)}:${meta.status}:${startWorkLabel()}`,
     });
+    view.revising = open && view.notes.revising;
+    view.canStart = open && !view.revising;
     load(run);
     if (view.model) planRepaintWork(view, run);
     markPlanRead();
@@ -966,10 +963,11 @@ export function planMount(root, { planRun, viewer, layout, scroller, onPainted }
     update,
     destroy() {
       view.alive = false;
+      view.shareDialog?.close();
       clearRetry();
       planViews.delete(view);
       view.builds.destroy();
-      view.notes?.destroy();
+      view.notes.destroy();
       sizes.disconnect();
       scroller.removeEventListener('scroll', onScroll);
       document.removeEventListener('orc:runs', onRuns);

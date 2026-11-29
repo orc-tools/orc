@@ -1,7 +1,6 @@
 // orc-ui: records the first view of a finished planning session and opens its plan.
 
-import { announce } from './core.js';
-import { PLANNING_PAGE } from './answer-mode.js';
+import { PLANNING_PAGE, announce } from './core.js';
 import { isPlanRevealPending, isPlanTabHidden, opensOnPlan } from './run-presentation.js';
 
 // Reveals recorded in this window, so a failed record or a poll that predates

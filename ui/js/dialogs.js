@@ -3,7 +3,7 @@
 import { ncSwitchProject, refresh, reflectRunChange } from './panel-navigation.js';
 import { $, announce, esc, nativeInput, presentRun, runs, setRuns, showToast, stateText, toast } from './core.js';
 import { focusControl, renderList } from './filters.js';
-import { evalsPickOffer, evalsPickOfferHtml } from './evals-panel.js';
+import { evalsPickOffer, evalsPickOfferHtml, evalsPickWinnerHtml } from './evals-panel.js';
 import { playingScene } from './page-scene.js';
 import { attachPathComplete } from './path-complete.js';
 import { agentWorking } from './run-presentation.js';
@@ -154,28 +154,85 @@ $('cancel-confirm').onclick = async () => {
 // rest. The offer is read from the list as it stands then, and shown once a
 // Yeet scene playing over the window has ended.
 const evalsPickDialog = $('evals-pick-dialog');
+const EVALS_CANCEL_HEADING = 'Cancel the other candidates?';
 let evalsPick = null;
+// The confirm is red only when it cancels candidates.
+function openEvalsPick(offer, { heading, body, confirm, dismiss }) {
+  evalsPick = offer;
+  $('evals-pick-confirm').classList.toggle('danger', offer.others.length > 0);
+  evalsPickDialog.setAttribute('heading', heading);
+  $('evals-pick-body').innerHTML = body;
+  $('evals-pick-confirm').textContent = confirm;
+  $('evals-pick-dismiss').textContent = dismiss;
+  $('evals-pick-confirm').disabled = false;
+  evalsPickDialog.show();
+}
 async function offerCancelOtherCandidates(runId) {
   const offer = evalsPickOffer(runId, runs);
   if (!offer) return;
   await playingScene()?.finished;
-  evalsPick = offer;
-  const one = evalsPick.others.length === 1;
-  $('evals-pick-body').innerHTML = evalsPickOfferHtml(evalsPick);
-  $('evals-pick-confirm').textContent = one ? 'Cancel the other candidate' : `Cancel the other ${evalsPick.others.length} candidates`;
-  $('evals-pick-dismiss').textContent = one ? 'Keep it running' : 'Keep them running';
-  $('evals-pick-confirm').disabled = false;
-  evalsPickDialog.show();
+  const one = offer.others.length === 1;
+  openEvalsPick(offer, {
+    heading: EVALS_CANCEL_HEADING, body: evalsPickOfferHtml(offer),
+    confirm: one ? 'Cancel the other candidate' : `Cancel the other ${offer.others.length} candidates`,
+    dismiss: one ? 'Keep it running' : 'Keep them running',
+  });
 }
 window.orcMergeRequested = offerCancelOtherCandidates;
+
+// Pick as winner, from a candidate's row on the Evals page: asked once, it
+// ships that candidate as its Ship bar's lead action would (a merge, or its
+// PR), then cancels the others once that is accepted.
+function offerPickWinner(parentId, childId) {
+  const run = runs.find(entry => entry.id === childId);
+  const parent = runs.find(entry => entry.id === parentId);
+  const child = (parent?.meta?.evals?.children || []).find(entry => entry.childRunId === childId);
+  if (!run || !child) return;
+  const label = child.label || run.meta?.title || childId;
+  const offer = evalsPickOffer(childId, runs)
+    || { winner: { id: childId, label }, others: [], reason: '' };
+  const count = offer.others.length;
+  openEvalsPick({ ...offer, parentId }, {
+    heading: `Pick ${label} as winner?`,
+    body: evalsPickWinnerHtml(offer, run.meta?.shipAction),
+    confirm: `${run.meta?.shipAction === 'pr' ? 'Open its PR' : 'Merge it'}${!count ? '' : ` and cancel ${count === 1 ? 'the other' : `the other ${count}`}`}`,
+    dismiss: 'Not yet',
+  });
+}
+
+export async function onEvalsAction(event) {
+  const pick = event.target.closest('[data-evals-pick]');
+  if (pick) {
+    const parent = event.target.closest('.evals-page')?.dataset.run;
+    if (parent) offerPickWinner(parent, pick.dataset.evalsPick);
+    return;
+  }
+  const judge = event.target.closest('[data-evals-judge]');
+  const parent = judge && event.target.closest('.evals-page')?.dataset.run;
+  if (!parent || judge.disabled) return;
+  judge.disabled = true;
+  let reply = null;
+  try {
+    const response = await fetch(`/runs/${encodeURIComponent(parent)}/evals-judge`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+    });
+    reply = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(reply.error || 'Could not ask for the report.');
+  } catch (error) {
+    judge.disabled = false;
+    return showToast(error.message);
+  }
+  const left = (reply.judgedEarly?.leftOut || []).map(entry => entry.label).join(', ');
+  announce(left ? `Report asked for. It leaves out ${left}.` : 'Report asked for.');
+  refresh({ force: true });
+}
+
 $('evals-pick-dismiss').onclick = () => evalsPickDialog.close();
 // A link to a candidate leaves the choice for later rather than under the modal.
 $('evals-pick-body').addEventListener('click', event => { if (event.target.closest('a')) evalsPickDialog.close(); });
+
 // One refusal never stops the rest.
-$('evals-pick-confirm').onclick = async () => {
-  const offer = evalsPick;
-  if (!offer) return;
-  $('evals-pick-confirm').disabled = true;
+async function cancelOtherCandidates(offer) {
   const failed = [];
   const notes = [];
   let done = 0;
@@ -185,12 +242,39 @@ $('evals-pick-confirm').onclick = async () => {
     done += 1;
     if (!stopped && note) notes.push(note);
   }
-  evalsPickDialog.close();
   renderList();
   const cancelled = `${done} other candidate${done === 1 ? '' : 's'} cancelled`;
   if (failed.length) alert(`${cancelled}. Not cancelled:\n\n${failed.join('\n')}`);
   if (notes.length) return surfaceStopNotices(cancelled, notes);
   announce(cancelled);
+}
+
+$('evals-pick-confirm').onclick = async () => {
+  const offer = evalsPick;
+  if (!offer) return;
+  $('evals-pick-confirm').disabled = true;
+  if (offer.parentId) {
+    let response = null;
+    try {
+      response = await fetch(`/runs/${encodeURIComponent(offer.parentId)}/evals-pick`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ childRunId: offer.winner.id }),
+      });
+    } catch { response = null; }
+    if (!response?.ok) {
+      const error = response ? (await response.json().catch(() => ({}))).error : null;
+      $('evals-pick-confirm').disabled = false;
+      return showToast(error || `Couldn't ship ${offer.winner.label}.`);
+    }
+    const reply = await response.json().catch(() => ({}));
+    evalsPickDialog.close();
+    announce(`${offer.winner.label} picked. ${reply.pr ? 'Its PR is open.' : 'Its merge is under way.'}`);
+    if (offer.others.length) await cancelOtherCandidates(offer);
+    refresh({ force: true });
+    return;
+  }
+  evalsPickDialog.close();
+  await cancelOtherCandidates(offer);
 };
 
 const linkPrDialog = $('link-pr-dialog');
@@ -300,6 +384,7 @@ async function searchAddProjectRepos(query) {
 nativeInput($('add-project-input'), { autocomplete: 'off', spellcheck: 'false' });
 nativeInput($('add-project-dir'), { autocomplete: 'off', spellcheck: 'false' });
 const addProjectComplete = attachPathComplete($('add-project-input'), {
+  after: $('add-project-field'),
   repos: {
     search: query => (addProjectGithub ? searchAddProjectRepos(query) : []),
     pick(repo) {
@@ -312,6 +397,37 @@ const addProjectComplete = attachPathComplete($('add-project-input'), {
 });
 attachPathComplete($('add-project-dir'));
 $('add-project-input').addEventListener('input', renderAddProjectClone);
+// The Mac and Windows apps open the system's folder picker; a browser tab or
+// a phone has none, so it keeps the typed path.
+const addProjectFolderPicker = () => window.orcWindowsPickFolder || window.webkit?.messageHandlers?.orcPickFolder;
+let addProjectPicking = false;
+// The app answers with the chosen folder's path, or null when cancelled.
+window.orcFolderPicked = path => {
+  const waiting = addProjectPicking;
+  addProjectPicking = false;
+  $('add-project-browse').disabled = false;
+  // A late answer after the dialog closed, or a cancel, changes nothing.
+  if (!waiting || !addProjectDialog.open || typeof path !== 'string' || !path) return;
+  const input = $('add-project-input');
+  input.value = path;
+  addProjectComplete?.close();
+  addProjectPicked = null;
+  setAddProjectError('');
+  renderAddProjectClone();
+  input.focus();
+};
+$('add-project-browse').onclick = () => {
+  const picker = addProjectFolderPicker();
+  if (!picker || addProjectPicking) return;
+  addProjectPicking = true;
+  $('add-project-browse').disabled = true;
+  try {
+    picker.postMessage({ action: 'pick' });
+  } catch {
+    addProjectPicking = false;
+    $('add-project-browse').disabled = false;
+  }
+};
 $('add-project-clone-change').onclick = () => {
   addProjectAskDir = true;
   $('add-project-dir').value = addProjectGithub?.cloneDir ? `${addProjectGithub.cloneDir}/` : '';
@@ -326,6 +442,10 @@ export function openAddProject(path = '') {
   addProjectAskDir = false;
   setAddProjectError('');
   $('add-project-confirm').disabled = false;
+  // An answer to a pick from an earlier opening is ignored.
+  addProjectPicking = false;
+  $('add-project-browse').disabled = false;
+  $('add-project-browse').hidden = !addProjectFolderPicker();
   renderAddProjectClone();
   addProjectDialog.show();
   $('add-project-input').focus();
@@ -334,7 +454,7 @@ export function openAddProject(path = '') {
     if (mine !== addProjectOpening) return;
     addProjectGithub = body?.available ? { cloneDir: body.cloneDir || '' } : null;
     $('add-project-hint').textContent = addProjectGithub
-      ? 'Type a project’s name to find its folder on this machine or its repo on GitHub, or paste a path. Orc starts new conversations there.'
+      ? 'Choose the project’s folder, type its name to find it on this machine or its repo on GitHub, or paste the path. Orc starts new conversations there.'
       : ADD_PROJECT_HINT;
     renderAddProjectClone();
     // A name carried in from the palette lists its matches straight away.
@@ -395,7 +515,11 @@ $('add-project-confirm').onclick = async () => {
     return;
   }
   addProjectDialog.close();
-  ncSwitchProject(body.key);
+  // Welcome keeps its place and folds its project step; anywhere else the
+  // composer opens on the new project.
+  if (location.hash !== '#welcome') ncSwitchProject(body.key);
+  // Welcome and a composer prompt held for a project pick up from here.
+  document.dispatchEvent(new CustomEvent('orc:project-added', { detail: { key: body.key } }));
   announce(body.cloned ? `Cloned and added ${body.key}` : body.added ? `Added ${body.key}` : `${body.key} is already a project`);
 };
 

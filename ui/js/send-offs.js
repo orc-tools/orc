@@ -1,13 +1,12 @@
-// The send-offs: silent full-screen scenes played when a run merges or opens a
-// pull request. Off by default in each browser (Settings → Appearance, under
-// Reduce animations); when off, automatic triggers return an already-ended
+// The send-offs: silent full-screen scenes played when you choose a merge or PR
+// action on Ship. Off by default in each browser (Settings → Appearance, under
+// Reduce animations); when off, Ship actions return an already-ended
 // scene immediately. Reduce animations, or the system's reduced motion, holds
 // them off whatever the switch says, even for previews. The theme's scene
-// module draws the cast.
+// module draws the cast; Basics, which has none, draws its word and accent.
 import { onReducedMotionChange, reducedMotion } from './motion.js';
-import { themeAllowsCharacterMotion } from './character-motion.js';
 import { claimScene, playingScene, releaseScene, restoreScroll, sceneLeft, staticClone, stillCopies } from './page-scene.js';
-import { SCENES, seamOutline } from './scene-poses.js';
+import { SCENES, sceneSpec, seamOutline, sendOffWord } from './scene-poses.js';
 import { preloadScenes } from './theme-scenes.js';
 
 export const SEND_OFFS_ENABLED_KEY = 'orcSendOffsEnabled';
@@ -24,14 +23,10 @@ function readSendOffsEnabled() {
 
 export const sendOffsEnabled = () => readSendOffsEnabled();
 
-const canPlay = (theme, force) => themeAllowsCharacterMotion(theme)
-  && !reducedMotion() && (force || sendOffsEnabled());
+const canPlay = force => !reducedMotion() && (force || sendOffsEnabled());
 export const hasSendOffs = () => canPlay();
 
 onReducedMotionChange(() => { if (reducedMotion()) activeSendOff?.cancel(); });
-window.addEventListener('orc-theme-painted', () => {
-  if (!themeAllowsCharacterMotion()) activeSendOff?.cancel();
-});
 
 export function onSendOffsChange(listener, { signal } = {}) {
   window.addEventListener(SEND_OFFS_CHANGED, listener, { signal });
@@ -56,21 +51,22 @@ window.addEventListener('storage', event => {
 
 // Warms the theme's scenes before a button that plays one.
 export function preloadSendOffs(theme, { force = false } = {}) {
-  if (!canPlay(theme, force)) return Promise.resolve(null);
+  if (!canPlay(force)) return Promise.resolve(null);
   return preloadScenes(theme).catch(() => null);
 }
 
-// Plays `name` (`yeet` for Merged, or `pr` for PR opened) silently over the
+// Plays the selected Ship action's send-off silently over the
 // page and returns `{shown, finished, cancel}`.
-function send(name, { theme, word, title: customTitle, force = false } = {}) {
+function send(name, { theme, queued = false, word, title: customTitle, force = false } = {}) {
   if (!SUPPORTED.has(name)) return ended();
   if (document.hidden) {
     playingScene()?.cancel();
     return ended();
   }
-  if (!canPlay(theme, force)) return ended();
+  if (!canPlay(force)) return ended();
 
-  const spec = SCENES[name];
+  // Every choreography of one event runs as long, so the deadline needs no theme.
+  let spec = SCENES[name];
   let show, finish;
   const shown = new Promise(resolve => { show = resolve; });
   const finished = new Promise(resolve => { finish = resolve; });
@@ -118,17 +114,20 @@ function send(name, { theme, word, title: customTitle, force = false } = {}) {
     const left = sceneLeft();
     const selected = module.selected;
     const look = module.sceneLook(selected);
+    spec = sceneSpec(name, look);
     layer = document.createElement('div');
     layer.className = 'orc-yeet-scene';
     layer.style.left = `${left}px`;
     layer.setAttribute('role', 'region');
-    layer.setAttribute('aria-label', spec.label);
+    const caption = queued ? 'Adding to merge queue' : spec.title;
+    layer.setAttribute('aria-label', `${word ?? caption} animation`);
     if (selected) layer.dataset.theme = selected;
     for (const [key, value] of [['bg', look.background], ['ink', look.ink], ['glow', look.glow], ['flash', look.flash], ['flash-glow', look.flashGlow]]) {
       layer.style.setProperty(`--orc-scene-${key}`, value);
     }
     layer.innerHTML = `<style>
-      .orc-yeet-scene { position:fixed; inset:0; z-index:2147483000; overflow:hidden; pointer-events:none;
+      body > #run-sidebar { z-index:var(--z-sidebar); }
+      .orc-yeet-scene { position:fixed; inset:0; z-index:calc(var(--z-sidebar-backdrop) - 1); overflow:hidden; pointer-events:none;
         isolation:isolate; background:var(--orc-scene-bg); }
       ${stillCopies('.orc-yeet-scene *')}
       .orc-yeet-scene canvas { position:absolute; inset:0; width:100%; height:100%; z-index:3; pointer-events:none; }
@@ -153,14 +152,15 @@ function send(name, { theme, word, title: customTitle, force = false } = {}) {
       layer.append(paper);
       return paper;
     });
-    layer.querySelector('.orc-yeet-word').textContent = word ?? look.words[spec.name];
+    const said = word ?? sendOffWord(spec, look, caption);
+    layer.querySelector('.orc-yeet-word').textContent = said;
     document.body.append(layer);
     show();
     restoreScroll(layer);
     const title = customTitle ?? (document.querySelector('#title .run-title-text')?.textContent
       || document.querySelector('h1')?.textContent || 'This run');
     try {
-      stage = module.createScene(spec.name, selected, layer, title);
+      stage = module.createScene(spec.name, selected, layer, title, said);
       stage.canvas.addEventListener('webglcontextlost', () => handle.cancel(), options);
       await stage.ready;
       if (endedFlag) return;
@@ -220,14 +220,19 @@ export function playYeet(options) { return send('yeet', options); }
 
 export function playPrOpened(options) { return send('pr', options); }
 
+// Ends the send-off playing, if any: Escape pressed inside a framed page
+// never reaches this window's own listener.
+export function cancelSendOff() { activeSendOff?.cancel(); }
+
 // The gallery's cards: a scene mounted in `container` without the page, and
 // one recorded frame by frame over screenshots.
 export async function mountScene(name, container, title, theme) {
   if (!SUPPORTED.has(name)) throw new Error(`Unsupported send-off scene: ${name}`);
-  const spec = SCENES[name];
   const module = await preloadScenes(theme);
   const selected = module.selected;
-  const stage = module.createScene(spec.name, selected, container, title);
+  const look = module.sceneLook(selected);
+  const spec = sceneSpec(name, look);
+  const stage = module.createScene(spec.name, selected, container, title, sendOffWord(spec, look));
   try {
     await stage.ready;
   } catch (error) {
@@ -259,7 +264,7 @@ function copyPage(left) {
   copy.style.marginTop = `${-scrollY}px`;
   const view = { left, top: 0, right: innerWidth, bottom: innerHeight };
   for (const node of document.body.children) {
-    if (node.matches('script, style, template, iframe, .orc-yeet-scene, .orc-settle-scene')) continue;
+    if (node.matches('script, style, template, iframe, .orc-yeet-scene, .orc-settle-scene, [role="menu"]')) continue;
     copy.append(staticClone(node, view));
   }
   return copy;

@@ -49,9 +49,6 @@
 [data-ts-custom-status]:empty { display: none; }
 
 /* ---- Share plan ---- */
-/* The icon sits as far from the label as the button pads its sides. */
-.ts-share-button::part(button) { gap: var(--orc-space-2, 0.5rem); }
-.ts-share-button svg { width: 13px; height: 13px; }
 .ts-share-card {
   display: grid; gap: 8px; margin-top: 12px; padding: 14px 16px;
   border: 1px solid var(--border); border-radius: 10px; background: var(--panel, var(--bg));

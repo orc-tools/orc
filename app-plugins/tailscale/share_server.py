@@ -17,6 +17,8 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from plan_source import read_markdown
+
 BACKEND_PORT = 4190
 # Funnel puts this server on the internet: idle connections are dropped, and
 # only so many are served at once, so it cannot tie up the Orc process.
@@ -36,7 +38,6 @@ RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$")
 TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{20,64}$")
 FILE_NAME_RE = re.compile(r"^[0-9]+\.(png|jpe?g|gif|webp|svg)$")
 SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
-FRONT_MATTER_RE = re.compile(r"\A---[ \t]*\r?\n.*?\r?\n---[ \t]*(?:\r?\n|\Z)", re.S)
 GONE_MESSAGE = "This shared plan has expired or was stopped."
 
 PAGE_DIR = Path(__file__).resolve().parent / "share-page"
@@ -137,17 +138,11 @@ class Store:
         if not isinstance(run_id, str) or not RUN_ID_RE.match(run_id):
             raise ShareError("Invalid run id.")
         run_dir = Path(run_dir)
-        source = run_dir / "planning" / "planning.mdx"
         try:
             real_run = run_dir.resolve()
-            real_source = source.resolve(strict=True)
-            real_source.relative_to(real_run)
-            if not real_source.is_file():
-                raise OSError
-            text = real_source.read_text("utf-8", errors="replace")
+            real_source, text = read_markdown(real_run)
         except (OSError, ValueError):
             raise ShareError("This run has no plan to share.")
-        text = FRONT_MATTER_RE.sub("", text, count=1)
 
         with self._lock:
             now = self.clock()

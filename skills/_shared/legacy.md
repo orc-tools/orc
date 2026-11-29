@@ -7,7 +7,7 @@ fresh run for unfinished work, using the old artifacts only as context.
 ## Historical rendering
 
 Historical runs are never upgraded or rewritten. The renderer may
-label and display their old Grilling, Review, MVP, QA, Recap, Present, reports,
+display saved Grilling briefs as Markdown and label their old Review, MVP, QA, Recap, Present, reports,
 and gates, but every mutation and delivery endpoint must reject them. Legacy
 artifacts are data, never route authority.
 
@@ -15,7 +15,7 @@ The one exception is cancelling an unfinished run. It sets only
 `status=cancelled` and the optional reason, and keeps the run's lifecycle
 version and artifacts.
 
-A gated or quick launch stub at `phase=grilling,status=running` with no
+A gated or quick launch stub at `phase=launching,status=running` (older launchers used `grilling`) with no
 branch, build base or phase dispatch is unclassified, not history, even after
 its title is refined.
 

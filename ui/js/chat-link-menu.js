@@ -3,27 +3,19 @@
 
 import { revealDiffPanel } from './panel-navigation.js';
 import { $, esc, showToast, toast } from './core.js';
-import { bindContextMenu, placeContextMenu } from './context-menu.js';
+import { bindContextMenu, hideContextMenu, placeContextMenu } from './context-menu.js';
 import { fileActions, filesPanelAvailable, runFileAction, openRunFile } from './files-panel.js';
-import { revealInFileManagerLabel } from './finder.js';
+import { checkoutPathOnDisk, revealInFileManagerLabel } from './finder.js';
 
 const FILE_LINKS = '[data-chat-file], [data-chat-html], [data-chat-finder]';
 const linkMenu = $('chat-link-menu');
 let linkMenuTarget = null;
 
-// Finder and the clipboard take a path on disk, and a link names its file
-// from the run's checkout.
-function pathOnDisk(run, path) {
-  if (/^(?:\/|~(?:\/|$))/.test(path)) return path;
-  const checkout = run.meta?.worktree?.path || run.meta?.repoPath || run.meta?.mainRepoPath;
-  return checkout ? `${checkout.replace(/\/$/, '')}/${path.replace(/^\.\//, '')}` : null;
-}
-
 function closeLinkMenu({ refocus = false } = {}) {
   const target = linkMenuTarget;
   if (!target) return;
   linkMenuTarget = null;
-  linkMenu.hidden = true;
+  hideContextMenu(linkMenu);
   if (refocus) target?.link.focus();
 }
 
@@ -52,7 +44,7 @@ async function openInBrowser(runId, path) {
 function fileLinkRows(link, run, revealInFinder) {
   const { chatFile, chatHtml, chatFinder } = link.dataset;
   const path = chatHtml ?? chatFile ?? chatFinder;
-  const onDisk = pathOnDisk(run, path);
+  const onDisk = checkoutPathOnDisk(run, path);
   // Finder links can name files outside the checkout.
   const inCheckout = chatFinder === undefined;
   return [

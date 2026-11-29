@@ -12,6 +12,7 @@ export const SOUNDS = [
     ['reed-call', 'Reed call'], ['thumb-piano', 'Thumb piano'], ['sonar-ping', 'Sonar ping'],
     ['pocket-drum', 'Pocket drum'], ['silver-string', 'Silver string'],
     ['clockwork', 'Clockwork'], ['steam-whistle', 'Steam whistle'], ['bass-bloom', 'Bass bloom'],
+    ['brush-sweep', 'Brush sweep'], ['cuckoo-call', 'Cuckoo call'], ['power-down', 'Power down'],
   ].map(([id, label]) => ({ id, label, clip: `/sounds/${id}.mp3` })),
 ];
 export const NO_SOUND = 'none';

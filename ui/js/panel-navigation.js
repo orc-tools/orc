@@ -4,6 +4,8 @@ export let hasRunSnapshot;
 export let refresh;
 export let route;
 export let prefillNewConversation;
+export let openPlanComposer;
+export let openThemeComposer;
 export let ncSwitchProject;
 export let restoreFailedLaunchPrompt;
 export let applyUiConfig;
@@ -11,7 +13,7 @@ export let applyMergeQueueChanges;
 export let syncSettingsPowerMode;
 export function bindActivityNavigation(handlers) {
   ({
-    hasRunSnapshot, refresh, route, prefillNewConversation, ncSwitchProject,
+    hasRunSnapshot, refresh, route, prefillNewConversation, openPlanComposer, openThemeComposer, ncSwitchProject,
     restoreFailedLaunchPrompt, applyUiConfig, applyMergeQueueChanges, syncSettingsPowerMode,
   } = handlers);
 }
@@ -63,11 +65,12 @@ export function orcCloseOverlays() {
 // Reading Chat or the Plan page is what clears Needs attention and Unread, so
 // only a view the reader is actually looking at reports them seen.
 const reportingSeen = new Set();
-export function reportSeen(runId, action) {
-  const key = `${action}:${runId}`;
+export function reportSeen(runId, action, version) {
+  const key = `${action}:${runId}:${version || ''}`;
   if (reportingSeen.has(key) || document.visibilityState !== 'visible' || !document.hasFocus()) return;
   reportingSeen.add(key);
-  fetch(`/runs/${encodeURIComponent(runId)}/${action}`, { method: 'POST' })
+  const headers = version ? { 'X-Orc-Unread-Version': version } : {};
+  fetch(`/runs/${encodeURIComponent(runId)}/${action}`, { method: 'POST', headers })
     .then(response => (response.ok ? refresh({ force: true }) : null))
     .catch(() => null)
     .finally(() => reportingSeen.delete(key));

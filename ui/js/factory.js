@@ -1,17 +1,19 @@
 // orc-ui: the Factory tab (#<run>/__factory__), beside Chat. It draws the
-// run's agents as a delegation chart in Basics. On a 3D factory floor,
-// the run's own agent is the hall and
+// run's agents as a delegation chart in Basics. On the factory floor, drawn
+// flat in each theme's own world, the run's own agent is the hall and
 // every subagent and Orchestrate worker it starts gets a station. What moves
 // between them is what the feed says was handed over: instructions go out
 // from the hall, a finished job's result is carried back once the main agent
-// has it, and a closed agent's station is decommissioned: it stands dark and
-// cordoned off on the floor until a newer station needs its place. Picking
-// one, on the floor or in the roster, brings the camera in on it and lays its
+// has it, and a closed agent's station is decommissioned: it stands empty and
+// dark on the floor until a newer station needs its place. Picking
+// one, on the floor or in the roster, zooms the floor in on it and lays its
 // job ticket over the floor.
 // Dragging the floor with the mouse pans it; the wheel, a trackpad pinch and
 // the corner buttons zoom it.
 // Each run's floor is a town on one map: swapping run from here keeps the
-// floor and travels over the ground to that run's town.
+// floor and travels over the ground to that run's town. An evals run's agent
+// is the judge, and each of its candidates' runs stands round its hall as an
+// island, a small town of its own, that travels to that candidate's Factory.
 // The scene is the painted theme's (ui/yeet/factory.js inside
 // app-plugins/<id>/scene.bundle.js); the roster beside it carries the same
 // facts as text.
@@ -19,9 +21,10 @@ import { bindModelIcons, harnessMark, modelAgent, modelGlyph, modelIconHtml } fr
 import { announce, esc, runCreated, runs } from './core.js';
 import { knownHarness } from './harnesses.js';
 import { effortLabel } from './launch-options.js';
-import { modelLabel } from './run-presentation.js';
+import { modelLabel, runState, stateText } from './run-presentation.js';
+import { evalsParentOf } from './evals-family.js';
 import { formatElapsed } from './chat-timeline.js';
-import { costUsd } from './waterfall-model.js';
+import { costTokens, costUsd, runTally } from './waterfall-model.js';
 import { paintedFunMode } from './fun-modes.js';
 import { onReducedMotionChange, reducedMotion } from './motion.js';
 import { themeAllowsCharacterMotion } from './character-motion.js';
@@ -32,6 +35,18 @@ import { createFactoryChart } from './factory-chart.js';
 import { FACTORY_KEY } from './secondary-screens.js';
 
 const FACTORY_POLL_MS = 2000;
+// An evals judge's floor reads each candidate's own feed for its island's
+// stations: less often than its own while the candidate works, and seldom
+// once it waits or is done, since an answered candidate can go back to work.
+const FACTORY_CANDIDATE_POLL_MS = 6000;
+const FACTORY_CANDIDATE_RESTING_MS = 30000;
+// The tally reads Run Control's waterfall, which costs more to build than the
+// floor's feed, so it is asked for as Control asks: soon while it is still
+// being read, every few seconds while anything is working, then not again.
+const FACTORY_TALLY_LIVE_MS = 5000;
+const FACTORY_TALLY_MORE_MS = 400;
+const FACTORY_TALLY_RETRY_MS = 15000;
+const FACTORY_TALLY_ROLL_MS = 420;
 const FACTORY_CATCH_UP_MS = 400;
 const FACTORY_PAN_SLOP = 4;
 // One press of a zoom button, and how much one wheel pixel zooms. A trackpad
@@ -107,6 +122,12 @@ const factoryText = value => (typeof value === 'string' ? value.trim() : '');
 const factoryCount = value => (Number.isFinite(value) && value >= 0 ? value : null);
 
 export const factoryModelText = model => modelLabel(model).replace(/^Claude /, '');
+// The run's own agent: an evals run's is its judge.
+const factoryMainName = main => main?.name || 'Main agent';
+// Where a worker's or a candidate's run belongs, as the roster's way back says it.
+const factoryParentText = parent => (parent.meta?.route === 'evals'
+  ? `Part of Evals: ${String(parent.meta?.title || parent.id).replace(/^Evals:\s*/i, '')}`
+  : `Part of ${parent.meta?.title || parent.id}`);
 // The roster and the floor labels are narrow, so the long levels are cut to fit them.
 const FACTORY_EFFORT_SHORT = { medium: 'Med', xhigh: 'xhigh' };
 export const factoryEffortText = effort => (Object.hasOwn(FACTORY_EFFORT_SHORT, effort) ? FACTORY_EFFORT_SHORT[effort] : effortLabel(effort));
@@ -183,10 +204,104 @@ export function factoryAdvisor(data, meta = {}) {
   };
 }
 
+// ---------- an evals judge's candidates ----------
+
+// Where a candidate has got to, for its island and its roster row, from the
+// run state Orc shows everywhere else: `waiting` when it needs you.
+const FACTORY_CANDIDATE_STATES = {
+  working: 'running', started: 'running', queued: 'queued', paused: 'queued', idle: 'waiting', blocked: 'waiting',
+  ready: 'ready', done: 'done', cancelled: 'stopped', superseded: 'stopped',
+};
+// What needs you leads the roster; each group keeps the candidates' own order.
+const FACTORY_CANDIDATE_ORDER = ['waiting', 'ready', 'failed', 'running', 'queued', 'done', 'stopped'];
+const FACTORY_CANDIDATE_SUMMARY = [['waiting', 'needs you'], ['ready', 'ready'], ['failed', 'failed'], ['running', 'working'], ['queued', 'starting']];
+
+// One evals candidate: its run state as Orc words it (`status`), its island's
+// state and where its run has got to.
+function factoryCandidateStatus(child, run) {
+  if (child?.state === 'failed') return { state: 'failed', status: { label: 'Launch failed' }, where: factoryText(child.error) };
+  if (!run) return { state: 'queued', status: { label: 'Starting' }, where: '' };
+  const meta = run.meta || {};
+  const status = runState(meta, run.files || []);
+  const state = FACTORY_CANDIDATE_STATES[status.key] || 'running';
+  const phase = factoryPhaseText(meta.phase);
+  const where = !phase ? ''
+    : state === 'waiting' && meta.status === 'escalated' ? `Escalated at ${phase}`
+      : meta.status === 'awaiting-gate' ? `${phase} gate` : phase;
+  return { state, status, where };
+}
+
+// An evals judge's candidates in the order it launched them, each with the
+// stations its own feed (`feeds`, by run id) shows, or none before it is read.
+export function factoryCandidates(run, allRuns = [], feeds = new Map()) {
+  const evals = run?.meta?.route === 'evals' ? run.meta.evals || {} : null;
+  if (!evals) return [];
+  const children = new Map((evals.children || []).map(child => [child.index, child]));
+  return (Array.isArray(evals.candidates) ? evals.candidates : []).map((candidate, order) => {
+    const child = children.get(candidate.index) || {};
+    const childRun = child.childRunId ? allRuns.find(entry => entry.id === child.childRunId) || null : null;
+    const meta = childRun?.meta || {};
+    const { state, status, where } = factoryCandidateStatus(child, childRun);
+    const feed = childRun ? feeds.get(childRun.id) : null;
+    const created = childRun ? runCreated(childRun) : NaN;
+    const settledAt = factoryTime(child.settledAt);
+    return {
+      id: `island:${child.childRunId || `#${candidate.index ?? order}`}`, kind: 'candidate', runId: childRun?.id || null,
+      name: factoryText(candidate.label) || factoryText(child.label) || meta.title || 'Candidate',
+      model: candidate.model || meta.launchModel || meta.model || '', effort: candidate.effort || meta.launchEffort || '',
+      agent: candidate.agent || meta.harness || '', state, status, where,
+      settled: settledAt !== null || child.state === 'failed',
+      startedAt: Number.isFinite(created) ? created * 1000 : null, endedAt: settledAt,
+      stations: feed ? factoryCrew(childRun, feed, allRuns).agents.map(agent => ({ id: agent.id, kind: agent.kind, state: agent.state })) : [],
+    };
+  });
+}
+
+// The roster lists candidates by what needs you first.
+export const factoryCandidateRoster = candidates => [...candidates]
+  .sort((a, b) => FACTORY_CANDIDATE_ORDER.indexOf(a.state) - FACTORY_CANDIDATE_ORDER.indexOf(b.state));
+
+const factoryCandidateLink = (candidate, inner, className) => (candidate.runId
+  ? `<a class="${className}" href="${factoryRunHref(candidate.runId)}" title="${esc(`Open ${candidate.name}'s Factory`)}">${inner}</a>`
+  : `<span class="${className}">${inner}</span>`);
+
+// A candidate's roster row: its name travels to its own Factory.
+export function factoryCandidateHtml(candidate, now = Date.now()) {
+  const name = factoryCandidateLink(candidate, `<span>${esc(candidate.name)}</span>${candidate.runId ? FACTORY_OPEN_ARROW : ''}`, 'factory-agent-name');
+  const details = [candidate.where ? esc(candidate.where) : ''];
+  if (!candidate.settled && candidate.state !== 'failed' && candidate.startedAt !== null) details.push(`<span data-factory-since="${candidate.startedAt}"></span>`);
+  else if (candidate.startedAt !== null && candidate.endedAt !== null) details.push(esc(formatElapsed(candidate.endedAt - candidate.startedAt)));
+  const meta = details.filter(Boolean);
+  return `<li class="factory-agent factory-candidate" data-agent-id="${esc(candidate.id)}" data-state="${esc(candidate.state)}">
+    ${factoryAvatarHtml(candidate)}
+    <div class="factory-agent-body">
+      <div class="factory-agent-head">${name}<span class="factory-state is-${esc(candidate.state)}">${esc(candidate.status.label)}</span></div>
+      ${meta.length ? `<div class="factory-agent-meta">${meta.join(' · ')}</div>` : ''}
+    </div>
+  </li>`;
+}
+
+// A candidate's island label: its name, and its state with what it wants of you.
+export function factoryIslandLabelHtml(candidate) {
+  const head = `<span class="factory-label-head"><span class="factory-label-name">${esc(candidate.name)}</span>${candidate.runId ? FACTORY_OPEN_ARROW : ''}</span>`;
+  return `${head}<span class="factory-label-meta">${esc(stateText(candidate.status))}</span>`;
+}
+
+// What the judge's hall label counts: the candidates it judged once its
+// report is out, or those it is judging while it writes.
+export function factoryJudgedText(crew) {
+  if (!crew.main.judge || !crew.candidates.length) return '';
+  const evals = crew.evals || {};
+  const leftOut = Array.isArray(evals.judgedEarly?.leftOut) ? evals.judgedEarly.leftOut.length : 0;
+  const count = Math.max(0, crew.candidates.filter(candidate => candidate.state !== 'failed').length - leftOut);
+  if (evals.reportPublishedAt) return `${count} judged`;
+  return evals.reportRequestedAt ? `Judging ${count}` : '';
+}
+
 // The run's own agent and everyone it started, oldest first: subagents from
 // its transcript, Orchestrate tasks from the task store, and worker runs the
 // run list nests under it that no task row names.
-export function factoryCrew(run, payload, allRuns = []) {
+export function factoryCrew(run, payload, allRuns = [], feeds = new Map()) {
   const meta = run?.meta || {};
   const data = payload || {};
   const mainHarness = factoryText(data.harness || meta.harness);
@@ -236,7 +351,7 @@ export function factoryCrew(run, payload, allRuns = []) {
       endedAt: ['ready', 'done', 'failed', 'stopped'].includes(state) ? factoryTime(task.updatedAt) : null,
       runId: task.childRunId || null, error: typeof task.error === 'string' ? task.error : '',
       brief: factoryText(task.text), updatedAt: factoryTime(task.updatedAt),
-      cost: factoryCount(task.cost), ...factoryTraffic(task),
+      tokens: factoryCount(task.tokens), cost: factoryCount(task.cost), ...factoryTraffic(task),
     });
   }
   for (const child of children.values()) {
@@ -255,13 +370,20 @@ export function factoryCrew(run, payload, allRuns = []) {
   }
   const order = agent => agent.startedAt ?? Number.MAX_SAFE_INTEGER;
   agents.sort((a, b) => order(a) - order(b) || a.id.localeCompare(b.id));
+  const judge = meta.route === 'evals';
+  const evals = judge ? meta.evals || {} : null;
   return {
     main: {
       state: factoryMainState(meta), model: mainModel, effort: data.effort?.level || meta.launchEffort || '',
       agent: mainAgent, harness: mainCloud.harness, cloud: mainCloud.cloud, cloudLabel: mainCloud.cloudLabel,
+      name: judge ? 'Judge' : 'Main agent', judge,
     },
     agents,
     advisor: factoryAdvisor(data.advisor, meta),
+    candidates: factoryCandidates(run, allRuns, feeds),
+    evals,
+    // The judge is writing its report: each settled candidate's result rides in.
+    judging: !!(evals?.reportRequestedAt && !evals.reportPublishedAt),
   };
 }
 
@@ -320,11 +442,174 @@ export function factorySummary(agents) {
   return factorySummaryCounts(agents).map(([, n, word]) => `${n} ${word}`).join(' · ');
 }
 
-function factorySummaryHtml(agents, waiting = 0) {
-  const items = factorySummaryCounts(agents).map(([state, n, word]) =>
+function factorySummaryHtml(agents, waiting = 0, candidates = []) {
+  const candidateCounts = FACTORY_CANDIDATE_SUMMARY.map(([state, word]) => [state, candidates.filter(entry => entry.state === state).length, word])
+    .filter(([, n]) => n);
+  const items = [...candidateCounts, ...factorySummaryCounts(agents)].map(([state, n, word]) =>
     `<span class="factory-stat" data-state="${state}">${n} ${word}</span>`);
   if (waiting) items.push(`<span class="factory-stat" data-state="queued">${esc(`${waiting} waiting for a free station`)}</span>`);
   return items.length ? `<p class="factory-summary">${items.join('<span class="factory-stat-sep"> · </span>')}</p>` : '';
+}
+
+// ---------- the run's tally: tokens, agent time and cost ----------
+
+const FACTORY_TALLY_COUNTERS = [['tokens', 'Tokens'], ['time', 'Agent time'], ['cost', 'Cost']];
+const FACTORY_TALLY_WORDS = { M: 'million', k: 'thousand', h: 'hour', m: 'minute', s: 'second' };
+const factoryTallyWords = text => text.replace(/(\d+(?:\.\d+)?)([Mkhms])\b/g, (_, number, unit) =>
+  `${number} ${FACTORY_TALLY_WORDS[unit]}${number === '1' || 'Mk'.includes(unit) ? '' : 's'}`);
+const factoryModelList = models => models.map(factoryModelText).join(', ');
+// Why a tally's cost is partial (`priced`) or missing: the models it has no price for.
+const factoryUnpricedNote = (unpriced, priced) => (!unpriced.length ? ''
+  : priced ? `Leaves out ${factoryModelList(unpriced)}, which ${unpriced.length === 1 ? 'has' : 'have'} no price`
+    : `No price for ${factoryModelList(unpriced)}`);
+
+// What each counter shows for a run tally (waterfall-model.js runTally), or
+// dashes for none: `text` on its plate, `words` for a screen reader, the
+// counter's `label`, and a `note` when the cost leaves models out.
+export function factoryTallyFigures(tally) {
+  const unknown = { text: '—', words: 'Not known' };
+  if (!tally) return FACTORY_TALLY_COUNTERS.map(([key, label]) => ({ key, label, ...unknown, note: '' }));
+  const tokens = costTokens(tally.tokens);
+  const time = formatElapsed(tally.seconds * 1000);
+  const unpriced = tally.unpriced || [];
+  const priced = tally.cost !== null && tally.cost !== undefined;
+  const cost = priced ? costUsd(tally.cost) : '';
+  const note = factoryUnpricedNote(unpriced, priced);
+  return [
+    { key: 'tokens', label: 'Tokens', text: tokens, words: factoryTallyWords(tokens), note: '' },
+    { key: 'time', label: 'Agent time', text: time, words: factoryTallyWords(time), note: '' },
+    { key: 'cost', label: priced && unpriced.length ? 'Cost, partial' : 'Cost', note,
+      ...(priced ? { text: cost, words: note ? `${cost}. ${note}` : cost } : unknown) },
+  ];
+}
+
+// The counters' frame. Their figures are filled in place (factoryPaintTally),
+// so a ticking figure never rebuilds the roster and its digits can roll.
+const FACTORY_TALLY_HTML = `<dl class="factory-tally" aria-label="This run so far">${FACTORY_TALLY_COUNTERS.map(([key, label]) =>
+  `<div class="factory-counter" data-factory-tally="${key}"><dt>${label}</dt><dd><span class="factory-tally-words"></span><span class="factory-plate" aria-hidden="true"></span></dd></div>`).join('')}</dl>`;
+
+// One plate's figure as cells: a digit in a reel it can roll in, a unit
+// letter or currency sign, a point, and a thin gap for a space.
+function factoryPlateCellHtml(char) {
+  if (/\d/.test(char)) return `<span class="factory-digit"><span class="factory-reel"><span>${char}</span></span></span>`;
+  if (char === ' ') return '<s></s>';
+  if (/[.,—]/.test(char)) return `<span>${esc(char)}</span>`;
+  return `<i>${esc(char)}</i>`;
+}
+
+// Whether `from` can roll to `to`: the same cells, only digits differing.
+export function factoryTallyRolls(from, to) {
+  if (!from || from.length !== to.length || from === to) return false;
+  return [...from].every((char, index) => (/\d/.test(char) && /\d/.test(to[index])) || char === to[index]);
+}
+
+function factoryRollDigit(cell, digit) {
+  const reel = cell.firstElementChild;
+  const shown = reel.lastElementChild.textContent;
+  cell._roll?.cancel();
+  reel.innerHTML = `<span>${shown}</span><span>${digit}</span>`;
+  const roll = reel.animate([{ transform: 'translateY(0)' }, { transform: 'translateY(-50%)' }],
+    { duration: FACTORY_TALLY_ROLL_MS, easing: 'cubic-bezier(.16, 1, .3, 1)' });
+  cell._roll = roll;
+  roll.finished.then(() => {
+    if (cell._roll !== roll) return;
+    cell._roll = null;
+    reel.innerHTML = `<span>${digit}</span>`;
+  }, () => {});
+}
+
+function factorySetPlate(plate, text) {
+  const from = plate.dataset.text;
+  if (from === text) return;
+  plate.dataset.text = text;
+  if (factoryTallyRolls(from, text) && !reducedMotion()) {
+    const cells = plate.children;
+    [...text].forEach((char, index) => { if (char !== from[index]) factoryRollDigit(cells[index], char); });
+    return;
+  }
+  plate.innerHTML = [...text].map(factoryPlateCellHtml).join('');
+}
+
+// Until the run's first read settles the plates stand empty: "—" says Orc
+// cannot work a figure out, which a long transcript still being read is not.
+function factoryPaintTally(state) {
+  const tally = state.roster.querySelector('.factory-tally');
+  if (!tally) return;
+  if (!state.tallyRead) {
+    for (const plate of tally.querySelectorAll('.factory-plate[data-text]')) {
+      plate.replaceChildren();
+      delete plate.dataset.text;
+    }
+    for (const words of tally.querySelectorAll('.factory-tally-words')) words.textContent = '';
+    return;
+  }
+  let reshaped = false;
+  for (const figure of factoryTallyFigures(state.tally)) {
+    const counter = tally.querySelector(`[data-factory-tally="${figure.key}"]`);
+    const plate = counter.querySelector('.factory-plate');
+    reshaped ||= plate.dataset.text?.length !== figure.text.length;
+    counter.querySelector('dt').textContent = figure.label;
+    counter.querySelector('.factory-tally-words').textContent = figure.words;
+    if (figure.note) counter.title = figure.note;
+    else counter.removeAttribute('title');
+    factorySetPlate(plate, figure.text);
+  }
+  if (reshaped) factoryFitTally(state);
+}
+
+// Long figures step the numerals down a size so they still fit the plates. A
+// hidden roster has no width to measure, so it is measured again once shown.
+function factoryFitTally(state) {
+  const tally = state.roster.querySelector('.factory-tally');
+  if (!tally) return;
+  state.tallyFitWidth = tally.clientWidth;
+  if (!tally.clientWidth) return;
+  tally.removeAttribute('data-fit');
+  if ([...tally.querySelectorAll('.factory-plate')].some(factoryPlateOverflows)) tally.dataset.fit = 'tight';
+}
+
+// A centred figure spills over both edges, which scrollWidth only half counts,
+// so the cells' own span is measured against the room inside the padding.
+function factoryPlateOverflows(plate) {
+  const first = plate.firstElementChild;
+  if (!first) return false;
+  const style = getComputedStyle(plate);
+  const room = plate.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+  return plate.lastElementChild.getBoundingClientRect().right - first.getBoundingClientRect().left > room + 0.5;
+}
+
+async function factoryLoadTally(state) {
+  clearTimeout(state.tallyTimer);
+  state.tallyTimer = 0;
+  if (factoryState !== state || state.tallyLoading) return;
+  const { runId } = state;
+  let wait = FACTORY_TALLY_LIVE_MS;
+  if (!document.hidden && state.root.getClientRects().length) {
+    state.tallyLoading = true;
+    try {
+      const response = await fetch(`/api/runs/${encodeURIComponent(runId)}/waterfall`, { cache: 'no-store', signal: state.controller.signal });
+      if (!response.ok) throw new Error(String(response.status));
+      const data = await response.json();
+      if (factoryState !== state || state.runId !== runId) return;
+      state.tally = runTally(data);
+      state.tallyRead ||= Boolean(state.tally) || !data?.more;
+      wait = data?.more ? FACTORY_TALLY_MORE_MS
+        : data?.live || data?.watching || state.crew?.main.state === 'working' ? FACTORY_TALLY_LIVE_MS : 0;
+    } catch (error) {
+      if (factoryState !== state || state.runId !== runId || error?.name === 'AbortError') return;
+      state.tallyRead = true;
+      wait = FACTORY_TALLY_RETRY_MS;
+    } finally {
+      if (state.runId === runId) state.tallyLoading = false;
+    }
+    factoryPaintTally(state);
+    if (state.chart && state.crew) {
+      state.chart.update(state.crew);
+      factoryTick(state);
+    }
+  }
+  // A finished run's figures stand; the roster wakes the tally again if it resumes.
+  if (wait && factoryState === state) state.tallyTimer = setTimeout(() => factoryLoadTally(state), wait);
 }
 
 // `retired` holds the ids of the agents whose stations the floor has taken
@@ -337,32 +622,35 @@ export function factoryRosterHtml(crew, { parent = null, now = Date.now(), waiti
   const swarm = standing.filter(agent => agent.kind === 'swarm');
   const workflows = standing.filter(agent => agent.kind === 'workflow');
   const helpers = standing.filter(agent => !['worker', 'orchestrator', 'swarm', 'workflow'].includes(agent.kind));
-  const group = (id, title, list) => list.length ? `<section class="factory-group" aria-labelledby="${id}">
+  const group = (id, title, list, row = factoryAgentHtml) => list.length ? `<section class="factory-group" aria-labelledby="${id}">
       <h3 id="${id}">${title} <span class="factory-count">${list.length}</span></h3>
-      <ul class="factory-agents">${list.map(agent => factoryAgentHtml(agent, now)).join('')}</ul>
+      <ul class="factory-agents">${list.map(agent => row(agent, now)).join('')}</ul>
     </section>` : '';
+  const candidates = crew.candidates || [];
   const engine = factoryEngineText(crew.main);
   const mainDetails = [factoryCloudTagHtml(crew.main), engine ? esc(engine) : ''].filter(Boolean);
   return `<div class="factory-head">
-      ${parent ? `<a class="factory-parent" href="${factoryRunHref(parent.id)}">Part of ${esc(parent.meta?.title || parent.id)}</a>` : ''}
+      ${parent ? `<a class="factory-parent" href="${factoryRunHref(parent.id)}">${esc(factoryParentText(parent))}</a>` : ''}
       <div class="factory-main" data-agent-id="main" data-state="${esc(crew.main.state)}"${factoryCloudAttrs(crew.main)}>
         ${factoryAvatarHtml(crew.main)}
         <div class="factory-agent-body">
-          <div class="factory-agent-head"><button type="button" class="factory-agent-name" data-factory-select aria-pressed="false">Main agent</button>
+          <div class="factory-agent-head"><button type="button" class="factory-agent-name" data-factory-select aria-pressed="false">${esc(factoryMainName(crew.main))}</button>
             <span class="factory-state is-${esc(crew.main.state)}">${factoryStatusText(crew.main.state, true)}</span></div>
           ${mainDetails.length ? `<div class="factory-agent-meta">${mainDetails.join(' · ')}</div>` : ''}
         </div>
       </div>
+      ${FACTORY_TALLY_HTML}
       ${crew.advisor ? factoryAdvisorRowHtml(crew.advisor) : ''}
-      ${factorySummaryHtml(crew.agents, waiting)}
+      ${factorySummaryHtml(crew.agents, waiting, candidates)}
     </div>
+    ${group('factory-candidates-h', 'Candidates', factoryCandidateRoster(candidates), factoryCandidateHtml)}
     ${group('factory-orchestrator-h', 'CLI orchestrator', orchestrator)}
     ${group('factory-workers-h', 'Orchestrate workers', workers)}
     ${group('factory-swarm-h', 'Swarm', swarm)}
     ${group('factory-workflows-h', 'Workflows', workflows)}
     ${group('factory-helpers-h', 'Subagents', helpers)}
     ${group('factory-retired-h', 'Decommissioned', crew.agents.filter(gone))}
-    ${crew.agents.length ? '' : `<p class="factory-empty">No subagents or Orchestrate workers yet.${chart ? '' : ' Each one gets a station on the floor when the agent starts it. Its instructions go out from the main agent, its result rides back when it finishes, and once it has closed its station is decommissioned, standing dark on the floor until a newer one needs its place.'}</p>`}`;
+    ${crew.agents.length || candidates.length ? '' : `<p class="factory-empty">No subagents or Orchestrate workers yet.${chart ? '' : ' Each one gets a station on the floor when the agent starts it. Its instructions go out from the main agent, its result rides back when it finishes, and once it has closed its station is decommissioned, standing dark on the floor until a newer one needs its place.'}</p>`}`;
 }
 
 const factoryAskCount = count => (count === 1 ? 'asked once' : `asked ${count} times`);
@@ -381,7 +669,8 @@ export function factoryAdvisorRowHtml(advisor) {
       </div>`;
 }
 
-const factoryTokensText = count => new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 }).format(count).toLowerCase();
+// "184.2k", "3.3M": a capital M, so a million never reads as minutes.
+const factoryTokensText = count => new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 }).format(count).replace('K', 'k');
 const factoryQuote = text => `“${esc(text)}”`;
 
 // One finished ask, as the advisor's ticket lists it: when, what came of it,
@@ -409,7 +698,7 @@ export function factoryAdvisorTicketHtml(crew, { now = Date.now() } = {}) {
   if (current && current.startedAt !== null) {
     fact('Reading for', `<span data-factory-since="${current.startedAt}">${esc(formatElapsed(now - current.startedAt))}</span>`);
   }
-  fact('Asked by', esc(['Main agent', factoryModelText(crew.main.model)].filter(Boolean).join(' · ')));
+  fact('Asked by', esc([factoryMainName(crew.main), factoryModelText(crew.main.model)].filter(Boolean).join(' · ')));
   if (!current) fact('Asks', esc(String(advisor.total)));
   const earlier = advisor.asks.filter(ask => ask !== current).reverse().slice(0, FACTORY_ADVISOR_ASKS_SHOWN);
   const name = factoryModelText(advisor.model) || 'Advisor';
@@ -465,7 +754,7 @@ export function factoryTicketHtml(crew, id, { run = null, now = Date.now(), deli
     const ticking = agent.state === 'running' || agent.state === 'queued' ? agent.startedAt : null;
     fact(FACTORY_TIME_LABELS[agent.state] || FACTORY_TIME_LABELS.unknown,
       ticking !== null ? since(ticking) : esc(factoryElapsed(agent, now)));
-    if (agent.tokens !== null && agent.tokens !== undefined) fact('Tokens', esc(new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 }).format(agent.tokens)));
+    if (agent.tokens !== null && agent.tokens !== undefined) fact('Tokens', esc(factoryTokensText(agent.tokens)));
     if (agent.cost !== null && agent.cost !== undefined) fact('Cost', esc(costUsd(agent.cost)));
     // A task row's time is its last change of state, not the worker's last word.
     if (agent.kind !== 'worker' && agent.state === 'running' && agent.updatedAt !== null && agent.updatedAt !== undefined) {
@@ -488,7 +777,7 @@ export function factoryTicketHtml(crew, id, { run = null, now = Date.now(), deli
   ].filter(Boolean);
   const actionsHtml = links.length > 1 ? `<div class="factory-ticket-links">${links.join('')}</div>` : (links[0] || '');
   const head = factoryTicketHeadHtml({
-    avatar: factoryAvatarHtml(agent), name: isMain ? 'Main agent' : agent.name,
+    avatar: factoryAvatarHtml(agent), name: isMain ? factoryMainName(agent) : agent.name,
     kind: isMain ? 'This run' : FACTORY_KIND_LABELS[agent.kind] || 'Agent',
     type: isMain ? '' : agent.role || factoryPhaseText(agent.phase), cloud: factoryCloudTagHtml(cloud),
     state: agent.state, stateText: factoryStatusText(agent.state, isMain),
@@ -519,19 +808,61 @@ export function factoryLabelHtml(agent, retired = false) {
   return `${factoryLabelHead(agent.name, agent.effort, agent)}${meta ? `<span class="factory-label-meta">${esc(meta)}</span>` : ''}`;
 }
 
-export function factoryMainLabelHtml(main) {
+// `judged` is the judge's own count (factoryJudgedText); a hall that is no
+// judge's counts its deliveries there as they land.
+export function factoryMainLabelHtml(main, judged = '') {
   const meta = [factoryModelText(main.model), FACTORY_MAIN_LABELS[main.state] || ''].filter(Boolean).join(' · ');
-  return `${factoryLabelHead('Main agent', main.effort, main)}${meta ? `<span class="factory-label-meta">${esc(meta)}</span>` : ''}<span class="factory-label-count" hidden></span>`;
+  return `${factoryLabelHead(factoryMainName(main), main.effort, main)}${meta ? `<span class="factory-label-meta">${esc(meta)}</span>` : ''}<span class="factory-label-count"${judged ? '' : ' hidden'}>${esc(judged)}</span>`;
 }
 
-function factoryChartNodeHtml(agent, main) {
+// The chart node's third line: what an agent has used so far, with its
+// estimated cost at the right edge. The main agent's node gives the whole
+// run's tally. A figure Orc does not have is left out, and with none the line
+// is too. A working agent's clock ticks in place (factoryTick).
+export function factoryChartFiguresHtml(agent, main, tally = null) {
+  const figures = [];
+  let cost = null;
+  if (main) {
+    if (!tally) return '';
+    if (tally.tokens > 0) figures.push(esc(`${factoryTokensText(tally.tokens)} tokens`));
+    if (tally.seconds > 0) figures.push(esc(formatElapsed(tally.seconds * 1000)));
+    if (!figures.length) return '';
+    figures.unshift('Whole run');
+    cost = tally.cost;
+  } else if (agent.kind === 'advisor') {
+    if (agent.total > 0) figures.push(esc(agent.total === 1 ? 'Asked once' : `Asked ${agent.total} times`));
+  } else {
+    if (agent.tokens > 0) figures.push(esc(`${factoryTokensText(agent.tokens)} tokens`));
+    if (agent.state === 'running' && agent.startedAt !== null) figures.push(`<span data-factory-since="${agent.startedAt}"></span>`);
+    else {
+      const time = factoryElapsed(agent, Date.now());
+      if (time) figures.push(esc(time));
+    }
+    cost = agent.cost;
+  }
+  // A main node's cost that leaves models out says which.
+  const note = main ? factoryUnpricedNote(tally.unpriced || [], true) : '';
+  const costHtml = cost > 0
+    ? `<span class="factory-chart-cost"${note ? ` title="${esc(note)}"` : ''}>${esc(costUsd(cost))}</span>` : '';
+  if (!figures.length && !costHtml) return '';
+  return `<span class="factory-chart-figures"><span>${figures.join(' · ')}</span>${costHtml}</span>`;
+}
+
+function factoryChartNodeHtml(agent, main, tally = null) {
+  if (agent.kind === 'candidate') {
+    // A candidate's label already names its model, so the node says where it has got to.
+    const where = esc(agent.where);
+    return `<span class="factory-chart-name">${esc(agent.name)}</span>
+    <span class="factory-chart-meta"><span class="factory-chart-engine" title="${where}">${where}</span>
+    <span class="factory-stat" data-state="${esc(agent.state)}">${esc(stateText(agent.status))}</span></span>`;
+  }
   const advisor = agent.kind === 'advisor';
   // The chart's advisor node is narrow: the roster beside it counts the asks.
   const engine = esc(advisor ? factoryModelText(agent.model) : factoryEngineText(agent, ' · '));
   const status = advisor ? FACTORY_ADVISOR_LABELS[agent.state] : factoryStatusText(agent.state, main);
-  return `<span class="factory-chart-name">${esc(main ? 'Main agent' : agent.name)}</span>
+  return `<span class="factory-chart-name">${esc(main ? factoryMainName(agent) : agent.name)}</span>
     <span class="factory-chart-meta"><span class="factory-chart-engine" title="${engine}">${engine}</span>
-    <span class="factory-stat" data-state="${esc(agent.state)}">${status}</span></span>`;
+    <span class="factory-stat" data-state="${esc(agent.state)}">${status}</span></span>${factoryChartFiguresHtml(agent, main, tally)}`;
 }
 
 export const factoryDeliveredText = count => (count === 1 ? '1 delivery' : `${count} deliveries`);
@@ -539,13 +870,20 @@ export const factoryDeliveredText = count => (count === 1 ? '1 delivery' : `${co
 export function factoryAnnouncements(before, after) {
   if (!before) return [];
   const previous = new Map(before.agents.map(agent => [agent.id, agent.state]));
+  const main = after.main?.judge ? 'judge' : 'main agent';
   const lines = [];
   for (const agent of after.agents) {
     const was = previous.get(agent.id);
     if (agent.state === was) continue;
-    if (agent.state === 'done' && was !== 'failed' && was !== 'stopped') lines.push(`${agent.name} finished and its work is back with the main agent.`);
-    else if (agent.state === 'ready') lines.push(`${agent.name} finished. Its result is waiting for the main agent.`);
+    if (agent.state === 'done' && was !== 'failed' && was !== 'stopped') lines.push(`${agent.name} finished and its work is back with the ${main}.`);
+    else if (agent.state === 'ready') lines.push(`${agent.name} finished. Its result is waiting for the ${main}.`);
     else if (agent.state === 'failed') lines.push(`${agent.name} failed.`);
+  }
+  const candidatesWere = new Map((before.candidates || []).map(candidate => [candidate.id, candidate.state]));
+  for (const candidate of after.candidates || []) {
+    if (!candidatesWere.has(candidate.id) || candidatesWere.get(candidate.id) === candidate.state) continue;
+    if (candidate.state === 'waiting') lines.push(`${candidate.name} needs you.`);
+    else if (candidate.state === 'ready') lines.push(`${candidate.name} is ready.`);
   }
   return lines;
 }
@@ -564,9 +902,19 @@ function factoryMode() {
     : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 }
 
+// The run this one works for: a worker's parent, or a candidate's judge.
 function factoryParent(run) {
   const parentId = run.meta?.route === 'orchestration-worker' ? run.meta.parentRunId : null;
-  return parentId ? runs.find(other => other.id === parentId) || null : null;
+  if (parentId) return runs.find(other => other.id === parentId) || null;
+  return evalsParentOf(run.id, runs);
+}
+
+// A candidate's island, label or roster row travels to that candidate's Factory.
+function factoryVisitCandidate(state, id) {
+  const candidate = state.crew?.candidates.find(entry => entry.id === id);
+  if (!candidate?.runId) return false;
+  location.hash = factoryRunHref(candidate.runId);
+  return true;
 }
 
 export function mountFactory(run, container) {
@@ -608,7 +956,8 @@ export function mountFactory(run, container) {
     rosterToggle: root.querySelector('.factory-roster-toggle'),
     roster: root.querySelector('.factory-roster'),
     payload: null, crew: null, scene: null, chart: null, sceneToken: 0, hot: null, selected: null,
-    frame: 0, pollTimer: 0, clockTimer: 0, dark,
+    candidateFeeds: new Map(), candidateFeedAt: new Map(),
+    frame: 0, pollTimer: 0, clockTimer: 0, dark, tally: null, tallyTimer: 0, tallyLoading: false, tallyRead: false, tallyFitWidth: 0,
     controller: new AbortController(),
   };
   factoryState = state;
@@ -630,6 +979,10 @@ export function mountFactory(run, container) {
   state.themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
   state.resizeObserver = new ResizeObserver(() => state.scene?.resize());
   state.resizeObserver.observe(state.stage);
+  state.rosterObserver = new ResizeObserver(() => {
+    if (state.roster.querySelector('.factory-tally')?.clientWidth !== state.tallyFitWidth) factoryFitTally(state);
+  });
+  state.rosterObserver.observe(state.roster);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) factoryPoll(state); }, { signal });
   state.syncIcons = bindModelIcons(state.roster, { signal });
   state.syncTicketIcons = bindModelIcons(state.ticket, { signal });
@@ -638,6 +991,7 @@ export function mountFactory(run, container) {
   factoryStartScene(state);
   factoryPaint(state);
   factoryPoll(state);
+  factoryLoadTally(state);
   state.clockTimer = setInterval(() => factoryTick(state), 1000);
 }
 
@@ -670,10 +1024,12 @@ export function unmountFactory() {
   state.controller.abort();
   cancelAnimationFrame(state.frame);
   clearTimeout(state.pollTimer);
+  clearTimeout(state.tallyTimer);
   clearTimeout(state.restyleTimer);
   clearInterval(state.clockTimer);
   state.themeObserver.disconnect();
   state.resizeObserver.disconnect();
+  state.rosterObserver.disconnect();
   state.chart?.dispose();
   state.scene?.dispose();
   state.scene = null;
@@ -686,7 +1042,11 @@ function factoryTravel(state, run) {
   state.runId = run.id;
   state.run = run;
   state.root.dataset.runId = run.id;
-  state.payload = state.crew = state.selected = state.shownRetired = state.shownDelivered = null;
+  state.payload = state.crew = state.selected = state.shownRetired = state.shownDelivered = state.tally = null;
+  state.candidateFeeds = new Map();
+  state.candidateFeedAt = new Map();
+  state.candidatesLoading = false;
+  state.tallyLoading = state.tallyRead = false;
   state.announced = false;
   state.error = '';
   factoryMarkHot(state, null);
@@ -694,6 +1054,7 @@ function factoryTravel(state, run) {
   state.scene?.travel(bearing);
   factoryPaint(state);
   factoryPoll(state);
+  factoryLoadTally(state);
 }
 
 // A runs-list poll: the main agent's state and the worker runs come from it.
@@ -718,7 +1079,10 @@ async function factoryStartScene(state) {
   state.stage.style.cursor = '';
   if (theme === 'basics') {
     state.stage.dataset.view = 'chart';
-    state.chart = createFactoryChart(state.stage, factoryChartNodeHtml, () => factoryViewControls(state));
+    // The main agent's node gives the run's tally once its first read settles.
+    state.chart = createFactoryChart(state.stage, (agent, main) => factoryChartNodeHtml(agent, main, state.tallyRead ? state.tally : null),
+      () => factoryViewControls(state),
+      candidate => (candidate.runId ? factoryRunHref(candidate.runId) : ''));
     state.stage.dataset.state = 'ready';
     factoryViewControls(state);
     if (state.crew) factoryPaint(state);
@@ -738,7 +1102,7 @@ async function factoryStartScene(state) {
     if (token !== state.sceneToken || factoryState !== state) return;
     state.stage.style.removeProperty('--factory-dim');
     state.stage.dataset.state = 'failed';
-    state.stage.querySelector('.factory-stage-note').textContent = 'The 3D floor could not start here. The list beside it still follows every agent.';
+    state.stage.querySelector('.factory-stage-note').textContent = 'The floor could not start here. The list beside it still follows every agent.';
     return;
   }
   if (token !== state.sceneToken || factoryState !== state) {
@@ -777,6 +1141,8 @@ async function factoryPoll(state) {
       state.payload = data && typeof data === 'object' ? data : {};
       state.error = '';
       if (state.payload.more) delay = FACTORY_CATCH_UP_MS;
+      // The candidates' feeds come in beside the judge's own, never holding it up.
+      factoryPollCandidates(state, stale);
     } catch (error) {
       if (stale() || error?.name === 'AbortError') return;
       state.error = error?.message === 'pending' ? '' : 'Could not refresh the factory. Retrying.';
@@ -784,6 +1150,43 @@ async function factoryPoll(state) {
     factoryPaint(state);
   }
   if (factoryState === state) state.pollTimer = setTimeout(() => factoryPoll(state), delay);
+}
+
+// An evals judge's candidates' own feeds, for the stations on their islands:
+// each read every few seconds while its candidate works and every half
+// minute once it rests, and the floor repaints when they land. A read that
+// fails is tried again at the working pace; meanwhile the island keeps what
+// it had, or its hall alone.
+async function factoryPollCandidates(state, stale) {
+  if (state.candidatesLoading) return;
+  const now = Date.now();
+  const due = factoryCandidates(state.run, runs).filter(candidate => {
+    if (!candidate.runId) return false;
+    const at = state.candidateFeedAt.get(candidate.runId);
+    const every = candidate.state === 'running' || candidate.state === 'queued' ? FACTORY_CANDIDATE_POLL_MS : FACTORY_CANDIDATE_RESTING_MS;
+    return at === undefined || now - at >= every;
+  });
+  if (!due.length) return;
+  state.candidatesLoading = true;
+  let read = false;
+  await Promise.all(due.map(async candidate => {
+    // A failed read comes due again at the working pace.
+    state.candidateFeedAt.set(candidate.runId, now - FACTORY_CANDIDATE_RESTING_MS + FACTORY_CANDIDATE_POLL_MS);
+    try {
+      const response = await fetch(`/api/runs/${encodeURIComponent(candidate.runId)}/factory`, { cache: 'no-store', signal: state.controller.signal });
+      if (!response.ok) return;
+      const data = await response.json();
+      if (stale() || !data || typeof data !== 'object') return;
+      state.candidateFeeds.set(candidate.runId, data);
+      state.candidateFeedAt.set(candidate.runId, now);
+      read = true;
+    } catch {
+      // Left due again, as above.
+    }
+  }));
+  if (stale()) return;
+  state.candidatesLoading = false;
+  if (read) factoryPaint(state);
 }
 
 function factoryUpdateScene(state) {
@@ -798,7 +1201,7 @@ function factorySyncDim(state) {
 }
 
 function factoryPaint(state) {
-  const crew = factoryCrew(state.run, state.payload, runs);
+  const crew = factoryCrew(state.run, state.payload, runs, state.candidateFeeds);
   if (state.payload) {
     // One message per poll: the announcer keeps only its latest text.
     const news = factoryAnnouncements(state.crew && state.announced ? state.crew : null, crew);
@@ -807,6 +1210,8 @@ function factoryPaint(state) {
   }
   state.crew = crew;
   state.stage.dataset.mainState = crew.main.state;
+  // A candidate that needs you keeps a finished judge's floor lit.
+  state.stage.toggleAttribute('data-needs-you', crew.candidates.some(candidate => candidate.state === 'waiting'));
   factoryUpdateScene(state);
   factorySyncDim(state);
   const html = factoryRosterHtml(crew, { parent: factoryParent(state.run), waiting: state.scene?.waiting || 0, retired: state.scene?.retired, chart: !!state.chart })
@@ -821,6 +1226,9 @@ function factoryPaint(state) {
     if (focused) state.roster.querySelector(`[data-agent-id="${CSS.escape(focused)}"] ${control}`)?.focus({ preventScroll: true });
     factoryMarkHot(state, state.hot);
   }
+  factoryPaintTally(state);
+  // A finished run that picks up again starts the tally ticking once more.
+  if (crew.main.state === 'working' && !state.tallyTimer && !state.tallyLoading) factoryLoadTally(state);
   if (state.chart) state.chart.update(crew);
   else factoryPaintLabels(state);
   factoryPaintTicket(state);
@@ -850,7 +1258,7 @@ function factoryPaintTicket(state) {
       state.ticket.dataset.state = picked.state;
       if (picked.cloud) state.ticket.dataset.cloud = 'true';
       else delete state.ticket.dataset.cloud;
-      state.ticket.setAttribute('aria-label', `Details for ${id === 'main' ? 'the main agent' : id === 'advisor' ? 'the advisor' : agent.name}`);
+      state.ticket.setAttribute('aria-label', `Details for ${id === 'main' ? `the ${factoryMainName(state.crew.main).toLowerCase()}` : id === 'advisor' ? 'the advisor' : agent.name}`);
       state.syncTicketIcons?.();
       if (control) (state.ticket.querySelector(control) || state.ticket.querySelector('button')).focus({ preventScroll: true });
     }
@@ -878,9 +1286,13 @@ function factoryPaintLabels(state) {
   const crew = state.crew;
   const byId = new Map(crew.agents.map(agent => [agent.id, agent]));
   const retired = agent => !!state.scene?.retired.has(agent.id) && FACTORY_CLOSED.has(agent.state);
-  const wanted = new Map([['main', factoryMainLabelHtml(crew.main)],
+  const wanted = new Map([['main', factoryMainLabelHtml(crew.main, factoryJudgedText(crew))],
     ...crew.agents.map(agent => [agent.id, factoryLabelHtml(agent, retired(agent))])]);
   if (crew.advisor) wanted.set('advisor', factoryAdvisorLabelHtml(crew.advisor));
+  for (const candidate of crew.candidates) {
+    wanted.set(candidate.id, factoryIslandLabelHtml(candidate));
+    byId.set(candidate.id, candidate);
+  }
   for (const label of [...state.labels.children]) {
     if (!wanted.has(label.dataset.agentId)) label.remove();
   }
@@ -888,7 +1300,7 @@ function factoryPaintLabels(state) {
     let label = state.labels.querySelector(`[data-agent-id="${CSS.escape(id)}"]`);
     if (!label) {
       label = document.createElement('div');
-      label.className = `factory-label${id === 'main' ? ' is-main' : id === 'advisor' ? ' is-advisor' : ''}`;
+      label.className = `factory-label${id === 'main' ? ' is-main' : id === 'advisor' ? ' is-advisor' : id.startsWith('island:') ? ' is-island' : ''}`;
       label.dataset.agentId = id;
       label.hidden = true;
       state.labels.append(label);
@@ -897,7 +1309,7 @@ function factoryPaintLabels(state) {
     const node = id === 'main' ? crew.main : id === 'advisor' ? crew.advisor : agent;
     label.dataset.state = node?.state || 'unknown';
     if (agent) label.dataset.kind = agent.kind;
-    label.toggleAttribute('data-retired', !!agent && retired(agent));
+    label.toggleAttribute('data-retired', !!agent && agent.kind !== 'candidate' && retired(agent));
     if (node?.cloud) label.dataset.cloud = 'true';
     else delete label.dataset.cloud;
     if (label._html !== html) {
@@ -907,7 +1319,7 @@ function factoryPaintLabels(state) {
     }
   }
   // A phone's floor has room for a few full labels; past that, names only.
-  state.labels.classList.toggle('is-crowded', crew.agents.length > (state.stage.clientWidth < 600 ? 3 : 8));
+  state.labels.classList.toggle('is-crowded', crew.agents.length + crew.candidates.length > (state.stage.clientWidth < 600 ? 3 : 8));
 }
 
 function factoryViewControls(state) {
@@ -941,7 +1353,8 @@ function factoryFrame(state) {
   factoryViewControls(state);
   // The hall counts a delivery when its crate lands, not when the poll saw it.
   const delivered = state.scene.delivered;
-  if (delivered !== state.shownDelivered) {
+  // A judge's hall counts the candidates it judged instead (factoryPaintLabels).
+  if (delivered !== state.shownDelivered && !state.crew?.main.judge) {
     const count = state.labels.querySelector('[data-agent-id="main"] .factory-label-count');
     if (count) {
       count.hidden = !delivered;
@@ -1059,7 +1472,7 @@ function factoryBindPointer(state) {
       state.scene?.drag(event.clientX, event.clientY);
       return;
     }
-    const id = overChrome(event) ? null : pick(event);
+    const id = overChrome(event) ? null : islandLabel(event) || pick(event);
     if (id !== state.hot) factoryMarkHot(state, id);
     state.stage.style.cursor = id ? 'var(--orc-cursor-pointer, pointer)' : '';
   }, { signal });
@@ -1077,6 +1490,7 @@ function factoryBindPointer(state) {
   state.stage.addEventListener('pointercancel', endPress, { signal });
   state.stage.addEventListener('pointerleave', () => factoryMarkHot(state, null), { signal });
   const overTicket = event => state.ticket.contains(event.target);
+  const islandLabel = event => event.target.closest?.('.factory-label.is-island')?.dataset.agentId || null;
   const overChrome = event => overTicket(event) || state.controls.contains(event.target);
   const pick = event => state.chart ? rowId(event) : state.scene?.pick(event.clientX, event.clientY) || null;
   // The chart scrolls natively. A trackpad pinch zooms either view at the pointer.
@@ -1117,7 +1531,13 @@ function factoryBindPointer(state) {
       if (event.target.closest('[data-factory-close]')) close(true);
       return;
     }
-    const id = pick(event);
+    // A link (a candidate's chart node) goes where it says.
+    if (event.target.closest('a[href]')) return;
+    const id = islandLabel(event) || pick(event);
+    if (id?.startsWith('island:')) {
+      factoryVisitCandidate(state, id);
+      return;
+    }
     toggle(id, !!state.chart);
     if (!id) return;
     const row = state.roster.querySelector(`[data-agent-id="${CSS.escape(id)}"]`);
@@ -1127,9 +1547,10 @@ function factoryBindPointer(state) {
   state.roster.addEventListener('click', event => {
     if (event.target.closest('a')) return;
     const id = rowId(event);
-    if (id) toggle(id);
+    if (id?.startsWith('island:')) factoryVisitCandidate(state, id);
+    else if (id) toggle(id);
   }, { signal });
-  // A pick on the canvas leaves focus on the page, so Escape is heard there.
+  // A pick on the floor leaves focus on the page, so Escape is heard there.
   document.addEventListener('keydown', event => {
     if (event.key !== 'Escape' || !state.selected || event.defaultPrevented) return;
     if (event.target !== document.body && !state.root.contains(event.target)) return;
@@ -1139,7 +1560,7 @@ function factoryBindPointer(state) {
     close(overTicket(event));
   }, { signal });
   // The arrow keys step the pick through the roster, top to bottom, from the
-  // focused row or else the current pick, so they work after a canvas pick too.
+  // focused row or else the current pick, so they work after a pick on the floor too.
   document.addEventListener('keydown', event => {
     const step = FACTORY_ROSTER_KEYS[event.key];
     if (!step || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;

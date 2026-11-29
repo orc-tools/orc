@@ -57,6 +57,9 @@ WATCH_STALE_SECONDS = 300
 SLACK_STALE_SECONDS = 180
 DETAIL_CACHE_SECONDS = 30
 REPOS_CACHE_SECONDS = 120
+# How often the PRs behind review cards still waiting on you are checked, all
+# together in one GitHub request, page open or not.
+REVIEW_CHECK_SECONDS = 60
 SLACK_TIMEOUT = 120
 GITHUB_TIMEOUT = 45
 SEARCH_PAGES = 3
@@ -721,16 +724,21 @@ def fetch_slack(opts, channel_id=None, now=None, previous=None, open_keys=(), li
             "reactionTool": found["reactionTool"]}
 
 
-def parse_reactors(text):
-    """Who left each reaction, by emoji name, from one get_reactions result."""
+def parse_reactions(text):
+    """Who left each reaction, by emoji name, as (name, Slack user ID) pairs,
+    from one get_reactions result."""
     try:
         payload = json.loads(text)
     except ValueError:
         payload = None
     if isinstance(payload, dict) and isinstance(payload.get("result"), str):
         text = payload["result"]
-    return {name: [who for who, _user_id in REACTOR_RE.findall(people)]
-            for name, people in REACTORS_LINE_RE.findall(text)}
+    return {name: REACTOR_RE.findall(people) for name, people in REACTORS_LINE_RE.findall(text)}
+
+
+def parse_reactors(text):
+    """Who left each reaction, by emoji name, from one get_reactions result."""
+    return {name: [who for who, _user_id in people] for name, people in parse_reactions(text).items()}
 
 
 def fetch_reactors(opts, channel_id, stamps, link=None):
@@ -751,7 +759,7 @@ def fetch_reactors(opts, channel_id, stamps, link=None):
                     calls[item.get("id")] = sent["message_ts"]
             elif event.get("type") == "user" and item.get("type") == "tool_result" \
                     and item.get("tool_use_id") in calls and not item.get("is_error"):
-                found[calls[item["tool_use_id"]]] = parse_reactors(" ".join(_tool_result_texts(item.get("content"))))
+                found[calls[item["tool_use_id"]]] = parse_reactions(" ".join(_tool_result_texts(item.get("content"))))
     return found
 
 
@@ -761,23 +769,25 @@ def reactors_direct(link, opts, channel_id, stamps):
         texts, failed = link.call(opts["slackMcpUrl"], server_tool(GET_REACTIONS),
                                   {"channel_id": channel_id, "message_ts": ts})
         if not failed:
-            found[ts] = parse_reactors(" ".join(texts))
+            found[ts] = parse_reactions(" ".join(texts))
     return found
 
 
 def name_reactors(posts, previous, opts, channel_id, open_keys=(), link=None):
-    """Set each post's reactedBy: the last read's names while its reactions
-    are unchanged, else a lookup for the posts showing a picked-up reaction,
-    open PRs' newest first. A lookup that fails leaves the names unknown."""
+    """Set each post's reactedBy and reactedById: the last read's people
+    while its reactions are unchanged, else a lookup for the posts showing a
+    picked-up reaction, open PRs' newest first. A lookup that fails leaves
+    the people unknown."""
     signature = lambda post: json.dumps(post.get("reactions"), sort_keys=True)  # noqa: E731
-    known = {(post.get("ts"), signature(post)): post["reactedBy"] for post in previous or []
-             if isinstance(post, dict) and isinstance(post.get("reactedBy"), dict)}
+    known = {(post.get("ts"), signature(post)): (post["reactedBy"], post["reactedById"]) for post in previous or []
+             if isinstance(post, dict) and isinstance(post.get("reactedBy"), dict)
+             and isinstance(post.get("reactedById"), dict)}
     picked_up = set(opts["pickedUpReactions"])
     wanted = []
     for post in posts:
-        names = known.get((post["ts"], signature(post)))
-        if names is not None:
-            post["reactedBy"] = names
+        people = known.get((post["ts"], signature(post)))
+        if people is not None:
+            post["reactedBy"], post["reactedById"] = people
         elif post["ts"] and not post["bot"] and any(r["name"] in picked_up for r in post["reactions"]):
             wanted.append(post)
     if not wanted or not SLACK_CHANNEL_ID_RE.fullmatch(channel_id or ""):
@@ -790,7 +800,9 @@ def name_reactors(posts, previous, opts, channel_id, open_keys=(), link=None):
         return
     for post in batch:
         if post["ts"] in found:
-            post["reactedBy"] = found[post["ts"]]
+            people = found[post["ts"]]
+            post["reactedBy"] = {name: [who for who, _id in pairs] for name, pairs in people.items()}
+            post["reactedById"] = {name: [user_id for _who, user_id in pairs] for name, pairs in people.items()}
 
 
 def add_slack_reaction(opts, channel_id, ts, tool=None, link=None):
@@ -1304,6 +1316,86 @@ def _is_not_found(error):
     return isinstance(error, dict) and error.get("type") in ("NOT_FOUND", "FORBIDDEN")
 
 
+def _epoch(stamp):
+    """Seconds since the epoch of an iso() stamp, else None."""
+    try:
+        return datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+# A settled review card's outcome, strongest first: your approval wins over
+# the PR merging or closing.
+REVIEW_OUTCOMES = ("approved", "merged", "closed")
+
+
+def stronger_outcome(held, outcome):
+    if held is None:
+        return outcome
+    return min(held, outcome, key=REVIEW_OUTCOMES.index)
+
+
+def review_outcome(record, viewer):
+    """How a review of this PR settled on GitHub: "approved" when your
+    latest verdict is an approval, whether the PR is still open or not, else
+    "merged" or "closed" once it left the open state, else None."""
+    if viewer and viewer in (login.lower() for login in record.get("approvedBy") or []):
+        return "approved"
+    state = str(record.get("state") or "").lower()
+    return state if state in ("merged", "closed") else None
+
+
+REVIEW_CHECK_FIELDS = "state author { login } reviews(last: 100) { nodes { author { login __typename } state } }"
+
+
+def check_reviews(keys):
+    """Outcomes, like review_outcome, of the PRs keyed like key_for_url,
+    read with your login in one aliased GraphQL request per LINKED_BATCH PRs.
+    A PR still open without your approval is left out."""
+    wanted = []
+    for key in keys:
+        match = re.fullmatch(r"([^/]+)/([^#]+)#(\d+)", key or "")
+        if match:
+            wanted.append((key, match[1], match[2], int(match[3])))
+    outcomes, failure = {}, None
+    for start in range(0, len(wanted), LINKED_BATCH):
+        batch = wanted[start:start + LINKED_BATCH]
+        try:
+            outcomes.update(_check_review_batch(batch))
+        except SourceError as error:  # the other batches still count
+            failure = error
+    if failure is not None and not outcomes:
+        raise failure
+    return outcomes
+
+
+def _check_review_batch(batch):
+    """check_reviews for one aliased request."""
+    outcomes = {}
+    fields = "\n".join(
+        "p%d: repository(owner: %s, name: %s) { pullRequest(number: %d) { %s } }"
+        % (index, json.dumps(owner), json.dumps(name), number, REVIEW_CHECK_FIELDS)
+        for index, (_key, owner, name, number) in enumerate(batch))
+    data, errors = graphql("query {\nviewer { login }\n%s\n}" % fields, {}, "review-cards")
+    viewer = str((data.get("viewer") or {}).get("login") or "").lower()
+    if not viewer:
+        raise SourceError("GitHub could not check the reviewed pull requests: %s"
+                          % (_first_error(errors) if errors else "no login"))
+    for index, (key, _owner, _name, _number) in enumerate(batch):
+        repo = data.get("p%d" % index)
+        node = repo.get("pullRequest") if isinstance(repo, dict) else None
+        if not isinstance(node, dict):
+            continue
+        author = str(_actor(node.get("author")).get("login") or "")
+        reviews = [{"login": _actor(review.get("author")).get("login") or "", "state": review.get("state")}
+                   for review in _nodes(node.get("reviews")) if isinstance(review, dict)]
+        outcome = review_outcome({"state": node.get("state"),
+                                  "approvedBy": verdicts_by(reviews, author, "APPROVED")}, viewer)
+        if outcome:
+            outcomes[key] = outcome
+    return outcomes
+
+
 def _scope_clauses(orgs=(), repos=(), budget=190):
     tokens = ["org:" + org for org in orgs] + ["repo:" + repo for repo in repos]
     if not tokens:
@@ -1665,9 +1757,10 @@ def permalink(domain, channel_id, ts):
     return "https://%s/archives/%s/p%s" % (domain, channel_id, ts.replace(".", ""))
 
 
-def slack_by_pr(posts, opts):
-    """Each linked PR's Slack summary: its earliest post, and the strongest
-    state any post reached."""
+def slack_by_pr(posts, opts, you=None):
+    """Each linked PR's Slack summary: its earliest post, the strongest state
+    any post reached, and whether `you` (the viewer's Slack user ID) left a
+    picked-up reaction on any of its posts."""
     workspace = re.sub(r"^https?://", "", opts.get("slackWorkspaceUrl") or "").strip("/")
     grouped = collections.defaultdict(list)
     for post in sorted(posts, key=lambda p: p["epoch"]):
@@ -1686,12 +1779,15 @@ def slack_by_pr(posts, opts):
         # like for picked up.
         marks = [name for name in opts["pickedUpReactions"] if ("check" in name) == (state == "approved")]
         by = [who for post, _ in entries for name in marks for who in (post.get("reactedBy") or {}).get(name) or []]
+        by_you = bool(you) and state != "waiting" and any(
+            you in ((post.get("reactedById") or {}).get(name) or [])
+            for post, _ in entries for name in opts["pickedUpReactions"])
         result[key] = {"tag": tag, "tags": sorted({t for _, t in entries}),
                        "postedAt": iso(first["epoch"]), "postedBy": first["postedBy"],
                        "channel": first["channel"],
                        "permalink": permalink(first["domain"] or workspace, first["channelId"], first["ts"]),
                        "reactions": [{"name": n, "count": c} for n, c in reactions.items()],
-                       "state": state, "by": list(dict.fromkeys(by))}
+                       "state": state, "by": list(dict.fromkeys(by)), "byYou": by_you}
     return result
 
 
@@ -1759,6 +1855,18 @@ def stale_rows(posts, slack, records, orc_runs, requested_keys, now):
     return rows
 
 
+def slack_self(posts, authors, viewer):
+    """The viewer's Slack user ID: whoever posts the viewer's own PRs most
+    often. Slack's reactions name people by ID, so this tells your 👀 apart."""
+    if not viewer:
+        return None
+    counts = collections.Counter(
+        post["userId"] for post in posts
+        if not post["bot"] and post.get("userId")
+        and any(authors.get(link["key"], "").lower() == viewer.lower() for link in post["links"]))
+    return counts.most_common(1)[0][0] if counts else None
+
+
 def detect_team(posts, authors, viewer):
     counts, latest = collections.Counter(), {}
     for post in posts:
@@ -1811,7 +1919,8 @@ def assemble(state, opts, refreshing, now=None):
         for record in github[group]:
             records[key_for_url(record["url"])] = record
     requested_keys = {key_for_url(r["url"]) for r in github["requested"]}
-    slack = slack_by_pr(posts, opts)
+    authors = {key: record["author"] for key, record in records.items()}
+    slack = slack_by_pr(posts, opts, slack_self(posts, authors, viewer))
     orc_runs = state.get("orcRuns") or {}
     posted = {key: records[key] for key in slack
               if key in records and records[key]["state"] == "OPEN" and not records[key]["isDraft"]
@@ -1853,7 +1962,6 @@ def assemble(state, opts, refreshing, now=None):
     for row in mine:
         row["actionReasons"] = action_reasons(row)
     link_related(mine)
-    authors = {key: record["author"] for key, record in records.items()}
     return {
         "viewer": {"login": viewer} if viewer else None,
         "onboardingComplete": opts.get("repoScope") is not None,
@@ -2003,6 +2111,12 @@ class Manager:
         self._details = {}
         self._remotes = {}
         self._repos_cache = None
+        # What the review-card check found, as {key: (outcome, checked at)},
+        # kept for the server's life unless a newer saved read finds the PR
+        # waiting on you again.
+        self._review_outcomes = {}
+        self._review_checked_at = None
+        self._review_checking = False
 
     def options(self):
         config, _mtime, _error = self.read_config()
@@ -2229,23 +2343,66 @@ class Manager:
         self.request_refresh(force=True, after_save=True, check=True)
         return self.slack_status()
 
-    def approved_by_you(self):
-        """Keys, like key_for_url, of the open PRs by others whose latest
-        verdict from you is an approval, from the last saved GitHub read. A
-        local review of one of them is settled: you approved it on GitHub."""
-        opts, _config = self.options()
-        if opts.get("repoScope") is None:
-            return set()
+    def review_outcomes(self, waiting=()):
+        """How the PR behind each local review settled on GitHub, keyed like
+        key_for_url: "approved" once your latest verdict is an approval, else
+        "merged" or "closed". The last saved GitHub read counts PRs in any
+        state, so an approval followed by a quick merge is not missed. The
+        PRs in `waiting`, the review cards still on Ready or Needs you, are
+        checked in one background GitHub request at most every
+        REVIEW_CHECK_SECONDS until each settles."""
+        opts, config = self.options()
+        outcomes = {}
         with self._lock:
-            data = self._state_locked()["github"].get("data") or {}
-        viewer = (data.get("viewer") or "").lower()
-        if not viewer:
-            return set()
-        scope = _effective_scope(opts)
-        return {key_for_url(record["url"]) for group in ("requested", "reviewed", "linked")
-                for record in data.get(group) or []
-                if record.get("state") == "OPEN" and in_scope(record["repo"], scope)
-                and viewer in (login.lower() for login in record.get("approvedBy") or [])}
+            state = self._state_locked()
+            data = state["github"].get("data") or {}
+            # When the saved GitHub data was read; a failed refresh keeps the
+            # old data and leaves this alone.
+            read_at = _epoch(state["github"].get("fetchedAt"))
+            viewer = (data.get("viewer") or "").lower()
+            records = [record for group in ("requested", "reviewed", "linked") for record in data.get(group) or []]
+            if viewer:
+                # A saved read newer than the check that finds the PR open and
+                # waiting again, after a dismissed approval or a reopen, wins.
+                for record in records:
+                    key = key_for_url(record["url"])
+                    held = self._review_outcomes.get(key)
+                    if (held and read_at is not None and held[1] < read_at
+                            and record.get("state") == "OPEN" and review_outcome(record, viewer) is None):
+                        del self._review_outcomes[key]
+            for key, (outcome, _checked_at) in self._review_outcomes.items():
+                outcomes[key] = stronger_outcome(outcomes.get(key), outcome)
+        if viewer and opts.get("repoScope") is not None:
+            scope = _effective_scope(opts)
+            for record in records:
+                outcome = review_outcome(record, viewer)
+                if outcome and in_scope(record["repo"], scope):
+                    key = key_for_url(record["url"])
+                    outcomes[key] = stronger_outcome(outcomes.get(key), outcome)
+        pending = sorted(key for key in waiting if key and key not in outcomes)
+        if pending and integrations.enabled(config, "github"):
+            now = self.clock()
+            with self._lock:
+                due = not self._review_checking and (
+                    self._review_checked_at is None or now - self._review_checked_at >= REVIEW_CHECK_SECONDS)
+                if due:
+                    self._review_checking, self._review_checked_at = True, now
+            if due:
+                try:
+                    self._start(lambda: self._check_reviews(pending, now))
+                except Exception:
+                    with self._lock:
+                        self._review_checking = False
+        return outcomes
+
+    def _check_reviews(self, keys, checked_at):
+        try:
+            found = check_reviews(keys)
+        except Exception:  # the next check tries again; the run list never waits on it
+            found = {}
+        with self._lock:
+            self._review_outcomes.update((key, (outcome, checked_at)) for key, outcome in found.items())
+            self._review_checking = False
 
     def repositories(self, query="", force=False):
         """Organizations and repositories the viewer can select in onboarding."""
@@ -2554,7 +2711,7 @@ class Manager:
                   "commits": (node.get("commitCount") or {}).get("totalCount") or 0,
                   "review": self.review_availability(record["repo"], config),
                   "merge": merge_availability(record, node.get("id"), node.get("headRefOid"),
-                                              repo.get("viewerDefaultMergeMethod"))}
+                                              repo.get("viewerDefaultMergeMethod"), viewer)}
         if known:
             result["waitingSince"] = known.get("waitingSince")
             result["actionReasons"] = known.get("actionReasons") or []
@@ -2642,6 +2799,10 @@ class Manager:
                     mine["count"] += int(added)
                 else:
                     post["reactions"].append({"name": PICKED_UP_REACTION, "count": 1})
+                # The next read would match these counts and keep the old
+                # names, so forget them: that read asks Slack who reacted.
+                post.pop("reactedBy", None)
+                post.pop("reactedById", None)
                 self._save(state)
             self._details.clear()
             summary = slack_by_pr(visible_slack_posts(state, opts), opts)
@@ -2668,11 +2829,13 @@ class Manager:
         return {"available": True, "reason": None, "project": project}
 
 
-def merge_availability(record, node_id, head, default_method):
+def merge_availability(record, node_id, head, default_method, viewer):
     method = default_method if default_method in MERGE_METHODS else "MERGE"
     reason = None
     if record["state"] != "OPEN":
         reason = "This pull request is already %s." % record["state"].lower()
+    elif not viewer or (record["author"] or "").lower() != viewer.lower():
+        reason = "Orc only merges your own pull requests. Merge this one on GitHub."
     elif record["isDraft"]:
         reason = "Mark it ready for review on GitHub before merging."
     elif record["mergeable"] == "CONFLICTING":

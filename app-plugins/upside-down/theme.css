@@ -369,6 +369,7 @@
 :root[data-upside-down] .run:has(.state-reviewing, .state-done) .name::before { color: var(--purple); box-shadow: var(--upside-down-lamp-on); }
 :root[data-upside-down] .run:has(.state-ready) .name::before { color: var(--upside-down-bulb-3); box-shadow: var(--upside-down-lamp-on); }
 :root[data-upside-down] .run:has(.state-started, .state-waiting) .name::before { color: var(--upside-down-bulb-2); box-shadow: var(--upside-down-lamp-on); }
+:root[data-upside-down] .run:has(.state-idle) .name::before { color: var(--upside-down-bulb-2); box-shadow: var(--upside-down-lamp-on); }
 :root[data-upside-down] .run:has(.state-cancelled) .name::before { color: var(--muted); box-shadow: var(--upside-down-lamp-on); }
 :root[data-upside-down] .run:has(.state-blocked) .name::before { color: var(--upside-down-bulb-1); box-shadow: var(--upside-down-lamp-alert); }
 /* The bulb says a session is live by flickering, so the row's own dot goes. */

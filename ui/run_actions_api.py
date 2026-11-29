@@ -12,7 +12,6 @@ import run_relationships
 
 JSON_ACTIONS = {
     "send-answers": "send_answers",
-    "btw": "send_btw",
     "send-failed": "send_failed",
     "answer-question": "answer_question",
     "send-review": "send_review",
@@ -28,11 +27,9 @@ JSON_ACTIONS = {
     "worktree-app": "worktree_app_action",
     "artifact-feedback-draft": "artifact_feedback_draft",
     "artifact-feedback-submit": "artifact_feedback_submit",
-    "artifact-feedback-thread": "artifact_feedback_thread",
 }
 
 RUN_ACTIONS = {
-    "planning-done": "planning_done",
     "plan-reveal": "plan_reveal",
     "push-main": "push_main",
     "deploy-retry": "deploy_retry",
@@ -42,12 +39,13 @@ RUN_ACTIONS = {
 SPECIAL_ACTIONS = {
     "chat-send", "chat-stop", "chat-send-now", "chat-retry",
     "chat-resume-queue", "focus", "start-now", "plan-review-submit",
-    "grilling-review-submit", "clarification-review-submit", "question-set-submit", "open-session",
+    "clarification-review-submit", "question-set-submit", "open-session",
     "reopen-session", "open-terminal", "terminal-tab", "run-script",
     "worktree-launch", "open-in", "needs-you-run", "needs-you-open",
     "rescue", "attachments", "pr-body", "pr-body-update",
     "pr-replies", "pr-review", "reviewer-request", "pr-review-post",
     "merge-queue", "merge-queue-retry", "merge-queue-resolve", "merge-participant",
+    "evals-judge", "evals-pick",
 }
 ALLOWED_ACTIONS = JSON_ACTIONS.keys() | RUN_ACTIONS.keys() | SPECIAL_ACTIONS | {"delivery-groups"}
 
@@ -144,7 +142,7 @@ class Service:
             if action == "chat-resume-queue":
                 return handler.chat_resume_queue(run_id)
             if action == "chat-stop":
-                return handler.chat_stop(run_id)
+                return handler.chat_stop(run_id, options)
             if action == "chat-send-now":
                 return handler.chat_send_now(run_id, options)
             if action == "chat-retry":
@@ -360,7 +358,8 @@ class Service:
                     args.append("--post-replies")
                 error, already = self.runtime["run_pr_cli"](run_id, args)
             else:
-                error, already = self.runtime["deliver_ship_pr"](run_id, data["action"], data.get("authorityDigest")), False
+                error, already = self.runtime["deliver_ship_pr"](
+                    run_id, data["action"], data.get("authorityDigest"), gate=meta["phase"]), False
             if error:
                 return handler.json_error(409, error)
             return handler.send_body(json.dumps({"alreadyPushed": True} if already else {}).encode(),
@@ -368,10 +367,17 @@ class Service:
         if action == "send-answers" and isinstance(data, dict) \
                 and data.get("action") == "bring-to-main":
             return handler.send_answers(run_id, data)
+        if action in ("evals-judge", "evals-pick"):
+            # The pick merges a child, which takes the child's own run lock.
+            if not self.runtime["_origin_may_mutate"](handler.headers):
+                return handler.json_error(403, "cross-site request rejected")
+            if not isinstance(data, dict):
+                return handler.send_error(400)
+            if action == "evals-judge":
+                return handler.evals_judge(run_id)
+            return handler.evals_pick(run_id, data.get("childRunId"))
         if action == "plan-review-submit":
             return handler.plan_review_submit(run_id, data)
-        if action == "grilling-review-submit":
-            return handler.grilling_review_submit(run_id, data)
         if action == "clarification-review-submit":
             return handler.clarification_review_submit(run_id, data)
         if action == "question-set-submit":

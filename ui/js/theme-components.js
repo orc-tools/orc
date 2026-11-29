@@ -177,10 +177,13 @@ export function renderThemeTabBar(tabs, fallbackHtml) {
     }
   }
   const hasIndicator = themeCompHasAttrValue(root, 'data-part', 'tab-indicator');
+  const hasHoverIndicator = themeCompHasAttrValue(root, 'data-part', 'tab-hover-indicator');
   const html = (String(root.tagName || '').toLowerCase() === 'div' && !root.getAttribute?.('class') && !root.getAttribute?.('data-part')
     ? root.innerHTML : root.outerHTML) || '';
   if (!html) return fallbackHtml;
-  return html + (hasIndicator ? '' : '<span class="tab-indicator" data-part="tab-indicator" aria-hidden="true"></span>');
+  return html
+    + (hasIndicator ? '' : '<span class="tab-indicator" data-part="tab-indicator" aria-hidden="true"></span>')
+    + (hasHoverIndicator ? '' : '<span class="tab-hover-indicator" data-part="tab-hover-indicator" aria-hidden="true"></span>');
 }
 
 export function mountSidebarHeadSlot(data = {}) {

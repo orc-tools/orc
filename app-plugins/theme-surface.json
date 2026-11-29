@@ -213,7 +213,7 @@
       },
       {
         "name": "--factory-stage-bg",
-        "what": "The backdrop behind the Factory tab's canvas"
+        "what": "The ground behind the Factory floor, set from the floor's skin"
       },
       {
         "name": "--settled-shelf-bg",
@@ -336,6 +336,10 @@
       {
         "name": "--tab-indicator-color",
         "what": "Fill of the sliding active tab indicator"
+      },
+      {
+        "name": "--tab-hover-indicator-color",
+        "what": "Fill of the sliding hover pill behind an inactive run tab"
       },
       {
         "name": "--composer-border-width",
@@ -735,7 +739,11 @@
       },
       {
         "name": "nc-send",
-        "what": "The new-run screen's Start button, inside its composer; it carries [disabled] until there is something to send and [hidden] when Copy prompt takes its place"
+        "what": "The new-run screen's primary action button, inside its composer; it carries [disabled] until there is something to send"
+      },
+      {
+        "name": "nc-start",
+        "what": "The new-run screen's split button around nc-send: its ::part(trigger) is the arrow that opens the Plan first / Build now menu, and ::part(menu) is that menu; it carries [data-no-choice] while the draft or another control already decides what Enter starts"
       },
       {
         "name": "chat-stop",
@@ -904,6 +912,10 @@
         "what": "The Factory tab's summary line"
       },
       {
+        "name": "factory-tally",
+        "what": "The run's tokens, agent time and cost under the Factory's main agent"
+      },
+      {
         "name": "factory-agent",
         "what": "An agent row beside the Factory floor"
       },
@@ -980,12 +992,20 @@
         "what": "The label on a run whose branch is pushed"
       },
       {
+        "name": "merged-tag",
+        "what": "The Merged label beside a merged run's title"
+      },
+      {
         "name": "live-tag",
         "what": "The label on a run with a live preview"
       },
       {
         "name": "evals-candidate-tag",
         "what": "An evals candidate's model, which titles its row under the parent"
+      },
+      {
+        "name": "state-idle",
+        "what": "State class: idle, waiting for your turn"
       },
       {
         "name": "state-started",
@@ -1034,6 +1054,10 @@
       {
         "name": "tab-indicator",
         "what": "The sliding marker under the selected run tab"
+      },
+      {
+        "name": "tab-hover-indicator",
+        "what": "The sliding hover pill behind an inactive run tab"
       },
       {
         "name": "dot",
@@ -1256,6 +1280,10 @@
         "what": "The sliding active indicator behind the selected tab"
       },
       {
+        "name": "tab-hover-indicator",
+        "what": "The sliding hover pill behind an inactive run tab"
+      },
+      {
         "name": "answer-card",
         "what": "The inline invitation card when questions are waiting"
       },
@@ -1285,7 +1313,7 @@
       },
       {
         "name": "factory-stage",
-        "what": "The 3D stage area inside the Factory tab"
+        "what": "The floor's stage area inside the Factory tab"
       },
       {
         "name": "factory-roster",
@@ -1488,20 +1516,21 @@
         ]
       },
       "factory.js": {
-        "what": "The Factory engine; a skin is the second argument",
+        "what": "The Factory engine, a flat SVG floor; a skin is the second argument",
         "exports": [
           "createFactory",
+          "createKit",
           "stock"
         ]
       },
       "factory-layout.js": {
-        "what": "Where Factory stations stand, and the camera a painted floor is seen through",
+        "what": "Where Factory stations stand on the flat floor, tipped back by TILT",
         "exports": [
           "CAPACITY",
-          "DOOR",
-          "HALL",
-          "createLayout",
-          "paintedCamera"
+          "HALL_RIM",
+          "STATION_RIM",
+          "TILT",
+          "slotPosition"
         ]
       },
       "swamp.js": {

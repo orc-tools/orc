@@ -6,13 +6,14 @@ import { fetchConfigData, normPath } from './config-data.js';
 import { ncCurrentProject, ncFetchProjects, ncProjectName, ncProjects, ncSwitchProject, refresh, routeWithViewTransition, setSoundsEnabled, syncSettingsPowerMode, closeSettingsToOrigin } from './activity.js';
 import { openQueueModeModal } from './queue-mode-modal.js';
 import { STATUS_VALUES, controlForkLocked, forkIntoComposer } from './control.js';
-import { bindContextMenu, placeContextMenu } from './context-menu.js';
+import { bindContextMenu, hideContextMenu, placeContextMenu } from './context-menu.js';
 import { closeImageMenu, isImageMenuOpen, wasImageMenuDismissedOverLightbox } from './image-menu.js';
 import { $, LINK_TYPE_LABELS, POWER_MODES, RUN_MODE_LABEL, announce, applyStatusPatch, artifactRoute, esc, fileUrl, isReadOnlyRun, powerMode, runs, selectArtifact, previewThemeMode, setPowerMode, setSidebarProjectOrder, setThemeMode, sidebarProjectOrder, syncOpenArtifactThemes, themeMode, toast, tabsFor } from './core.js';
 import { changeRunPause, clearMergeQueue, openAddProject, openCancel, openLinkPr, openQueueDialog, patchRun, postLinkAction, postOpenTerminal, postProjectScript, resumeId } from './dialogs.js';
 import { diffHiddenFindCounts, q } from './diff.js';
 import { projectOrderKeys, queryRank, rememberSettle, renderList, runProject, selectProjectFilter } from './filters.js';
 import { runPauseActions } from './run-presentation.js';
+import { PALETTE_INSIDE_ROWS, contentQuery, contentResult, insideHeading, insideHits, nextInsideHits, moreText, onContentResults, whereText } from './run-content-search.js';
 import { openMergePlanner } from './merge-plan.js';
 import { animationsOff, onReducedMotionChange, setAnimationsOff, systemReducedMotion } from './motion.js';
 import { openYearInReview } from './secondary-screens.js';
@@ -24,10 +25,10 @@ import { setCustomSounds, setEventSounds } from './sound.js';
 import { trackUsage } from './usage-tracking.js';
 import { setShortcutOverrides, shortcutMatches } from './shortcuts.js';
 import { configurablePlugins, pluginCommands } from './app-plugins.js';
-import { pluginGitFields, requestPluginGitInstall } from './plugin-settings.js';
+import { requestPluginGitInstall } from './plugin-settings.js';
 import { downloadPrivatePlugin, formatBytes, revealInFinder } from './finder.js';
 import {
-  basicsAccents, chooseFunMode, defaultTheme, isCustomAccent, paintedFunMode, pickableFunModes, previewBasicsAccent, previewFunMode, savedBasicsAccent,
+  basicsAccents, chooseFunMode, defaultTheme, isCustomAccent, paintedFunMode, pendingFunMode, pickableFunModes, previewBasicsAccent, previewFunMode, savedBasicsAccent,
   savedCustomAccent, savedFunMode, setBasicsAccent,
 } from './fun-modes.js';
 // ---- command palette (Cmd/Ctrl+K) ----
@@ -43,7 +44,12 @@ import {
   // so the project switcher does not dump the user in a ⌘K root list they never saw.
   let floorTier = 'root';
   let query = '';
+  let insideLimit = 0;
   let rows = [];
+  // A row with an `optionKey` keeps its option id when rows arrive around it, so a
+  // late group (Search runs' content matches) leaves the selection where it was.
+  const optionIdOf = (row, index) => (row.optionKey ? `key:${row.optionKey}` : String(index));
+  const rowByOptionId = id => rows.find((row, index) => optionIdOf(row, index) === String(id));
   let openGeneration = 0;
 
   // The palette predates the shared combobox's field chrome. Keep the shared
@@ -422,7 +428,7 @@ import {
   const runLabel = r => (r.meta || {}).title || (r.meta || {}).sourceRef || runName(r);
 
   function runRow(r) {
-    return { label: runLabel(r), track: 'Open run', sub: r.id, action: () => { location.hash = encodeURIComponent(r.id); closePalette(); } };
+    return { optionKey: `run:${r.id}`, label: runLabel(r), track: 'Open run', sub: r.id, action: () => { location.hash = encodeURIComponent(r.id); closePalette(); } };
   }
 
   // ---- current-run tier: commands scoped to whatever run the hash names ----
@@ -829,7 +835,7 @@ import {
         else location.hash = 'settings/orchestrate';
       },
     });
-    cmds.push({ label: 'Add plugin…', sub: 'Paste a Git URL, or browse plugins', keywords: ['install plugin', 'plugin from git'], action: () => resetTier('add-plugin') });
+    cmds.push({ label: 'Add plugin…', sub: 'Install from a Git link', keywords: ['install plugin', 'plugin from git'], action: () => { closePalette(); requestPluginGitInstall(); } });
     cmds.push({ label: 'Browse plugins', sub: 'Manage plugins in Settings', action: () => { location.hash = 'settings/plugins'; closePalette(); } });
     for (const plugin of configurablePlugins()) cmds.push(pluginSettingsRow(plugin));
     const queueModeOn = powerMode === 'low';
@@ -1041,7 +1047,7 @@ import {
     const input = combo.shadowRoot?.querySelector('input');
     const optionId = input?.getAttribute('aria-activedescendant');
     const option = optionId ? combo.shadowRoot.getElementById(optionId) : null;
-    const row = option ? rows[Number(option.dataset.optionId)] : null;
+    const row = option ? rowByOptionId(option.dataset.optionId) : null;
     if (tier === 'theme') paintThemeMode(row?.themeMode || themeMode);
     else if (tier === 'basics-accent' && funThemePreviewing) {
       paintFunTheme('basics');
@@ -1062,7 +1068,8 @@ import {
     setTimeout(() => {
       if (!funThemePreviewing) return;
       funThemeStart = savedFunMode();
-      funThemePainted = paintedFunMode();
+      // A theme still loading is about to paint, so the highlight repaints over it.
+      funThemePainted = pendingFunMode() || paintedFunMode();
       nameThemeInBanner();
       render();
       followPreviewHighlight();
@@ -1106,24 +1113,6 @@ import {
       action: () => { closePalette(); ncSwitchProject(project.path); },
     }));
   }
-  // Add plugin: the query is the address to install from, not a filter, so
-  // both rows always show. A pasted GitHub page names the branch it shows.
-  // owner/repo for a GitHub address, so the row names the repository rather
-  // than cutting a long URL off mid-way. Any other address shows as typed.
-  const gitRepoName = url => url.match(/^(?:https:\/\/github\.com\/|git@github\.com:)([\w.-]+\/[\w.-]+?)(?:\.git)?$/i)?.[1] || url;
-  function addPluginRows(q) {
-    const text = q.trim();
-    const fields = pluginGitFields(text);
-    const install = text
-      ? { label: `Install from ${gitRepoName(fields.url)}`, track: 'Add plugin from Git', notranslate: true,
-        sub: fields.branch ? `Branch ${fields.branch}` : 'Pick its branch next',
-        action: () => { closePalette(); requestPluginGitInstall(fields); } }
-      : { label: 'Install from Git…', track: 'Add plugin from Git', sub: 'Paste the repository or its GitHub page above',
-        action: () => { closePalette(); requestPluginGitInstall(); } };
-    const browse = { label: 'Browse plugins', sub: 'Open the plugins page in Settings',
-      action: () => { location.hash = 'settings/plugins'; closePalette(); } };
-    return [install, browse];
-  }
   // Kept out of the query filter: a search that finds no project is exactly
   // when adding one is wanted. What was typed, a path or a name to search for,
   // is carried into the dialog.
@@ -1152,7 +1141,7 @@ import {
   // and out of the result count so a filtered-to-empty tier still reads "No
   // results". The footer already documents the esc shortcut, so no `sub` hint.
   function backRow() {
-    return { label: 'Back', back: true, action: pop };
+    return { optionKey: 'back', label: 'Back', back: true, action: pop };
   }
   // Runs listed in the palette read as project sections — a row otherwise
   // carries only its run id, so which project it belongs to is invisible here.
@@ -1195,6 +1184,47 @@ import {
       return a.label.localeCompare(b.label);
     }), ...countRow];
   }
+  // Below the title matches, the runs found by what is inside them, each saying
+  // where. A run that matched by title stays up there, once.
+  function insideGroups(q) {
+    if (typeof contentResult !== 'function') return [];
+    const result = contentResult(q);
+    const byId = new Map(runs.map(r => [r.id, r]));
+    const titled = { has: id => queryRank(byId.get(id), q) === 0 };
+    const options = { known: byId, exclude: titled };
+    const { hits: shown, count } = insideHits(result, { ...options, limit: insideLimit || PALETTE_INSIDE_ROWS });
+    const pending = result.status === 'loading' || !!result.indexing;
+    if (!pending && !count) return [];
+    const groupRows = shown.map(hit => ({ ...runRow(byId.get(hit.id)), optionKey: `inside:${hit.id}`, sub: whereText(hit) }));
+    const more = count - shown.length;
+    if (more > 0) groupRows.push({
+      optionKey: 'inside-more', label: moreText(more), track: 'Show more matching runs',
+      action: async () => {
+        const generation = openGeneration;
+        try {
+          const fresh = await nextInsideHits(q, options, shown);
+          if (!dialog.open || generation !== openGeneration || tier !== 'runs' || q !== contentQuery(query)) return;
+          insideLimit = Math.max(insideLimit, shown.length + fresh.length);
+          render();
+          if (fresh.length) {
+            const index = rows.findIndex(row => row.optionKey === `inside:${fresh[0].id}`);
+            if (index >= 0) combo.setActive(index, true);
+          }
+        } catch {
+          toast('Could not load more runs. Try again.');
+        }
+      },
+    });
+    if (pending) groupRows.push({ optionKey: 'inside-status', label: insideHeading(result, count), disabled: true });
+    return [{ key: 'inside', label: 'Found inside runs', rows: groupRows }];
+  }
+  // The runs listed by title: a run found inside whose title only matches
+  // loosely goes to the content group instead, where it says what matched.
+  function titledRuns(q) {
+    const result = typeof contentResult === 'function' ? contentResult(q) : null;
+    const insideIds = new Set(result ? result.hits.map(hit => hit.id) : []);
+    return runs.filter(r => (insideIds.has(r.id) ? queryRank(r, q) === 0 : true));
+  }
   function buildGroups() {
     const q = query.trim().toLowerCase();
     // A match at the start of the label, then at the start of a word, beats one
@@ -1225,6 +1255,9 @@ import {
     const above = tier !== floorTier ? [backRow()] : [];
     const subTier = tierRows => [{ label: null, rows: [...above, ...filterRows(tierRows)] }];
     if (tier === 'runs') {
+      // With a query, Back follows the results, so the best match is the one
+      // selected and Enter opens it.
+      if (q) return [...projectGroups(titledRuns(q), q, runRow, RUN_ROWS), ...insideGroups(q), { label: null, rows: above }];
       return [{ label: null, rows: above }, ...projectGroups(runs, q, runRow, RUN_ROWS)];
     }
     if (tier === 'project') return subTier(projectRows());
@@ -1235,7 +1268,6 @@ import {
     if (tier === 'switch-project') {
       return [{ label: null, rows: [...above, ...filterRows(switchProjectRows()), addProjectRow(query.trim())] }];
     }
-    if (tier === 'add-plugin') return [{ label: null, rows: [...above, ...addPluginRows(query)] }];
     if (tier === 'theme') return subTier(themeRows());
     if (tier === 'private-plugin') {
       return subTier(installerPrivatePlugins.map(plugin => ({
@@ -1306,7 +1338,7 @@ import {
       id: `cmdk-group-${gi}`,
       label: g.label || '',
       options: [...g.rows].sort((a, b) => rows.indexOf(a) - rows.indexOf(b)).map(row => ({
-        id: String(rows.indexOf(row)),
+        id: optionIdOf(row, rows.indexOf(row)),
         label: row.active ? `${row.label} ✓` : row.label,
         description: [row.sub, row.active && !row.basicsAccent ? '(current)' : ''].filter(Boolean).join(' · ') || undefined,
         keywords: query ? [query] : undefined,
@@ -1318,7 +1350,6 @@ import {
       : tier === 'merge-queue' ? 'Open merge queue — Choose project'
       : tier === 'clear-merge-queue' ? 'Clear merge queue — Choose project'
       : tier === 'switch-project' ? 'Switch project'
-      : tier === 'add-plugin' ? 'Add plugin'
       : tier === 'theme' ? 'Toggle dark mode'
       : tier === 'private-plugin' ? 'Download private plugin'
       : tier === 'fun-theme' ? 'Toggle theme'
@@ -1329,7 +1360,6 @@ import {
     combo.setAttribute('placeholder', tier === 'runs' ? 'Search runs…' : tier === 'project' ? 'Search projects…'
       : tier === 'merge-queue' || tier === 'clear-merge-queue' ? 'Search projects…'
       : tier === 'switch-project' ? 'Search projects to switch to…'
-      : tier === 'add-plugin' ? 'Paste a Git repository URL…'
       : tier === 'basics-accent' ? 'Filter colours…'
       : tier === 'theme' || tier === 'fun-theme' ? 'Filter themes…' : tier === 'status' ? 'Filter statuses…'
       : tier === 'link-type' ? 'Choose a link type…' : tier === 'link-target' ? 'Search runs to link…'
@@ -1339,14 +1369,13 @@ import {
     combo.setAttribute('aria-label', tier === 'project' ? 'Search projects to filter by'
       : tier === 'merge-queue' || tier === 'clear-merge-queue' ? 'Search projects for merge queue'
       : tier === 'switch-project' ? 'Search projects to switch to'
-      : tier === 'add-plugin' ? 'Git repository URL of the plugin to add'
       : tier === 'basics-accent' ? 'Filter Basics accent colours'
       : 'Search runs or commands');
   }
   // Rows built from runs, tickets, projects or saved views carry a `track`
   // name so their user-content label never reaches usage analytics.
-  function runAt(idx) {
-    const row = rows[idx];
+  function runAt(id) {
+    const row = rowByOptionId(id);
     if (!row || row.disabled || !row.action) return;
     trackUsage('palette.command', `Palette › ${row.track || row.label}`, { tier });
     row.action();
@@ -1355,6 +1384,7 @@ import {
     if (tier === 'pairing' && next !== 'pairing') pairingGeneration++;
     if (next !== 'basics-accent' && next !== 'fun-theme' && (tier === 'fun-theme' || tier === 'basics-accent')) endFunThemePreview();
     if (tier === 'theme' && next !== 'theme') endThemeModePreview();
+    insideLimit = 0;
     tier = next; query = ''; combo.value = '';
     render(true);
     focusPaletteInput();
@@ -1421,7 +1451,10 @@ import {
   };
   // Arrows, Home, End, Enter and the aria-activedescendant that follows them
   // belong to <orc-combobox>; Backspace-to-pop is this palette's own tier idiom.
-  combo.addEventListener('input', () => { query = combo.value; render(true); });
+  combo.addEventListener('input', () => { insideLimit = 0; query = combo.value; render(true); });
+  // Content matches arrive after the title matches; drawing them keeps the
+  // selection where it was.
+  if (typeof onContentResults === 'function') onContentResults(term => { if (dialog.open && tier === 'runs' && term === contentQuery(query)) render(); });
   let pointerPosition = null;
   document.addEventListener('pointermove', event => {
     const moved = pointerPosition
@@ -1431,7 +1464,7 @@ import {
     // Replacing results beneath a parked pointer must not change selection.
     if (!moved && event.composedPath().includes(combo)) event.stopPropagation();
   }, true);
-  combo.addEventListener('activate', e => { runAt(Number(e.detail.id)); });
+  combo.addEventListener('activate', e => { runAt(e.detail.id); });
 
   // A row's `menu` holds its secondary actions, opened by right-click or the
   // keyboard's context-menu keys. The menu is a popover so it paints above the
@@ -1440,18 +1473,15 @@ import {
   let rowMenuItems = [];
   function closeRowMenu({ refocus = false } = {}) {
     if (rowMenu.hidden) return;
-    rowMenu.hidden = true;
-    if (rowMenu.matches(':popover-open')) rowMenu.hidePopover();
+    hideContextMenu(rowMenu);
     if (refocus) focusPaletteInput();
   }
   function openRowMenu(option, x, y) {
-    const row = rows[Number(option.dataset.optionId)];
+    const row = rowByOptionId(option.dataset.optionId);
     if (!row || !row.menu || row.disabled) return false;
     rowMenuItems = row.menu;
     rowMenu.setAttribute('aria-label', `${row.label} options`);
     rowMenu.innerHTML = row.menu.map((item, index) => `<button type="button" role="menuitem" data-index="${index}">${esc(item.label)}${item.sub ? `<span class="run-menu-sub">${esc(item.sub)}</span>` : ''}</button>`).join('');
-    rowMenu.hidden = false;
-    rowMenu.showPopover?.();
     placeContextMenu(rowMenu, option, x, y);
     return true;
   }
@@ -1870,6 +1900,12 @@ if (window.ORC_INSTANCE?.browserOnly && !window.ORC_INSTANCE.remote) {
   badge.tabIndex = 0;
   badge.setAttribute('aria-describedby', 'preview-root');
   const anchor = $('preview-anchor');
+  const heading = anchor.parentElement;
+  // A diagonal from the badge to the wider path crosses the empty heading.
+  // Keep the path available there until the pointer reaches its next target.
+  heading.addEventListener('pointerout', event => {
+    anchor.toggleAttribute('data-crossing-title', event.relatedTarget === heading && anchor.contains(event.target));
+  });
   anchor.addEventListener('keydown', event => {
     if (event.key === 'Escape') anchor.setAttribute('data-dismissed', '');
   });

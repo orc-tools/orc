@@ -3,7 +3,7 @@ import { mediaKind } from './chat-timeline.js';
 // One player for the page, so starting a run's clips stops any others. The
 // chat's clip button and the Assets tab both drive it, so they always agree
 // about what is playing.
-let current = null;   // { runId, paths, urlFor, index, media, paused, pendingAt, failed }
+let current = null;   // { runId, owner, paths, urlFor, index, media, paused, pendingAt, failed }
 let lastError = null; // { runId, message }
 const listeners = new Set();
 const timeListeners = new Set();
@@ -22,8 +22,8 @@ export function onClipTime(fn) {
   timeListeners.add(fn);
 }
 
-export function clipPlayback(runId) {
-  if (current?.runId !== runId) return null;
+export function clipPlayback(runId, owner) {
+  if (!current || current.runId !== runId || (owner && current.owner !== owner)) return null;
   const { media } = current;
   return {
     path: current.paths[current.index], index: current.index, count: current.paths.length,
@@ -39,10 +39,10 @@ export function clipError(runId) {
 
 // Plays `paths` in turn from `index`, `at` seconds in. `paused` cues the clip
 // without starting it, for a seek or a step while paused.
-export function playClips(runId, paths, urlFor, { index = 0, at = 0, paused = false } = {}) {
+export function playClips(runId, paths, urlFor, { index = 0, at = 0, paused = false, owner = null } = {}) {
   stopClips({ quiet: true });
   lastError = null;
-  current = { runId, paths, urlFor, index: index - 1, media: null, paused, pendingAt: at || null, failed: [] };
+  current = { runId, owner, paths, urlFor, index: index - 1, media: null, paused, pendingAt: at || null, failed: [] };
   advance(current);
 }
 
@@ -51,6 +51,10 @@ export function stopClips({ quiet = false } = {}) {
   current.media?.pause();
   current = null;
   if (!quiet) notify();
+}
+
+export function pauseClipsOutsideRun(owner, visibleRunId) {
+  if (current && current.owner === owner && current.runId !== visibleRunId) setClipsPaused(true);
 }
 
 export function setClipsPaused(paused) {
@@ -128,7 +132,7 @@ function advance(playback) {
     notify();
   });
   media.addEventListener('play', () => {
-    if (!live() || !playback.paused) return;
+    if (!live() || media.paused || !playback.paused) return;
     playback.paused = false;
     notify();
   });

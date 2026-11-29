@@ -1,6 +1,6 @@
 // Records a send-off frame by frame over screenshots of the window, for the
 // animations gallery's silent MP4 export.
-import { SCENES, seamOutline } from './scene-poses.js';
+import { sceneSpec, seamOutline, sendOffWord } from './scene-poses.js';
 import { preloadScenes } from './theme-scenes.js';
 import { mountScene } from './send-offs.js';
 
@@ -10,10 +10,10 @@ import { mountScene } from './send-offs.js';
 // pose play() would lay out at exactly i / fps seconds, so an export runs at
 // its own pace and never drops a frame. Resolves to JPEG data URLs.
 export async function recordScene(name, { before, after, left, title, mode, fps, onFrame, theme }) {
-  const spec = SCENES[name];
   const module = await preloadScenes(theme);
   theme = module.selected;
   const look = module.sceneLook(theme);
+  const spec = sceneSpec(name, look);
   const width = after.naturalWidth, height = after.naturalHeight;
   const box = { width: width - left, height };
   const host = document.createElement('div');
@@ -27,7 +27,7 @@ export async function recordScene(name, { before, after, left, title, mode, fps,
     const frame = canvasOf(width, height), layer = canvasOf(box.width, box.height);
     const background = canvasOf(box.width, box.height);
     paintBackground(background.getContext('2d'), lightOrDark(look.background, mode), box.width, box.height);
-    const word = wordImage(look.words[spec.name], look, mode, width, box);
+    const word = wordImage(sendOffWord(spec, look), look, mode, width, box);
     const frames = [], count = Math.round(spec.length * fps);
     for (let i = 0; i <= count; i++) {
       // Read back in the same task as the render: the WebGL buffer is

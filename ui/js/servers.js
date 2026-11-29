@@ -4,6 +4,7 @@ import { focusControl } from './filters.js';
 import { ncSavedAgent, ncSavedClaudeAccount } from './launch-options.js';
 import { saveProjectDevServer } from './qa-dev-server.js';
 import { requestDevServerSetup } from './settings.js';
+import { floorMarkup, floorMemory, floorMotion, starIcon, tagText as labelText } from './servers-floor.js';
 import { shortcutMatches } from './shortcuts.js';
 
 const ICON_ATTRS = 'width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
@@ -31,6 +32,24 @@ const openIdle = new Set();
 const busy = new Set();
 // Agent runs started from here, until the snapshot lists them.
 const startedAgents = new Map();
+// The stack whose servers show beside the floor, what the floor last drew
+// (so a block moves only when its state changes) and the stacks drawn now.
+let picked = null;
+// The stack the user last picked, kept while a search or Show hidden takes it
+// off the floor, so it comes back when they do.
+let userPick = null;
+let floorBefore = null;
+let floorStacks = [];
+let floorWidth = 0;
+// Each label's measured width, by what it says in which theme. Widths
+// measured before the web fonts load are dropped once they have.
+const tagWidths = new Map();
+const tagText = stack => `${document.documentElement.dataset.theme || ''}|${labelText(stack)}`;
+const measuredWidth = stack => tagWidths.get(tagText(stack));
+document.fonts?.ready?.then(() => {
+  tagWidths.clear();
+  if (serversActive) redrawFloorNow({ force: true });
+});
 
 function plural(count, word) {
   return `${count} ${word}${count === 1 ? '' : 's'}`;
@@ -52,13 +71,11 @@ function serverMemory(server) {
   return Number.isFinite(bytes) && bytes > 0 ? bytes : 0;
 }
 
-// A plain bar, never <meter>: WebKit paints a meter its own green. Scaled to
-// the largest server on the page, so the bars compare at a glance.
-function memoryCell(server, largest) {
+// The floor draws memory as a block's height; the row says the figure.
+function memoryCell(server) {
   const bytes = serverMemory(server);
   if (!bytes) return '<span class="servers-memory"></span>';
-  const share = Math.max(4, Math.round(bytes / largest * 100));
-  return `<span class="servers-memory" title="Memory used by this server and the processes it started"><span class="sr-only">Memory </span>${formatMemory(bytes)}<span class="servers-bar" aria-hidden="true"><i style="width:${share}%"></i></span></span>`;
+  return `<span class="servers-memory" title="Memory used by this server and the processes it started"><span class="sr-only">Memory </span>${formatMemory(bytes)}</span>`;
 }
 
 function serverAddress(server) {
@@ -147,7 +164,7 @@ function failedEntry(project, row) {
     ${statusDot('red', 'Failed')}
     <div class="servers-row-body"><span class="servers-row-title">${title}</span>
       <span class="servers-row-meta">${esc(name)}${branch ? ` · ${branchLabel(branch)}` : ''} · Failed to start</span>
-      ${error ? `<code class="servers-need-error">${esc(error)}</code>` : ''}
+      ${error ? `<code class="servers-need-error" title="${esc(error)}">${esc(error)}</code>` : ''}
       ${errorLine(refusal)}
       ${agent ? agentLink(agent) : ''}</div>
     <div class="servers-actions" role="group" aria-label="Failed dev server for ${esc(row ? row.branch : name)}">${agent ? '' : fix}${retry}</div></li>`;
@@ -170,7 +187,7 @@ function setupEntry(project, { empty = false, shared = false } = {}) {
     `Set up ${esc(name)}'s dev server with my agent`, !busy.has(`setup:${key}`), 'Set up with my agent', !canUse && !empty);
   const found = suggestion
     ? `<span class="servers-found">Found in ${esc(suggestion.source)} <code>${esc(suggestion.command)}</code></span>`
-    : `<span class="servers-found">Nothing in its files names a start command.${empty ? '' : ' Your agent can read the project and work one out.'}</span>`;
+    : '<span class="servers-found">Nothing in its files names a start command.</span>';
   const off = setup.worktreesOff ? '<span class="servers-row-meta">Managed worktrees are off for this project. Turn them on in its settings first.</span>' : '';
   return `<li class="servers-need" data-row-key="setup:${esc(key)}">
     ${empty ? statusDot('muted') : '<span class="servers-need-dot" aria-hidden="true"></span>'}
@@ -193,7 +210,7 @@ function failedRows(project) {
 
 // ---- One block per project -------------------------------------------------
 
-function runningMainRow(project, largest) {
+function runningMainRow(project) {
   const { key, name, main } = project;
   const actions = main.configured ? ['restart', 'stop'] : ['stop'];
   const buttons = actions.map(action => mainButton(project, action, !main.server?.url && action === 'stop')).join('');
@@ -201,13 +218,13 @@ function runningMainRow(project, largest) {
     ${main.pending ? statusDot('yellow', '', true) : statusDot('green', 'Running')}
     <div class="servers-row-body"><span class="servers-row-title">Main checkout</span>
       <span class="servers-row-meta">${branchLabel(main.branch)}</span></div>
-    ${memoryCell(main.server, largest)}
+    ${memoryCell(main.server)}
     <div class="servers-open">${addressCell(main.server, main.pending, null, `${name} main`, `open:${key}`)}</div>
     <div class="servers-actions" role="group" aria-label="Main dev server for ${esc(name)}">${buttons}</div>
     ${errorLine(rowErrors.get(key))}</li>`;
 }
 
-function runningWorktreeRow(row, project, largest) {
+function runningWorktreeRow(row, project) {
   const { controls } = row;
   const pending = controls?.pending;
   const finished = FINISHED_RUN_LABELS[row.run?.status];
@@ -217,7 +234,7 @@ function runningWorktreeRow(row, project, largest) {
     ${pending ? statusDot('yellow', '', true) : statusDot('green', 'Running')}
     <div class="servers-row-body"><span class="servers-row-title">${row.run ? runLink(row) : esc(row.branch)}${finished ? ` <span class="servers-chip" data-tone="warn">${finished}</span>` : ''}</span>
       <span class="servers-row-meta">${branchLabel(row.branch)}</span></div>
-    ${memoryCell(row.server, largest)}
+    ${memoryCell(row.server)}
     <div class="servers-open">${addressCell(row.server, pending, row.run?.id, row.run?.title || row.branch, `open:${row.path}`)}</div>
     <div class="servers-actions" role="group" aria-label="Dev server for ${esc(row.branch)}">${buttons}</div>
     ${errorLine(rowErrors.get(row.path))}</li>`;
@@ -265,19 +282,25 @@ function canControl(project) {
       || row.controls?.canStart || row.controls?.error);
 }
 
-function projectBlock(project, { failed, largest, sharedNames, index, matches }) {
+function pinButton({ key, name, pinned }) {
+  return `<button type="button" class="settings-btn-inline servers-pin" data-pin-project="${esc(key)}" aria-pressed="${pinned ? 'true' : 'false'}" aria-label="Pin ${esc(name)}" data-focus-key="pin:${esc(key)}">${starIcon()}${pinned ? 'Pinned' : 'Pin'}</button>`;
+}
+
+// The picked stack's servers, beside the floor: running rows first, then
+// stopped ones with Start, then the worktrees Servers cannot start.
+function projectDetail(project, { failed, sharedNames, matches }) {
   const { key, name, main } = project;
   const live = [], stopped = [], others = [];
   let memory = 0, running = 0;
   const show = row => matches(row);
   if (inRunning(main.server, main.pending)) {
-    if (show(null)) live.push(runningMainRow(project, largest));
+    if (show(null)) live.push(runningMainRow(project));
     memory += serverMemory(main.server);
     running++;
   } else if (main.configured && !failed.includes(null) && show(null)) stopped.push(stoppedMainRow(project));
   for (const row of project.worktrees) {
     if (inRunning(row.server, row.controls?.pending)) {
-      if (show(row)) live.push(runningWorktreeRow(row, project, largest));
+      if (show(row)) live.push(runningWorktreeRow(row, project));
       memory += serverMemory(row.server);
       running++;
     } else if (failed.includes(row)) continue;
@@ -285,21 +308,112 @@ function projectBlock(project, { failed, largest, sharedNames, index, matches })
       if (show(row)) stopped.push(stoppedWorktreeRow(row, project));
     } else if (show(row)) others.push(otherWorktreeRow(row));
   }
-  // A search that leaves a project nothing to show here (its match is in
-  // Needs you) leaves out the block too.
-  if (query && !live.length && !stopped.length && !others.length) return '';
-  const summary = running ? `${running} running${memory ? ` · ${formatMemory(memory)}` : ''}` : 'Nothing running';
+  const empty = !live.length && !stopped.length && !others.length;
+  const plot = !canControl(project);
+  const summary = plot ? 'No dev server' : running ? `${running} running${memory ? ` · ${formatMemory(memory)}` : ''}` : 'Nothing running';
   const noRun = project.worktrees.filter(row => !row.run).length;
   const moreLabel = others.length === noRun ? `${plural(others.length, 'worktree')} with no run` : `${plural(others.length, 'other worktree')}`;
-  return `<section class="servers-section servers-project${project.hidden ? ' is-hidden' : ''}" aria-labelledby="servers-project-${index}">
-    <div class="servers-section-head"><h3 id="servers-project-${index}" title="${esc(key)}"><span class="servers-project-name">${esc(name)}</span>${hiddenChip(project)} <small class="servers-total">${summary}</small></h3>
+  const html = `<section id="servers-detail" class="servers-section servers-project${project.hidden ? ' is-hidden' : ''}" aria-labelledby="servers-detail-title">
+    <div class="servers-section-head"><h3 id="servers-detail-title" title="${esc(key)}"><span class="servers-project-line"><span class="servers-project-name">${esc(name)}</span>${hiddenChip(project)}</span> <small class="servers-total">${summary}</small></h3>
       ${sharedNames.has(name) ? `<span class="servers-path">${esc(key)}</span>` : ''}
-      ${visibilityToggle(project)}</div>
+      <div class="servers-detail-actions">${pinButton(project)}${visibilityToggle(project)}</div></div>
+    ${plot ? '<p class="servers-detail-note">No dev server yet. Needs you, above, has what to do.</p>' : ''}
     ${live.length || stopped.length ? `<ul class="servers-rows">${live.join('')}${stopped.join('')}</ul>` : ''}
     ${others.length ? `<orc-accordion class="servers-idle" data-idle="${esc(key)}" data-focus-key="idle:${esc(key)}"${openIdle.has(key) || query ? ' open' : ''}>
       <span slot="summary">${moreLabel}</span>
       <ul class="servers-rows">${others.join('')}</ul></orc-accordion>` : ''}
   </section>`;
+  return { html, empty };
+}
+
+// ---- The floor ------------------------------------------------------------
+
+// A project's stack, bottom to top: stopped servers, running ones, then any
+// that failed. A pending server stays where it was until its action settles.
+function stackOf(project, failed, sharedNames) {
+  const { key, name, main } = project;
+  const groups = { off: [], on: [], fail: [] };
+  let running = 0, memory = 0;
+  const place = (id, server, pending, isFailed, startable) => {
+    if (inRunning(server, pending)) {
+      running++;
+      memory += serverMemory(server);
+      groups.on.push({ id, state: pending ? 'wait' : 'on', bytes: serverMemory(server), port: server?.port ?? null });
+    } else if (isFailed) groups.fail.push({ id, state: 'fail', bytes: 0, port: null });
+    else if (startable) groups.off.push({ id, state: pending ? 'wait' : 'off', bytes: 0, port: null });
+  };
+  place(`main:${key}`, main.server, main.pending, failed.includes(null), main.configured);
+  for (const row of project.worktrees) {
+    place(`worktree:${row.path}`, row.server, row.controls?.pending, failed.includes(row),
+      row.run && row.exists && (row.controls?.canStart || row.controls?.pending));
+  }
+  const plot = !canControl(project);
+  const parts = [];
+  if (running) parts.push(`${running} running`);
+  if (groups.fail.length) parts.push(`${groups.fail.length} failed`);
+  else if (running && memory) parts.push(formatMemory(memory));
+  if (!parts.length) parts.push(plot ? 'No dev server' : 'Stopped');
+  if (project.hidden) parts.push('Hidden');
+  return {
+    key, name, pinned: !!project.pinned, hidden: !!project.hidden, plot, picked: key === picked,
+    path: sharedNames.has(name) ? key : null,
+    sub: parts.join(' · '), blocks: [...groups.off, ...groups.on, ...groups.fail],
+  };
+}
+
+const pinRank = project => (project.pinned ? (Number.isInteger(project.pinOrder) ? project.pinOrder : 1e6) : Infinity);
+
+// The stack shown beside the floor: the one the user picked while it is on
+// the floor, else the first pinned one that runs anything, else the first
+// that can.
+function pickedOn(projects) {
+  if (projects.some(project => project.key === userPick)) return userPick;
+  const ranked = [...projects].sort((p, q) => pinRank(p) - pinRank(q));
+  return (ranked.find(canControl) || ranked[0])?.key ?? null;
+}
+
+// Draw the stacks into the floor at its current width. A redraw for a new
+// width moves nothing.
+// Under 900px the picked stack's servers move under the floor.
+const SIDE_BY_SIDE = 900;
+
+function drawFloor(motion = new Map()) {
+  const scene = $('servers-floor-scene');
+  if (!scene || !$('servers-data').clientWidth) return;
+  scene.closest('.servers-split').classList.toggle('is-narrow', $('servers-data').clientWidth < SIDE_BY_SIDE);
+  floorWidth = scene.clientWidth;
+  scene.innerHTML = floorMarkup(floorStacks, floorWidth, motion, measuredWidth);
+  // Labels are laid out from guessed widths until they have been measured;
+  // the first drawing of a new label measures it and lays the floor out again.
+  if (!floorStacks.every(stack => tagWidths.has(tagText(stack)))) {
+    const tags = scene.querySelectorAll('.servers-tag');
+    if (tagWidths.size > 400) tagWidths.clear();
+    floorStacks.forEach(stack => {
+      const tag = [...tags].find(el => el.dataset.pick === stack.key);
+      if (tag?.offsetWidth) tagWidths.set(tagText(stack), tag.offsetWidth);
+    });
+    scene.innerHTML = floorMarkup(floorStacks, floorWidth, motion, measuredWidth);
+  }
+  scene.style.minHeight = '';
+}
+
+let resizeFrame = 0;
+
+// A width change redraws the floor in the next frame, so the redraw's own
+// change of height is not reported back inside the same observation.
+function redrawFloorOnResize() {
+  cancelAnimationFrame(resizeFrame);
+  resizeFrame = requestAnimationFrame(redrawFloorNow);
+}
+
+function redrawFloorNow({ force = false } = {}) {
+  const scene = $('servers-floor-scene');
+  if (!scene || !floorStacks.length || !serversActive) return;
+  const narrow = $('servers-data').clientWidth < SIDE_BY_SIDE;
+  if (!force && scene.clientWidth === floorWidth && narrow === scene.closest('.servers-split').classList.contains('is-narrow')) return;
+  const focused = scene.contains(document.activeElement) ? document.activeElement.dataset.focusKey : null;
+  drawFloor();
+  if (focused) restoreServersFocus(scene, focused, null);
 }
 
 // ---- Search ---------------------------------------------------------------
@@ -348,25 +462,40 @@ function emptyBody(candidates) {
 
 function serversBody(projects) {
   const sharedNames = sharedNamesOf(projects);
-  const largest = Math.max(1, ...projects.flatMap(project => [project.main.server, ...project.worktrees.map(row => row.server)]).map(serverMemory));
   const shown = projects.filter(projectMatches);
   const failures = [], setups = [];
-  const blocks = [];
+  const floor = [];
   shown.forEach(project => {
     const nameHit = !query || has(project.name) || has(project.key);
     const matches = row => nameHit || rowMatches(project, row);
     const failed = failedRows(project);
     for (const row of failed) if (matches(row)) failures.push(failedEntry(project, row));
     if (project.setup && nameHit) setups.push(setupEntry(project, { shared: sharedNames.has(project.name) }));
-    if (canControl(project)) blocks.push(projectBlock(project, { failed, largest, sharedNames, index: projects.indexOf(project), matches }));
+    if (!canControl(project) && !project.setup) return;
+    const detail = () => projectDetail(project, { failed, sharedNames, matches });
+    // A search that leaves a project nothing to show beside the floor (its
+    // match is in Needs you) leaves its stack off the floor too.
+    if (query && canControl(project) && detail().empty) return;
+    floor.push({ project, failed, detail });
   });
   const needs = [...failures, ...setups];
-  if (!query && !needs.length && !blocks.length) return '<p class="servers-empty">None of these projects can run a dev server. A project needs to be a Git checkout first.</p>';
-  if (query && !needs.length && !blocks.length) return `<p class="servers-empty">No servers match “${esc(queryText)}”.</p>`;
+  if (!query && !needs.length && !floor.length) return '<p class="servers-empty">None of these projects can run a dev server. A project needs to be a Git checkout first.</p>';
+  if (query && !needs.length && !floor.length) return `<p class="servers-empty">No servers match “${esc(queryText)}”.</p>`;
+  picked = pickedOn(floor.map(entry => entry.project));
+  // Pinned towers in the order they were pinned, then the rest as listed.
+  const ordered = [...floor].sort((p, q) => {
+    const rank = pinRank(p.project) - pinRank(q.project);
+    return Number.isNaN(rank) ? 0 : rank;
+  });
+  floorStacks = ordered.map(({ project, failed }) => stackOf(project, failed, sharedNames));
+  const current = floor.find(entry => entry.project.key === picked);
   return `${needs.length ? `<section class="servers-section servers-needs" aria-labelledby="servers-needs-title">
       <div class="servers-section-head"><h3 id="servers-needs-title">Needs you <span class="servers-count">${needs.length}</span></h3></div>
       <ul class="servers-rows">${needs.join('')}</ul></section>` : ''}
-    ${blocks.join('')}`;
+    ${floor.length ? `<div class="servers-split">
+      <section class="servers-floor" aria-label="Server floor"><div id="servers-floor-scene" class="servers-floor-scene"></div>
+        <p class="servers-key">A block is a server. Lit means running, and a taller block uses more memory.</p></section>
+      ${current ? current.detail().html : ''}</div>` : ''}`;
 }
 
 function summaryLine(projects, { empty = false } = {}) {
@@ -423,11 +552,24 @@ function renderServers() {
   // The empty state lists every project itself, so the line skips the count.
   $('servers-summary').innerHTML = summaryLine(visible, { empty: nothingSetUp });
   $('servers-search-wrap').hidden = !projects.length || (nothingSetUp && !query);
+  // The new floor is drawn into an empty scene once the page is in place.
+  // Hold the old floor's height and the scroll until then: measuring a
+  // shorter page would clamp the scroll back up on every poll.
+  const view = $('servers-view');
+  const scrollTop = view.scrollTop;
+  const held = $('servers-floor-scene')?.offsetHeight || 0;
+  floorStacks = [];
   data.innerHTML = !projects.length
     ? '<p class="servers-empty">No projects yet. Add one from Settings to see its servers here.</p>'
     : !visible.length
       ? `<p class="servers-empty">${projects.length === 1 ? 'Your one project is hidden. Turn on Show hidden to bring it back.' : `All ${projects.length} projects are hidden. Turn on Show hidden to bring them back.`}</p>`
       : nothingSetUp && !query ? emptyBody(candidates) : serversBody(visible);
+  if (floorStacks.length) {
+    if (held) $('servers-floor-scene').style.minHeight = `${held}px`;
+    drawFloor(floorMotion(floorStacks, floorBefore));
+    floorBefore = floorMemory(floorStacks);
+  }
+  view.scrollTop = scrollTop;
   if (focusKey || rowKey) restoreServersFocus(data, focusKey, rowKey);
   if (nextFocus && data.contains(document.activeElement)) nextFocus = null;
 }
@@ -522,9 +664,17 @@ function findProject(key) {
   return serversSnapshot?.projects.find(project => project.key === key);
 }
 
-function refreshNow() {
+// Drop a poll on its way, whose answer an action has made stale. Its own
+// finish no longer counts once it is dropped, so Refresh is given back here.
+function dropPoll() {
   serversRequest?.abort();
   serversRequest = null;
+  const refresh = $('servers-refresh');
+  if (refresh) refresh.disabled = false;
+}
+
+function refreshNow() {
+  dropPoll();
   refreshServers();
 }
 
@@ -533,6 +683,7 @@ async function runMainAction(button) {
   const project = findProject(key);
   if (!project) return;
   rowErrors.delete(key);
+  userPick = key;
   const failure = project.main.error;
   project.main.pending = action;
   project.main.error = null;
@@ -547,28 +698,61 @@ async function runMainAction(button) {
     announce(`Could not ${action} ${project.name}: ${error.message}`);
     return;
   }
-  serversRequest?.abort();
-  serversRequest = null;
+  dropPoll();
   schedule();
+}
+
+// Hide and Pin save at once and show the change before Orc answers. A poll
+// already on its way would bring back the old flag, so it is dropped; a
+// refused save puts the flag back on the project as the page now holds it.
+async function saveProjectFlag(key, change, url, body, verb) {
+  const project = findProject(key);
+  if (!project) return null;
+  const before = Object.fromEntries(Object.keys(change).map(name => [name, project[name]]));
+  dropPoll();
+  Object.assign(project, change);
+  renderServers();
+  try {
+    await postJson(url, body);
+    return project;
+  } catch (error) {
+    const current = findProject(key);
+    if (current) Object.assign(current, before);
+    renderServers();
+    $('servers-status').textContent = `Could not ${verb} ${project.name}: ${error.message}`;
+    $('servers-status').dataset.error = 'true';
+    return null;
+  } finally {
+    schedule();
+  }
 }
 
 async function setHidden(key, hidden) {
   const project = findProject(key);
   if (!project) return;
-  project.hidden = hidden;
-  renderServers();
+  const saving = saveProjectFlag(key, { hidden }, '/api/servers/visibility', { project: key, hidden }, hidden ? 'hide' : 'show');
   if (hidden && !showHidden) {
     focusControl($('servers-show-hidden'));
     $('servers-status').textContent = `Hid ${project.name}. Turn on Show hidden to bring it back.`;
   }
-  try {
-    await postJson('/api/servers/visibility', { project: key, hidden });
-  } catch (error) {
-    project.hidden = !hidden;
-    renderServers();
-    $('servers-status').textContent = `Could not ${hidden ? 'hide' : 'show'} ${project.name}: ${error.message}`;
-    $('servers-status').dataset.error = 'true';
-  }
+  await saving;
+}
+
+// A pinned project stands in the front row as a tower in its own colour,
+// saved like Hidden is; the newest pin stands last.
+async function setPinned(key, pinned) {
+  const project = findProject(key);
+  if (!project) return;
+  const last = Math.max(-1, ...serversSnapshot.projects.map(entry => (entry.pinned && Number.isInteger(entry.pinOrder) ? entry.pinOrder : -1)));
+  const saving = saveProjectFlag(key, { pinned, pinOrder: pinned ? last + 1 : null }, '/api/servers/pin', { project: key, pinned }, pinned ? 'pin' : 'unpin');
+  announce(pinned ? `Pinned ${project.name}. It stands at the front of the floor.` : `Unpinned ${project.name}.`);
+  await saving;
+}
+
+function pick(key) {
+  if (!key) return;
+  userPick = key;
+  if (key !== picked) renderServers();
 }
 
 async function runWorktreeAction(button) {
@@ -580,6 +764,7 @@ async function runWorktreeAction(button) {
     if (!window.confirm(`Stop the dev server ${where}? Pages using it will go offline. Run files will be kept.`)) return;
   }
   rowErrors.delete(path);
+  userPick = key;
   const failure = row.controls.error;
   row.controls.pending = action;
   row.controls.error = null;
@@ -594,8 +779,7 @@ async function runWorktreeAction(button) {
     announce(`Could not ${action} the dev server for ${row.branch}: ${error.message}`);
     return;
   }
-  serversRequest?.abort();
-  serversRequest = null;
+  dropPoll();
   schedule();
 }
 
@@ -618,6 +802,7 @@ async function useSuggestion(key) {
       copy: (chosen.copy || []).join('\n') });
     announce(`Saved ${suggestion.command} as ${project.name}'s dev server.`);
     nextFocus = { focusKey: `start:${key}`, rowKey: `main:${key}` };
+    userPick = key;
     fetchConfigData({ fresh: true }).catch(() => {});
   } catch (error) {
     rowErrors.set(`setup:${key}`, error.message);
@@ -634,7 +819,7 @@ async function launchChoice() {
   const accounts = Array.isArray(config?.claudeAccounts) ? config.claudeAccounts : [];
   const agent = ncSavedAgent();
   const account = agent === 'claude' && accounts.length > 1 ? ncSavedClaudeAccount(accounts) : null;
-  return { agent, ...account && { claudeAccount: account } };
+  return { ...agent && { agent }, ...account && { claudeAccount: account } };
 }
 
 // Set up with my agent stays on Servers, and the row links to the run. Fix
@@ -693,6 +878,10 @@ function onServersClick(event) {
   const disabled = el => el.getAttribute('aria-disabled') === 'true';
   const main = target.closest('[data-main-action]');
   if (main) return disabled(main) ? undefined : runMainAction(main);
+  const pin = target.closest('[data-pin-project]');
+  if (pin) return setPinned(pin.dataset.pinProject, pin.getAttribute('aria-pressed') !== 'true');
+  const stack = target.closest('[data-pick]');
+  if (stack) return pick(stack.dataset.pick);
   const hide = target.closest('[data-hide-project]');
   if (hide) return setHidden(hide.dataset.hideProject, true);
   const show = target.closest('[data-show-project]');
@@ -753,6 +942,11 @@ export function showServers() {
       renderServers();
     });
     $('servers-data').addEventListener('click', onServersClick);
+    // The floor is laid out for its width, so a narrower window lays it out
+    // again rather than squeezing it.
+    if (typeof ResizeObserver === 'function') {
+      new ResizeObserver(redrawFloorOnResize).observe($('servers-data'));
+    }
     $('servers-data').addEventListener('toggle', event => {
       const key = event.target.dataset?.idle;
       if (key === undefined || query) return;
@@ -766,9 +960,9 @@ export function showServers() {
 
 export function hideServers() {
   serversActive = false;
+  floorBefore = null;
   clearTimeout(serversTimer);
-  serversRequest?.abort();
-  serversRequest = null;
+  dropPoll();
   $('servers-view').hidden = true;
 }
 

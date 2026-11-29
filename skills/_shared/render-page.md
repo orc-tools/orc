@@ -54,6 +54,6 @@ orc-ui open --gate '<run-id>/plan.html'
 orc-ui open --gate '<run-id>/ship/ship.html'
 ```
 
-Completed pre-v3 Grilling, Review, MVP, QA, Recap, and Present pages remain
+Read saved Grilling briefs as ordinary Markdown. Completed pre-v3 Review, MVP, QA, Recap, and Present pages remain
 viewable for audit. Their old answers and actions are display data only and
 cannot resume or mutate the run.

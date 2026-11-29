@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+from collections.abc import Iterator
 import fcntl
 import hashlib
 import io
@@ -64,6 +65,8 @@ except ImportError:
         return f"Claude {_NUMBER_WORDS.get(suffix.lower(), suffix)}"
 
 REMOVAL_TOKEN_RE = re.compile(r"\d{8}T\d{6}Z-[a-z0-9._-]+-removed-[0-9a-f]{8}")
+TIDY_TOKEN_RE = re.compile(r"\d{8}T\d{6}Z-tidy-[0-9a-f]{8}")
+TIDY_KINDS = ("keep-newest", "remove-duplicate", "link", "update")
 SLUG_RE = re.compile(r"[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?\Z")
 SHORTHAND_RE = re.compile(r"([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)(?:/([A-Za-z0-9_./-]+))?(?:@([A-Za-z0-9_.-]+))?\Z")
 SCP_GIT_RE = re.compile(r"[\w.-]+@[\w.-]+:[\w./-]+\Z")
@@ -631,12 +634,37 @@ class Store:
                 "lastUpdateCheckError": None,
             },
             "skills": {},
+            "ignored": {},
         }
+
+    def _holds_user_skill(self, skills_dir: Path, owned_links: dict[str, dict]) -> bool:
+        """True when a harness folder holds a skill the user put there (not one an Orc plugin owns)."""
+        try:
+            children = list(skills_dir.iterdir()) if skills_dir.is_dir() else []
+        except OSError:
+            return False
+        for entry in children:
+            if entry.name.startswith(".") or not SLUG_RE.fullmatch(entry.name):
+                continue
+            if entry.is_symlink() or (entry.is_dir() and (entry / "SKILL.md").is_file()):
+                if not self._plugin_owner_for(entry, owned_links):
+                    return True
+        return False
+
+    def _apply_first_run_harnesses(self, settings: dict, targets: list[dict]) -> None:
+        """Until the harness choice is saved, care only about harnesses that already hold a skill."""
+        owned_links = self._plugin_owned_links()
+        holders = {t["id"] for t in targets if self._holds_user_skill(Path(t["skillsDir"]), owned_links)}
+        if holders:
+            settings["defaultTargets"] = [tid for tid in settings.get("defaultTargets") or [] if tid in holders]
+        settings["harnessesChosen"] = True
 
     def _read_state_unlocked(self) -> dict:
         targets = self.discover_targets()
         if not self.registry_path.exists():
-            return self._default_state(targets)
+            state = self._default_state(targets)
+            self._apply_first_run_harnesses(state["settings"], targets)
+            return state
         try:
             data = json.loads(self.registry_path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
@@ -661,11 +689,15 @@ class Store:
                         default_targets.append(tid)
         settings["knownTargets"] = known
         settings["defaultTargets"] = default_targets
+        if (data.get("settings") or {}).get("harnessesChosen") is not True:
+            self._apply_first_run_harnesses(settings, targets)
+        raw_ignored = data.get("ignored") if isinstance(data.get("ignored"), dict) else {}
         return {
             "schemaVersion": 1,
             "revision": int(data.get("revision") or 0),
             "settings": settings,
             "skills": data["skills"],
+            "ignored": {k: v for k, v in raw_ignored.items() if isinstance(k, str) and isinstance(v, str)},
         }
 
     @contextlib.contextmanager
@@ -703,6 +735,7 @@ class Store:
                 "skillsDir": str(self.home / ".gemini/config/skills"),
                 "displayPath": "~/.gemini/config/skills",
                 "present": (self.home / ".gemini").exists() or bool(shutil.which("agy")),
+                "readsShared": False,
             },
             {
                 "id": "codex",
@@ -712,6 +745,8 @@ class Store:
                 "skillsDir": str(self.home / ".codex/skills"),
                 "displayPath": "~/.codex/skills",
                 "present": (self.home / ".codex").exists() or bool(shutil.which("codex")),
+                # Codex also reads ~/.agents/skills, so a link there covers it.
+                "readsShared": True,
             },
             {
                 "id": "agents",
@@ -721,6 +756,7 @@ class Store:
                 "skillsDir": str(self.home / ".agents/skills"),
                 "displayPath": "~/.agents/skills",
                 "present": (self.home / ".agents").exists(),
+                "readsShared": False,
             },
         ]
         claude_folders = list(available_claude_accounts(self.home))
@@ -748,6 +784,7 @@ class Store:
                 "skillsDir": str(self.home / folder / "skills"),
                 "displayPath": f"~/{folder}/skills",
                 "present": (self.home / folder).exists() or (folder == ".claude" and (self.home / ".claude.json").exists()),
+                "readsShared": False,
             })
         deduped: list[dict] = []
         seen_dirs: set[str] = set()
@@ -904,7 +941,8 @@ class Store:
         if record is not None and record.get("scope") == "project":
             return []
         if record is not None and record.get("targetMode") == "custom":
-            return [tid for tid in (record.get("targets") or []) if tid in valid_ids]
+            cared = set(default_targets)
+            return [tid for tid in (record.get("targets") or []) if tid in valid_ids and tid in cared]
         excluded = set((record or {}).get("excludedTargets") or [])
         return [tid for tid in default_targets if tid in valid_ids and tid not in excluded]
 
@@ -942,8 +980,11 @@ class Store:
             all_slugs.update(pscan["agents"].keys())
             all_slugs.update(pscan["claude"].keys())
 
+        cared_ids = set(default_targets)
+        cared_targets = [t for t in targets if t["id"] in cared_ids]
+        ignored_map = state.get("ignored") or {}
         target_health = {
-            t["id"]: {"synced": 0, "missing": 0, "diverged": 0, "broken": 0, "totalPresent": 0}
+            t["id"]: {"synced": 0, "missing": 0, "diverged": 0, "broken": 0, "duplicate": 0, "totalPresent": 0}
             for t in targets
         }
         skills_out: list[dict] = []
@@ -961,15 +1002,25 @@ class Store:
             ]
             is_orc_plugin = bool(plugin_owners) and record is None and store_info is None
 
-            present_copies = [info for info in per_target_raw.values() if info and info.get("present")]
+            # Copies in hidden harnesses never take part in comparisons.
+            present_copies = [
+                info for tid, info in per_target_raw.items()
+                if tid in cared_ids and info and info.get("present")
+            ]
+            project_presence = False
             for pscan in project_scans.values():
                 for sub in ("agents", "claude"):
+                    if pscan[sub].get(slug):
+                        project_presence = True
                     if pscan[sub].get(slug) and pscan[sub][slug].get("present"):
                         present_copies.append(pscan[sub][slug])
 
             reference = store_info
             if reference is None and present_copies:
                 reference = max(present_copies, key=lambda item: (item.get("mtime") or 0.0, item.get("totalBytes") or 0))
+            if reference is None:
+                hidden_copies = [info for info in per_target_raw.values() if info and info.get("present")]
+                reference = max(hidden_copies, key=lambda item: item.get("mtime") or 0.0) if hidden_copies else None
             if reference is None:
                 reference = {
                     "digest": None,
@@ -1027,14 +1078,22 @@ class Store:
             has_any_global_presence = bool(store_info or any(per_target_raw.values()) or (record and record.get("scope") != "project"))
             scope = (record or {}).get("scope") or ("global" if has_any_global_presence else "project")
             enabled = False if (record and record.get("enabled") is False) else True
+            # An unmanaged skill that lives only in harnesses you hid is not yours to spread.
+            hidden_only = (
+                record is None
+                and store_info is None
+                and not project_presence
+                and not any(per_target_raw[tid] for tid in cared_ids)
+            )
 
             if is_orc_plugin:
                 desired_ids = [t["id"] for t in targets if per_target_raw[t["id"]] is not None]
-            elif scope == "project" and not (record and record.get("targets")):
+            elif hidden_only or (scope == "project" and not (record and record.get("targets"))):
                 desired_ids = []
             else:
                 desired_ids = self._desired_targets_for(record, default_targets, valid_target_ids)
             desired_set = set(desired_ids)
+            shared_ids = set() if is_orc_plugin else self._shared_covered(targets, desired_set)
 
             instance_rows: list[dict] = []
             missing_count = 0
@@ -1042,37 +1101,59 @@ class Store:
             broken_count = 0
             extra_count = 0
             synced_count = 0
+            duplicate_count = 0
 
             for t in targets:
                 tid = t["id"]
                 info = per_target_raw[tid]
                 wanted = tid in desired_set
-                if info and info.get("present"):
-                    target_health[tid]["totalPresent"] += 1
-                if info and info.get("broken"):
+                cared = tid in cared_ids
+                health = target_health[tid]
+                count_health = cared and not is_orc_plugin
+                if cared and info and info.get("present"):
+                    health["totalPresent"] += 1
+                if not cared:
+                    row_state = "hidden"
+                elif info and info.get("broken"):
                     row_state = "broken"
                     broken_count += 1
-                    if not is_orc_plugin:
-                        target_health[tid]["broken"] += 1
+                    if count_health:
+                        health["broken"] += 1
+                elif wanted and tid in shared_ids:
+                    if not info:
+                        row_state = "shared"
+                        synced_count += 1
+                        if count_health:
+                            health["synced"] += 1
+                    elif canonical_digest and info["digest"] != canonical_digest:
+                        row_state = "diverged"
+                        diverged_count += 1
+                        if count_health:
+                            health["diverged"] += 1
+                    else:
+                        row_state = "duplicate"
+                        duplicate_count += 1
+                        if count_health:
+                            health["duplicate"] += 1
                 elif wanted:
                     if not info or not info.get("present"):
                         row_state = "missing"
                         missing_count += 1
-                        if not is_orc_plugin:
-                            target_health[tid]["missing"] += 1
+                        if count_health:
+                            health["missing"] += 1
                     elif canonical_digest and info["digest"] != canonical_digest:
                         row_state = "diverged"
                         diverged_count += 1
-                        if not is_orc_plugin:
-                            target_health[tid]["diverged"] += 1
+                        if count_health:
+                            health["diverged"] += 1
                     else:
                         row_state = "synced"
                         synced_count += 1
-                        if not is_orc_plugin:
-                            target_health[tid]["synced"] += 1
+                        if count_health:
+                            health["synced"] += 1
                 else:
                     if info and info.get("present"):
-                        row_state = "extra" if enabled else "extra"
+                        row_state = "extra"
                         extra_count += 1
                     else:
                         row_state = "disabled" if not enabled else "excluded"
@@ -1086,6 +1167,7 @@ class Store:
                     "shortLabel": t["shortLabel"],
                     "provider": t["provider"],
                     "wanted": wanted,
+                    "cared": cared,
                     "state": row_state,
                     "present": bool(info and info.get("present")),
                     "isSymlink": bool(info and info.get("isSymlink")),
@@ -1107,7 +1189,7 @@ class Store:
                 sync_status = "paused"
             elif broken_count > 0 or diverged_count > 0 or proj_diverged or (not store_info and len(distinct_digests) > 1):
                 sync_status = "conflict"
-            elif missing_count > 0 or extra_count > 0 or proj_drift:
+            elif missing_count > 0 or extra_count > 0 or duplicate_count > 0 or proj_drift:
                 sync_status = "drifted"
             else:
                 sync_status = "synced"
@@ -1120,6 +1202,21 @@ class Store:
                     "localPath": first_link,
                     "updateAvailable": False,
                 }
+
+            tidy = None
+            if not is_orc_plugin and enabled:
+                tidy = self._tidy_for(
+                    slug,
+                    rows=instance_rows,
+                    project_statuses=project_statuses,
+                    distinct_digests=distinct_digests,
+                    source_meta=source_meta,
+                    cared_targets=cared_targets,
+                    projects=projects,
+                    proj_drift=proj_drift,
+                    proj_diverged=proj_diverged,
+                )
+            is_ignored = bool(tidy and ignored_map.get(slug) == tidy["fingerprint"])
 
             skills_out.append({
                 "slug": slug,
@@ -1144,6 +1241,7 @@ class Store:
                 "divergedCount": diverged_count,
                 "brokenCount": broken_count,
                 "extraCount": extra_count,
+                "duplicateCount": duplicate_count,
                 "distinctDigests": len(distinct_digests),
                 "digest": canonical_digest,
                 "totalBytes": reference["totalBytes"],
@@ -1151,6 +1249,8 @@ class Store:
                 "mtime": reference["mtime"],
                 "instances": instance_rows,
                 "projects": project_statuses,
+                "tidy": tidy,
+                "ignored": is_ignored,
                 "source": {
                     "kind": source_meta.get("kind") or "discovered",
                     "input": source_meta.get("input"),
@@ -1191,6 +1291,7 @@ class Store:
         ))
 
         user_skills = [item for item in skills_out if item["kind"] != "orc-plugin"]
+        to_tidy = [item for item in user_skills if item["tidy"] and not item["ignored"]]
         summary = {
             "total": len(user_skills),
             "pluginSkills": len(skills_out) - len(user_skills),
@@ -1200,12 +1301,18 @@ class Store:
             "paused": sum(1 for item in user_skills if item["syncStatus"] == "paused"),
             "needsAttention": sum(1 for item in user_skills if item["syncStatus"] in ("drifted", "conflict")),
             "updatesAvailable": sum(1 for item in user_skills if item["source"]["updateAvailable"]),
+            "tidy": len(to_tidy),
+            "ignored": sum(1 for item in user_skills if item["ignored"]),
+            "tidyKinds": {kind: sum(1 for item in to_tidy if kind in item["tidy"]["kinds"]) for kind in TIDY_KINDS},
+            "duplicates": sum(item["duplicateCount"] for item in to_tidy),
+            "newestOf": [item["slug"] for item in to_tidy if "keep-newest" in item["tidy"]["kinds"]],
         }
 
         enriched_targets = [
             {
                 **t,
-                "defaultEnabled": t["id"] in default_targets,
+                "defaultEnabled": t["id"] in cared_ids,
+                "cared": t["id"] in cared_ids,
                 "health": target_health[t["id"]],
             }
             for t in targets
@@ -1224,6 +1331,116 @@ class Store:
             "storePath": str(self.store_dir),
             "trashPath": "~/.orc/skills-manager/.trash",
         }
+
+    @staticmethod
+    def _shared_covered(targets: list[dict], desired_set: set[str]) -> set[str]:
+        """Harnesses that also read ~/.agents/skills need no link of their own when .agents has one."""
+        if "agents" not in desired_set:
+            return set()
+        return {t["id"] for t in targets if t.get("readsShared") and t["id"] in desired_set}
+
+    def _copy_candidates(self, slug: str, targets: list[dict], projects: list[dict], *, include_store: bool) -> list[dict]:
+        """Every readable copy of a skill, store first, then harnesses, then projects."""
+        out: list[dict] = []
+        store_path = self.store_dir / slug
+        if include_store and not store_path.is_symlink():
+            insp = inspect_skill_dir(store_path)
+            if insp:
+                out.append({"holder": "store", "label": "Orc store", "mtime": insp["mtime"], "digest": insp["digest"], "path": store_path, "rank": 2})
+        for t in targets:
+            path = Path(t["skillsDir"]) / slug
+            insp = inspect_skill_dir(path)
+            if insp:
+                out.append({"holder": t["id"], "label": t["label"], "mtime": insp["mtime"], "digest": insp["digest"], "path": path, "rank": 0 if path.is_symlink() else 1})
+        for proj in projects:
+            for key, sub in (("agentsSkillsDir", ".agents"), ("claudeSkillsDir", ".claude")):
+                path = Path(proj[key]) / slug
+                insp = inspect_skill_dir(path)
+                if insp:
+                    out.append({"holder": proj["id"], "label": f"{proj['name']} ({sub})", "mtime": insp["mtime"], "digest": insp["digest"], "path": path, "rank": 0 if path.is_symlink() else 1})
+        return out
+
+    @staticmethod
+    def _pick_newest(candidates: list[dict]) -> dict | None:
+        """The newest copy wins; on a tie the store beats a real copy, and a real copy beats a link."""
+        best = None
+        for cand in candidates:
+            if best is None or (cand["mtime"], cand["rank"]) > (best["mtime"], best["rank"]):
+                best = cand
+        return best
+
+    def _tidy_for(
+        self,
+        slug: str,
+        *,
+        rows: list[dict],
+        project_statuses: list[dict],
+        distinct_digests: set[str],
+        source_meta: dict,
+        cared_targets: list[dict],
+        projects: list[dict],
+        proj_drift: bool,
+        proj_diverged: bool,
+    ) -> dict | None:
+        by_state: dict[str, list[str]] = {}
+        for row in rows:
+            by_state.setdefault(row["state"], []).append(row["targetId"])
+        diverged = by_state.get("diverged", [])
+        broken = by_state.get("broken", [])
+        duplicates = by_state.get("duplicate", [])
+        missing = by_state.get("missing", [])
+        extra = by_state.get("extra", [])
+
+        kinds: list[str] = []
+        if diverged or broken or proj_diverged or len(distinct_digests) > 1:
+            kinds.append("keep-newest")
+        if duplicates:
+            kinds.append("remove-duplicate")
+        if missing or extra or proj_drift:
+            kinds.append("link")
+        if source_meta.get("updateAvailable"):
+            kinds.append("update")
+        if not kinds:
+            return None
+
+        kind = kinds[0]
+        if kind == "keep-newest":
+            involved = diverged + broken
+        elif kind == "remove-duplicate":
+            involved = list(duplicates)
+        elif kind == "link":
+            involved = missing + extra
+        else:
+            involved = []
+        fingerprint_src = json.dumps({
+            "kinds": kinds,
+            "states": sorted(
+                [f"{r['targetId']}={r['state']}" for r in rows]
+                + [f"{p['projectId']}={p['state']}" for p in project_statuses]
+            ),
+            "digests": sorted(distinct_digests),
+            "remote": [source_meta.get("remoteCommit"), source_meta.get("remoteDigest")],
+        }, sort_keys=True)
+        tidy: dict = {
+            "kind": kind,
+            "kinds": kinds,
+            "targets": involved,
+            "fingerprint": hashlib.sha256(fingerprint_src.encode("utf-8")).hexdigest()[:20],
+        }
+        if "link" in kinds:
+            tidy["missing"] = missing
+            tidy["extra"] = extra
+            tidy["brokenTargets"] = broken
+            tidy["projects"] = [p["projectId"] for p in project_statuses if p["state"] != "synced"]
+        if "remove-duplicate" in kinds:
+            tidy["duplicates"] = duplicates
+        if "keep-newest" in kinds:
+            newest = self._pick_newest(self._copy_candidates(slug, cared_targets, projects, include_store=True))
+            tidy["newest"] = (
+                {"holder": newest["holder"], "label": newest["label"], "mtime": newest["mtime"]}
+                if newest else None
+            )
+        return tidy
 
     def detail(self, slug: str) -> dict:
         slug = validate_slug(slug)
@@ -1421,33 +1638,191 @@ class Store:
             shutil.move(str(staged), str(canonical))
         return inspect_skill_dir(canonical)
 
+    def _skill_link_plan(
+        self, slug: str, record: dict, state: dict, targets: list[dict], projects: list[dict]
+    ) -> Iterator[tuple[Path, str, bool, bool]]:
+        valid_ids = {t["id"] for t in targets}
+        default_targets = [tid for tid in state["settings"]["defaultTargets"] if tid in valid_ids]
+        cared = set(default_targets)
+        desired_set = set(self._desired_targets_for(record, default_targets, valid_ids))
+        shared = self._shared_covered(targets, desired_set)
+
+        for t in targets:
+            tid = t["id"]
+            if tid in cared:
+                yield Path(t["skillsDir"]) / slug, tid, tid in desired_set and tid not in shared, True
+
+        wanted_projects = set(record.get("projects") or []) if record.get("enabled", True) else set()
+        for proj in projects:
+            for kind, key in (("agents", "agentsSkillsDir"), ("claude", "claudeSkillsDir")):
+                yield Path(proj[key]) / slug, f"proj-{proj['name']}-{kind}", proj["id"] in wanted_projects, False
+
     def _materialize_skill_links(self, slug: str, record: dict, state: dict, *, remove_unwanted_copies: bool = False) -> None:
         canonical = (self.store_dir / slug).resolve()
         if not (canonical / "SKILL.md").is_file():
             raise not_found(f"Canonical store copy for {slug} is missing.")
-        targets = self.discover_targets()
-        projects = {p["id"]: p for p in self.discover_projects()}
         owned_links = self._plugin_owned_links()
-        valid_ids = {t["id"] for t in targets}
-        default_targets = [tid for tid in state["settings"]["defaultTargets"] if tid in valid_ids]
-        desired_set = set(self._desired_targets_for(record, default_targets, valid_ids))
-
-        for t in targets:
-            tid = t["id"]
-            link_path = Path(t["skillsDir"]) / slug
-            if tid in desired_set:
-                self._replace_with_store_link(link_path, canonical, slug, tid, owned_links)
+        plan = self._skill_link_plan(slug, record, state, self.discover_targets(), self.discover_projects())
+        for path, label, wanted, is_harness in plan:
+            if wanted:
+                self._replace_with_store_link(path, canonical, slug, label, owned_links)
             else:
-                self._remove_managed_entry(link_path, canonical, slug, tid, owned_links, remove_copies=remove_unwanted_copies)
+                self._remove_managed_entry(path, canonical, slug, label, owned_links, remove_copies=remove_unwanted_copies and is_harness)
 
-        wanted_projects = set(record.get("projects") or []) if record.get("enabled", True) else set()
-        for pid, proj in projects.items():
-            for kind, key in (("agents", "agentsSkillsDir"), ("claude", "claudeSkillsDir")):
-                link_path = Path(proj[key]) / slug
-                if pid in wanted_projects:
-                    self._replace_with_store_link(link_path, canonical, slug, f"proj-{proj['name']}-{kind}", owned_links)
-                else:
-                    self._remove_managed_entry(link_path, canonical, slug, f"proj-{proj['name']}-{kind}", owned_links, remove_copies=False)
+    @staticmethod
+    def _adoption_contents(source: Path) -> dict:
+        """Compare everything that will be moved, including dotfiles and internal symlinks."""
+        root = source.resolve()
+        contents = {}
+        total = 0
+        for path in root.rglob("*"):
+            mode = path.lstat().st_mode
+            if stat.S_ISLNK(mode):
+                target = path.readlink()
+                if target.is_absolute() or not path.resolve().is_relative_to(root):
+                    raise conflict(f"Cannot move {path}: its link would leave the skill folder.")
+                value = str(target)
+            elif stat.S_ISDIR(mode):
+                value = None
+            elif stat.S_ISREG(mode):
+                size = path.stat().st_size
+                total += size
+                if size > SKILL_FILE_MAX_BYTES or total > SKILL_TOTAL_MAX_BYTES:
+                    raise invalid("This skill is too large to adopt.")
+                value = hashlib.sha256(path.read_bytes()).digest()
+            else:
+                raise conflict(f"Cannot adopt the special file {path}.")
+            contents[path.relative_to(root)] = (mode, value)
+            if len(contents) > SKILL_MAX_FILES:
+                raise invalid("This skill has too many entries to adopt.")
+        return contents
+
+    def _set_skill_enabled(self, slug: str, enabled: bool, state: dict) -> None:
+        canonical = self.store_dir.resolve() / slug
+        inspected = inspect_skill_dir(canonical)
+        if canonical.is_symlink() or (canonical.exists() and not inspected):
+            raise conflict(f"Cannot use the occupied canonical store path {canonical}.")
+
+        targets = self.discover_targets()
+        projects = self.discover_projects()
+        owned_links = self._plugin_owned_links()
+        cared = set(state["settings"]["defaultTargets"])
+        hidden_paths = {Path(t["skillsDir"]).resolve() / slug for t in targets if t["id"] not in cared}
+        plugin_paths = {Path(p).parent.resolve() / slug for p in owned_links if Path(p).name == slug}
+
+        adopted = {}
+        inferred_scope, inferred_projects = "global", []
+        if not inspected:
+            self._skill_row(slug)
+            candidates = self._copy_candidates(slug, [t for t in targets if t["id"] in cared], projects, include_store=False)
+            for candidate in candidates:
+                path = candidate["path"]
+                entry = path.parent.resolve() / slug
+                if entry not in hidden_paths and entry not in plugin_paths and not self._plugin_owner_for(path, owned_links):
+                    adopted.setdefault(entry, candidate)
+            if not adopted:
+                raise invalid(f"Cannot configure {slug} without a valid SKILL.md in a managed location.")
+            primary = self._pick_newest(list(adopted.values()))
+            contents = self._adoption_contents(primary["path"])
+            if any(self._adoption_contents(other["path"]) != contents
+                   for other in adopted.values() if other is not primary):
+                raise conflict(f"{slug} has diverged copies. Sync the copy you want to keep first.", needsResolution=True, slug=slug)
+            inferred_projects = [p["id"] for p in projects if any(
+                Path(p[key]).resolve() / slug in adopted for key in ("agentsSkillsDir", "claudeSkillsDir")
+            )]
+            if not any(candidate["holder"] in cared for candidate in adopted.values()):
+                inferred_scope = "project"
+        elif slug not in state["skills"]:
+            inferred_scope, inferred_projects = self._infer_unmanaged_scope(slug, targets, projects)
+
+        now = utc_now()
+        existing_record = state["skills"].get(slug)
+        record = dict(existing_record or {
+            "slug": slug,
+            "scope": inferred_scope,
+            "projects": inferred_projects,
+            "targetMode": "global",
+            "targets": [],
+            "excludedTargets": [],
+            "createdAt": now,
+        })
+        record.update(enabled=enabled, updatedAt=now)
+        destinations = {}
+        for path, _label, wanted, _is_harness in self._skill_link_plan(slug, record, state, targets, projects):
+            entry = path.parent.resolve() / slug
+            destinations[entry] = wanted or destinations.get(entry, False)
+
+        remove = []
+        link = []
+        for path, wanted in destinations.items():
+            if path in hidden_paths or path in plugin_paths or self._plugin_owner_for(path, owned_links):
+                if wanted:
+                    raise conflict(f"Cannot enable {slug} because {path} is protected.")
+                continue
+            if path.is_symlink() and path.resolve() == canonical:
+                if not wanted:
+                    remove.append(path)
+            elif path in adopted:
+                remove.append(path)
+                if wanted:
+                    link.append(path)
+            elif wanted:
+                if path.exists() or path.is_symlink():
+                    raise conflict(f"Cannot enable {slug} because {path} is occupied. Move the entry and try again.")
+                link.append(path)
+
+        protected = (hidden_paths | plugin_paths | destinations.keys()) - set(remove)
+        protected_links = [path for path in protected if path.is_symlink() and path.exists()]
+        moved = []
+        with contextlib.ExitStack() as rollback:
+            if adopted:
+                self._mkdir_for_toggle(self.trash_dir, rollback)
+                backup = Path(tempfile.mkdtemp(prefix=f"{slug}-adopted-", dir=self.trash_dir))
+                rollback.callback(shutil.rmtree, backup)
+                for index, path in enumerate(adopted):
+                    shutil.copytree(path, backup / str(index), symlinks=True)
+                self._mkdir_for_toggle(self.store_dir, rollback)
+                canonical.mkdir()
+                rollback.callback(shutil.rmtree, canonical)
+                shutil.copytree(primary["path"], canonical, symlinks=True, dirs_exist_ok=True)
+                inspected = primary
+            if existing_record is None:
+                record["source"] = {"kind": "adopted", "installedDigest": inspected["digest"]}
+
+            # Keep the original entry on its own filesystem so a failed registry write can restore it.
+            for path in remove:
+                saved = path.with_name(f".orc-skill-{secrets.token_hex(8)}")
+                path.rename(saved)
+                moved.append(saved)
+                rollback.callback(saved.rename, path)
+            for path in link:
+                self._mkdir_for_toggle(path.parent, rollback)
+                path.symlink_to(canonical)
+                rollback.callback(path.unlink)
+
+            for path in protected_links:
+                if not path.exists():
+                    raise conflict(f"Cannot change {slug} because the protected link {path} depends on it.")
+            state["skills"][slug] = record
+            self._save_state_unlocked(state)
+            rollback.pop_all()
+
+        for saved in moved:
+            if saved.is_symlink():
+                with contextlib.suppress(OSError):
+                    saved.unlink()
+            else:
+                shutil.rmtree(saved, ignore_errors=True)
+
+    @staticmethod
+    def _mkdir_for_toggle(path: Path, rollback: contextlib.ExitStack) -> None:
+        missing = []
+        while not path.exists():
+            missing.append(path)
+            path = path.parent
+        for directory in reversed(missing):
+            directory.mkdir()
+            rollback.callback(directory.rmdir)
 
     def _infer_unmanaged_scope(self, slug: str, targets: list[dict], projects: list[dict]) -> tuple[str, list[str]]:
         has_global = any(inspect_skill_dir(Path(t["skillsDir"]) / slug) is not None for t in targets)
@@ -1497,33 +1872,28 @@ class Store:
                 if candidate.is_symlink():
                     chosen_git = detect_local_git(candidate)
                 chosen_dir = candidate
-            elif (canonical / "SKILL.md").is_file():
-                chosen_dir = canonical
-            else:
-                candidates: list[tuple[float, str, Path]] = []
-                for tid, t in targets.items():
-                    cpath = Path(t["skillsDir"]) / slug
-                    insp = inspect_skill_dir(cpath)
-                    if insp:
-                        candidates.append((insp["mtime"], tid, cpath))
-                for pid, proj in projects.items():
-                    for key in ("agentsSkillsDir", "claudeSkillsDir"):
-                        cpath = Path(proj[key]) / slug
-                        insp = inspect_skill_dir(cpath)
-                        if insp:
-                            candidates.append((insp["mtime"], pid, cpath))
+            elif preferred_source == "newest" or not (canonical / "SKILL.md").is_file():
+                include_store = preferred_source == "newest"
+                cared_ids = set(state["settings"].get("defaultTargets") or [])
+                cared_list = [t for t in target_list if t["id"] in cared_ids]
+                candidates = self._copy_candidates(slug, cared_list, project_list, include_store=include_store)
+                if not candidates:
+                    candidates = self._copy_candidates(slug, target_list, project_list, include_store=include_store)
                 if not candidates:
                     raise not_found(f"Could not find a valid SKILL.md for {slug} to sync.")
-                digests = {inspect_skill_dir(item[2])["digest"] for item in candidates}
+                digests = {item["digest"] for item in candidates}
                 if len(digests) > 1 and preferred_source != "newest":
                     raise conflict(
                         f"{slug} has diverged copies across instances. Pick which copy should win.",
                         needsResolution=True,
                         slug=slug,
                     )
-                candidates.sort(key=lambda item: item[0], reverse=True)
-                chosen_dir = candidates[0][2]
-                chosen_git = detect_local_git(chosen_dir)
+                best = self._pick_newest(candidates)
+                chosen_dir = best["path"]
+                if best["holder"] != "store":
+                    chosen_git = detect_local_git(chosen_dir)
+            else:
+                chosen_dir = canonical
 
             replaced_store = chosen_dir.resolve() != canonical.resolve()
             if replaced_store:
@@ -1556,31 +1926,336 @@ class Store:
             self._save_state_unlocked(state)
         return self.snapshot()
 
-    def sync_all(self, *, strategy: str = "safe", expected_revision: int | None = None) -> dict:
+    def sync_all(
+        self,
+        *,
+        strategy: str = "safe",
+        expected_revision: int | None = None,
+        allow_network: bool = True,
+    ) -> dict:
+        if strategy == "tidy":
+            return self.tidy_all(allow_network=allow_network, expected_revision=expected_revision)
         if strategy not in ("safe", "newest"):
-            raise invalid("Sync strategy must be 'safe' or 'newest'.")
+            raise invalid("Sync strategy must be 'tidy', 'safe' or 'newest'.")
         snap = self.snapshot()
+        revision = snap["revision"] if expected_revision is None else expected_revision
         synced_slugs: list[str] = []
         skipped_conflicts: list[str] = []
         for item in snap["skills"]:
-            if item["kind"] == "orc-plugin" or item["syncStatus"] in ("synced", "paused"):
+            if item["kind"] == "orc-plugin" or not item["enabled"] or item["syncStatus"] == "synced":
                 continue
             if item["syncStatus"] == "conflict" and strategy == "safe" and not item["inStore"]:
                 skipped_conflicts.append(item["slug"])
                 continue
             pref = "store" if item["inStore"] else ("newest" if strategy == "newest" else None)
             try:
-                self.sync_skill(item["slug"], preferred_source=pref, expected_revision=expected_revision)
-                expected_revision = None
+                self.sync_skill(item["slug"], preferred_source=pref, expected_revision=revision)
+                revision += 1
                 synced_slugs.append(item["slug"])
             except SkillsError as exc:
-                if exc.code == "conflict":
+                if exc.code == "conflict" and "revision" not in exc.extra:
                     skipped_conflicts.append(item["slug"])
                 else:
                     raise
         result = self.snapshot()
         result["syncReport"] = {"synced": synced_slugs, "skippedConflicts": skipped_conflicts}
         return result
+
+    # --- Tidy: per-skill fixes and Sync all, each with one Undo -------------------------
+
+    def _journal_paths(self, slug: str) -> list[Path]:
+        paths = [self.store_dir / slug]
+        paths.extend(Path(t["skillsDir"]) / slug for t in self.discover_targets())
+        for proj in self.discover_projects():
+            paths.append(Path(proj["agentsSkillsDir"]) / slug)
+            paths.append(Path(proj["claudeSkillsDir"]) / slug)
+        return list(dict.fromkeys(paths))
+
+    def _journal_begin(self, slugs: list[str], label: str) -> str:
+        """Record every path a fix may touch, and the registry entries, before anything changes."""
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        token = f"{stamp}-tidy-{secrets.token_hex(4)}"
+        journal_dir = self.trash_dir / token
+        journal_dir.mkdir(parents=True)
+        entries: list[dict] = []
+        for slug in slugs:
+            for path in self._journal_paths(slug):
+                entry: dict = {"slug": slug, "path": str(path)}
+                if path.is_symlink():
+                    entry.update(kind="symlink", target=os.readlink(path))
+                elif path.exists():
+                    backup = f"copies/{len(entries)}"
+                    dest = journal_dir / backup
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    if path.is_dir():
+                        shutil.copytree(path, dest, symlinks=True)
+                    else:
+                        shutil.copy2(path, dest, follow_symlinks=False)
+                    entry.update(kind="copy", backup=backup)
+                else:
+                    entry["kind"] = "absent"
+                entries.append(entry)
+        state = self._read_state_unlocked()
+        atomic_write_json(journal_dir / "journal.json", {
+            "version": 1,
+            "label": label,
+            "createdAt": utc_now(),
+            "usedAt": None,
+            "slugs": list(slugs),
+            "skills": {slug: json.loads(json.dumps(state["skills"].get(slug))) for slug in slugs},
+            "ignored": {slug: state.get("ignored", {}).get(slug) for slug in slugs},
+            "entries": entries,
+        })
+        return token
+
+    def _journal_discard(self, token: str) -> None:
+        """Drop a journal whose fix changed nothing; it only holds copies of what is still in place."""
+        journal_dir = self.trash_dir / token
+        if TIDY_TOKEN_RE.fullmatch(token) and journal_dir.is_dir() and not journal_dir.is_symlink():
+            shutil.rmtree(journal_dir, ignore_errors=True)
+
+    def _load_journal(self, token) -> tuple[Path, dict]:
+        if not isinstance(token, str) or not TIDY_TOKEN_RE.fullmatch(token):
+            raise invalid("That undo token is not valid.")
+        trash_root = self.trash_dir.resolve() if self.trash_dir.exists() else None
+        journal_dir = self.trash_dir / token
+        if trash_root is None or journal_dir.is_symlink() or not journal_dir.is_dir():
+            raise not_found("That sync can no longer be undone.")
+        if journal_dir.resolve().parent != trash_root:
+            raise invalid("That undo token is not valid.")
+        try:
+            journal = json.loads((journal_dir / "journal.json").read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            raise not_found("That sync can no longer be undone.") from None
+        except (OSError, ValueError):
+            raise invalid("That undo record is unreadable.") from None
+        if not isinstance(journal, dict) or journal.get("version") != 1:
+            raise invalid("That undo record is unreadable.")
+        if journal.get("usedAt"):
+            raise not_found("That sync can no longer be undone.")
+        slugs = journal.get("slugs")
+        entries = journal.get("entries")
+        if not isinstance(slugs, list) or not isinstance(entries, list):
+            raise invalid("That undo record is unreadable.")
+        for slug in slugs:
+            validate_slug(slug)
+        for entry in entries:
+            path = entry.get("path") if isinstance(entry, dict) else None
+            if (
+                not isinstance(path, str)
+                or not os.path.isabs(path)
+                or entry.get("slug") not in slugs
+                or Path(path).name != entry["slug"]
+                or ".." in Path(path).parts
+            ):
+                raise invalid("That undo record is unreadable.")
+            kind = entry.get("kind")
+            if kind == "symlink":
+                if not isinstance(entry.get("target"), str) or not entry["target"]:
+                    raise invalid("That undo record is unreadable.")
+            elif kind == "copy":
+                backup = entry.get("backup")
+                if not isinstance(backup, str) or not re.fullmatch(r"copies/\d+", backup) or not (journal_dir / backup).exists():
+                    raise invalid("That undo record is unreadable.")
+            elif kind != "absent":
+                raise invalid("That undo record is unreadable.")
+        if not isinstance(journal.get("skills"), dict) or not isinstance(journal.get("ignored"), dict):
+            raise invalid("That undo record is unreadable.")
+        return journal_dir, journal
+
+    def undo(self, token: str, *, expected_revision: int | None = None) -> dict:
+        """Put back every path and registry entry a fix touched; what is there now moves to the trash."""
+        journal_dir, journal = self._load_journal(token)
+        with self._lock(expected_revision) as state:
+            # Re-read under the lock so two undos of one token cannot both run.
+            journal_dir, journal = self._load_journal(token)
+            after_dir = journal_dir / "after"
+            for n, entry in enumerate(journal["entries"]):
+                path = Path(entry["path"])
+                if path.is_symlink():
+                    path.unlink()
+                elif path.exists():
+                    after_dir.mkdir(parents=True, exist_ok=True)
+                    shutil.move(str(path), str(after_dir / str(n)))
+                if entry["kind"] == "symlink":
+                    atomic_symlink(entry["target"], path)
+                elif entry["kind"] == "copy":
+                    source = journal_dir / entry["backup"]
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    if source.is_dir() and not source.is_symlink():
+                        shutil.copytree(source, path, symlinks=True)
+                    else:
+                        shutil.copy2(source, path, follow_symlinks=False)
+            ignored = state.setdefault("ignored", {})
+            for slug in journal["slugs"]:
+                record = journal["skills"].get(slug)
+                if isinstance(record, dict):
+                    state["skills"][slug] = record
+                else:
+                    state["skills"].pop(slug, None)
+                fingerprint = journal["ignored"].get(slug)
+                if isinstance(fingerprint, str):
+                    ignored[slug] = fingerprint
+                else:
+                    ignored.pop(slug, None)
+            journal["usedAt"] = utc_now()
+            atomic_write_json(journal_dir / "journal.json", journal)
+            self._save_state_unlocked(state)
+        return self.snapshot()
+
+    def _check_revision(self, expected_revision: int | None) -> None:
+        if expected_revision is None:
+            return
+        current = self._read_state_unlocked()["revision"]
+        if current != expected_revision:
+            raise conflict("Skills changed in another tab or command; reload and try again.", revision=current)
+
+    def _apply_tidy_kind(self, slug: str, kind: str, *, allow_network: bool, revision: int | None = None) -> None:
+        in_store = (self.store_dir / slug / "SKILL.md").is_file()
+        if kind == "keep-newest":
+            self.sync_skill(slug, preferred_source="newest", expected_revision=revision)
+        elif kind == "link":
+            self.sync_skill(slug, preferred_source="store" if in_store else "newest", expected_revision=revision)
+        elif kind == "remove-duplicate":
+            # configure adopts an unmanaged skill into the store, then relinks with copies cleaned up.
+            self.configure_skill(slug, expected_revision=revision)
+        elif kind == "update":
+            self.update_skill(slug, allow_network=allow_network, expected_revision=revision)
+        else:
+            raise invalid("Unknown fix.")
+
+    def _skill_row(self, slug: str) -> dict:
+        item = next((s for s in self.snapshot()["skills"] if s["slug"] == slug and s["kind"] != "orc-plugin"), None)
+        if item is None:
+            raise not_found(f"There is no manageable skill called {slug}.")
+        return item
+
+    def tidy_skill(
+        self,
+        slug: str,
+        *,
+        kind: str | None = None,
+        allow_network: bool = True,
+        expected_revision: int | None = None,
+    ) -> dict:
+        slug = validate_slug(slug)
+        if kind is not None and kind not in TIDY_KINDS:
+            raise invalid("Fix must be one of: " + ", ".join(TIDY_KINDS) + ".")
+        self._check_revision(expected_revision)
+        item = self._skill_row(slug)
+        tidy = item["tidy"]
+        if not tidy:
+            raise invalid(f"{slug} has nothing to fix.")
+        chosen = kind or tidy["kind"]
+        if chosen not in tidy["kinds"]:
+            raise invalid(f"{slug} has no '{chosen}' fix to make.")
+        token = self._journal_begin([slug], chosen)
+        self._apply_tidy_kind(slug, chosen, allow_network=allow_network)
+        return {**self.snapshot(), "undo": {"token": token, "slug": slug, "kind": chosen}}
+
+    def tidy_plan(self) -> list[dict]:
+        """What Sync all would do, skill by skill."""
+        return [
+            {"slug": item["slug"], "kinds": item["tidy"]["kinds"], "tidy": item["tidy"],
+             "locallyModified": item["source"]["locallyModified"]}
+            for item in self.snapshot()["skills"]
+            if item["kind"] != "orc-plugin" and item["enabled"] and item["tidy"] and not item["ignored"]
+        ]
+
+    def tidy_all(self, *, allow_network: bool = True, expected_revision: int | None = None) -> dict:
+        snap = self.snapshot()
+        revision = snap["revision"] if expected_revision is None else expected_revision
+        self._check_revision(revision)
+        items = [
+            item for item in snap["skills"]
+            if item["kind"] != "orc-plugin" and item["enabled"] and item["tidy"] and not item["ignored"]
+        ]
+        report: dict = {
+            "fixed": [],
+            "linked": 0,
+            "duplicatesRemoved": 0,
+            "updated": [],
+            "keptNewest": [],
+            "skipped": {},
+            "errors": {},
+        }
+        if not items:
+            return {**self.snapshot(), "tidyReport": report, "undo": None,
+                    "syncReport": {"synced": [], "skippedConflicts": []}}
+
+        token = self._journal_begin([item["slug"] for item in items], "sync-all")
+        touched = False
+        for item in items:
+            slug = item["slug"]
+            tidy = item["tidy"]
+            kinds = tidy["kinds"]
+            applied = False
+            try:
+                # keep-newest relinks everything with copies cleaned up, so it also settles
+                # duplicates and missing links; remove-duplicate settles missing links too.
+                if "keep-newest" in kinds:
+                    self._apply_tidy_kind(slug, "keep-newest", allow_network=allow_network, revision=revision)
+                    report["keptNewest"].append(slug)
+                    applied = True
+                elif "remove-duplicate" in kinds:
+                    self._apply_tidy_kind(slug, "remove-duplicate", allow_network=allow_network, revision=revision)
+                    applied = True
+                elif "link" in kinds:
+                    self._apply_tidy_kind(slug, "link", allow_network=allow_network, revision=revision)
+                    applied = True
+                if applied:
+                    revision += 1
+                    touched = True
+                    report["duplicatesRemoved"] += int(item.get("duplicateCount") or 0)
+                    report["linked"] += len(tidy.get("missing") or []) + sum(
+                        1 for p in item.get("projects") or [] if p["state"] == "missing"
+                    )
+                if "update" in kinds:
+                    if not allow_network:
+                        report["skipped"][slug] = "Updates need the network, which is off here."
+                    elif item["source"].get("locallyModified"):
+                        report["skipped"][slug] = "It has local edits, so update it on its own."
+                    else:
+                        self._apply_tidy_kind(slug, "update", allow_network=allow_network, revision=revision)
+                        touched = True
+                        applied = True
+                        revision += 1
+                        report["updated"].append(slug)
+                if applied:
+                    report["fixed"].append(slug)
+            except SkillsError as exc:
+                if "revision" in exc.extra:
+                    self._journal_discard(token)
+                    raise
+                touched = True
+                report["errors"][slug] = str(exc)
+        if not touched:
+            self._journal_discard(token)
+        result = self.snapshot()
+        result["tidyReport"] = report
+        result["undo"] = {"token": token} if touched else None
+        result["syncReport"] = {"synced": list(report["fixed"]), "skippedConflicts": []}
+        return result
+
+    def set_ignored(self, slug: str, ignored: bool, *, expected_revision: int | None = None) -> dict:
+        slug = validate_slug(slug)
+        if not isinstance(ignored, bool):
+            raise invalid("ignored must be true or false.")
+        self._check_revision(expected_revision)
+        fingerprint = None
+        if ignored:
+            tidy = self._skill_row(slug)["tidy"]
+            if not tidy:
+                raise invalid(f"{slug} has nothing to fix, so there is nothing to ignore.")
+            fingerprint = tidy["fingerprint"]
+        with self._lock(expected_revision) as state:
+            ignored_map = state.setdefault("ignored", {})
+            if fingerprint:
+                ignored_map[slug] = fingerprint
+            else:
+                ignored_map.pop(slug, None)
+            self._save_state_unlocked(state)
+        return self.snapshot()
 
     def configure_skill(
         self,
@@ -1600,6 +2275,12 @@ class Store:
             raise invalid("Scope must be 'global' or 'project'.")
         if target_mode is not None and target_mode not in ("global", "custom"):
             raise invalid("Target mode must be 'global' or 'custom'.")
+        if enabled is not None and not isinstance(enabled, bool):
+            raise invalid("enabled must be true or false.")
+        if enabled is not None and all(value is None for value in (scope, target_mode, targets, excluded_targets, projects, source_url)):
+            with self._lock(expected_revision) as state:
+                self._set_skill_enabled(slug, enabled, state)
+            return self.detail(slug)
 
         with self._lock(expected_revision) as state:
             target_list = self.discover_targets()
@@ -1635,8 +2316,6 @@ class Store:
             })
 
             if enabled is not None:
-                if not isinstance(enabled, bool):
-                    raise invalid("enabled must be true or false.")
                 record["enabled"] = enabled
             if scope is not None:
                 record["scope"] = scope
@@ -1954,10 +2633,17 @@ class Store:
         auto_sync_new_accounts: bool | None = None,
         update_check_interval: str | None = None,
         apply_to_global_skills: bool = False,
+        cared_targets: list[str] | None = None,
         expected_revision: int | None = None,
     ) -> dict:
         with self._lock(expected_revision) as state:
             valid_ids = {t["id"] for t in self.discover_targets()}
+            if cared_targets is not None:
+                # Choosing the harnesses you care about only saves the choice; it moves no links.
+                if not isinstance(cared_targets, list) or any(not isinstance(t, str) or t not in valid_ids for t in cared_targets):
+                    raise invalid("Unknown target instance in caredTargets.")
+                state["settings"]["defaultTargets"] = list(dict.fromkeys(cared_targets))
+                state["settings"]["knownTargets"] = sorted(set(state["settings"].get("knownTargets") or []) | valid_ids)
             if default_targets is not None:
                 if not isinstance(default_targets, list) or any(not isinstance(t, str) or t not in valid_ids for t in default_targets):
                     raise invalid("Unknown target instance in defaultTargets.")
@@ -1971,6 +2657,7 @@ class Store:
                 if update_check_interval not in INTERVAL_SECONDS:
                     raise invalid("Interval must be '6h', 'daily', 'weekly', or 'manual'.")
                 state["settings"]["updateCheckInterval"] = update_check_interval
+            state["settings"]["harnessesChosen"] = True
 
             if apply_to_global_skills and default_targets is not None:
                 for slug, record in state["skills"].items():

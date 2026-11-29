@@ -14,7 +14,8 @@ export async function mutatePlugins(state, action, extra = {}) {
     body: JSON.stringify({ action, revision: state.revision, ...extra }),
   });
   const result = await response.json();
-  if (!response.ok) throw new Error(result.error || `Plugin action failed (${response.status})`);
+  // `code` names a Git failure (auth, missing, branch) so a form can offer a retry.
+  if (!response.ok) throw Object.assign(new Error(result.error || `Plugin action failed (${response.status})`), { code: result.code });
   await applyAppPlugins(result);
   return result;
 }
@@ -200,18 +201,30 @@ function gitSourceHtml(plugin, canManage) {
       ${buttons ? `<div class="app-plugin-git-actions">${buttons}</div>` : ''}`;
 }
 
-// What a pasted address fills in the Install from Git form. A GitHub page
-// (`https://github.com/owner/repo/tree/<branch>`) becomes its clone URL and
-// branch; any other text is taken as the repository. A branch with slashes
-// reads the same as a branch and folder, so the whole rest is the branch and
-// the form lets you move part of it to the folder.
-export function pluginGitFields(text) {
-  const raw = String(text || '').trim();
-  const page = raw.match(/^https?:\/\/(?:www\.)?github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?(?:\/tree\/([^?#]+?))?\/?(?:[?#].*)?$/i);
-  if (!page) return { url: raw, branch: '', subdir: '' };
-  let branch = page[3] || '';
-  try { branch = decodeURIComponent(branch); } catch { /* keep it as typed */ }
-  return { url: `https://github.com/${page[1]}/${page[2]}.git`, branch, subdir: '' };
+// The same repository over the other transport: `https://host/owner/repo.git`
+// and `git@host:owner/repo.git`. A page link (its branch and folder still in
+// the address) or a local folder has no other form, so it stays as typed.
+const GIT_CLONE_ADDRESS = [/^https:\/\/([\w.-]+(?::\d+)?)\/([\w./~-]+?)(?:\.git)?\/?$/i, /^(?:ssh:\/\/)?git@([\w.-]+)[:/]([\w./~-]+?)(?:\.git)?\/?$/i];
+export function gitAddressFor(url, transport) {
+  const raw = String(url || '').trim();
+  const match = GIT_CLONE_ADDRESS.map(pattern => raw.match(pattern)).find(Boolean);
+  if (!match || /\/(?:tree|blob|src|-)\//.test(match[2])) return raw;
+  const host = match[1].toLowerCase();
+  return transport === 'ssh' ? `git@${host.split(':')[0]}:${match[2]}.git` : `https://${host}/${match[2]}.git`;
+}
+export const gitTransportOf = url => /^(?:ssh:\/\/)?git@/i.test(url) ? 'ssh' : /^https:\/\//i.test(url) ? 'https' : null;
+
+// Reads a pasted address or page link on the host: the clone address that
+// works (HTTPS first, then SSH), the branch (the link's, else the
+// repository's default) and the folder. Changes nothing.
+async function resolvePluginGit(state, text) {
+  const response = await fetch('/api/app-plugins', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'resolve-git', revision: state.revision, text }),
+  });
+  const result = await response.json();
+  if (!response.ok) throw Object.assign(new Error(result.error || `Lookup failed (${response.status})`), { code: result.code });
+  return result;
 }
 
 // A request from outside the hub (the command palette) to open Install from
@@ -248,15 +261,22 @@ const GIT_FOLLOW_HINTS = {
   pin: 'Update only when you choose.',
   follow: 'Installs each new commit, checked when Orc starts and about hourly.',
 };
-const pluginGitFormHtml = values => `<form class="plugin-git" data-plugin-git-form novalidate>
-    <orc-input type="text" label="Repository" placeholder="git@github.com:owner/repo.git" data-git-url></orc-input>
-    <orc-input type="text" label="Branch" placeholder="main" data-git-branch></orc-input>
-    <orc-input type="text" label="Folder in the repository (optional)" placeholder="Leave empty if the plugin is at the top" data-git-subdir></orc-input>
+const pluginGitFormHtml = () => `<form class="plugin-git" data-plugin-git-form novalidate>
+    <div class="plugin-git-field">
+      <div class="plugin-git-field-top"><span class="settings-label" aria-hidden="true">Repository or GitHub link</span>
+        <orc-segmented label="Connect with" data-git-transport value="https"><button type="button" value="https">HTTPS</button><button type="button" value="ssh">SSH</button></orc-segmented></div>
+      <orc-input type="text" aria-label="Repository or GitHub link" placeholder="https://github.com/owner/repo/tree/branch" data-git-url></orc-input>
+      <p class="settings-hint plugin-git-found" role="status" data-git-found hidden></p>
+    </div>
+    <div class="plugin-git-pair">
+      <orc-input type="text" label="Branch" placeholder="The repository's default" data-git-branch></orc-input>
+      <orc-input type="text" label="Folder (optional)" placeholder="Top of the repository" data-git-subdir></orc-input>
+    </div>
     <div class="plugin-git-follow"><span class="settings-label" id="plugin-git-follow-label">After installing</span>
-      <orc-segmented label="After installing" data-git-follow value="${values.follow ? 'follow' : 'pin'}"><button type="button" value="pin">Stay on this commit</button><button type="button" value="follow">Follow the branch</button></orc-segmented>
-      <p class="settings-hint" data-git-follow-hint>${GIT_FOLLOW_HINTS[values.follow ? 'follow' : 'pin']}</p></div>
+      <orc-segmented label="After installing" data-git-follow value="follow"><button type="button" value="follow">Follow the branch</button><button type="button" value="pin">Stay on this commit</button></orc-segmented>
+      <p class="settings-hint" data-git-follow-hint>${GIT_FOLLOW_HINTS.follow}</p></div>
     <p class="plugin-zip-warn">A plugin from Git can run its own code with your permissions on this Mac. Install only from a repository you trust. Orc uses the Git sign-in this Mac already has.</p>
-    <p class="plugin-zip-error" role="alert" data-plugin-git-error hidden></p>
+    <div class="plugin-zip-error plugin-git-error" role="alert" data-plugin-git-error hidden><p data-plugin-git-error-text></p><orc-button variant="secondary" size="compact" data-plugin-git-retry hidden></orc-button></div>
   </form>`;
 
 const PLUGIN_TABS = [
@@ -601,33 +621,90 @@ export async function mountPluginSettings(focusPlugin = null) {
       try { state = await refreshAppPlugins(); if (!signal.aborted) render(); } catch { /* the hub keeps its last state */ }
     }
   };
-  // Install from Git: one form. Errors stay in the dialog with the inputs.
+  // Install from Git: one form. A pasted address or page link is looked up on
+  // the host, which fills in the branch, the folder and HTTPS or SSH. Errors
+  // stay in the dialog with the inputs, with a retry over the other transport
+  // when the sign-in was turned down.
   const openGitInstall = (fields = {}) => {
     hubMessage('');
     const dialog = pluginGitDialog();
-    dialog.innerHTML = `<div class="plugin-zip">${pluginGitFormHtml({ follow: false })}</div><div slot="footer" class="plugin-zip-actions"><orc-button variant="secondary" data-plugin-git-close>Cancel</orc-button><orc-button variant="primary" data-plugin-git-install>Install</orc-button></div>`;
+    dialog.innerHTML = `<div class="plugin-zip">${pluginGitFormHtml()}</div><div slot="footer" class="plugin-zip-actions"><orc-button variant="secondary" data-plugin-git-close>Cancel</orc-button><orc-button variant="primary" data-plugin-git-install>Install</orc-button></div>`;
     const field = name => dialog.querySelector(`[data-git-${name}]`);
-    field('url').value = fields.url || '';
-    field('branch').value = fields.branch || 'main';
-    field('subdir').value = fields.subdir || '';
+    const url = field('url');
+    const transport = field('transport');
+    const found = field('found');
     const mode = field('follow');
+    const error = dialog.querySelector('[data-plugin-git-error]');
+    const errorText = dialog.querySelector('[data-plugin-git-error-text]');
+    const retry = dialog.querySelector('[data-plugin-git-retry]');
+    const install = dialog.querySelector('[data-plugin-git-install]');
+    url.value = fields.url || '';
+    field('branch').value = fields.branch || '';
+    field('subdir').value = fields.subdir || '';
     mode.addEventListener('change', () => {
       dialog.querySelector('[data-git-follow-hint]').textContent = GIT_FOLLOW_HINTS[mode.value === 'follow' ? 'follow' : 'pin'];
     });
-    const error = dialog.querySelector('[data-plugin-git-error]');
-    const install = dialog.querySelector('[data-plugin-git-install]');
+    const value = name => String(field(name).value || '').trim();
+    const show = (text, code) => {
+      errorText.textContent = text;
+      // A turned-down sign-in may work over the other transport.
+      const other = code === 'auth' && { https: 'ssh', ssh: 'https' }[gitTransportOf(value('url'))];
+      retry.hidden = !other;
+      if (other) { retry.dataset.transport = other; retry.textContent = `Retry with ${other === 'ssh' ? 'SSH' : 'HTTPS'}`; }
+      error.hidden = false;
+    };
+    const clearError = () => { error.hidden = true; retry.hidden = true; };
+    const LOOKING = 'Looking up the repository…';
+    const setFound = html => { found.innerHTML = html; found.hidden = !html; found.classList.toggle('pending-status', html === LOOKING); };
+    // The address the last lookup ran for, so the form's own rewrite of the
+    // address after a lookup does not start another one.
+    let lookedUp = '';
+    let lookup = 0;
+    const resolve = async () => {
+      const text = value('url');
+      if (!text || text === lookedUp || !/[/:]/.test(text)) return;
+      lookedUp = text;
+      const mine = ++lookup;
+      setFound(LOOKING);
+      try {
+        const result = await resolvePluginGit(state, text);
+        if (mine !== lookup || !dialog.isConnected) return;
+        lookedUp = result.url;
+        url.value = result.url;
+        if (result.transport) transport.value = result.transport;
+        field('branch').value = result.branch || '';
+        field('subdir').value = result.subdir || '';
+        const branch = result.branch ? `branch <code>${esc(result.branch)}</code>` : '';
+        const folder = result.subdir ? `, folder <code>${esc(result.subdir)}</code>` : '';
+        setFound(result.fromLink ? `From the link you pasted: ${branch}${folder}.` : branch ? `Default ${branch}.` : '');
+        if (result.error) show(result.error.message, result.error.kind); else clearError();
+      } catch (failure) {
+        if (mine !== lookup || !dialog.isConnected) return;
+        setFound('');
+        show(failure.message, failure.code);
+      }
+    };
+    let typing = 0;
+    url.addEventListener('input', () => { clearTimeout(typing); typing = setTimeout(resolve, 500); });
+    url.addEventListener('change', () => { clearTimeout(typing); resolve(); });
+    // HTTPS or SSH rewrites the address; the branch and folder stay.
+    transport.addEventListener('change', () => {
+      const next = gitAddressFor(value('url'), transport.value);
+      if (next === value('url')) return;
+      lookedUp = next;
+      url.value = next;
+      clearError();
+    });
     dialog.querySelector('[data-plugin-git-close]').onclick = () => dialog.close();
     const submit = async () => {
-      const url = String(field('url').value || '').trim();
-      const show = text => { error.textContent = text; error.hidden = false; };
-      if (!url) { show('Enter the repository to install from.'); field('url').focus(); return; }
-      error.hidden = true;
+      const source = value('url');
+      if (!source) { show('Enter the repository to install from.'); url.focus(); return; }
+      clearError();
       install.toggleAttribute('disabled', true);
       install.textContent = 'Installing…';
       try {
         const result = await mutatePlugins(state, 'install-git', {
-          url, branch: String(field('branch').value || '').trim() || 'main',
-          subdir: String(field('subdir').value || '').trim(), follow: mode.value === 'follow',
+          url: source, branch: value('branch'), subdir: value('subdir'), follow: mode.value === 'follow',
         });
         dialog.close();
         if (signal.aborted) return;
@@ -637,16 +714,22 @@ export async function mountPluginSettings(focusPlugin = null) {
         if (installed && hasTabs) selectTab(tabOf(installed));
         hubMessage(result.message || `${installed?.name || result.installedId} installed from Git.`);
       } catch (failure) {
-        show(failure.message);
+        show(failure.message, failure.code);
         install.toggleAttribute('disabled', false);
         install.textContent = 'Install';
         // A refusal for a stale revision passes once the hub holds the new one.
         try { state = await refreshAppPlugins(); if (!signal.aborted) render(); } catch { /* the hub keeps its last state */ }
       }
     };
+    retry.addEventListener('click', () => {
+      transport.value = retry.dataset.transport;
+      lookedUp = url.value = gitAddressFor(value('url'), retry.dataset.transport);
+      submit();
+    });
     install.onclick = submit;
     dialog.querySelector('form').addEventListener('submit', event => { event.preventDefault(); submit(); });
     dialog.show();
+    if (fields.url) resolve();
     // A filled-in repository leaves the branch, the part most likely to need a look.
     field(fields.url ? 'branch' : 'url').focus();
   };
@@ -857,49 +940,4 @@ export async function renderPluginSettingsDetail(id) {
     if (!signal.aborted) card.querySelector('[data-plugin-detail-body]').innerHTML = `<p class="settings-note error" role="status">${esc(error.message)}</p>`;
   }
   if (!signal.aborted) card.querySelector('h3').focus();
-}
-
-export async function startPluginSetup() {
-  const state = await refreshAppPlugins();
-  if (state.setupComplete || !state.canManage) return;
-  const dialog = document.createElement('dialog');
-  dialog.className = 'app-plugin-setup';
-  dialog.setAttribute('aria-labelledby', 'plugin-setup-title');
-  dialog.innerHTML = `<h2 id="plugin-setup-title">Choose your plugins</h2>
-    <p>Orc is ready. Add the themes and tools you want; change these choices later in Settings.</p>
-    <form><div class="app-plugin-list">${state.plugins.filter(plugin => plugin.bundled && listedPlugin(plugin)).map(plugin => `<label class="app-plugin-choice">
-      <input type="checkbox" name="plugins" value="${esc(plugin.id)}" ${plugin.required || plugin.enabled || plugin.onByDefault ? 'checked' : ''} ${plugin.required ? 'disabled' : ''} aria-label="${esc(plugin.name)}">
-      <span><strong>${esc(plugin.name)}</strong>${plugin.required ? ' · Required' : ''}<span class="settings-hint">${esc(plugin.description)}</span></span>
-    </label>`).join('')}</div>
-    <p class="settings-note" role="status" data-setup-status>No accounts or services are started by setup.</p>
-    <orc-accordion label="Setup details"><pre data-setup-log>Runtime ready. Choose optional plugins.</pre></orc-accordion>
-    <div class="app-plugin-actions"><button class="settings-btn-inline" type="submit">Finish setup</button></div></form>`;
-  document.body.append(dialog);
-  dialog.showModal();
-  dialog.addEventListener('cancel', event => event.preventDefault());
-  dialog.querySelector('form').addEventListener('submit', async event => {
-    event.preventDefault();
-    const button = dialog.querySelector('button');
-    button.disabled = true;
-    const note = dialog.querySelector('[data-setup-status]');
-    const log = dialog.querySelector('[data-setup-log]');
-    const plugins = [...dialog.querySelectorAll('input:checked')].map(input => input.value);
-    note.textContent = 'Installing selected plugins…';
-    log.textContent = 'Requested: ' + plugins.join(', ');
-    try {
-      const result = await mutatePlugins(state, 'setup', { plugins });
-      note.textContent = 'Setup complete';
-      log.textContent += '\nInstalled: ' + result.plugins.filter(plugin => plugin.installed).map(plugin => plugin.name).join(', ') + '\nSettings can manage these choices at any time.';
-      button.type = 'button';
-      button.textContent = 'Start using Orc';
-      button.onclick = () => { dialog.close(); dialog.remove(); };
-      await mountPluginSettings();
-    } catch (error) {
-      note.textContent = 'Setup could not finish. Review the details before retrying.';
-      log.textContent += '\n' + error.message;
-      dialog.querySelector('orc-accordion').open = true;
-      try { Object.assign(state, await refreshAppPlugins()); }
-      catch (refreshError) { log.textContent += '\n' + refreshError.message; }
-    } finally { button.disabled = false; }
-  });
 }

@@ -94,9 +94,10 @@ def builds_only(config):
 
 
 def builds(meta):
-    """Whether a run builds. A change run an agent has not classified yet
-    counts, since nothing tells a question asked of it from a build."""
-    return meta.get("route") not in NON_BUILD_ROUTES
+    """Whether a run builds. Answered questions never build; a change run an
+    agent has not classified yet still counts, since nothing tells a question
+    asked of it from a build."""
+    return meta.get("outcome") != "question" and meta.get("route") not in NON_BUILD_ROUTES
 
 
 def queues_in_low(meta, config):
@@ -164,6 +165,11 @@ def read_focus(config_dir=None):
     if isinstance(data.get("lanes"), dict):
         state["lanes"] = {run_id: lane for run_id, lane in data["lanes"].items()
                           if isinstance(run_id, str) and isinstance(lane, str)}
+    if isinstance(data.get("shipChanges"), dict):
+        state["shipChanges"] = {
+            run_id: stamp for run_id, stamp in data["shipChanges"].items()
+            if isinstance(run_id, str) and isinstance(stamp, str)
+        }
     if isinstance(data.get("resumedAt"), dict):
         state["resumedAt"] = {
             run_id: at for run_id, at in data["resumedAt"].items()
@@ -313,7 +319,8 @@ def plan(members, previous=None, priority=None, prioritise=None, start=None,
     if not isinstance(prev_active, list):
         prev_active = [previous["focused"]] if previous.get("focused") else []
     kept = [run_id for run_id in prev_active if run_id in by_id
-            and (not by_id[run_id]["waiting"] or by_id[run_id].get("keeps"))]
+            and (by_id[run_id].get("keeps")
+                 or (not by_id[run_id]["waiting"] and not by_id[run_id].get("shipped")))]
     if (start in by_id and not by_id[start]["waiting"] and start not in kept
             and all(by_id[run_id]["waiting"] for run_id in kept)):
         kept = [start] if kept else []
@@ -324,7 +331,7 @@ def plan(members, previous=None, priority=None, prioritise=None, start=None,
     returning = [run_id for run_id in prio_ids if run_id not in leading]
     rest = [
         member["id"] for member in sorted(
-            members, key=lambda m: (not m.get("shipped"), m.get("started") or "", m["id"]))
+            members, key=lambda m: (not m.get("shipped"), not m.get("started"), m.get("started") or "", m["id"]))
         if member["id"] not in prio_set and member["id"] not in kept_set
     ]
 

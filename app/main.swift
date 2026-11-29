@@ -267,7 +267,7 @@ func shouldOpenNewWindowURLExternally(_ url: URL, serverPort: Int) -> Bool {
     let runRelativePath = components.dropFirst(3).joined(separator: "/").lowercased()
 
     let registeredPaths: Set<String> = [
-        "grilling.html", "clarification/clarification.html", "plan.html",
+        "clarification/clarification.html", "plan.html",
         "mvp/mvp.html",
         "review.html", "audit.html", "build-review.html", "qa-review.html",
         "recap/recap.html", "review/recap.html", "present/present.html", "ship/ship.html",
@@ -470,6 +470,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private static let shortcutsMessageName = "orcShortcuts"
     // Main window -> app: how many assistant topics need you, for the Dock icon.
     private static let dockBadgeMessageName = "orcDockBadge"
+    // Main window -> app: Add project's Browse… asks for a folder.
+    private static let pickFolderMessageName = "orcPickFolder"
     // The main window's frame in UserDefaults, kept across launches.
     static let mainWindowAutosaveName = "OrcMainWindow"
 
@@ -479,6 +481,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var webView: WKWebView!
     private var themeColorObservation: NSKeyValueObservation?
     private var dictation: DesktopMicrophoneHandling?
+    // Add project's folder picker, while it is showing; one at a time.
+    private var folderPanel: NSOpenPanel?
     // Menu items whose keys follow Settings → Keyboard shortcuts, by the ids
     // ui/js/shortcuts.js sends, with the keys they were built with.
     private var shortcutMenuItems: [String: NSMenuItem] = [:]
@@ -495,6 +499,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // What `orc-ui start` printed when it failed (no Python 3.11, a viewer
     // that died on import), shown in place of an empty window until ⌘R.
     var daemonStartFailure: String?
+    // An `orc-ui start` is running. Its server may need many seconds after a
+    // Mac restart, so a page load that fails meanwhile waits and tries again.
+    var daemonStarting = false
     var sseClient: SSEClient!
     // Digest of the executable this process is actually running, taken at
     // launch. It cannot be re-read later: the bundle reaches us through
@@ -552,6 +559,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // the app is when the page's copy of it can be stale.
     func applicationDidBecomeActive(_ notification: Notification) {
         webView?.evaluateJavaScript(Self.swipeFallbackScript, completionHandler: nil)
+        restartDaemonIfGone()
     }
 
     // WebKit's own back/forward swipe (allowsBackForwardNavigationGestures)
@@ -574,6 +582,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         sendPageEvent("orc-dictation", payload)
     }
 
+    // Add project's Browse…: the system folder picker as a sheet, answering
+    // window.orcFolderPicked with the folder (~/… under home) or null.
+    private func pickProjectFolder() {
+        // A page that reloaded while the picker is up stays unblocked.
+        guard folderPanel == nil, let window else { return sendFolderPicked(nil) }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = false
+        panel.prompt = "Add project"
+        panel.message = "Choose the project’s folder"
+        folderPanel = panel
+        if !window.isVisible { window.makeKeyAndOrderFront(nil) }
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard let self else { return }
+            self.folderPanel = nil
+            var picked: String?
+            if response == .OK, let url = panel.url {
+                let path = url.standardizedFileURL.path
+                let home = NSHomeDirectory()
+                if path == home {
+                    picked = "~"
+                } else if path.hasPrefix(home + "/") {
+                    picked = "~" + path.dropFirst(home.count)
+                } else {
+                    picked = path
+                }
+            }
+            self.sendFolderPicked(picked)
+        }
+    }
+
+    private func sendFolderPicked(_ path: String?) {
+        guard let webView, let url = webView.url, url.scheme == baseURL.scheme,
+              url.host == baseURL.host, url.port == port,
+              ["/", "/index.html"].contains(url.path) else { return }
+        webView.callAsyncJavaScript(
+            "window.orcFolderPicked && window.orcFolderPicked(path)",
+            arguments: ["path": path ?? NSNull()],
+            in: nil,
+            in: .page,
+            completionHandler: nil
+        )
+    }
+
     private func sendPageEvent(_ name: String, _ payload: [String: Any]) {
         guard let url = webView?.url, url.scheme == baseURL.scheme,
               url.host == baseURL.host, url.port == port,
@@ -585,6 +639,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         showWindow()
+        restartDaemonIfGone()
         return true
     }
 
@@ -639,8 +694,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Daemon
 
+    // Coming back to the app (Dock click, app switch) after the server went
+    // away, whether it crashed or `orc-ui stop` ended it, starts it again.
+    // Once it answers, the event stream's reconnect reloads the page.
+    func restartDaemonIfGone() {
+        guard existingInstance == nil, webView != nil, !daemonStarting else { return }
+        var probe = URLRequest(url: baseURL)
+        probe.timeoutInterval = 1.0
+        URLSession.shared.dataTask(with: probe) { [weak self] _, response, _ in
+            guard response == nil else { return }
+            DispatchQueue.main.async {
+                guard let self, !self.daemonStarting else { return }
+                self.ensureDaemonRunning()
+                // The error page has no event stream to reload it.
+                if self.webView.url?.host != "127.0.0.1" {
+                    self.loadRetryCount = 0
+                    self.loadBaseURL()
+                }
+            }
+        }.resume()
+    }
+
     func ensureDaemonRunning() {
+        guard !daemonStarting else { return }
         daemonStartFailure = nil
+        daemonStarting = true
         let path = "\(NSHomeDirectory())/.local/bin/orc-ui"
         let process = Process()
         process.executableURL = URL(fileURLWithPath: path)
@@ -657,16 +735,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         process.standardError = errors
         process.terminationHandler = { [weak self] finished in
             let status = finished.terminationStatus
-            guard status != 0 else { return }
+            guard let self else { return }
+            guard status != 0 else {
+                DispatchQueue.main.async { self.daemonStarting = false }
+                return
+            }
             // start also refuses when another viewer holds the port, and that
             // one still serves the UI; only an unreachable UI is a failure.
-            guard let self else { return }
             var probe = URLRequest(url: baseURL)
             probe.timeoutInterval = 1.0
             URLSession.shared.dataTask(with: probe) { _, response, _ in
-                guard response == nil else { return }
                 DispatchQueue.main.async {
-                    guard !self.uiLoaded else { return }
+                    self.daemonStarting = false
+                    guard response == nil else { return }
                     let text = collected.text.trimmingCharacters(in: .whitespacesAndNewlines)
                     self.daemonStartFailure = text.isEmpty ? "orc-ui start exited with status \(status)." : text
                     self.showLoadError()
@@ -676,6 +757,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         do {
             try process.run()
         } catch {
+            daemonStarting = false
             daemonStartFailure = "Orc could not run \(path): \(error.localizedDescription)"
         }
     }
@@ -760,6 +842,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         config.userContentController.add(self, name: "orcDictation")
         config.userContentController.add(self, name: AppDelegate.shortcutsMessageName)
         config.userContentController.add(self, name: AppDelegate.dockBadgeMessageName)
+        config.userContentController.add(self, name: AppDelegate.pickFolderMessageName)
         config.userContentController.add(self, name: qaMessageName)
         // Run transitions play tones without a click in the Orc home view.
         config.mediaTypesRequiringUserActionForPlayback = .video
@@ -815,13 +898,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
 
+    // ⌘R always tries a start, so a server that went away, or a failed start
+    // whose missing piece is now installed, comes back with one key. A server
+    // already up makes `orc-ui start` a quick no-op.
     @objc func reloadUI(_ sender: Any?) {
+        ensureDaemonRunning()
+        reloadPage()
+    }
+
+    func reloadPage() {
         loadRetryCount = 0
-        // ⌘R on a failed start tries the start again, so installing the
-        // missing piece and pressing ⌘R is enough.
-        if daemonStartFailure != nil {
-            ensureDaemonRunning()
-        }
         // Reload the current URL so the #hash (open run + tab) survives ⌘R;
         // loadBaseURL() drops the fragment and snaps back to the first run.
         // Fall back to base only from the error page, which has no live hash.
@@ -840,7 +926,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // its size, and the open run and tab all survive.
     func daemonDidRestart() {
         DispatchQueue.main.async {
-            self.reloadUI(nil)
+            self.reloadPage()
             guard let launched = self.launchBinaryDigest,
                   let promoted = Self.binaryDigest(Self.promotedBinaryURL),
                   launched != promoted else { return }
@@ -1017,20 +1103,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
     }
 
+    // Shown only once a start has truly failed, with the reason it gave.
     func showLoadError() {
-        let body: String
-        if let failure = daemonStartFailure {
-            body = """
-            <h1>Orc couldn&rsquo;t start</h1>
-            <pre>\(Self.escapeHTML(failure))</pre>
-            <p>Fix that, then press &#8984;R to try again.</p>
-            """
-        } else {
-            body = """
-            <h1>orc-ui isn&rsquo;t reachable at \(Self.escapeHTML(baseURLString))</h1>
-            <p>Start it with <code>orc-ui start</code>, then press &#8984;R to retry.</p>
-            """
-        }
+        let failure = daemonStartFailure ?? "Orc's server did not answer at \(baseURLString)."
+        let body = """
+        <h1>Orc couldn&rsquo;t start</h1>
+        <pre>\(Self.escapeHTML(failure))</pre>
+        <p>Fix that, then press &#8984;R to try again.</p>
+        """
         let html = """
         <html><head><meta name="color-scheme" content="light dark"><style>
         body { font: 15px -apple-system; color: #333; background: #f6f6f4; display: flex;
@@ -1334,6 +1414,14 @@ extension AppDelegate: WKScriptMessageHandler {
             NSApp.dockTile.badgeLabel = dockBadgeLabel(body["badge"])
             return
         }
+        if message.name == AppDelegate.pickFolderMessageName {
+            let origin = message.frameInfo.securityOrigin
+            guard message.frameInfo.isMainFrame, message.webView === webView,
+                  origin.protocol == baseURL.scheme, origin.host == baseURL.host, origin.port == port,
+                  let path = message.frameInfo.request.url?.path, ["/", "/index.html"].contains(path) else { return }
+            pickProjectFolder()
+            return
+        }
         if message.name == qaMessageName {
             receiveQAMessage(message, body: body)
             return
@@ -1425,8 +1513,15 @@ extension AppDelegate: WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         // A start that already failed will not come up by waiting.
-        guard daemonStartFailure == nil, loadRetryCount < maxLoadRetries else { showLoadError(); return }
-        loadRetryCount += 1
+        guard daemonStartFailure == nil else { showLoadError(); return }
+        // A start still running counts no tries: a slow server is not a
+        // failure while its process lives. With none running, nothing is
+        // bringing the server up, so start it.
+        if !daemonStarting {
+            guard loadRetryCount < maxLoadRetries else { showLoadError(); return }
+            loadRetryCount += 1
+            ensureDaemonRunning()
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
             self.loadBaseURL()
         }

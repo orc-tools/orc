@@ -8,9 +8,11 @@ the run's Chat. Only the settings `list` names can change or be offered.
 
 `orc-setting dev-server --project <project> --command '<command>'
 [--install '<command>'] [--copy <file> ...]` saves a project's Live dev
-server, with Edit and Undo in the Chat. It refuses to replace a dev server
-already saved: say what you would change and ask, then pass `--replace`.
-Never run it unless the user asked for that change in their own words.
+server, with Edit and Undo in the Chat. `orc-setting deploy-command
+--project <project> --command '<command>'` saves a project's Deploy after
+merge command, with Edit and Undo in the Chat. Both refuse to replace a saved
+value: say what you would change and ask, then pass `--replace`. Never run
+them unless the user asked for that change in their own words.
 """
 import argparse
 import json
@@ -87,6 +89,19 @@ def save_dev_server(args):
           "saved." % (entry["label"], "; ".join(saved)))
 
 
+def save_deploy_command(args):
+    run_dir, _status = run_dir_args.resolve(args, TOOL)
+    result = call("/api/chat-settings/deploy-command", {
+        "project": args.project, "command": args.command_line, "replace": args.replace,
+        "source": {"kind": "run", "runId": run_dir.name}})
+    if not result.get("changed"):
+        print("%s already has that command saved; nothing changed. Tell the user in one line." % result["label"])
+        return
+    entry = result["change"]
+    print("Saved %s: command %s. This run's Chat shows it with Edit and Undo; tell the user in one line what "
+          "you saved." % (entry["label"], entry["command"]))
+
+
 def main():
     parser = argparse.ArgumentParser(prog=TOOL, description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
@@ -107,6 +122,14 @@ def main():
                         help="replace a dev server already saved, only after the user agreed")
     run_dir_args.add_arguments(server)
     server.set_defaults(func=save_dev_server)
+    deploy = commands.add_parser("deploy-command", help="save a project's Deploy after merge command")
+    deploy.add_argument("--project", required=True, help="the project's folder, as Settings lists it")
+    deploy.add_argument("--command", dest="command_line", required=True,
+                        help="the command Orc runs after a merge lands on origin")
+    deploy.add_argument("--replace", action="store_true",
+                        help="replace a deploy command already saved, only after the user agreed")
+    run_dir_args.add_arguments(deploy)
+    deploy.set_defaults(func=save_deploy_command)
     args = parser.parse_args()
     args.func(args)
 

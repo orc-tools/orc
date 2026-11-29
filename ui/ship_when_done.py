@@ -13,7 +13,11 @@ import sys
 import tempfile
 import time
 import uuid
+
+from run_lifecycle import SHIP_REVIEW
 from datetime import datetime, timezone
+
+from app_plugins import AUTO_MERGE_OPT_OUT_PENDING
 
 # Kept names on purpose so in-flight runs keep their choice, attempt and flip
 # history across the move from the Auto merge plugin; legacy `auto-merge.json`
@@ -44,6 +48,12 @@ def _read(path):
     return data if isinstance(data, dict) else {}
 
 
+def choice_enabled(run_dir):
+    choice = _read(os.path.join(run_dir, CHOICE_FILE))
+    return (choice.get('runId') == os.path.basename(run_dir)
+            and choice.get('enabled') is True)
+
+
 def _write(path, data):
     descriptor, temporary = tempfile.mkstemp(dir=os.path.dirname(path), prefix='.ship-when-done-')
     try:
@@ -65,23 +75,37 @@ def _remove(path):
         pass
 
 
-def migrate_plugin_choice(plugin_state_path, read_config, update_config):
-    """Carry over an older Auto merge plugin opt-out once before the plugin
-    record is pruned: if the plugin was installed and disabled, set
-    `offerShipWhenDone: false` unless `offerShipWhenDone` is already in config."""
+def migrate_plugin_choice(plugin_state_path, read_config, update_config, *, clear_pending=None):
+    """Carry over an older Auto merge opt-out through the viewer's settings guard."""
     state = _read(plugin_state_path)
-    installed = state.get('installed')
-    if not isinstance(installed, dict):
-        return False
-    record = installed.get('auto-merge')
-    if not isinstance(record, dict) or record.get('enabled') is not False:
-        return False
+    pending = state.get(AUTO_MERGE_OPT_OUT_PENDING) is True
+    if not pending:
+        installed = state.get('installed')
+        record = installed.get('auto-merge') if isinstance(installed, dict) else None
+        if not isinstance(record, dict) or record.get('enabled') is not False:
+            return False
+        manifest = record.get('manifest', {})
+        if not isinstance(manifest, dict) or manifest.get('name', 'Auto merge') != 'Auto merge':
+            return False
     config, _, broken = read_config()
-    if broken or not isinstance(config, dict) or 'offerShipWhenDone' in config:
+    if broken or not isinstance(config, dict):
         return False
-    update_config(lambda current: {**current, 'offerShipWhenDone': False}
-                  if isinstance(current, dict) and 'offerShipWhenDone' not in current else current)
-    return True
+
+    migrated = False
+    if 'offerShipWhenDone' not in config:
+        def apply(current):
+            nonlocal migrated
+            if not isinstance(current, dict):
+                migrated = None
+                return current
+            migrated = 'offerShipWhenDone' not in current
+            return {**current, 'offerShipWhenDone': False} if migrated else current
+
+        update_config(apply)
+
+    if pending and clear_pending is not None and migrated is not None:
+        clear_pending()
+    return migrated is True
 
 
 class Service:
@@ -95,7 +119,7 @@ class Service:
         return os.path.join(self._runs(), run_id)
 
     def enabled(self, run_id):
-        return _read(os.path.join(self._run_dir(run_id), CHOICE_FILE)).get('enabled') is True
+        return choice_enabled(self._run_dir(run_id))
 
     def changes(self, run_id):
         """Each time this run's Ship when done was turned on or off, oldest
@@ -151,7 +175,8 @@ class Service:
         error = attempt.get('error') if attempt.get('state') == 'blocked' else None
         if queued or error == 'run is already queued':
             error = None
-        return {'available': self.available(meta), 'enabled': self.enabled(run_id),
+        available = self.available(meta) and meta.get('phase') != SHIP_REVIEW
+        return {'available': available, 'enabled': available and self.enabled(run_id),
                 'action': self.context['ship_action'](meta),
                 'error': error}
 
@@ -210,7 +235,11 @@ class Service:
                 if not self.context['run_is_live'](run_id):
                     handler.json_error(409, 'this run has already finished', False)
                     return True
-                if options['enabled'] and not self.available(self.context['run_meta'](run_id) or {}):
+                meta = self.context['run_meta'](run_id) or {}
+                if options['enabled'] and meta.get('phase') == SHIP_REVIEW and meta.get('status') == 'awaiting-gate':
+                    handler.json_error(409, 'Choose a Ship action in the local review to deliver this build.', False)
+                    return True
+                if options['enabled'] and not self.available(meta):
                     handler.json_error(400, 'A review run never ships, so it has no Ship when done.', False)
                     return True
                 try:

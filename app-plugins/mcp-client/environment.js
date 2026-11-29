@@ -49,7 +49,7 @@ export function environmentsHtml(environments) {
     '<orc-button variant="ghost" size="compact" data-mcpc="new-environment">New environment</orc-button>',
     `<p class="mcpc-note mcpc-card-body">A temporary folder with an agent chat that loads only the MCP servers you pick or paste. Closing one deletes everything in it.</p>
     ${rows ? `<ul class="mcpc-environment-list" aria-label="Throwaway environments">${rows}</ul>`
-    : environments ? '<p class="mcpc-nothing">No throwaway environment is open.</p>' : ''}`);
+    : environments ? '<p class="mcpc-nothing">No throwaway environment is open. Trying a server opens one.</p>' : ''}`);
 }
 
 export function environmentBarHtml(environment, { canManage = false } = {}) {

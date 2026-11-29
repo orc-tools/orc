@@ -92,7 +92,7 @@ function render(item, next) {
   desc.textContent = description;
   desc.hidden = !description;
   const row = el.querySelector('.toast-actions');
-  row.replaceChildren(...actions.map(action => {
+  if (next.actions) row.replaceChildren(...actions.map(action => {
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'toast-action';

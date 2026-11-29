@@ -1,7 +1,7 @@
 // Orchestrate's routes as the browser reads them: the jobs, how a saved route
 // maps onto a model the composer offers, and the sentences that say what the
 // routes do.
-import { fastLabel, launchFastChoice } from './launch-options.js';
+import { fastLabel, knownAgentLabel, launchFastChoice } from './launch-options.js';
 
 // rules.py's JOBS, in the order a run meets them. `tone` is the palette token
 // each job's workers already have in the sidebar's branch lines.
@@ -173,13 +173,41 @@ export function presetIcon(preset) {
 // What the model picker's Presets tab lists for each saved preset
 // (/js/launch-presets.js): its name, a caption, its icon and the lead the
 // composer launches on, and the planner a plan started on it is written on.
+function joinAgentNames(names) {
+  if (names.length <= 1) return names[0] || '';
+  if (names.length === 2) return `${names[0]} and ${names[1]}`;
+  return `${names.slice(0, -1).join(', ')}, and ${names.at(-1)}`;
+}
+
+// Whether a preset is sleeping here (its lead is not on offer, or all of its
+// routed jobs are off-offer), plus which signed-out/missing agents caused it.
+export function presetAvailability(racks, routes = {}) {
+  const routed = JOBS.filter(job => Boolean(routes?.[job.id]));
+  if (!routed.length) return { sleeping: false, missingAgents: [], reason: '' };
+  const missing = routed.filter(job => !landing(racks, routes[job.id]));
+  const leadMissing = Boolean(routes?.[LEAD] && !landing(racks, routes[LEAD]));
+  const allMissing = missing.length === routed.length;
+  if (!leadMissing && !allMissing) return { sleeping: false, missingAgents: [], reason: '' };
+  const offered = new Set(racks.map(rack => rack.agent));
+  const ordered = leadMissing
+    ? [routes[LEAD], ...missing.filter(job => job.id !== LEAD).map(job => routes[job.id])]
+    : missing.map(job => routes[job.id]);
+  const missingAgents = [...new Set(ordered.map(route => route.provider).filter(agent => !offered.has(agent)))];
+  const reason = missingAgents.length
+    ? `${joinAgentNames(missingAgents.map(knownAgentLabel))} models are not available here`
+    : (missing.length === 1 ? 'Its saved model is not on offer here' : 'Its saved models are not on offer here');
+  return { sleeping: true, missingAgents, reason };
+}
+
 export function launchPresetList(presets, racks) {
   return presets.map(preset => {
     const planner = preset.routes?.[LEAD] ? presetPlanner(racks, preset.routes) : null;
+    const status = presetAvailability(racks, preset.routes);
     return {
       id: preset.id, name: preset.name, caption: presetWords(racks, preset.routes),
       icon: presetIcon(preset), lead: leadPick(preset.routes),
       orchestrates: hasTaskRoutes(preset.routes), ...planner && { planner },
+      ...status.sleeping && { sleeping: true },
     };
   });
 }

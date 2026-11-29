@@ -2,7 +2,7 @@
 import { chatComposerReady, focusChatComposer } from './panel-navigation.js';
 import { $, runs, announce, holdInert, toast } from './core.js';
 import { canChangeScreen, changeScreen } from './screen-change.js';
-import { bindContextMenu, placeContextMenu } from './context-menu.js';
+import { bindContextMenu, hideContextMenu, placeContextMenu } from './context-menu.js';
 import { terminalTree, terminalTreeRows } from './terminal-tree.js';
 import { SHORTCUT_IS_MAC, shortcutMatches } from './shortcuts.js';
 
@@ -446,6 +446,64 @@ export function toggleTerminal() { terminalToggle(); }
     }));
   }
 
+  // A mouse wheel's notch scrolls this many rows, as it did when herdr moved
+  // 3 rows for each report xterm sent.
+  const NOTCH_ROWS = 3;
+  // Assumed, not measured on hardware: a notched wheel reports multiples of
+  // 120 in the legacy wheelDeltaY. A trackpad event that happens to land on
+  // 120 is about 40px, close to the rows a notch moves, so a wrong guess
+  // costs a row or two at most.
+  function isWheelNotch(event) {
+    return event.deltaMode === 0 && event.wheelDeltaY !== 0 && event.wheelDeltaY % 120 === 0;
+  }
+
+  // The rows one wheel event travels, in its direction, and the part of a row
+  // it leaves for the next. A trackpad moves one row per row height of travel;
+  // xterm sends one report per event whatever the travel, and slows small
+  // ones to 30%, so a slow drag jumped and a flick dropped rows.
+  function wheelRows(event, rowHeight, pageRows, carry) {
+    if (isWheelNotch(event)) {
+      return { rows: Math.sign(event.deltaY) * NOTCH_ROWS * Math.abs(event.wheelDeltaY) / 120, carry: 0 };
+    }
+    let lines = event.deltaY * pageRows;
+    if (event.deltaMode === 1) lines = event.deltaY;
+    else if (event.deltaMode === 0) {
+      if (!(rowHeight > 0)) return { rows: 0, carry };
+      lines = event.deltaY / rowHeight;
+    }
+    // A change of direction starts afresh rather than paying back the old one.
+    const travel = (Math.sign(carry) === -Math.sign(lines) ? 0 : carry) + lines;
+    const rows = Math.trunc(travel);
+    return { rows, carry: travel - rows };
+  }
+
+  // While a program reports the mouse (herdr always, vim or less when they ask),
+  // each row of travel goes to it as its own one-line wheel event, which xterm
+  // encodes as one report. x10 reporting has no wheel, and without reporting
+  // xterm scrolls its own scrollback smoothly already. ⌃ and ⇧ keep xterm's own
+  // handling: a pinch arrives with ⌃.
+  function reportWheelRows(term, tab, event) {
+    if (tab.replayingWheel || event.deltaY === 0 || event.shiftKey || event.ctrlKey) return;
+    if (term.modes.mouseTrackingMode === 'none' || term.modes.mouseTrackingMode === 'x10') return;
+    event.stopPropagation();
+    event.preventDefault();
+    const screen = term.element.querySelector('.xterm-screen').getBoundingClientRect();
+    const step = wheelRows(event, screen.height / term.rows, term.rows, tab.wheelCarry || 0);
+    tab.wheelCarry = step.carry;
+    tab.replayingWheel = true;
+    try {
+      for (let i = 0; i < Math.abs(step.rows); i++) {
+        event.target.dispatchEvent(new WheelEvent('wheel', {
+          bubbles: true, cancelable: true, view: event.view, deltaMode: 1, deltaY: Math.sign(step.rows),
+          screenX: event.screenX, screenY: event.screenY, clientX: event.clientX, clientY: event.clientY,
+          altKey: event.altKey, metaKey: event.metaKey,
+        }));
+      }
+    } finally {
+      tab.replayingWheel = false;
+    }
+  }
+
   function createTerm(tab) {
     const readOnly = false;
     const term = new lib.Terminal({
@@ -493,6 +551,7 @@ export function toggleTerminal() { terminalToggle(); }
       }
     }
     tab.pane.addEventListener('touchend', () => expectCopy(), true);
+    tab.pane.addEventListener('wheel', event => reportWheelRows(term, tab, event), { capture: true, passive: false });
     term.open(tab.pane);
     term.loadAddon(new lib.ClipboardAddon(undefined, clipboardFor(tab)));
     try {
@@ -674,7 +733,7 @@ export function toggleTerminal() { terminalToggle(); }
 
   function closeTabMenu({ refocus = false } = {}) {
     if (tabMenu.hidden) return;
-    tabMenu.hidden = true;
+    hideContextMenu(tabMenu);
     if (refocus) herdrTabButton(tabMenuId)?.focus();
     tabMenuId = null;
   }
@@ -1314,7 +1373,7 @@ export function toggleTerminal() { terminalToggle(); }
 
   function closeTreeMenu({ refocus = false } = {}) {
     if (treeMenu.hidden) return;
-    treeMenu.hidden = true;
+    hideContextMenu(treeMenu);
     if (refocus) [...$('run-terminal-tree').querySelectorAll('button')]
       .find(row => row.getAttribute('data-key') === treeMenuKey)?.focus();
     treeMenuKey = null;

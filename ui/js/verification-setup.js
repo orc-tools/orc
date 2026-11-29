@@ -126,7 +126,7 @@ export const VERIFICATION_DESTINATION_HINTS = {
 // whether it opened on the recommended model. `start(project, choices,
 // prompt)` launches the run with that prompt and resolves true once Orc
 // accepted it; `name(project)` is the label the heading uses.
-export function mountVerificationCard(root, { start, name, runsWith }) {
+export function mountVerificationCard(root, { start, name, runsWith, canRun = () => true }) {
   const card = root.querySelector('#nc-verify');
   const $ = id => card.querySelector(`#${id}`);
   const startButton = $('nc-verify-start');
@@ -208,7 +208,7 @@ export function mountVerificationCard(root, { start, name, runsWith }) {
   async function sync(project) {
     const asked = ++generation;
     if (project !== offeredFor) { offeredFor = null; openOffer = false; request = { mode: 'setup' }; paintMode(); }
-    if (!project) return hide();
+    if (!project || !canRun()) return hide();
     if (project !== shownFor) hide();
     let state = null;
     try {
@@ -219,7 +219,7 @@ export function mountVerificationCard(root, { start, name, runsWith }) {
     }
     // A project switch while this was in flight owns the card now.
     if (asked !== generation) return;
-    if (offeredFor !== project && !verificationCardShows(state)) return hide();
+    if (!canRun() || (offeredFor !== project && !verificationCardShows(state))) return hide();
     $('nc-verify-project').textContent = name(project);
     shownFor = project;
     card.hidden = false;

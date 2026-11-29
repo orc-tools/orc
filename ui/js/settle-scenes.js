@@ -1,5 +1,4 @@
 import { animationsOff, systemReducedMotion } from './motion.js';
-import { themeAllowsCharacterMotion } from './character-motion.js';
 import { sceneEase, sceneRange } from './scene-poses.js';
 import { claimScene, playingScene, releaseScene, restoreScroll, staticClone, stillCopies } from './page-scene.js';
 
@@ -10,7 +9,7 @@ import { claimScene, playingScene, releaseScene, restoreScroll, staticClone, sti
 // over the page, only the row moves. Un-settling brings the page back out of
 // the blur the same way. The banners at the top of the page that are about Orc
 // itself, not the run, stay where they are while the page goes and comes.
-const skipSettleScene = () => document.hidden || systemReducedMotion() || !themeAllowsCharacterMotion();
+const skipSettleScene = () => document.hidden || systemReducedMotion();
 const STILL = '#conn, #ui-stale, #release-update, #restore-sessions';
 const LIFT_MS = 130;
 const LIFT_SCALE = .985;
@@ -366,9 +365,6 @@ function settleScene(target, ms, style, build) {
   const options = { signal: listeners.signal };
   document.addEventListener('visibilitychange', () => { if (document.hidden) cancel(); }, options);
   window.addEventListener('pagehide', cancel, options);
-  window.addEventListener('orc-theme-painted', () => {
-    if (!themeAllowsCharacterMotion()) cancel();
-  }, options);
   const width = innerWidth;
   window.addEventListener('resize', () => { if (innerWidth !== width) cancel(); }, options);
   window.addEventListener('keydown', event => { if (event.key === 'Escape') cancel(); }, options);
@@ -459,7 +455,7 @@ function landSettled(motion) {
   const head = document.getElementById('settled-head');
   if (!head) return;
   if (!motion) {
-    if (animationsOff() || !themeAllowsCharacterMotion()) return;
+    if (animationsOff()) return;
     const accent = share => `color-mix(in srgb,var(--accent) ${share}%,transparent)`;
     head.animate([
       { background: accent(22), boxShadow: `0 0 0 1px ${accent(40)}`, color: 'var(--heading)' },

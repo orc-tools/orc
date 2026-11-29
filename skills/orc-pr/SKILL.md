@@ -14,7 +14,7 @@ Apply `../_shared/plain-language.md` and read `../_shared/delivery-contract.md`.
 
 ## Single-repository PR delivery
 
-The v4 Ship button runs `orc-pr <run-id> --authority <approved-sha256>` directly.
+The v4 Ship button runs `orc-pr <run-id> --authority <approved-sha256> --gate <displayed-phase>` directly. The local review uses `ship-review`. The Ship when done watcher uses `ship` and adds `--ship-when-done` so the command checks the saved choice under the delivery lock.
 For an explicit chat instruction to open or push that run's PR, use the same
 command with the current approved Ship authority. Return the PR URL it prints.
 After a failed delivery, report the error and keep the gate available for retry.

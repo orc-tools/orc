@@ -727,16 +727,82 @@ def _ended_epoch(state, fallback):
     return fallback
 
 
-# How long a Claude turn that has replied may keep its process for the
-# background shells and Monitors it started. Print mode stays alive until they
-# all end, and in a headless run nobody can read them finish. Until then the
-# run would read Working and hold queued messages.
+# How long a Claude turn that left background shells or Monitors running
+# after opening a gate, asking a question, or finishing may keep its process.
+# Active runs without a gate, question, or finished outcome wait for those
+# tasks to wake Claude back up in the same turn.
 REPLIED_SETTLE_SECONDS = 120
+_BACKGROUND_SETTLE_STATUSES = frozenset({
+    "awaiting-gate", "complete", "merged", "merged-to-parent", "cancelled", "failed",
+})
 # turn log -> ((size, mtime_ns), tasks). Every run-list scan asks each running
 # turn, and the answer only changes when its log grows.
 _REPLIED = {}
 _REPLIED_LOCK = threading.Lock()
 _REPLIED_MAX = 256
+
+
+def _read_run_meta(run_dir):
+    try:
+        with open(os.path.join(run_dir, "meta.json")) as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _parse_iso_ts(value):
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.timestamp()
+
+
+def _has_pending_question_file(run_dir, meta):
+    sid = meta.get("sessionId")
+    if meta.get("harness") != "claude" or not isinstance(sid, str) or not sid:
+        return False
+    path = os.path.join(run_dir, ".claude-question.json")
+    try:
+        with open(path) as handle:
+            snapshot = json.load(handle)
+    except (OSError, ValueError):
+        return False
+    if (not isinstance(snapshot, dict) or snapshot.get("schemaVersion") != 1
+            or snapshot.get("state") != "pending"
+            or snapshot.get("harness") != "claude"
+            or snapshot.get("sessionId") != sid):
+        return False
+    prior = snapshot.get("priorStatus")
+    if prior and meta.get("status") not in (prior, "escalated"):
+        return False
+    updated = _parse_iso_ts(snapshot.get("updatedAt"))
+    expires = _parse_iso_ts(snapshot.get("expiresAt"))
+    now = time.time()
+    if updated is None or expires is None or updated > expires or updated > now + 300 or now >= expires:
+        return False
+    questions = snapshot.get("questions")
+    return isinstance(questions, list) and len(questions) > 0
+
+
+def settles_background_tasks(run_dir, meta=None, *, pending_question=None):
+    """Whether background tasks still running after a Claude reply are leftover
+    work to settle rather than an active wait that will wake Claude back up."""
+    if meta is None:
+        meta = _read_run_meta(run_dir)
+    if (meta.get("status") in _BACKGROUND_SETTLE_STATUSES
+            or meta.get("phase") == "done"
+            or bool(meta.get("outcome"))
+            or bool(meta.get("pendingQuestion"))):
+        return True
+    if pending_question is not None:
+        return bool(pending_question() if callable(pending_question) else pending_question)
+    return _has_pending_question_file(run_dir, meta)
 
 
 def replied_background_tasks(path):
@@ -780,16 +846,19 @@ def replied_background_tasks(path):
     return list(found) if found else None
 
 
-def settle_replied_turn(run_dir, state, now):
-    """Stop a Claude turn that replied at least REPLIED_SETTLE_SECONDS ago
-    and is kept alive only by its background tasks. The turn reads as
-    completed. Returns True when it stopped the turn."""
+def settle_replied_turn(run_dir, state, now, *, meta=None, pending_question=None,
+                        min_age=REPLIED_SETTLE_SECONDS):
+    """Stop a Claude turn whose run opened a gate, asked a question, or
+    finished at least ``min_age`` seconds ago while background tasks keep its
+    process alive. Returns True when it stopped the turn."""
     if state.get("harness") != "claude":
         return False
     path = _path(run_dir, _turn_name(state["turn"], "jsonl"))
     key = _stat_key(path)
     tasks = replied_background_tasks(path)
-    if not tasks or key is None or now - key[1] / 1e9 < REPLIED_SETTLE_SECONDS:
+    if not tasks or key is None or now - key[1] / 1e9 < min_age:
+        return False
+    if not settles_background_tasks(run_dir, meta=meta, pending_question=pending_question):
         return False
     closing = {"type": "system", "subtype": "orc_settled", "backgroundTasks": tasks,
                "reason": "The agent had replied; Orc stopped the background tasks it left running."}
@@ -939,7 +1008,7 @@ def _cache_idle_turn(run_dir, signature, result):
             _IDLE_TURNS_SWEEP_AT = max(64, 2 * len(_IDLE_TURNS))
 
 
-def turn_state(run_dir):
+def turn_state(run_dir, *, meta=None, pending_question=None):
     """Process activity and independent provider outcome for the latest turn."""
     cached = _cached_idle_turn(run_dir)
     if cached is not None:
@@ -962,11 +1031,13 @@ def turn_state(run_dir):
             tasks = (replied_background_tasks(_path(run_dir, _turn_name(turn, "jsonl")))
                      if state.get("harness") == "claude" and "cleanupMembers" not in state else None)
             if tasks:
-                running.update(replied=True, backgroundTasks=tasks)
-                replied = _stat_key(_path(run_dir, _turn_name(turn, "jsonl")))
-                if replied is not None:
-                    running["settleAt"] = datetime.fromtimestamp(
-                        replied[1] / 1e9 + REPLIED_SETTLE_SECONDS, timezone.utc).isoformat()
+                running["backgroundTasks"] = tasks
+                if settles_background_tasks(run_dir, meta=meta, pending_question=pending_question):
+                    running["replied"] = True
+                    replied = _stat_key(_path(run_dir, _turn_name(turn, "jsonl")))
+                    if replied is not None:
+                        running["settleAt"] = datetime.fromtimestamp(
+                            replied[1] / 1e9 + REPLIED_SETTLE_SECONDS, timezone.utc).isoformat()
             return running
         if state.get("status") == "running":
             now = _now_iso()
@@ -1142,6 +1213,9 @@ def interrupt(run_dir, *, wait=INTERRUPT_GRACE_SECONDS, sig=signal.SIGINT, expec
             return "idle"
         result = _stop_group(run_dir, state, wait, sig, "interruptedAt" if settled is None else "settledAt",
                              {} if report is None else report)
+        if result in ("stopped", "idle"):
+            with _MATCHED_TURNS_LOCK:
+                _MATCHED_TURNS.pop((state.get("pid"), state.get("spawnedAt")), None)
         if result == "stopped" and settled is not None:
             _append_closing_line(run_dir, state["turn"], settled)
     return result

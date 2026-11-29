@@ -836,7 +836,7 @@ class MergeTransaction:
                 or repository_path(meta.get("mainRepoPath")) != self.queue.repository):
             raise ProtocolError("unfinished merge transaction no longer matches run metadata")
         phase = self._record.get("originalMeta", {}).get("phase")
-        if (phase not in ("present", "recap", "ship") or meta.get("phase") != phase) \
+        if (phase not in ("present", "recap", *run_lifecycle.SHIP_GATE_PHASES) or meta.get("phase") != phase) \
                 and not self._completed_metadata(meta):
             raise ProtocolError("run phase does not match unfinished merge transaction")
 
@@ -906,7 +906,7 @@ class MergeTransaction:
             if not contained and target_head != tx.get("targetHead"):
                 raise ProtocolError("default HEAD changed during unfinished transaction")
         else:
-            if (meta.get("phase") not in ("present", "recap", "ship")
+            if (meta.get("phase") not in ("present", "recap", *run_lifecycle.SHIP_GATE_PHASES)
                     or meta.get("status") not in ("awaiting-gate", "merging")):
                 raise ProtocolError("run must be idle at its final gate or claimed for merging")
             self._save(

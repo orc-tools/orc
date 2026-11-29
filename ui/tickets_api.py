@@ -1,6 +1,7 @@
 """Ticket routes, markdown storage, and idempotent create receipts."""
 import contextlib
 import fcntl
+import hashlib
 import json
 import math
 import os
@@ -11,6 +12,7 @@ import time
 import uuid
 from urllib.parse import parse_qs
 
+import stat_cache
 
 
 # Ordered: this is also the order the tickets view groups them in.
@@ -212,6 +214,7 @@ class Service:
         self.read_json = read_json
         self.write_json = write_json
         self.launch = launch
+        self.full_listing_validator = None
 
     def ticket_path(self, ticket_id):
         """Absolute path for a ticket id, or None when the id is not one of ours."""
@@ -344,16 +347,19 @@ class Service:
                 pass
             return False
 
-    def list_tickets(self):
+    def ticket_names(self):
+        try:
+            return sorted(name for name in os.listdir(self.root())
+                          if name.endswith(".md") and not name.startswith("."))
+        except OSError:
+            return []
+
+    def list_tickets(self, names=None):
         """Every readable ticket, newest first. Unreadable files are reported, not hidden."""
         tickets, broken = [], []
-        try:
-            names = sorted(os.listdir(self.root()))
-        except OSError:
-            return [], []
+        if names is None:
+            names = self.ticket_names()
         for name in names:
-            if name.startswith(".") or not name.endswith(".md"):
-                continue
             ticket = self.read_ticket(name[:-3])
             if ticket is None:
                 broken.append(name)
@@ -362,33 +368,67 @@ class Service:
         tickets.sort(key=lambda item: item.get("created") or "", reverse=True)
         return tickets, broken
 
-    def ticket_summary(self, ticket):
+    def run_merged(self, run_id):
+        return self.run_meta(run_id).get("status") in ("merged", "merged-to-parent")
+
+    def ticket_summary(self, ticket, run_merged=None):
         """A ticket without its body, for the list — bodies can be long."""
         summary = {key: ticket[key] for key in TICKET_SCALARS + ("runIds", "note", "images")
                    if key in ticket and key != "title"}
         run_ids = ticket.get("runIds") or []
         if (ticket.get("status") == "in-progress" and run_ids
-                and all(self.run_meta(run_id).get("status") in ("merged", "merged-to-parent")
-                        for run_id in run_ids)):
+                and all(map(run_merged or self.run_merged, run_ids))):
             summary["status"] = "done"
         excerpt = ticket_excerpt(ticket.get("body"))
         if excerpt:
             summary["excerpt"] = excerpt
         return summary
 
-    def tickets_listing(self, full=False):
+    def tickets_listing(self, full=False, *, names=None, run_merged=None):
         """The /api/tickets payload. `full` adds bodies, which the sticky notes
         show whole; every other reader only needs the summary line."""
-        tickets, broken = self.list_tickets()
+        tickets, broken = self.list_tickets(names)
+        summaries = [self.ticket_summary(ticket, run_merged) for ticket in tickets]
+        if full:
+            for summary, ticket in zip(summaries, tickets):
+                summary["body"] = ticket.get("body") or ""
         return {
-            "tickets": [dict(self.ticket_summary(ticket), body=ticket.get("body") or "")
-                        if full else self.ticket_summary(ticket) for ticket in tickets],
+            "tickets": summaries,
             # Reported rather than swallowed: a ticket whose file will not parse is
             # text the user wrote, and the view says so instead of quietly showing
             # a shorter list.
             "unreadable": broken,
             "statuses": list(TICKET_STATUSES),
         }
+
+    def get_full_listing(self, handler):
+        names = self.ticket_names()
+        files = [(name, stat_cache.optional_file_key(os.path.join(self.root(), name)))
+                 for name in names]
+        requested = handler.headers.get("If-None-Match")
+        cached = self.full_listing_validator
+        if cached is not None:
+            etag, previous_files, merged_runs = cached
+            if (requested == etag and files == previous_files
+                    and all(self.run_merged(run_id) == merged for run_id, merged in merged_runs.items())):
+                return handler._respond(304, ctype="application/json", extra_headers={"ETag": etag})
+
+        # Remember only the run states that affected this listing. A merge can
+        # take a note off the board without writing its ticket file.
+        merged_runs = {}
+
+        def run_merged(run_id):
+            if run_id not in merged_runs:
+                merged_runs[run_id] = self.run_merged(run_id)
+            return merged_runs[run_id]
+
+        listing = self.tickets_listing(full=True, names=names, run_merged=run_merged)
+        body = json.dumps(listing).encode()
+        etag = 'W/"%s"' % hashlib.sha256(body).hexdigest()
+        self.full_listing_validator = (etag, files, merged_runs)
+        if requested == etag:
+            return handler._respond(304, ctype="application/json", extra_headers={"ETag": etag})
+        return handler._respond(200, body, "application/json", {"ETag": etag})
 
     def consume_tickets(self, ticket_ids):
         deleted = []
@@ -637,8 +677,10 @@ class Service:
                 handler.send_error(404)
         elif path == "/api/tickets":
             query = parse_qs(handler.path.partition("?")[2])
-            full = query.get("full", [""])[0] == "1"
-            handler.send_body(json.dumps(self.tickets_listing(full=full)).encode(), "application/json")
+            if query.get("full", [""])[0] == "1":
+                self.get_full_listing(handler)
+            else:
+                handler.send_body(json.dumps(self.tickets_listing()).encode(), "application/json")
         elif path.startswith("/api/tickets/"):
             ticket = self.read_ticket(path[len("/api/tickets/"):])
             if ticket is None:

@@ -1,16 +1,21 @@
 import { esc } from './core.js';
 
 const chartButton = id => `<button type="button" class="factory-chart-node" data-agent-id="${esc(id)}" data-factory-select aria-pressed="false"></button>`;
+// An evals candidate's node is a link to its own Factory.
+const chartLink = agent => (agent.href
+  ? `<a class="factory-chart-node" data-agent-id="${esc(agent.id)}" href="${esc(agent.href)}"></a>`
+  : `<span class="factory-chart-node" data-agent-id="${esc(agent.id)}"></span>`);
 
-function chartBranch(title, agents) {
+function chartBranch(title, agents, node = agent => chartButton(agent.id)) {
   if (!agents.length) return '';
   return `<section class="factory-chart-branch" aria-label="${title}">
     <h3>${title} <span class="factory-count">${agents.length}</span></h3>
-    <ul>${agents.map(agent => `<li>${chartButton(agent.id)}</li>`).join('')}</ul>
+    <ul>${agents.map(agent => `<li>${node(agent)}</li>`).join('')}</ul>
   </section>`;
 }
 
-export function createFactoryChart(stage, nodeHtml, onViewChange) {
+// `candidateHref` gives an evals candidate's node its link.
+export function createFactoryChart(stage, nodeHtml, onViewChange, candidateHref = () => '') {
   const viewport = document.createElement('div');
   viewport.className = 'factory-chart-viewport';
   viewport.innerHTML = `<div class="factory-chart-sheet"><div class="factory-chart" role="group" aria-label="Agent delegation"></div></div>`;
@@ -23,7 +28,9 @@ export function createFactoryChart(stage, nodeHtml, onViewChange) {
   function update(crew) {
     const workers = crew.agents.filter(agent => agent.kind === 'worker');
     const helpers = crew.agents.filter(agent => agent.kind !== 'worker');
-    const branches = chartBranch('Orchestrate workers', workers) + chartBranch('Subagents', helpers);
+    // An evals judge's candidates hang under it as nodes of their own.
+    const candidates = (crew.candidates || []).map(candidate => ({ ...candidate, href: candidateHref(candidate) }));
+    const branches = chartBranch('Candidates', candidates, chartLink) + chartBranch('Orchestrate workers', workers) + chartBranch('Subagents', helpers);
     // The advisor sits beside the main agent it advises, not under it.
     const top = crew.advisor ? `<div class="factory-chart-top">${chartButton('main')}${chartButton('advisor')}</div>` : chartButton('main');
     const next = top + (branches ? `<div class="factory-chart-branches">${branches}</div>` : '');
@@ -33,7 +40,7 @@ export function createFactoryChart(stage, nodeHtml, onViewChange) {
       chart.innerHTML = next;
       structure = next;
     }
-    const agents = new Map(crew.agents.map(agent => [agent.id, agent]));
+    const agents = new Map([...crew.agents, ...(crew.candidates || [])].map(agent => [agent.id, agent]));
     for (const button of chart.querySelectorAll('[data-agent-id]')) {
       const id = button.dataset.agentId;
       const main = id === 'main';

@@ -63,6 +63,9 @@ def main():
     meta = Snapshot(meta)
     planning = meta.get("planning") if isinstance(meta.get("planning"), dict) else {}
     meta["planning"] = {**planning, "state": "complete", "round": planning.get("round", 0)}
+    if args.title and args.title.strip():
+        meta["title"] = args.title.strip()
+    meta.pop("titlePending", None)
     try:
         write_meta(meta_path, meta, caller="orc-plan-ready")
     except (OSError, ValueError) as exc:

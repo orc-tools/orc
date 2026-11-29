@@ -1,12 +1,10 @@
 import { $, CHAT_KEY, announce, esc, externalizeLinks, fileUrl, runs } from '/js/core.js';
 import { stripFrontMatter } from '/js/diff.js';
 import { outsideMarkdownHtml } from '/js/user-markdown.js';
-import { CALENDAR_GLYPH, connectForm, connectSteps, googleSignInHtml, mountConnections, wireGoogleSignIn } from './connections.js';
+import { CALENDAR_GLYPH, connectForm, connectSteps, mountConnections } from './connections.js';
 import {
   addDays, dayDiff, dayKey, fmt, longDayFmt, minutesOf, parseLocalDate, sameDay, startOfDay, timeFmt, timeRange,
 } from './dates.js';
-import { wireDrag } from './drag.js';
-import { confirmChange, editorShellHtml, openEditor } from './editor.js';
 import { meetingsChanged, watchMeetings } from './meeting-quiet.js';
 
 const HOUR_PX = 48;
@@ -27,11 +25,6 @@ const PHONE_QUERY = '(max-width: 639px)';
 const URL_RE = /\bhttps?:\/\/[^\s<>"']+/gi;
 const RESPONSE_LABELS = { accepted: 'Accepted', tentative: 'Tentative', 'needs-action': 'Not responded', declined: 'Declined' };
 const MARKERS = { tentative: 'Tentative', 'needs-action': 'Not responded', declined: 'Declined' };
-const REPLIES = [['accepted', 'Yes'], ['tentative', 'Maybe'], ['declined', 'No']];
-const GUEST_REPLIES = { accepted: 'Yes', tentative: 'Maybe', declined: 'No', 'needs-action': 'Awaiting' };
-const NEW_EVENT_MINUTES = 60;
-const NEW_EVENT_SNAP_MINUTES = 30;
-const HEX = /^#[0-9a-f]{6}$/i;
 const DESC_PREVIEW_LINES = 6;
 const DESC_PREVIEW_CHARS = 360;
 // Half the server's meeting_prep.TEXT_LIMITS; the start of an invite is enough to search with.
@@ -59,9 +52,6 @@ const PEOPLE_ICON = `<svg ${ICON}><circle cx="9" cy="9" r="3"/><path d="M3.5 19a
 const CHECK_ICON = `<svg ${ICON}><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>`;
 const NOTE_ICON = `<svg ${ICON}><path d="M5 6h14M5 10h14M5 14h9M5 18h6"/></svg>`;
 const VIDEO_ICON = `<svg ${ICON}><rect x="3" y="6.5" width="12.5" height="11" rx="2"/><path d="m15.5 10.5 5-3v9l-5-3"/></svg>`;
-const PLUS_ICON = `<svg ${ICON}><path d="M12 5v14M5 12h14"/></svg>`;
-const EDIT_ICON = `<svg ${ICON}><path d="M4 20h4l10.5-10.5a2.1 2.1 0 0 0-3-3L5 17v3Z"/><path d="m14 8 3 3"/></svg>`;
-const TRASH_ICON = `<svg ${ICON}><path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 12.5h9l1-12.5M10 11v5M14 11v5"/></svg>`;
 const CARD_ICON = `<svg ${ICON}><rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M7.5 9.5h9M7.5 13h6"/></svg>`;
 
 let active = false;
@@ -70,8 +60,6 @@ let anchor = null;
 let snapshot = null;
 let latestEvents = [];
 let fetchError = '';
-// Why the last change to an event failed, shown until the next one is tried.
-let actionError = '';
 let request = null;
 let pollTimer = 0;
 let nowTimer = 0;
@@ -88,8 +76,6 @@ let pluginSignal;
 const cache = new Map();
 const eventsById = new Map();
 const tones = new Map();
-// A Google calendar keeps the colour it has in Google Calendar.
-const colours = new Map();
 // Prep launches this page sent, by meeting key, until the run list has the run.
 const launches = new Map();
 // A meeting to open once the range on screen has loaded (Show in Calendar).
@@ -180,13 +166,6 @@ function normalise(raw) {
     calendarId: raw.calendarId ? String(raw.calendarId) : '',
     title: String(raw.title || '').trim() || '(No title)',
     rawTitle: String(raw.title || '').trim(),
-    eventId: raw.eventId ? String(raw.eventId) : '',
-    guests: Array.isArray(raw.guests) ? raw.guests.filter(guest => guest && typeof guest.email === 'string') : [],
-    editable: raw.editable === true,
-    removable: raw.removable === true,
-    canRespond: raw.canRespond === true,
-    recurring: raw.recurring === true,
-    meet: raw.meet === true,
     allDay: !!raw.allDay,
     start,
     end,
@@ -223,31 +202,7 @@ function eventLabel(event) {
   return `${event.title}, ${spokenWhen(event)}${marker ? `, ${marker}` : ''}`;
 }
 
-// Black or white, whichever reads better on a calendar's own colour.
-function inkOn(hex) {
-  const [r, g, b] = [1, 3, 5].map(at => parseInt(hex.slice(at, at + 2), 16) / 255)
-    .map(channel => (channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4));
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.3 ? '#000' : '#fff';
-}
-
-const toneClass = calendarId => (colours.has(calendarId) ? 'cal-tone-own' : `cal-tone-${tones.get(calendarId) ?? 0}`);
-
-function toneStyle(calendarId) {
-  const colour = colours.get(calendarId);
-  return colour ? `--cal-c:${colour};--cal-ink:${inkOn(colour)};` : '';
-}
-
-const canEdit = () => snapshot?.canEdit === true;
-const writableCalendars = () => calendarsOf().filter(calendar => calendar.source === 'google' && calendar.writable);
-const otherGuests = event => event.guests.filter(guest => !guest.self);
-
-// Dragging moves one event, so a block that runs over midnight is left to the editor.
-function movable(event) {
-  return canEdit() && event.editable && (event.allDay || sameDay(event.start, event.end)
-    || (minutesOf(event.end) === 0 && dayDiff(event.start, event.end) === 1));
-}
-
-const canCreate = () => canEdit() && writableCalendars().length > 0;
+const toneClass = calendarId => `cal-tone-${tones.get(calendarId) ?? 0}`;
 
 function eventClasses(event, now) {
   return [
@@ -255,7 +210,6 @@ function eventClasses(event, now) {
     event.response === 'tentative' ? 'is-tentative' : '',
     event.response === 'needs-action' ? 'is-unanswered' : '',
     event.response === 'declined' ? 'is-declined' : '',
-    movable(event) ? 'is-movable' : '',
     event.end <= now ? 'is-past' : '',
     event.id === shownEvent?.id ? 'is-selected' : '',
   ].filter(Boolean).join(' ');
@@ -320,7 +274,7 @@ function timedBlock(segment, day, now) {
   const height = Math.max(((endMin - startMin) * HOUR_PX) / 60, MIN_EVENT_PX);
   const short = endMin - startMin < SHORT_EVENT_MINUTES;
   const key = `${event.id}|${dayKey(day)}`;
-  const style = `${toneStyle(event.calendarId)}top:${top}px;height:${height}px;left:calc(${(col / cols) * 100}% + 1px);width:calc(${100 / cols}% - 3px)`;
+  const style = `top:${top}px;height:${height}px;left:calc(${(col / cols) * 100}% + 1px);width:calc(${100 / cols}% - 3px)`;
   return `<button type="button" class="cal-event ${short ? 'is-short ' : ''}${eventClasses(event, now)}" style="${style}" data-event-id="${esc(event.id)}" data-focus-key="event:${esc(key)}" aria-label="${esc(eventLabel(event))}">
     <span class="cal-event-title">${esc(event.title)}</span><span class="cal-event-time">${esc(timeRange(event.start, event.end))}</span></button>`;
 }
@@ -328,7 +282,7 @@ function timedBlock(segment, day, now) {
 function allDayChip(event, days, now) {
   const first = Math.max(0, dayDiff(days[0], event.start));
   const last = Math.min(days.length, dayDiff(days[0], event.end));
-  return `<button type="button" class="cal-chip ${eventClasses(event, now)}" style="${toneStyle(event.calendarId)}grid-column:${first + 1} / ${last + 1}" data-event-id="${esc(event.id)}" data-focus-key="event:${esc(event.id)}|allday" aria-label="${esc(eventLabel(event))}">${esc(event.title)}</button>`;
+  return `<button type="button" class="cal-chip ${eventClasses(event, now)}" style="grid-column:${first + 1} / ${last + 1}" data-event-id="${esc(event.id)}" data-focus-key="event:${esc(event.id)}|allday" aria-label="${esc(eventLabel(event))}">${esc(event.title)}</button>`;
 }
 
 function timeZoneName(day) {
@@ -385,8 +339,8 @@ function monthGrid(days, events, now) {
     const label = `${longDayFmt.format(day)}${isToday ? ', today' : ''}, ${dayEvents.length ? `${dayEvents.length} event${dayEvents.length === 1 ? '' : 's'}` : 'no events'}`;
     const number = day.getDate() === 1 ? shortMonthFmt.format(day) : String(day.getDate());
     const items = shown.map(event => event.allDay
-      ? `<li><button type="button" class="cal-mevent is-allday ${eventClasses(event, now)}" style="${toneStyle(event.calendarId)}" data-event-id="${esc(event.id)}" data-focus-key="m:${esc(event.id)}|${key}" aria-label="${esc(eventLabel(event))}">${esc(event.title)}</button></li>`
-      : `<li><button type="button" class="cal-mevent ${eventClasses(event, now)}" style="${toneStyle(event.calendarId)}" data-event-id="${esc(event.id)}" data-focus-key="m:${esc(event.id)}|${key}" aria-label="${esc(eventLabel(event))}"><span class="cal-mdot" aria-hidden="true"></span><span class="cal-mtime">${esc(event.start < day ? '…' : timeFmt.format(event.start))}</span> <span class="cal-mtitle">${esc(event.title)}</span></button></li>`).join('');
+      ? `<li><button type="button" class="cal-mevent is-allday ${eventClasses(event, now)}" data-event-id="${esc(event.id)}" data-focus-key="m:${esc(event.id)}|${key}" aria-label="${esc(eventLabel(event))}">${esc(event.title)}</button></li>`
+      : `<li><button type="button" class="cal-mevent ${eventClasses(event, now)}" data-event-id="${esc(event.id)}" data-focus-key="m:${esc(event.id)}|${key}" aria-label="${esc(eventLabel(event))}"><span class="cal-mdot" aria-hidden="true"></span><span class="cal-mtime">${esc(event.start < day ? '…' : timeFmt.format(event.start))}</span> <span class="cal-mtitle">${esc(event.title)}</span></button></li>`).join('');
     const more = hidden ? `<li><button type="button" class="cal-more" data-goto-day="${key}" data-focus-key="more:${key}" aria-label="${hidden} more on ${esc(longDayFmt.format(day))}, open day view">+${hidden} more</button></li>` : '';
     const dots = dayEvents.length ? `<span class="cal-mcount" aria-hidden="true">${'<i></i>'.repeat(Math.min(dayEvents.length, 3))}${dayEvents.length > 3 ? `<b>${dayEvents.length}</b>` : ''}</span>` : '';
     return `<div class="cal-mcell${outside ? ' is-outside' : ''}${isToday ? ' is-today' : ''}" role="cell" data-date="${key}">
@@ -415,16 +369,13 @@ function connectPanel(canConnect) {
   if (!canConnect) {
     return `<div class="cal-connect"><div class="cal-connect-card">
       <h3 id="calendar-connect-title" tabindex="-1">Connect your calendar</h3>
-      <orc-callout variant="yellow" heading="Connect from the Mac">This device is viewing Orc over the network. Sign in to Google or add a calendar address in Orc on the Mac that runs it, then this page shows your meetings too.</orc-callout>
+      <orc-callout variant="yellow" heading="Connect from the Mac">This device is viewing Orc over the network. Add a calendar address in Orc on the Mac that runs it, then this page shows your meetings too.</orc-callout>
       ${connectSteps()}</div></div>`;
   }
   return `<div class="cal-connect"><div class="cal-connect-card">
     <h3 id="calendar-connect-title" tabindex="-1">Connect your calendar</h3>
-    <p>Sign in to Google to see your calendars here and to create, change and reply to events from Orc.</p>
-    ${googleSignInHtml(snapshot?.google, true)}
-    <h4 class="cal-connect-or">Or read a calendar from its iCal address</h4>
-    <p>For Outlook, iCloud and any other calendar. Orc shows when your meetings are and never changes a calendar connected this way.</p>
-    ${connectForm('Connect')}${connectSteps()}</div></div>`;
+    <p>Orc reads your calendar from its iCal address. It shows when your meetings are and never changes the calendar.</p>
+    ${connectSteps({ paste: connectForm('Connect', { label: 'Paste the address here' }) })}</div></div>`;
 }
 
 function renderHeader() {
@@ -432,7 +383,6 @@ function renderHeader() {
   $('calendar-title').textContent = title();
   for (const id of ['calendar-today', 'calendar-step', 'calendar-views', 'calendar-refresh', 'calendar-meta']) $(id).hidden = !connected;
   $('calendar-tools').hidden = false;
-  $('calendar-new').hidden = !(connected && canCreate());
   renderMenu(calendarsOf());
   if (!connected) return;
   const unit = VIEW_LABELS[view].toLowerCase();
@@ -462,15 +412,14 @@ function renderLegend(calendars) {
   const focused = legend.contains(document.activeElement) ? document.activeElement.dataset.calendarToggle : null;
   legend.innerHTML = calendars.map(calendar => {
     const shown = !hiddenCalendars.has(calendar.id);
-    return `<button type="button" class="cal-legend-item ${toneClass(calendar.id)}" style="${toneStyle(calendar.id)}" data-calendar-toggle="${esc(calendar.id)}" aria-pressed="${shown}" title="${shown ? 'Hide' : 'Show'} ${esc(calendar.name)}"><span class="cal-swatch" aria-hidden="true"></span><span class="cal-legend-name">${esc(calendar.name)}</span></button>`;
+    return `<button type="button" class="cal-legend-item ${toneClass(calendar.id)}" data-calendar-toggle="${esc(calendar.id)}" aria-pressed="${shown}" title="${shown ? 'Hide' : 'Show'} ${esc(calendar.name)}"><span class="cal-swatch" aria-hidden="true"></span><span class="cal-legend-name">${esc(calendar.name)}</span></button>`;
   }).join('');
   if (focused) [...legend.querySelectorAll('[data-calendar-toggle]')].find(el => el.dataset.calendarToggle === focused)?.focus();
 }
 
 function renderMenu(calendars) {
   const canConnect = snapshot?.canConnect === true;
-  const feeds = calendars.filter(calendar => calendar.source !== 'google');
-  const signature = JSON.stringify([canConnect, calendars.length, feeds.map(calendar => [calendar.id, calendar.name])]);
+  const signature = JSON.stringify([canConnect, calendars.length, calendars.map(calendar => [calendar.id, calendar.name])]);
   if (signature === menuSignature) return;
   menuSignature = signature;
   const single = calendars.length === 1;
@@ -481,18 +430,12 @@ function renderMenu(calendars) {
     <button type="button" role="menuitem" data-calendar-action="refresh">Refresh now</button>
     <button type="button" role="menuitem" data-calendar-action="settings">Calendar settings</button>
     ${canConnect ? `<button type="button" role="menuitem" data-calendar-action="add">Add calendar…</button>
-    ${feeds.map(calendar => `<button type="button" role="menuitem" data-calendar-action="disconnect" data-calendar-id="${esc(calendar.id)}">${single ? 'Disconnect calendar…' : `Disconnect ${esc(calendar.name)}…`}</button>`).join('')}` : ''}`);
+    ${calendars.map(calendar => `<button type="button" role="menuitem" data-calendar-action="disconnect" data-calendar-id="${esc(calendar.id)}">${single ? 'Disconnect calendar…' : `Disconnect ${esc(calendar.name)}…`}</button>`).join('')}` : ''}`);
 }
 
 function renderStatus() {
   const callout = $('calendar-error');
-  const accounts = (snapshot?.google?.accounts || []).filter(account => account.error);
-  // A signed-out account says so once, not again for each of its calendars.
-  const signedOut = new Set(accounts.filter(account => account.needsLogin).map(account => account.id));
-  const message = actionError || fetchError || [
-    ...accounts.map(account => `${account.email}: ${account.needsLogin ? 'Google signed this account out. Sign in again in Calendar settings.' : account.error}`),
-    ...calendarsOf().filter(calendar => !signedOut.has(calendar.account)).map(calendar => calendar.error),
-  ].filter(Boolean).join(' ');
+  const message = fetchError || calendarsOf().map(calendar => calendar.error).filter(Boolean).join(' ');
   callout.hidden = !message;
   callout.textContent = message;
 }
@@ -509,7 +452,7 @@ function renderBody() {
   if (!snapshot.connected) {
     closePanel({ restoreFocus: false });
     const canConnect = snapshot.canConnect !== false;
-    const mode = `connect:${canConnect}:${snapshot.google?.configured === true}`;
+    const mode = `connect:${canConnect}`;
     if (body.dataset.mode !== mode) {
       body.innerHTML = connectPanel(canConnect);
       body.dataset.mode = mode;
@@ -596,11 +539,7 @@ async function fetchCalendar() {
     snapshot = data;
     fetchError = '';
     tones.clear();
-    colours.clear();
-    for (const calendar of calendarsOf()) {
-      if (HEX.test(calendar.color || '')) colours.set(calendar.id, calendar.color);
-      else tones.set(calendar.id, ((Number(calendar.slot) || 1) - 1) % TONES);
-    }
+    for (const calendar of calendarsOf()) tones.set(calendar.id, ((Number(calendar.slot) || 1) - 1) % TONES);
     if (data.connected) {
       latestEvents = (Array.isArray(data.events) ? data.events : []).map(normalise).filter(Boolean);
       remember(latestEvents);
@@ -633,7 +572,6 @@ async function fetchCalendar() {
 }
 
 function navigate(change, { announceTitle = true } = {}) {
-  actionError = '';
   change();
   scrollPending = true;
   renderAll();
@@ -756,53 +694,20 @@ function fact(icon, label, value) {
   return `<div class="cal-fact">${icon}<span class="sr-only">${esc(label)}: </span><span>${value}</span></div>`;
 }
 
-function replyHtml(event) {
-  if (!canEdit() || !event.canRespond) return '';
-  return `<div class="cal-reply" role="group" aria-label="Your reply">
-      <span class="cal-reply-label">Going?</span>
-      ${REPLIES.map(([value, label]) => `<button type="button" class="cal-btn" data-panel-action="reply" data-reply="${value}" data-panel-focus="reply-${value}" data-track="Reply to invitation" aria-pressed="${event.response === value}">${label}</button>`).join('')}
-    </div>
-    ${event.recurring ? '<label class="cal-check cal-reply-series"><input type="checkbox" id="calendar-reply-series" data-panel-focus="reply-series"> Reply for the whole series</label>' : ''}
-    <p id="calendar-reply-error" class="cal-error" role="alert"></p>`;
-}
-
-function guestsHtml(event) {
-  const count = `${event.attendees} guest${event.attendees === 1 ? '' : 's'}`;
-  if (!event.guests.length) return event.attendees ? fact(PEOPLE_ICON, 'Guests', count) : '';
-  const tally = Object.entries(GUEST_REPLIES)
-    .map(([reply, label]) => [event.guests.filter(guest => guest.response === reply).length, label.toLowerCase()])
-    .filter(([number]) => number).map(([number, label]) => `${number} ${label}`).join(', ');
-  const rows = event.guests.map(guest => `<li><span class="cal-guest-name">${esc(guest.name)}${guest.self ? ' (you)' : ''}${guest.organizer ? ' <span class="cal-tag">Organiser</span>' : ''}${guest.optional ? ' <span class="cal-tag">Optional</span>' : ''}</span>
-    <span class="cal-guest-reply is-${esc(guest.response)}">${esc(GUEST_REPLIES[guest.response] || GUEST_REPLIES['needs-action'])}</span></li>`).join('');
-  return `<orc-accordion class="cal-guests" data-panel-focus="guests"><span slot="summary">${PEOPLE_ICON}<span>${count} · ${esc(tally)}</span></span><ul>${rows}</ul></orc-accordion>`;
-}
-
-function manageHtml(event) {
-  if (!canEdit() || !(event.editable || event.removable)) return '';
-  return `<div class="cal-manage">
-      ${event.editable ? `<button type="button" class="cal-btn" data-panel-action="edit" data-panel-focus="edit" data-track="Edit event">${EDIT_ICON}<span>Edit</span></button>` : ''}
-      ${event.removable ? `<button type="button" class="cal-btn" data-panel-action="delete" data-panel-focus="delete" data-track="Delete event">${TRASH_ICON}<span>${event.editable ? 'Delete' : 'Remove'}</span></button>` : ''}
-    </div>
-    <p id="calendar-manage-error" class="cal-error" role="alert"></p>`;
-}
-
 function panelTopHtml(event) {
   const marker = MARKERS[event.response];
   const relative = relativeWhen(event, new Date());
-  const reply = replyHtml(event);
   const facts = [
     fact(CLOCK_ICON, 'When', `${esc(detailWhen(event))}${relative ? ` <span class="cal-relative">· ${esc(relative)}</span>` : ''}`),
     event.location ? fact(PIN_ICON, 'Location', safeUrl(event.location) ? linkify(event.location) : esc(event.location)) : '',
     event.organizer ? fact(PERSON_ICON, 'Organizer', `Organized by ${esc(event.organizer)}`) : '',
-    guestsHtml(event),
-    event.response && !marker && !reply ? fact(CHECK_ICON, 'Your response', `You: ${esc(RESPONSE_LABELS[event.response])}`) : '',
+    event.attendees ? fact(PEOPLE_ICON, 'Guests', `${event.attendees} guest${event.attendees === 1 ? '' : 's'}`) : '',
+    event.response && !marker ? fact(CHECK_ICON, 'Your response', `You: ${esc(RESPONSE_LABELS[event.response])}`) : '',
   ].join('');
   return `<h3 id="calendar-panel-title" tabindex="-1" data-panel-focus="title">${esc(event.title)}</h3>
     ${marker ? `<p class="cal-flag">${esc(marker)}</p>` : ''}
     ${joinActions(event)}
-    ${reply}
-    <div class="cal-facts">${facts}</div>
-    ${manageHtml(event)}`;
+    <div class="cal-facts">${facts}</div>`;
 }
 
 function panelMoreHtml(event) {
@@ -1078,156 +983,9 @@ function meetingLaunched({ detail }) {
   if (detail.runId) announce('Prep run started. The flashcard shows here when it is ready.');
 }
 
-const eventRef = event => ({ calendarId: event.calendarId, eventId: event.eventId });
-
-function whenText(event, start, end) {
-  if (!event.allDay) return `${longDayFmt.format(start)}, ${timeRange(start, end)}`;
-  const last = addDays(end, -1);
-  return sameDay(start, last) ? longDayFmt.format(start) : `${longDayFmt.format(start)} to ${longDayFmt.format(last)}`;
-}
-
-async function reply(button) {
-  const event = shownEvent;
-  const value = button.dataset.reply;
-  if (!event || button.disabled || event.response === value) return;
-  const group = button.closest('.cal-reply');
-  const error = $('calendar-reply-error');
-  const series = $('calendar-reply-series')?.checked === true;
-  const buttons = [...group.querySelectorAll('button')];
-  actionError = error.textContent = '';
-  group.setAttribute('aria-busy', 'true');
-  for (const item of buttons) item.disabled = true;
-  try {
-    await postJson('/api/calendar/events/respond', { ...eventRef(event), response: value, scope: series ? 'series' : 'this' });
-  } catch (failure) {
-    if (pluginSignal?.aborted || shownEvent !== event || !group.isConnected) return;
-    group.removeAttribute('aria-busy');
-    for (const item of buttons) item.disabled = false;
-    error.textContent = failure.message;
-    button.focus();
-    return;
-  }
-  announce(`Replied ${button.textContent} to ${event.title}${series ? ', for the whole series' : ''}.`);
-  meetingsChanged({ reload: true });
-  await fetchCalendar();
-  if (group.isConnected) {
-    group.removeAttribute('aria-busy');
-    for (const item of buttons) item.disabled = false;
-  }
-}
-
-function saved(raw, created) {
-  const event = normalise(raw);
-  actionError = '';
-  announce(`${event?.title || 'Event'} ${created ? 'created' : 'saved'}.`);
-  meetingsChanged({ reload: true });
-  fetchCalendar().then(() => {
-    if (created && event && eventsById.has(event.id)) openEvent(event.id);
-  });
-}
-
-function editEvent() {
-  if (shownEvent) openEditor({ event: shownEvent, calendars: calendarsOf(), send: postJson, saved });
-}
-
-function newEventTimes() {
-  const now = new Date();
-  const days = visibleDays();
-  const day = days.find(item => sameDay(item, now)) || (view === 'month' ? new Date(anchor.getFullYear(), anchor.getMonth(), 1) : days[0]);
-  const minutes = sameDay(day, now)
-    ? Math.min(23 * 60, Math.ceil((minutesOf(now) + 1) / NEW_EVENT_SNAP_MINUTES) * NEW_EVENT_SNAP_MINUTES) : 9 * 60;
-  const start = new Date(day.getFullYear(), day.getMonth(), day.getDate(), 0, minutes);
-  return { start, end: new Date(start.getTime() + NEW_EVENT_MINUTES * 60000) };
-}
-
-function newEvent(times = newEventTimes()) {
-  if (!canCreate()) return;
-  openEditor({ ...times, calendars: writableCalendars(), send: postJson, saved });
-}
-
-async function removeEvent() {
-  const event = shownEvent;
-  if (!event) return;
-  const guests = event.editable && otherGuests(event).length > 0;
-  const answer = await confirmChange(event.editable ? {
-    title: `Delete “${event.title}”?`,
-    text: `${guests ? 'It leaves every guest’s calendar too. ' : ''}Google Calendar keeps it in its bin for 30 days.`,
-    action: 'Delete', danger: true, recurring: event.recurring, guests,
-  } : {
-    title: `Remove “${event.title}” from your calendar?`,
-    text: 'The organiser and the other guests keep it.',
-    action: 'Remove', danger: true, recurring: event.recurring,
-  });
-  if (!answer || pluginSignal?.aborted) return;
-  actionError = '';
-  try {
-    await postJson('/api/calendar/events/delete', { ...eventRef(event), scope: answer.scope, notify: answer.notify });
-  } catch (failure) {
-    if (pluginSignal?.aborted) return;
-    const error = $('calendar-manage-error');
-    if (shownEvent === event && error) error.textContent = failure.message;
-    return;
-  }
-  announce(`${event.title} ${event.editable ? 'deleted' : 'removed'}.`);
-  if (shownEvent?.id === event.id) closePanel();
-  meetingsChanged({ reload: true });
-  await fetchCalendar();
-}
-
-function movedBody(event, start, end) {
-  return event.allDay ? { allDay: true, start: dayKey(start), end: dayKey(end) }
-    : { allDay: false, start: start.toISOString(), end: end.toISOString() };
-}
-
-async function moveEvent(event, start, end) {
-  const when = whenText(event, start, end);
-  let notify = false;
-  if (otherGuests(event).length) {
-    const answer = await confirmChange({ title: `Move “${event.title}”?`, text: `To ${when}.`, action: 'Move', guests: true });
-    if (!answer || pluginSignal?.aborted) return;
-    notify = answer.notify;
-  }
-  actionError = '';
-  const before = { start: event.start, end: event.end };
-  // Shown where it was dropped while Google takes the change.
-  Object.assign(event, { start, end });
-  renderBody();
-  try {
-    await postJson('/api/calendar/events/update', { ...eventRef(event), scope: 'this', notify, ...movedBody(event, start, end) });
-    announce(`Moved ${event.title} to ${when}.${event.recurring ? ' The rest of the series stays where it was.' : ''}`);
-  } catch (failure) {
-    if (pluginSignal?.aborted) return;
-    Object.assign(event, before);
-    actionError = `Could not move ${event.title}: ${failure.message}`;
-    announce(actionError);
-  }
-  meetingsChanged({ reload: true });
-  await fetchCalendar();
-}
-
-function onBodyDblClick(event) {
-  if (!canCreate() || event.target.closest('button, a')) return;
-  const cell = event.target.closest('.cal-mcell[data-date]');
-  if (cell) {
-    const day = parseLocalDate(cell.dataset.date);
-    newEvent({ start: day, end: addDays(day, 1), allDay: true });
-    return;
-  }
-  const column = event.target.closest('.cal-col[data-date]');
-  if (!column) return;
-  const day = parseLocalDate(column.dataset.date);
-  const raw = ((event.clientY - column.getBoundingClientRect().top) * 60) / HOUR_PX;
-  const minutes = Math.min(23 * 60, Math.max(0, Math.floor(raw / NEW_EVENT_SNAP_MINUTES) * NEW_EVENT_SNAP_MINUTES));
-  const start = new Date(day.getFullYear(), day.getMonth(), day.getDate(), 0, minutes);
-  newEvent({ start, end: new Date(start.getTime() + NEW_EVENT_MINUTES * 60000) });
-}
-
 function onPanelClick(event) {
   const button = event.target.closest('[data-panel-action]');
   const action = button?.dataset.panelAction;
-  if (action === 'reply') reply(button);
-  if (action === 'edit') editEvent();
-  if (action === 'delete') removeEvent();
   if (action === 'open-both') openBoth(button);
   if (action === 'description') toggleDescription(button);
   if (action === 'prep') generateFlashcard();
@@ -1306,14 +1064,9 @@ async function onConnect(event) {
 
 function openAddCalendar() {
   const dialog = $('calendar-add-dialog');
-  const google = snapshot?.google;
-  const room = (google?.accounts || []).length < (google?.maxAccounts || 0) || !google?.configured;
   $('calendar-add-content').innerHTML = `<h3 id="calendar-add-title">Add a calendar</h3>
-    ${room ? `<p class="cal-add-intro">Sign in to a Google account to see and change its calendars here.</p>
-    ${googleSignInHtml(google, true)}
-    <h4 class="cal-connect-or">Or add a calendar by its iCal address</h4>` : ''}
     <p class="cal-add-intro">Paste the private iCal address of another calendar. Its meetings show next to the others in their own colour.</p>
-    ${connectForm('Add calendar')}${connectSteps()}`;
+    ${connectSteps({ paste: connectForm('Add calendar', { label: 'Paste the address here' }) })}`;
   $('calendar-connect-form').addEventListener('submit', onConnect);
   if (!dialog.open) dialog.showModal();
   $('calendar-url').focus();
@@ -1376,7 +1129,6 @@ const SHORTCUTS = {
   d: () => setView('day'),
   w: () => setView('week'),
   m: () => setView('month'),
-  c: () => newEvent(),
   j: () => step(1), n: () => step(1), ArrowRight: () => step(1),
   k: () => step(-1), p: () => step(-1), ArrowLeft: () => step(-1),
 };
@@ -1426,7 +1178,6 @@ function shellHtml() {
       </div>
       <div id="calendar-tools" class="cal-tools" hidden>
         <span id="calendar-meta" class="cal-meta"></span>
-        <button type="button" id="calendar-new" class="cal-btn cal-new" title="New event (C)" aria-keyshortcuts="c" data-track="New event" hidden>${PLUS_ICON}<span>New event</span></button>
         <orc-segmented id="calendar-views" label="Calendar view" title="Day (D) · Week (W) · Month (M)" value="${view}">
           ${VIEWS.map(name => `<button type="button" value="${name}">${VIEW_LABELS[name]}</button>`).join('')}
         </orc-segmented>
@@ -1453,7 +1204,6 @@ function shellHtml() {
         <div id="calendar-add-content"></div>
       </div>
     </dialog>
-    ${editorShellHtml()}
   </div>`;
 }
 
@@ -1482,19 +1232,7 @@ function wireShell() {
   addDialog.addEventListener('click', event => { if (event.target === addDialog) addDialog.close(); });
   $('calendar-add-close').addEventListener('click', () => addDialog.close());
   $('calendar-body').addEventListener('click', onBodyClick);
-  $('calendar-body').addEventListener('dblclick', onBodyDblClick);
   $('calendar-panel').addEventListener('click', onPanelClick);
-  $('calendar-new').addEventListener('click', () => newEvent());
-  wireDrag($('calendar-body'), {
-    hourPx: HOUR_PX, signal: pluginSignal, moved: moveEvent,
-    find: id => { const event = eventsById.get(id); return event && movable(event) ? event : null; },
-  });
-  wireGoogleSignIn($('calendar-view'), pluginSignal, () => {
-    if (addDialog.open) addDialog.close();
-    announce('Google account connected. Loading your meetings.');
-    meetingsChanged({ reload: true });
-    fetchCalendar().then(() => { if (active && snapshot?.connected) $('calendar-title').focus(); });
-  });
 }
 
 function initialView() {
@@ -1538,9 +1276,7 @@ export function hideCalendar() {
   const section = $('calendar-view');
   if (!section) return;
   if ($('calendar-panel')) closePanel({ restoreFocus: false });
-  for (const id of ['calendar-add-dialog', 'calendar-editor', 'calendar-confirm']) {
-    if ($(id)?.open) $(id).close();
-  }
+  if ($('calendar-add-dialog')?.open) $('calendar-add-dialog').close();
   section.hidden = true;
 }
 
@@ -1609,11 +1345,10 @@ export function activate({ signal, base, commands, settings, view: registerView 
     launches.clear();
     cards.clear();
     menuSignature = '';
-    fetchError = actionError = '';
+    fetchError = '';
     cache.clear();
     eventsById.clear();
     tones.clear();
-    colours.clear();
     if (location.hash === '#calendar') location.hash = 'new';
   };
 }

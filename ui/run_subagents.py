@@ -201,7 +201,8 @@ class Summary:
             blocks = []
         if kind == "assistant":
             self.started = self.started or at
-            self._record_usage(message, record, at, fallback_model=self.model)
+            fallback = (gt.orchestrator_model(self.model) or self.model) if gt is not None else self.model
+            self._record_usage(message, record, at, fallback_model=fallback)
             if isinstance(blocks, list):
                 for block in blocks:
                     if not isinstance(block, dict) or block.get("type") != "tool_use":

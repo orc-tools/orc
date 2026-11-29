@@ -651,6 +651,9 @@ function diffReviewPanelHtml() {
 async function diffPostReview(payload) {
   const runId = diffReviewState.runId;
   if (!runId) throw new Error('No run selected.');
+  if (diffReviewState.proof) {
+    payload = { ...payload, shipProof: diffReviewState.proof };
+  }
   const response = await fetch(`/runs/${encodeURIComponent(runId)}/send-review`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
   });
@@ -1650,7 +1653,7 @@ function renderDiffPatch(api, text, c, runId, { truncated, downloadUrl, download
   }
 }
 
-export function renderDiffPanel(api, text, runId, { truncated = false, downloadUrl = fileUrl(runId, 'diff.patch'), downloadName = 'diff.patch' } = {}) {
+export function renderDiffPanel(api, text, runId, { truncated = false, proof = null, downloadUrl = fileUrl(runId, 'diff.patch'), downloadName = 'diff.patch' } = {}) {
   const c = $('run-diff');
   if (diffReviewState.runId !== runId) {
     clearDiffViews();
@@ -1658,6 +1661,7 @@ export function renderDiffPanel(api, text, runId, { truncated = false, downloadU
     diffCollapsedPaths = new Set();
     diffLoadedPaths = new Set();
   }
+  diffReviewState.proof = proof;
   // Like T3 Code, size alone never drops the styled view: big files wait
   // behind Load diff, and plain text is only for a patch the library can't
   // format or a first file that alone passes the byte limit.
@@ -1706,7 +1710,7 @@ export function q(s) {
 // --- as a setext rule and renders the metadata as one giant heading, so drop
 // a leading block; a --- divider further down the document is left alone.
 export function stripFrontMatter(src) {
-  return src.replace(/^---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*\r?\n/, '');
+  return src.replace(/^---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, '');
 }
 function baPane(label, alt, src) {
   return `<figure class="ba-pane"><h4>${label}</h4><img alt="${q(alt)}" src="${q(src)}"></figure>`;

@@ -1,6 +1,8 @@
 import { artifactLoadCanWrite, commitArtifactRender, saveScroll } from './artifact-load.js';
 import { artifactHtml, markdownHtml } from './diff.js';
 import { mountPlanPage, planPageShows, unmountPlanPage } from './plan-page.js';
+import { EVALS_REPORT, mountEvalsPage } from './evals-panel.js';
+import { onEvalsAction } from './dialogs.js';
 import { MCP_KEY, mountMcp, unmountMcp } from './mcp-tab.js';
 import { FACTORY_KEY, loadFactory, unmountFactory } from './secondary-screens.js';
 import { CHAT_KEY, mountChat } from './chat.js';
@@ -55,6 +57,13 @@ export async function loadFile(run, key, load) {
     } catch (error) {
       if (artifactLoadCanWrite(load)) c.textContent = 'Could not open Factory: ' + error.message;
     }
+    return;
+  }
+  if (run.meta?.route === 'evals' && key === EVALS_REPORT) {
+    if (!commitArtifactRender(load)) return;
+    const scrollTop = load.scrollTop;
+    await mountEvalsPage(run, c, onEvalsAction);
+    if (scrollTop && artifactLoadCanWrite(load) && !c.scrollTop) c.scrollTop = scrollTop;
     return;
   }
   if (key === MCP_KEY) {

@@ -262,6 +262,7 @@
 :root[data-pocket] .run:has(.state-reviewing, .state-done) .name::before { color: var(--purple); }
 :root[data-pocket] .run:has(.state-ready) .name::before { color: var(--green); }
 :root[data-pocket] .run:has(.state-started, .state-waiting) .name::before { color: var(--orange); }
+:root[data-pocket] .run:has(.state-idle) .name::before { color: var(--yellow); }
 :root[data-pocket] .run:has(.state-blocked) .name::before { color: var(--yellow); }
 :root[data-pocket] .run:has(.state-cancelled) .name::before { color: var(--red); }
 /* The light says a session is live by pulsing, so the row's own dot goes. */

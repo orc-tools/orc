@@ -155,67 +155,83 @@ export function spotlightSettingsElement(target, { stay = false } = {}) {
 export function requestSettingsSpotlight(key) {
   pendingSpotlightKey = key || null;
 }
-// Servers' Set up link: the project's page rings Live dev server until you
-// use something on the page or leave it. The request outlives a redraw, which
-// replaces the ringed block, and is dropped once the page is used or left.
-let devServerSetup = null; // { key, listeners, used, fromWorktree }
-export function requestDevServerSetup(projectKey) {
-  endDevServerSetup();
-  devServerSetup = { key: normPath(projectKey), listeners: null, used: false, fromWorktree: false };
+// Servers' Set up link and Chat's Edit links: the project's page rings the
+// matching subblock until you use something on the page or leave it. The
+// request outlives a redraw, which replaces the ringed block, and is dropped
+// once the page is used or left.
+let projectSpotlight = null; // { key, section, listeners, used, fromWorktree }
+function requestProjectSpotlight(projectKey, section) {
+  endProjectSpotlight();
+  projectSpotlight = { key: normPath(projectKey), section, listeners: null, used: false, fromWorktree: false };
 }
-function endDevServerSetup() {
-  if (!devServerSetup) return;
-  devServerSetup.listeners?.abort();
-  devServerSetup = null;
+export function requestDevServerSetup(projectKey) {
+  requestProjectSpotlight(projectKey, 'dev-server');
+}
+export function requestDeployCommandEdit(projectKey) {
+  requestProjectSpotlight(projectKey, 'deploy-command');
+}
+function endProjectSpotlight() {
+  if (!projectSpotlight) return;
+  projectSpotlight.listeners?.abort();
+  projectSpotlight = null;
   clearSettingsSpotlight();
 }
 // Focus the ring took by itself is no edit for a refreshed page to protect.
-export const devServerSetupUnused = () => Boolean(devServerSetup?.listeners && !devServerSetup.used
+export const devServerSetupUnused = () => Boolean(projectSpotlight?.listeners && !projectSpotlight.used
   && spotlightNode?.contains(document.activeElement));
 // The commands a project's files suggest arrive after the page and can push
 // the ring out of view.
 export function keepDevServerSetupInView() {
   if (devServerSetupUnused()) spotlightNode.scrollIntoView({ block: 'nearest' });
 }
-// Live dev server hides while managed worktrees are Off, so the ring waits on
-// the select that brings it back.
-export function ringDevServerSetup() {
-  const block = devServerSetup && $('settings-view').querySelector('[data-proj-dev-server]');
+function ringProjectSpotlight() {
+  if (!projectSpotlight) return null;
+  const isDevServer = projectSpotlight.section === 'dev-server';
+  const block = $('settings-view').querySelector(isDevServer ? '[data-proj-dev-server]' : '[data-proj-deploy]');
   if (!block) return null;
-  const target = block.hidden ? $('proj-wt').closest('.settings-field') : block;
-  if (block.hidden) devServerSetup.fromWorktree = true;
+  const target = isDevServer && block.hidden ? $('proj-wt').closest('.settings-field') : block;
+  if (isDevServer && block.hidden) projectSpotlight.fromWorktree = true;
   if (target !== spotlightNode) {
     spotlightSettingsElement(target, { stay: true });
     target.scrollIntoView({ block: 'nearest' });
   }
   return target;
 }
-function noteDevServerSetupUse(event) {
+// Live dev server hides while managed worktrees are Off, so the ring waits on
+// the select that brings it back.
+export function ringDevServerSetup() {
+  return projectSpotlight?.section === 'dev-server' ? ringProjectSpotlight() : null;
+}
+function noteProjectSpotlightUse(event) {
   const path = event.composedPath();
   const inside = path.slice(0, path.indexOf(event.currentTarget));
   if (!inside.some(node => node.localName?.startsWith('orc-') || node.matches?.('a, button, input, textarea, select, summary, label'))) return;
-  devServerSetup.used = true;
+  projectSpotlight.used = true;
   // The ring started on this select, whose own change moves it (wireProjectDevServer).
-  if (devServerSetup.fromWorktree && inside.includes($('proj-wt'))) return;
-  endDevServerSetup();
+  if (projectSpotlight.fromWorktree && inside.includes($('proj-wt'))) return;
+  endProjectSpotlight();
 }
-function revealDevServerSetup() {
+function revealProjectSpotlight() {
   const key = projectKeyFromSettingsHash();
-  if (key === null || normPath(key) !== devServerSetup.key) return endDevServerSetup();
-  const target = ringDevServerSetup();
+  if (key === null || normPath(key) !== projectSpotlight.key) return endProjectSpotlight();
+  const target = ringProjectSpotlight();
   if (!target) return; // not drawn yet, or the project is gone
-  if (!devServerSetup.listeners) {
-    devServerSetup.listeners = new AbortController();
-    const { signal } = devServerSetup.listeners;
-    for (const type of ['click', 'input', 'change']) $('settings-view').addEventListener(type, noteDevServerSetupUse, { signal });
+  if (!projectSpotlight.listeners) {
+    projectSpotlight.listeners = new AbortController();
+    const { signal } = projectSpotlight.listeners;
+    for (const type of ['click', 'input', 'change']) $('settings-view').addEventListener(type, noteProjectSpotlightUse, { signal });
   }
-  focusControl(target.querySelector('orc-switch, orc-select'));
+  if (projectSpotlight.section === 'deploy-command') {
+    $('proj-deploy-command')?.focus();
+  } else {
+    focusControl(target.querySelector('orc-switch, orc-select'));
+  }
 }
 // Account rows and plugin cards are drawn after their own fetch, so the
 // target may arrive after the tab does.
 export function revealSettingsAnchor() {
   stopAnchorWatch();
-  if (devServerSetup) revealDevServerSetup();
+  if (projectSpotlight) revealProjectSpotlight();
   const key = settingsAnchorFromHash();
   const tab = settingsTabFromHash();
   const panel = key && $(`settings-panel-${tab}`);
@@ -262,10 +278,14 @@ export function revealSettingsAnchor() {
   anchorWatch.timer = setTimeout(stopAnchorWatch, ANCHOR_WAIT_MS);
 }
 export function settingsTabsHtml(active) {
-  return `<div id="settings-tabs" class="cp-rail" role="tablist" aria-label="Settings sections">${settingsTabs().map(tab => {
+  const arrow = direction => {
+    const label = `Show more tabs to the ${direction}`;
+    return `<button type="button" class="settings-tab-arrow" data-direction="${direction}" aria-label="${label}" title="${label}" aria-controls="settings-tabs" hidden><svg ${TAB_ICON_ATTRS}>${CHEVRON_PATH}</svg></button>`;
+  };
+  return `<orc-settings-rail class="cp-rail">${arrow('left')}<div id="settings-tabs" role="tablist" aria-label="Settings sections">${settingsTabs().map(tab => {
     const selected = tab.id === active;
     return `<a class="cp-key" role="tab" id="settings-tab-${tab.id}" href="${settingsTabHash(tab.id)}" aria-controls="settings-panel-${tab.id}" aria-selected="${selected}" tabindex="${selected ? 0 : -1}"><svg ${TAB_ICON_ATTRS}>${tab.icon}</svg><span>${tab.label}</span></a>`;
-  }).join('')}</div>`;
+  }).join('')}</div>${arrow('right')}</orc-settings-rail>`;
 }
 // Draws each tab-view panel (see SETTINGS_TAB_VIEWS) with its host.
 export function settingsTabViewPanelsHtml(active) {
@@ -293,7 +313,7 @@ export function selectSettingsTab(id) {
     tab.tabIndex = selected ? 0 : -1;
     const panel = $(tab.getAttribute('aria-controls'));
     if (panel) panel.hidden = !selected;
-    if (selected) revealRailKey(tab);
+    if (selected) tab.closest('orc-settings-rail').reveal(tab);
   }
   const actions = $('settings-actions');
   if (actions) actions.hidden = SETTINGS_TABS_SAVING_THEMSELVES.has(id);
@@ -306,7 +326,7 @@ export function selectSettingsTab(id) {
 }
 export function wireSettingsTabs() {
   const list = $('settings-tabs');
-  revealRailKey(list?.querySelector('[aria-selected="true"]'));
+  if (list) list.parentElement.reveal(list.querySelector('[aria-selected="true"]'));
   list?.addEventListener('keydown', event => {
     const tabs = [...list.querySelectorAll('[role="tab"]')];
     const at = tabs.indexOf(event.target);
@@ -324,7 +344,59 @@ export function wireSettingsTabs() {
     location.hash = tab.hash;
   });
 }
-const PROJECT_CHEVRON = '<svg class="proj-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>';
+customElements.define('orc-settings-rail', class extends HTMLElement {
+  connectedCallback() {
+    this.list = this.querySelector('[role="tablist"]');
+    this.left = this.list.previousElementSibling;
+    this.right = this.list.nextElementSibling;
+    this.addEventListener('click', this);
+    this.list.addEventListener('scroll', this);
+    this.sizes = new ResizeObserver(() => this.syncArrows());
+    this.sizes.observe(this);
+    for (const tab of this.list.children) this.sizes.observe(tab);
+  }
+
+  disconnectedCallback() {
+    this.sizes.disconnect();
+    this.removeEventListener('click', this);
+    this.list.removeEventListener('scroll', this);
+  }
+
+  handleEvent(event) {
+    if (event.type === 'click') {
+      const arrow = event.target.closest('.settings-tab-arrow');
+      if (!arrow) return;
+      this.list.scrollLeft += (arrow === this.left ? -1 : 1) * this.list.clientWidth;
+    }
+    this.syncArrows();
+  }
+
+  syncArrows() {
+    const { list, left, right } = this;
+    const style = getComputedStyle(this);
+    const fullWidth = this.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    const overflow = list.scrollWidth > fullWidth + 1;
+    const focused = document.activeElement;
+    const atEnd = list.scrollWidth - list.clientWidth - list.scrollLeft <= 1;
+    left.hidden = !overflow || list.scrollLeft <= 1;
+    right.hidden = !overflow || atEnd;
+    if ((focused === left || focused === right) && focused.hidden) {
+      const other = focused === left ? right : left;
+      (other.hidden ? list.querySelector('[aria-selected="true"]') : other)?.focus({ preventScroll: true });
+    }
+  }
+
+  reveal(tab) {
+    this.syncArrows();
+    revealRailKey(tab);
+    // Revealing a distant tab can make room for an arrow at the opposite edge.
+    this.syncArrows();
+    revealRailKey(tab);
+  }
+});
+
+const CHEVRON_PATH = '<path d="m9 6 6 6-6 6"/>';
+const PROJECT_CHEVRON = `<svg class="proj-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${CHEVRON_PATH}</svg>`;
 const SETTINGS_BACK_ICON = '<svg class="settings-back-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.75 3.75 5.5 8l4.25 4.25"/><path d="M6 8h6.25"/></svg>';
 const SETTINGS_SKIN_ICON = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2 4.4 6.6a4.5 4.5 0 1 0 7.2 0Z"/></svg>';
 const SETTINGS_SEARCH_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>';
@@ -614,7 +686,7 @@ export function generatedFileRuleRowHtml(rule = { pattern: '', command: '' }) {
   return `<div class="gen-rule-row" data-gen-rule>
     <input type="text" class="gen-rule-pattern" data-gen-pattern aria-label="Generated file path or glob" autocomplete="off" spellcheck="false" placeholder="manifest.json or **/render.json" value="${esc(rule.pattern || '')}">
     <input type="text" class="gen-rule-command" data-gen-command aria-label="Regeneration command" autocomplete="off" spellcheck="false" placeholder="python3 scripts/refresh-manifest.py" value="${esc(rule.command || '')}">
-    <orc-button type="button" variant="ghost" size="compact" data-gen-remove aria-label="Remove generated file rule">Remove</orc-button>
+    <orc-button type="button" variant="ghost" size="compact" data-gen-remove>Remove<span class="sr-only"> generated file rule</span></orc-button>
   </div>`;
 }
 
@@ -777,6 +849,19 @@ export function settingsHeaderHtml({ version = settingsData?.version || '', brea
 }
 
 export function settingsSkeletonHtml(inner, activeProjectKey = null, backOptions = null) {
+  const view = $('settings-view');
+  const focusedBadge = view?.querySelector('[data-release-badge]:focus');
+  if (focusedBadge) {
+    // The caller replaces the header immediately. On a cold load it can also
+    // focus the new heading before the replacement badge can take focus.
+    queueMicrotask(() => {
+      if (focusedBadge.isConnected || view.hidden) return;
+      const active = document.activeElement;
+      if (active === document.body || active === view.querySelector('#settings-head h2')) {
+        view.querySelector('[data-release-badge]:not([hidden])')?.focus({ preventScroll: true });
+      }
+    });
+  }
   const headerOptions = backOptions || (activeProjectKey === null ? undefined : { backHref: '#settings/projects', backLabel: 'Back to projects' });
   return `${settingsHeaderHtml(headerOptions)}<form id="settings-body">${inner}</form>`;
 }
@@ -795,6 +880,18 @@ export function focusSettingsHeading() {
   announce(h?.textContent || 'Settings');
 }
 
+// The initial catalog already knows which built-in handles the version link.
+// Its view may still be loading when someone first opens Settings.
+$('settings-view').addEventListener('click', event => {
+  if (!event.target.closest?.('a#settings-version')) return;
+  if (event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  const target = window.ORC_APP_PLUGINS?.plugins?.find(plugin =>
+    plugin.hidden && plugin.enabled && plugin.state === 'enabled' && !plugin.error && plugin.settingsVersionAction === true);
+  if (!target) return;
+  event.preventDefault();
+  location.hash = target.id;
+}, { capture: true });
+
 // A link to the anchor already in the address bar fires no hashchange. The
 // reveal waits a tick for the click's other listeners: on a phone the link's
 // own sidebar is still open and keeps focus out of Settings until one closes it.
@@ -806,6 +903,7 @@ document.addEventListener('click', event => {
 // Returns the load when the form has to be fetched first, and nothing when it
 // is already rendered, so a view transition can wait for it.
 export function showSettings() {
+  const entering = !settingsViewActive;
   window.orcCloseContentFind?.();
   document.querySelectorAll('.run').forEach(el => el.classList.remove('active'));
   $('empty').hidden = true;
@@ -854,18 +952,17 @@ export function showSettings() {
       settingsReturnAnnouncement = '';
     }
   } else {
-    // Arrowing through the tabs faster than hashchange fires routes the same
-    // hash twice; the heading must not take focus from the tab row then.
-    // A view that started after Settings drew (Skills) is drawn in now.
+    // A late first run list or plugin can route this tab again after the
+    // reader has focused a control in Settings or the sidebar.
     syncSettingsTabView(requestedHash);
-    if (settingsAnchorFromHash() || devServerSetup) revealSettingsAnchor();
-    else if (!$('settings-tabs')?.contains(document.activeElement)) focusSettingsHeading();
+    if (settingsAnchorFromHash() || projectSpotlight) revealSettingsAnchor();
+    else if (entering || document.activeElement === document.body) focusSettingsHeading();
   }
 }
 export function hideSettings() {
   const keepPendingForm = settingsDirty || settingsSaving || settingsSaveTimer !== null;
   window.orcCloseSettingsSearch?.();
-  endDevServerSetup();
+  endProjectSpotlight();
   clearSettingsSpotlight();
   deactivateInstructions();
   deactivateOrchestrate();

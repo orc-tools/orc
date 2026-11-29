@@ -15,8 +15,10 @@ import time
 BIN = Path(__file__).resolve().parent
 sys.path.insert(0, str(BIN.parent / "ui"))
 from delivery_record import DeliveryError, meta_lock, now, read_meta, settle
-from run_lifecycle import write_meta
+from run_lifecycle import SHIP_GATE_PHASES, write_meta
 from delivery_status import github_repo
+import github_cli
+from ship_when_done import choice_enabled
 from linked_pr import cli_delivery_supported, linked_pr_url, query_open_pr
 from pr_body_images import local_paths
 import pr_body_sync
@@ -26,11 +28,21 @@ from run_relationships import valid_run_id
 
 
 def command(args, cwd, *, stdin=None):
-    result = subprocess.run(args, cwd=cwd, input=stdin, capture_output=True, text=True,
-                            timeout=90, env=dict(os.environ, GIT_TERMINAL_PROMPT="0",
-                                                 GH_PROMPT_DISABLED="1"))
+    try:
+        result = subprocess.run(args, cwd=cwd, input=stdin, capture_output=True, text=True,
+                                timeout=90, env=dict(os.environ, GIT_TERMINAL_PROMPT="0",
+                                                     GH_PROMPT_DISABLED="1"))
+    except FileNotFoundError:
+        if args and args[0] == "gh":
+            raise DeliveryError(github_cli.GH_MISSING_ERROR) from None
+        raise
     if result.returncode:
-        raise DeliveryError((result.stderr or result.stdout).strip() or f"{args[0]} failed")
+        detail = (result.stderr or result.stdout).strip()
+        if args and args[0] == "gh":
+            auth_error = github_cli.auth_error_message(detail)
+            if auth_error:
+                raise DeliveryError(auth_error)
+        raise DeliveryError(detail or f"{args[0]} failed")
     return result.stdout.strip()
 
 
@@ -300,16 +312,24 @@ def deliver(run_dir, args):
             raise DeliveryError("a single-repository v4 run waiting at its approval gate is required")
         if args.feedback_commit:
             return deliver_feedback(run_dir, meta, args.feedback_commit, args.action, args.post_replies)
-        if meta.get("phase") != "ship" or (meta.get("prFeedback") or {}).get("state") == "awaiting-push":
+        if meta.get("phase") not in SHIP_GATE_PHASES or (meta.get("prFeedback") or {}).get("state") == "awaiting-push":
             raise DeliveryError("a run waiting at its Ship gate is required")
+        if meta["phase"] != args.gate or (args.ship_when_done and
+                (args.gate != "ship" or not choice_enabled(run_dir))):
+            raise DeliveryError("the Ship gate or Ship when done choice changed before delivery")
         linked = linked_pr_url(meta)
         if args.action and args.action != ("pr-push" if linked else "pr"):
             raise DeliveryError("the PR action changed since Ship approval")
         repo, branch, head = approved_participant(run_dir, meta, args.authority)
         slug, base, existing = pr_target(repo, branch, meta, linked)
-        if not linked:
+        pushed_elsewhere = bool(existing) and remote_contains(repo, branch, head)
+        if existing and not linked and not pushed_elsewhere:
+            meta["prUrl"] = existing
+            meta["prUrls"] = [existing]
+            write_meta(path, meta, caller="orc-pr")
+            raise DeliveryError(f"Found an open PR for this branch: {existing}. Review it and choose Push to PR.")
+        if not existing:
             body, images = pr_body(run_dir, repo)
-        pushed_elsewhere = bool(linked) and remote_contains(repo, branch, head)
         if pushed_elsewhere:
             print("The PR branch already has the approved commit; settling without a push. "
                   "The PR body may still differ from pr-body.md.", file=sys.stderr)
@@ -319,7 +339,7 @@ def deliver(run_dir, args):
         if created:
             url, whole = create_pr(repo, slug, base, branch, meta["title"], body, images)
             existing = check_pr(url, slug)
-        verify_delivery(repo, existing, branch, head, body if not linked and images else None,
+        verify_delivery(repo, existing, branch, head, body if created and images else None,
                         pushed_elsewhere=pushed_elsewhere)
         # A body opened without its screenshots is not up to date, so its
         # baseline matches nothing and the done bar offers Update PR body.
@@ -344,6 +364,8 @@ def main():
     approval.add_argument("--update-body", metavar="DIGEST",
                           help="put pr-body.md on the open PR; the digest Orc's done bar showed")
     parser.add_argument("--action", choices=["pr", "pr-push", "pr-replies"], help="action shown at Ship")
+    parser.add_argument("--gate", choices=SHIP_GATE_PHASES, default="ship", help="the gate that authorized this action")
+    parser.add_argument("--ship-when-done", action="store_true", help="require the saved advance choice")
     parser.add_argument("--post-replies", action="store_true", help="post the approved feedback replies")
     args = parser.parse_args()
     if not valid_run_id(args.run_id):
@@ -372,7 +394,14 @@ def main():
               else "orc-pr: this round is already pushed; nothing to do", file=sys.stderr)
         return ALREADY_DELIVERED
     except (DeliveryError, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
-        detail = exc.stderr if isinstance(exc, subprocess.CalledProcessError) and exc.stderr else str(exc)
+        if isinstance(exc, FileNotFoundError) and exc.filename == "gh":
+            detail = github_cli.GH_MISSING_ERROR
+        elif isinstance(exc, subprocess.CalledProcessError):
+            detail = exc.stderr or str(exc)
+            if isinstance(exc.cmd, (list, tuple)) and exc.cmd and exc.cmd[0] == "gh":
+                detail = github_cli.auth_error_message(detail) or detail
+        else:
+            detail = str(exc)
         print(f"orc-pr: {detail.strip()}", file=sys.stderr)
         return 1
     return 0

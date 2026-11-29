@@ -2,6 +2,7 @@
 // keyboard focus rests on in a chat: a skill name, a run id.
 
 let hoverCardElement = null;
+let hoverCardRef = null;
 function hoverCard() {
   if (hoverCardElement?.isConnected) return hoverCardElement;
   hoverCardElement = document.createElement('div');
@@ -13,8 +14,9 @@ function hoverCard() {
   return hoverCardElement;
 }
 
-export function showHoverCard(rect, html) {
+export function showHoverCard(rect, html, ref = null) {
   const element = hoverCard();
+  hoverCardRef = ref;
   element.innerHTML = html;
   element.hidden = false;
   const box = element.getBoundingClientRect();
@@ -26,6 +28,7 @@ export function showHoverCard(rect, html) {
 
 export function hideHoverCard() {
   if (hoverCardElement) hoverCardElement.hidden = true;
+  hoverCardRef = null;
   document.querySelectorAll('[aria-describedby="chat-hover-card"]').forEach(ref => ref.removeAttribute('aria-describedby'));
 }
 
@@ -39,7 +42,7 @@ export function bindHoverCard(root, selector, cardHtml) {
     hideHoverCard();
     const html = cardHtml(ref);
     if (!html) return;
-    showHoverCard(ref.getBoundingClientRect(), html);
+    showHoverCard(ref.getBoundingClientRect(), html, ref);
     ref.setAttribute('aria-describedby', 'chat-hover-card');
   };
   root.addEventListener('pointerover', event => {
@@ -56,5 +59,8 @@ export function bindHoverCard(root, selector, cardHtml) {
   });
   root.addEventListener('focusout', event => { if (refFrom(event.target)) hideHoverCard(); });
   root.addEventListener('keydown', event => { if (event.key === 'Escape' && hoverCardElement && !hoverCardElement.hidden) hideHoverCard(); });
-  root.addEventListener('scroll', hideHoverCard, true);
+  root.addEventListener('scroll', event => {
+    if (!hoverCardElement || hoverCardElement.hidden) return;
+    if (!hoverCardRef?.isConnected || event.target.contains(hoverCardRef)) hideHoverCard();
+  }, true);
 }

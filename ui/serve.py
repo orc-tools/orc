@@ -33,7 +33,6 @@ import time
 import urllib.error
 import urllib.request
 import uuid
-import zipfile
 import zlib
 import itertools
 from datetime import datetime, timedelta, timezone
@@ -54,6 +53,7 @@ import run_lifecycle
 import follow_up_queue
 import plan_check
 import plan_steps
+import plan_exports
 import run_notes
 import pr_body_edits
 import project_settings
@@ -82,6 +82,7 @@ import installer_launch
 import demo_mode
 import demo_launch
 import devd_launch
+import rails_helpers
 import mcp_inspect
 import run_mcp
 
@@ -111,7 +112,9 @@ try:
 except ModuleNotFoundError:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import run_files
+import run_assets
 import run_diff
+import run_search
 
 try:
     import run_pull_request
@@ -134,9 +137,9 @@ import prebuilt_bars
 import custom_sounds
 import pr_updates
 import deploys
-import run_catch_up
 import run_unread
 import run_archive
+import github_cli
 import github_repos
 import integrations
 import cloud_worker
@@ -265,6 +268,16 @@ APP_PLUGINS = app_plugins.Registry()
 INSTRUCTIONS_SERVICE = instructions_api.Service(home=Path.home, config_dir=lambda: CONFIG_DIR)
 harnesses.REGISTRY = APP_PLUGINS
 OWNS_NATIVE_APP = INSTANCE_KIND == "default" and PORT == 4173
+# Search runs by their prompt, plan, answer, PR body, evals report and changed
+# paths (ui/run_search.py). Opens nothing until the first refresh or search; a
+# preview reads the index the main server builds and never rebuilds it.
+# A redirected run store keeps its own, like the usage cache.
+RUN_SEARCH = run_search.RunSearchIndex(
+    lambda: RUNS,
+    (os.path.join(RUNS, ".run-search.sqlite3") if os.environ.get("ORC_RUNS_DIR")
+     else os.path.join(CONFIG_DIR, "cache", "run-search.sqlite3")),
+    builder=not IS_PREVIEW)
+RUN_SEARCH_REFRESH_EVERY = 20  # watch ticks, ~60s: a no-change pass stats 7 files a run
 
 
 SERVER_STARTED = False
@@ -431,6 +444,18 @@ INERT_FILE_TYPES = ("image/", "audio/", "video/", "font/", "text/plain",
 FONT_EXTENSIONS = (".woff2", ".woff", ".ttf", ".otf")
 
 
+def retired_gate_html(full):
+    """Saved Grilling pages can contain their own active controls."""
+    if not full.lower().endswith(".html"):
+        return False
+    try:
+        relative = Path(full).relative_to(os.path.realpath(RUNS))
+    except ValueError:
+        return False
+    artifact = relative.as_posix().lower().partition("/")[2]
+    return artifact == "grilling.html" or artifact.startswith(".versions/grilling.html/")
+
+
 def disk_file_type(full):
     """The Content-Type a file from disk is served as. The platform's table
     names some audio oddly (.m4a as audio/mp4a-latm, .flac as audio/x-flac), so
@@ -535,31 +560,21 @@ def _fsync_directory(path):
         return False
 
 
+AUDIT_PAGES = ("review.html", "audit.html", "build-review.html")
 FEEDBACK_ARTIFACTS = {
     "clarification/clarification.html": {
         "owner": "clarification", "label": "Clarification",
         "source": "clarification/clarification.mdx"},
-    "grilling.html": {"owner": "grilling", "label": "Grilling", "source": "grilling.mdx"},
     "plan.html": {"owner": "plan", "label": "Plan", "source": "plan.mdx"},
     "planning/planning.html": {
         "owner": "planning", "label": "Planning", "source": "planning/planning.mdx"},
     local_review.TAB: {
         "owner": "local-review", "label": "Review recap", "source": local_review.SOURCE},
-    "review.html": {"owner": "review", "label": "Review", "sources": [
+    **{page: {"owner": "review", "label": "Review", "sources": [
         "build-summary.md", "ponytail.md", "review-report.md",
         "a11y-report.md", "analytics-report.md", "review-liveness.json",
         "review-degradation.json", "review-spec-drift.json",
-        "review-evidence-admission.json"]},
-    "audit.html": {"owner": "review", "label": "Review", "sources": [
-        "build-summary.md", "ponytail.md", "review-report.md",
-        "a11y-report.md", "analytics-report.md", "review-liveness.json",
-        "review-degradation.json", "review-spec-drift.json",
-        "review-evidence-admission.json"]},
-    "build-review.html": {"owner": "review", "label": "Review", "sources": [
-        "build-summary.md", "ponytail.md", "review-report.md",
-        "a11y-report.md", "analytics-report.md", "review-liveness.json",
-        "review-degradation.json", "review-spec-drift.json",
-        "review-evidence-admission.json"]},
+        "review-evidence-admission.json"]} for page in AUDIT_PAGES},
     "diff.patch": {"owner": "review", "label": "Diff"},
     "mvp/mvp.html": {
         "owner": "mvp", "label": "MVP", "source": "mvp/mvp.mdx"},
@@ -589,7 +604,7 @@ SHIP_TAB = "ship/ship.html"
 ANSWER_TAB = "answer.md"
 # The frozen route stamp lets delivery validate a request without a Plan.
 MINIMAL_SHELL_ROUTE = "minimal-shell"
-MINIMAL_SHELL_SHIP_PHASES = ("plan", "build", SHIP_PHASE)
+MINIMAL_SHELL_SHIP_PHASES = ("plan", "build", *run_lifecycle.SHIP_GATE_PHASES)
 
 
 def replaces_ship_page(meta):
@@ -703,7 +718,8 @@ ORCHESTRATION_WORKER_DELIVERY_ERROR = (
 # A published eval stays settled, but its Chat answers questions about the
 # comparison, so these reach its session.
 EVALS_PARENT_ACTIONS = ("chat-send", "chat-stop", "chat-send-now", "chat-retry",
-                        "chat-resume-queue", "open-session", "session", "open-terminal")
+                        "chat-resume-queue", "open-session", "session", "open-terminal",
+                        "evals-pick")
 
 
 def published_evals_parent(meta):
@@ -724,7 +740,7 @@ def is_recap_phase(phase):
 
 def is_final_landing_phase(phase):
     """Present for current runs; Recap/ship for historical final gates."""
-    return phase == PRESENT_PHASE or is_recap_phase(phase)
+    return phase in (PRESENT_PHASE, run_lifecycle.SHIP_REVIEW) or is_recap_phase(phase)
 
 
 def final_landing_tab(meta):
@@ -745,12 +761,18 @@ def at_final_landing_stop(meta, page=None):
         return False
     phase = meta.get("phase")
     if meta.get("lifecycleVersion") in (3, 4):
-        return (phase == SHIP_PHASE
+        return ((phase == SHIP_PHASE or (meta.get("lifecycleVersion") == 4
+                                        and phase == run_lifecycle.SHIP_REVIEW))
                 and (page is None or page == SHIP_TAB))
-    if not is_final_landing_phase(phase):
+    if phase == run_lifecycle.SHIP_REVIEW or not is_final_landing_phase(phase):
         return False
     expected = PRESENT_TAB if phase == PRESENT_PHASE else RECAP_TAB
     return page is None or page == expected
+
+
+def at_advance_ship_stop(meta):
+    """Advance choices can fire only at a gate opened for automatic delivery."""
+    return meta.get("phase") == SHIP_PHASE and at_final_landing_stop(meta)
 
 
 def mvp_checkpoint_version(meta):
@@ -773,6 +795,11 @@ attachment_image_type = staged_images.image_type
 GALLERY_GIF_MAX_FRAMES = 30
 GALLERY_GIF_MAX_FRAME_BYTES = 512 * 1024
 GALLERY_GIF_MAX_BODY_BYTES = 8 * 1024 * 1024
+# A slideshow GIF sends one delay per frame (delaysCs). Year in review's is up
+# to eight cards, each held and then slid into the next in twelve steps: 104
+# half-size PNGs, about 12 MB posted for plain cards.
+GALLERY_SLIDESHOW_GIF_MAX_FRAMES = 120
+GALLERY_SLIDESHOW_GIF_MAX_BODY_BYTES = 48 * 1024 * 1024
 # A send-off MP4 is every 60 fps frame of a scene of up to 5.1 s, drawn at a
 # 1280×800 window: 307 JPEGs, which in the busiest look (Synthwave night, PR
 # opened) post as about 64 MB.
@@ -790,22 +817,6 @@ def gallery_gif_dir(create=False):
     if create:
         os.makedirs(base, mode=0o700, exist_ok=True)
     return os.path.realpath(base)
-
-
-def zip_run_dir(zf, run_dir):
-    """Add one run dir's files to an open zip, named relative to RUNS.
-
-    Symlinks are skipped (following one would zip content from outside the
-    runs tree), and so are files that vanish or cannot be read mid-walk."""
-    for root, _dirs, files in os.walk(run_dir):
-        for fname in files:
-            full = os.path.join(root, fname)
-            if os.path.islink(full) or not os.path.isfile(full):
-                continue
-            try:
-                zf.write(full, os.path.relpath(full, RUNS))
-            except OSError:
-                continue
 
 
 def gallery_gif_path(token, ext="gif"):
@@ -1036,11 +1047,6 @@ HELD_WHILE_RUNNING = {"awaiting-gate", "escalated", "complete"}
 # run card can wait to say "Done" while the pane is busy; an artifact the user
 # already has must never regress into a loading screen.
 RENDER_HELD_WHILE_RUNNING = HELD_WHILE_RUNNING - {"complete"}
-# A side note is a nudge, not a brief. The cap keeps one paste inside a single
-# prompt and stops the build page becoming a place to type a second plan.
-BTW_MAX_CHARS = 2000
-# Build-page notes queued until the session's turn ends. The cap bounds one
-# flushed prompt at FOLLOW_UPS_MAX notes of BTW_MAX_CHARS each.
 FOLLOW_UPS_FILE = "follow-ups.json"
 FOLLOW_UPS_MAX = 20
 FOLLOW_UP_RETRY_SECONDS = 15
@@ -1048,8 +1054,6 @@ FOLLOW_UP_FLUSH_STATUSES = ("running", "awaiting-gate")
 CHAT_QUEUE_STATUSES = (*FOLLOW_UP_FLUSH_STATUSES, "escalated", "complete", "merging", "merging-to-parent")
 # How long Send now waits for an interrupted turn to let go of the prompt.
 SEND_NOW_SETTLE_SECONDS = 6
-# One Chat message. Longer than a build-page note because Chat is the place
-# to type a real follow-up, and still one paste into the agent's prompt.
 CHAT_MAX_CHARS = 12000
 def effective_run_status(meta, activity, held=HELD_WHILE_RUNNING):
     status = meta.get("status")
@@ -1126,15 +1130,6 @@ FORM_JS = b"""
   #orc-copy.done:not(:disabled):hover {
     background: var(--green-hover, color-mix(in srgb, var(--green, #9dc76b) 82%, var(--heading, #e0e5e2))); }
   #orc-copy:disabled { opacity: .5; cursor: not-allowed; }
-  #copy-plan-revision { background: transparent; color: var(--heading, inherit);
-    border: 1px solid var(--border, #3b4540); border-radius: 8px; padding: 9px 17px;
-    font-family: inherit; font-size: 14px; font-weight: 400; line-height: 1;
-    cursor: var(--orc-cursor-pointer, pointer); margin: 0 0 28px 10px; }
-  #copy-plan-revision:hover { background: var(--accent-soft, #29312c); }
-  #plan-review-buttons { display: flex; flex-wrap: wrap;
-    align-items: center; gap: 10px; margin: 0 0 28px; }
-  #plan-review-buttons > button { margin: 0; }
-  #copy-plan-revision:disabled, #copy-plan-revision[aria-disabled="true"],
   #copy-answers[aria-disabled="true"] { opacity: .5; cursor: not-allowed; }
   #orc-notes-wrap { border: 1px solid var(--border, #3b4540); border-radius: 10px;
     background: var(--panel, transparent); padding: 14px 16px; margin: 14px 0; }
@@ -1150,7 +1145,7 @@ FORM_JS = b"""
   #orc-notes:disabled { opacity: .5; cursor: default; resize: none; }
   /* buttons only: #orc-notes takes the shared keyboard-only text-entry ring,
      so an ID rule here would out-specify its suppression. */
-  #send-answers:focus-visible, #orc-copy:focus-visible, #copy-plan-revision:focus-visible {
+  #send-answers:focus-visible, #orc-copy:focus-visible {
     outline: 2px solid var(--accent, #78a9c2); outline-offset: 2px; }
   #plan-review-status { min-height: 1.4em; margin: -16px 0 18px;
     color: var(--muted-strong, var(--muted, #6e7971)); font-size: 13px; }
@@ -1159,8 +1154,6 @@ FORM_JS = b"""
     font-size: 13px; }
   #plan-review-block { margin: -16px 0 18px;
     color: var(--muted-strong, var(--muted, #6e7971)); font-size: 13px; }
-  #grilling-copy-help { margin: 10px 0 12px; max-width: 680px;
-    color: var(--muted-strong, var(--muted, #6e7971)); font-size: 13px; line-height: 1.5; }
   #send-answers, #orc-copy { transition: background-color 140ms ease-out; }
   /* Live plan gate: the same pinned bar the Ship page uses (#orc-next), so the
      approve control stays in view for the whole scroll. The shell values are
@@ -1174,8 +1167,7 @@ FORM_JS = b"""
     align-items: center; min-width: 0; }
   .plan-gate-bar .orc-next-title { font-weight: 600; color: var(--heading, inherit);
     margin-right: 4px; }
-  .plan-gate-bar #send-answers, .plan-gate-bar #orc-copy,
-  .plan-gate-bar #copy-plan-revision { margin: 0; padding: 6px 14px;
+  .plan-gate-bar #send-answers, .plan-gate-bar #orc-copy { margin: 0; padding: 6px 14px;
     font-size: 13px; min-height: 30px; }
   .plan-gate-bar button.orc-next-feedback-toggle { width: 36px; min-width: 36px;
     min-height: 30px; box-sizing: border-box; margin-left: auto; padding: 5px 8px;
@@ -1205,7 +1197,7 @@ FORM_JS = b"""
 <script data-locked="__LOCKED__" data-send="__SEND__" data-snapshot="__SNAP__"
         data-sent="__SENT__" data-target="__TARGET__" data-pending="__PENDING__"
         data-answers="__ANSWERS__" data-inert="__INERT__" data-plan="__PLAN__"
-        data-grilling="__GRILLING__" data-clarification="__CLARIFICATION__"
+        data-clarification="__CLARIFICATION__"
         data-source-digest="__SOURCE_DIGEST__" data-generation="__GENERATION__"
         data-gate-page="__GATE_PAGE__">
 (function () {
@@ -1219,18 +1211,18 @@ FORM_JS = b"""
     return;
   }
   var LOCKED = ds.locked === '1', SEND = ds.send === '1', SNAP = ds.snapshot === '1';
-  var PLAN = ds.plan === '1', GRILLING = ds.grilling === '1';
+  var PLAN = ds.plan === '1';
   var CLARIFICATION = ds.clarification === '1';
-  var REVIEW = PLAN || GRILLING || CLARIFICATION;
-  var REVIEW_LABEL = CLARIFICATION ? 'Clarification' : GRILLING ? 'Grilling' : 'Plan';
-  var REVIEW_SLUG = CLARIFICATION ? 'clarification' : GRILLING ? 'grilling' : 'plan';
+  var REVIEW = PLAN || CLARIFICATION;
+  var REVIEW_LABEL = CLARIFICATION ? 'Clarification' : 'Plan';
+  var REVIEW_SLUG = CLARIFICATION ? 'clarification' : 'plan';
   var REVIEW_ENDPOINT = CLARIFICATION ? 'clarification-review-submit'
-    : GRILLING ? 'grilling-review-submit' : 'plan-review-submit';
+    : 'plan-review-submit';
   var REVIEW_READY_EVENT = CLARIFICATION ? 'orc-clarification-review-ready'
-    : GRILLING ? 'orc-grilling-review-ready' : 'orc-plan-review-ready';
+    : 'orc-plan-review-ready';
   var REVIEW_FEEDBACK_EVENT = CLARIFICATION
     ? 'orc-clarification-review-feedback-selection'
-    : GRILLING ? 'orc-grilling-review-feedback-selection' : 'orc-plan-review-feedback-selection';
+    : 'orc-plan-review-feedback-selection';
   var PLAN_SOURCE_DIGEST = ds.sourceDigest || '';
   var PLAN_GENERATION = ds.generation || '';
   var GATE_PAGE = ds.gatePage || '';
@@ -1510,10 +1502,6 @@ FORM_JS = b"""
     var labels = CLARIFICATION ? {
       answer: { send: 'Send answer', copy: 'Copy answer' },
       revise: { send: 'Request clarification update', copy: 'Copy update request' }
-    } : GRILLING ? {
-      approve: { send: 'Approve exact grilling brief', copy: 'Copy approval to agent' },
-      'confirm-decisions': { send: 'Confirm decisions', copy: 'Copy answer to agent' },
-      revise: { send: 'Request revision', copy: 'Copy answers' }
     } : {
       approve: { send: 'Approve plan', copy: 'Copy plan approval' },
       'confirm-decisions': { send: 'Send decisions', copy: 'Copy decisions' },
@@ -1521,19 +1509,14 @@ FORM_JS = b"""
     };
     var base = labels[intent][delivery];
     // Approving a plan is the pipeline's resume control, so the button names
-    // its own consequence. Plan only: grilling approval leads to planning, not a build.
+    // its own consequence.
     // `base` stays the undecorated label for text derived from it ('Retry ...').
     return { intent: intent, delivery: delivery, base: base,
-      label: base + (!GRILLING && !CLARIFICATION && intent === 'approve'
+      label: base + (PLAN && intent === 'approve'
         ? ' (Start building)' : '') };
   }
 
-  // `approving` drops the savedEls fallback. A question-free generation has no
-  // form of its own, so the fallback would submit the *previous* round's picks,
-  // which the server rejects as "approval must not include answers" -- a gate
-  // the user cannot clear by any action on the page, because revisionInputPresent
-  // only inspects live fields and so never flips the intent to revise. Saved
-  // picks stay on disk untouched; they are just never part of an approval.
+  // A question-free approval must not include saved picks from an earlier round.
   function currentAnswerState(approving) {
     var state = { v: 1, els: els.length ? els.map(function (el) {
       return isCheck(el) ? { c: el.checked ? 1 : 0 } : { v: el.value };
@@ -1543,35 +1526,10 @@ FORM_JS = b"""
     return state;
   }
 
-  function hasMeaningfulRevisionInput(fields, attachments, selectedCount, blocked) {
-    if (blocked || selectedCount) return true;
-    if (fields.some(function (el) {
-      if (el.type === 'radio' || el.type === 'checkbox')
-        return !!el.checked !== !!el.defaultChecked;
-      if (el.tagName === 'SELECT') return Array.prototype.some.call(
-        el.options, function (option) { return option.selected !== option.defaultSelected; });
-      return String(el.value || '').trim() !== String(el.defaultValue || '').trim();
-    })) return true;
-    return !!attachments && Object.keys(attachments).some(function (key) {
-      return Array.isArray(attachments[key]) && attachments[key].length;
-    });
-  }
-
-  function revisionInputPresent() {
-    var fields = els.slice();
-    if (notes) fields.push(notes);
-    var attachments = window.orcExportAttachments ? window.orcExportAttachments() : {};
-    return hasMeaningfulRevisionInput(fields, attachments,
-      selectedFeedbackDraftIds.length, approvalBlocked);
-  }
-
   function planReviewPayload(intent, delivery) {
     var state = currentAnswerState(intent === 'approve');
     var intentText = (CLARIFICATION
       ? { answer: 'answer clarification', revise: 'request clarification update' }
-      : GRILLING
-      ? { approve: 'approve exact grilling brief',
-          'confirm-decisions': 'confirm decisions', revise: 'request revision' }
       : { approve: 'approve plan',
           'confirm-decisions': 'send decisions', revise: 'request revision' })[intent];
     var reviewText = REVIEW_LABEL + ' review (' + runId() + '):\\nIntent: ' + intentText +
@@ -1680,9 +1638,6 @@ FORM_JS = b"""
       action.textContent = spec.label;
       action.dataset.planIntent = spec.intent;
     }
-    var revision = document.getElementById('copy-plan-revision');
-    if (revision && !revision.dataset.busy)
-      revision.disabled = !revisionInputPresent();
     if (block) { block.textContent = reason; block.hidden = !reason; }
   }
 
@@ -1736,10 +1691,7 @@ FORM_JS = b"""
   function addSendButton(copyBtn) {
     var send = document.createElement('button');
     send.id = 'send-answers'; send.type = 'button';
-    // addSendButton only ever runs when SEND is true (the call site below
-    // gates on it), so a live pane can always take this directly - the copy
-    // fallback stops being an alternative on every gate, not just Plan/
-    // Grilling/Clarification review pages.
+    // Direct Send replaces the clipboard fallback while a pane is available.
     copyBtn.hidden = true;
     send.textContent = REVIEW ? currentPlanAction(true).label : sendLabel;
     copyBtn.parentNode.insertBefore(send, copyBtn.nextSibling);
@@ -1871,42 +1823,15 @@ FORM_JS = b"""
   function addPlanCopyControls(copyBtn) {
     copyBtn.textContent = currentPlanAction(false).label;
     var parent = copyBtn.parentNode;
-    var help = document.getElementById('grilling-copy-help');
-    if (GRILLING && !help) {
-      help = document.createElement('p'); help.id = 'grilling-copy-help';
-      help.textContent = SEND
-        ? 'Clipboard fallback: copy a message below, then paste it into your agent if direct Send fails.'
-        : 'No live agent session is connected. Copy a message below, then paste it into your agent.';
-      parent.insertBefore(help, copyBtn);
-    }
-    var actions = null, actionAnchor = copyBtn;
-    if (GRILLING) {
-      actions = document.createElement('div');
-      actions.id = 'plan-review-buttons';
-      parent.insertBefore(actions, copyBtn);
-      actions.appendChild(copyBtn);
-      actionAnchor = actions;
-    }
-    var revise = null;
-    if (GRILLING) {
-      revise = document.createElement('button');
-      revise.id = 'copy-plan-revision'; revise.type = 'button';
-      revise.textContent = planActionSpec(false, noQ, true).label;
-      actions.appendChild(revise);
-      revise.addEventListener('click', function () { preparePlanCopy(revise, 'revise'); });
-    }
     planStatus = document.createElement('div');
     planStatus.id = 'plan-review-status'; planStatus.setAttribute('role', 'status');
     planStatus.setAttribute('aria-live', 'polite'); planStatus.setAttribute('aria-atomic', 'true');
     planStatus.setAttribute('aria-busy', 'false');
-    parent.insertBefore(planStatus, actionAnchor.nextSibling);
+    parent.insertBefore(planStatus, copyBtn.nextSibling);
     var block = document.createElement('div');
     block.id = 'plan-review-block'; block.hidden = true;
     planStatus.parentNode.insertBefore(block, planStatus.nextSibling);
-    copyBtn.setAttribute('aria-describedby',
-      (help ? 'grilling-copy-help ' : '') + 'plan-review-status plan-review-block');
-    if (revise) revise.setAttribute('aria-describedby',
-      (help ? 'grilling-copy-help ' : '') + 'plan-review-status plan-review-block');
+    copyBtn.setAttribute('aria-describedby', 'plan-review-status plan-review-block');
   }
 
   // Live plan gate only: gather the gate's controls into the Ship page's bar
@@ -1923,7 +1848,7 @@ FORM_JS = b"""
     barTitle.setAttribute('aria-hidden', 'true');
     barTitle.textContent = 'Next steps';
     row.appendChild(barTitle);
-    ['send-answers', 'orc-copy', 'copy-plan-revision'].forEach(function (id) {
+    ['send-answers', 'orc-copy'].forEach(function (id) {
       var control = document.getElementById(id);
       if (control) row.appendChild(control);
     });
@@ -2759,12 +2684,6 @@ COMPOSER_ATTACHMENTS_JS = (
     + ATTACHMENTS_JS)
 
 
-# The audit gate's three names, current first: runs already on disk still
-# carry the pre-rename audit.* and build-review.* files, so all three stay
-# live. review.html is current; audit.html and build-review.html are the two
-# earlier generations, kept for back-compat. Test membership of these rather
-# than equality against one name.
-AUDIT_PAGES = ("review.html", "audit.html", "build-review.html")
 AUDIT_MDX = ("review.mdx", "audit.mdx", "build-review.mdx")   # authored-source names for those pages
 
 # gate page -> its answers file, the phases during which that gate is still
@@ -2773,7 +2692,6 @@ GatePage = collections.namedtuple("GatePage", "answers open_phases prefix")
 GATE_PAGES = {
     CLARIFICATION_TAB: GatePage(
         "clarification-answers.json", ("clarification",), b"Clarification"),
-    "grilling.html": GatePage("grilling-answers.json", ("grilling",), b"Grilling"),
     "plan.html": GatePage("plan-answers.json", ("plan",), b"Plan"),
     PLANNING_TAB: GatePage("planning-answers.json", (PLANNING_PHASE,), b"Planning"),
     "review.html": GatePage("review-answers.json", ("build", "audit", "review"), b"Review"),
@@ -2788,7 +2706,7 @@ ANSWER_FILES = {v.answers: v.open_phases for v in GATE_PAGES.values()}
 # round and the lifecycle-v3 Plan approval, which is mandatory for quick. Every
 # other quick gate (Build, Review, QA) stays automatic, so its page renders as
 # a locked preview. bin/orc-ui repeats this set in its gate-marking script.
-QUICK_FORM_PHASES = ("grilling", "clarification", "plan")
+QUICK_FORM_PHASES = ("clarification", "plan")
 
 # The PR feedback round's page (skills/orc-pr, "PR feedback round"). It belongs
 # to no phase -- a PR collects comments long after the run finished -- and has
@@ -2890,6 +2808,21 @@ RECAP_ACTIONS_JS = ACTIONS_LAYOUT_CSS + b"""
     font-size: 12px; line-height: 1.45; }
   #orc-next .orc-queue-notice .orc-queue-notice-title {
     color: var(--heading, inherit); font-size: 13px; font-weight: 600; line-height: 1.4; }
+  #orc-next.orc-has-github-notice { display: grid; gap: 10px; }
+  #orc-next .orc-github-notice { margin: 0; }
+  #orc-next .orc-github-notice .orc-queue-notice-title {
+    display: inline-flex; align-items: center; gap: 8px; }
+  #orc-next .orc-notice-dot {
+    width: 8px; height: 8px; border-radius: 50%; background: var(--yellow); flex: none; }
+  #orc-next .orc-github-notice code {
+    padding: 2px 5px; border-radius: 4px; background: var(--code); color: var(--heading);
+    font: 11.5px/1.4 var(--orc-font-mono, monospace); }
+  #orc-next .orc-github-notice a {
+    display: inline; padding: 0; border: 0; border-radius: 0; background: none;
+    color: var(--accent-text); font: inherit; line-height: inherit; text-decoration: none; }
+  #orc-next .orc-github-notice a:hover {
+    background: none; border-color: transparent;
+    text-decoration: underline; text-underline-offset: .2em; }
   #orc-next .orc-queue-actions { display: inline-flex; flex-wrap: wrap; align-items: center;
     gap: 8px; min-width: 0; max-width: 100%; }
   /* Corner radii live in tokens so each split button's chevron can round
@@ -2899,13 +2832,13 @@ RECAP_ACTIONS_JS = ACTIONS_LAYOUT_CSS + b"""
   #orc-next { --orc-next-radius: 6px; --orc-next-chip-radius: 8px; }
   /* controls render slim; the ::after overlay keeps the effective pointer
      target at ~44px tall */
-  #orc-next button { background: var(--green, #9dc76b); color: var(--bg, #1a1c20);
+  #orc-next button { background: var(--orc-next-fill, var(--green, #9dc76b)); color: var(--orc-next-ink, var(--bg, #1a1c20));
     border: 0; border-radius: var(--orc-next-radius); padding: 4px 10px; position: relative;
     font-family: inherit; font-size: 13px; font-weight: 400; line-height: 1;
     cursor: var(--orc-cursor-pointer, pointer); min-width: 44px; min-height: 28px; touch-action: manipulation; }
   #orc-next button::after { content: ''; position: absolute; inset: -8px 0; }
   #orc-next button:not(:disabled):not([aria-disabled="true"]):hover {
-    background: var(--green-hover, color-mix(in srgb, var(--green, #9dc76b) 82%, var(--heading, #e0e5e2))); }
+    background: var(--orc-next-fill-hover, var(--green-hover, color-mix(in srgb, var(--orc-next-fill, var(--green, #9dc76b)) 82%, var(--heading, #e0e5e2)))); }
   #orc-next.checkout-wait button {
     background: transparent; color: var(--text); border: 1px solid var(--border); }
   #orc-next.checkout-wait button:not(:disabled):not([aria-disabled="true"]):hover {
@@ -2914,20 +2847,19 @@ RECAP_ACTIONS_JS = ACTIONS_LAYOUT_CSS + b"""
   #orc-next .orc-next-icon { display: inline-flex; width: 16px; height: 16px;
     margin-right: 7px; vertical-align: -3px; }
   #orc-next .orc-next-icon svg { display: block; width: 100%; height: 100%; }
-  #orc-next button.err { background: var(--red, #e87878); }
+  #orc-next button.err { background: var(--red, #e87878); color: var(--bg, #1a1c20); }
   #orc-next button.err:not(:disabled):hover {
     background: var(--red-hover, color-mix(in srgb, var(--red, #e87878) 82%, var(--heading, #e0e5e2))); }
   /* Day status and interaction fills clear AA against white without overrides.
-     Send feedback inherits the base green -- primary send actions match the
-     agent screen's green Start button, never accent blue. */
+     Primary action buttons follow the active theme's primary button colour. */
   @media (prefers-color-scheme: light) {
-    :root:not([data-theme="dark"]) #orc-next button { color: var(--panel, #eceeec); }
-    :root:not([data-theme="dark"]) #orc-next button.err { background: #b83f50; }
+    :root:not([data-theme="dark"]) #orc-next button { color: var(--orc-next-ink, var(--panel, #eceeec)); }
+    :root:not([data-theme="dark"]) #orc-next button.err { background: #b83f50; color: var(--panel, #eceeec); }
     :root:not([data-theme="dark"]) #orc-next button.orc-next-feedback-toggle {
       color: var(--heading, inherit); }
   }
-  :root[data-theme="light"] #orc-next button { color: var(--panel, #eceeec); }
-  :root[data-theme="light"] #orc-next button.err { background: #b83f50; }
+  :root[data-theme="light"] #orc-next button { color: var(--orc-next-ink, var(--panel, #eceeec)); }
+  :root[data-theme="light"] #orc-next button.err { background: #b83f50; color: var(--panel, #eceeec); }
   /* The disclosure is the one button on the row wearing --accent-soft rather
      than a filled colour, so the pale day text these rules give the filled
      buttons leaves it near-invisible on its own background. It out-specifies
@@ -2957,32 +2889,33 @@ RECAP_ACTIONS_JS = ACTIONS_LAYOUT_CSS + b"""
      token as the primary beside it; a fixed radius left it rounder. */
   #orc-next orc-split-button { --orc-split-button-radius: var(--orc-next-radius); max-width: 100%;
     /* The chevron paints from these tokens so it always matches whatever the
-       primary is wearing: the row's green, its hover, or a failed /
-       sent state -- read off the primary's own classes. */
-    --orc-split-button-fill: var(--green, #9dc76b);
-    --orc-split-button-fill-hover: var(--green-hover, color-mix(in srgb, var(--green, #9dc76b) 82%, var(--heading, #e0e5e2)));
-    --orc-split-button-ink: var(--bg, #1a1c20); }
+       primary is wearing: the theme fill, its hover, or a failed state --
+       read off the primary's own classes. */
+    --orc-split-button-fill: var(--orc-next-fill, var(--green, #9dc76b));
+    --orc-split-button-fill-hover: var(--orc-next-fill-hover, var(--green-hover, color-mix(in srgb, var(--orc-next-fill, var(--green, #9dc76b)) 82%, var(--heading, #e0e5e2))));
+    --orc-split-button-ink: var(--orc-next-ink, var(--bg, #1a1c20)); }
   #orc-next orc-split-button > .orc-next-action-wrap > button {
     border-top-right-radius: 0; border-bottom-right-radius: 0; }
   /* Hovering the chevron lights the primary too, mirroring the host's own
      hover swap, so the control reads as one button under the pointer. */
   #orc-next orc-split-button:hover > .orc-next-action-wrap > button:not(:disabled):not([aria-disabled="true"]) {
-    background: var(--green-hover, color-mix(in srgb, var(--green, #9dc76b) 82%, var(--heading, #e0e5e2))); }
+    background: var(--orc-next-fill-hover, var(--green-hover, color-mix(in srgb, var(--orc-next-fill, var(--green, #9dc76b)) 82%, var(--heading, #e0e5e2)))); }
   #orc-next orc-split-button:hover > .orc-next-action-wrap > button.err:not(:disabled):not([aria-disabled="true"]) {
     background: var(--red-hover, color-mix(in srgb, var(--red, #e87878) 82%, var(--heading, #e0e5e2))); }
   #orc-next orc-split-button:has(> .orc-next-action-wrap > button.err) {
     --orc-split-button-fill: var(--red, #e87878);
-    --orc-split-button-fill-hover: var(--red-hover, color-mix(in srgb, var(--red, #e87878) 82%, var(--heading, #e0e5e2))); }
+    --orc-split-button-fill-hover: var(--red-hover, color-mix(in srgb, var(--red, #e87878) 82%, var(--heading, #e0e5e2)));
+    --orc-split-button-ink: var(--bg, #1a1c20); }
   #orc-next orc-split-button:has(> .orc-next-action-wrap > button:disabled),
   #orc-next orc-split-button:has(> .orc-next-action-wrap > button[aria-disabled="true"]) {
     --orc-split-button-fill-hover: var(--orc-split-button-fill); }
-  :root[data-theme="light"] #orc-next orc-split-button { --orc-split-button-ink: var(--panel, #eceeec); }
+  :root[data-theme="light"] #orc-next orc-split-button { --orc-split-button-ink: var(--orc-next-ink, var(--panel, #eceeec)); }
   :root[data-theme="light"] #orc-next orc-split-button:has(> .orc-next-action-wrap > button.err) {
-    --orc-split-button-fill: #b83f50; --orc-split-button-fill-hover: #b83f50; }
+    --orc-split-button-fill: #b83f50; --orc-split-button-fill-hover: #b83f50; --orc-split-button-ink: var(--panel, #eceeec); }
   @media (prefers-color-scheme: light) {
-    :root:not([data-theme="dark"]) #orc-next orc-split-button { --orc-split-button-ink: var(--panel, #eceeec); }
+    :root:not([data-theme="dark"]) #orc-next orc-split-button { --orc-split-button-ink: var(--orc-next-ink, var(--panel, #eceeec)); }
     :root:not([data-theme="dark"]) #orc-next orc-split-button:has(> .orc-next-action-wrap > button.err) {
-      --orc-split-button-fill: #b83f50; --orc-split-button-fill-hover: #b83f50; }
+      --orc-split-button-fill: #b83f50; --orc-split-button-fill-hover: #b83f50; --orc-split-button-ink: var(--panel, #eceeec); }
   }
   /* Items are the row's own buttons slotted into the menu, so the row's green
      fill and 44px hit overlay are undone here and the item reads as a menu
@@ -3343,6 +3276,51 @@ RECAP_ACTIONS_JS = ACTIONS_LAYOUT_CSS + b"""
       queueActions.className = 'orc-queue-actions';
     }
   }
+  if (cfg.githubNotice) {
+    bar.classList.add('orc-has-queue-notice', 'orc-has-github-notice');
+    var ghNotice = document.createElement('div');
+    ghNotice.className = 'orc-queue-notice orc-github-notice';
+    ghNotice.setAttribute('role', 'status');
+    ghNotice.setAttribute('aria-live', 'polite');
+    var ghTitle = document.createElement('p');
+    ghTitle.className = 'orc-queue-notice-title';
+    var ghDot = document.createElement('span');
+    ghDot.className = 'orc-notice-dot';
+    ghDot.setAttribute('aria-hidden', 'true');
+    ghTitle.appendChild(ghDot);
+    var ghTitleText = document.createElement('span');
+    ghTitleText.textContent = cfg.githubNotice.state === 'missing'
+      ? 'GitHub CLI is not installed' : 'GitHub CLI is not signed in';
+    ghTitle.appendChild(ghTitleText);
+    ghNotice.appendChild(ghTitle);
+    var ghDetail = document.createElement('p');
+    var ghCode = document.createElement('code');
+    ghCode.setAttribute('translate', 'no');
+    ghCode.textContent = cfg.githubNotice.state === 'missing' ? 'gh' : 'gh auth login';
+    var ghLink = document.createElement('a');
+    ghLink.href = '/#settings/integrations/github';
+    ghLink.target = '_top';
+    ghLink.textContent = 'Settings \\u2192 Integrations';
+    ghLink.addEventListener('click', function (event) {
+      try {
+        if (window.top === window) return;
+        event.preventDefault();
+        window.top.location.hash = '#settings/integrations/github';
+      } catch (_error) {}
+    });
+    ghDetail.appendChild(document.createTextNode(
+      cfg.githubNotice.state === 'missing' ? 'Install ' : 'Run '));
+    ghDetail.appendChild(ghCode);
+    ghDetail.appendChild(document.createTextNode(
+      cfg.githubNotice.state === 'missing' ? ' in ' : ' or sign in in '));
+    ghDetail.appendChild(ghLink);
+    ghDetail.appendChild(document.createTextNode(
+      (cfg.githubNotice.action === 'pr-push'
+        ? ' to push to pull requests.' : ' to open pull requests.') +
+      (cfg.githubNotice.hasMenu ? ' Other Ship actions are in the menu.' : '')));
+    ghNotice.appendChild(ghDetail);
+    bar.insertBefore(ghNotice, actionRow);
+  }
   function escapeHtml(value) {
     var span = document.createElement('span');
     span.textContent = value == null ? '' : String(value);
@@ -3472,8 +3450,8 @@ RECAP_ACTIONS_JS = ACTIONS_LAYOUT_CSS + b"""
     }
     return scenes;
   }
-  function beginScene(play) {
-    if (document.hidden) return null;
+  function beginSendOff(action, queued) {
+    if (document.hidden || (action !== 'pr' && action !== 'enqueue-merge')) return null;
     var playback, ended = false, resolve;
     var finished = new Promise(function (done) { resolve = done; });
     function cancel() {
@@ -3492,11 +3470,20 @@ RECAP_ACTIONS_JS = ACTIONS_LAYOUT_CSS + b"""
     loadScenes().then(function (module) {
       if (ended) return;
       if (!module) return cancel();
-      playback = module[play]();
+      playback = action === 'pr' ? module.playPrOpened() : module.playYeet({ queued: queued });
       playback.finished.then(cancel, cancel);
     }).catch(cancel);
     return { finished: finished, cancel: cancel };
   }
+  // After this frame reloads, its new Escape listener still reaches a scene
+  // that the previous frame started in the host window.
+  window.addEventListener('keydown', function (event) {
+    if (event.key !== 'Escape') return;
+    try {
+      var host = window.top !== window && (window.top.orcScenes || window.top.orcSceneHost);
+      if (host && host.cancelSendOff) host.cancelSendOff();
+    } catch (_error) {}
+  });
   var mergeControls = [];
   var queueControl = null;
   // A session without a send target can copy the action for manual use.
@@ -3560,6 +3547,9 @@ RECAP_ACTIONS_JS = ACTIONS_LAYOUT_CSS + b"""
     if (cfg.localReview) {
       requestExtra.resultDigest = cfg.localReview.resultDigest;
     }
+    var scene = beginSendOff(action, btn.getAttribute('data-merge-loader') !== '1');
+    clearTimeout(btn.orcErrorReset);
+    btn.classList.remove('err');
     busy = true;
     btn.classList.add('busy');
     btn.disabled = true;
@@ -3570,8 +3560,6 @@ RECAP_ACTIONS_JS = ACTIONS_LAYOUT_CSS + b"""
     if (closing || cfg.localReview) btn.setAttribute('aria-busy', 'true');
     btn.textContent = sendingLabel;
     announce(sendingLabel);
-    var scene = action === 'enqueue-merge'
-      ? beginScene('playYeet') : action === 'pr' ? beginScene('playPrOpened') : null;
     fetch('/runs/' + encodeURIComponent(cfg.run) + '/' + (endpoint || 'send-answers'), {
       method: method || 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(Object.assign({
@@ -3589,9 +3577,6 @@ RECAP_ACTIONS_JS = ACTIONS_LAYOUT_CSS + b"""
             var queue = action === 'remove-merge' ? { queued: false } : await r.json().catch(function () { return null; });
             try { if (queue && window.top !== window) window.top.orcMergeQueueChanged(cfg.run, queue); } catch (_error) {}
           }
-          // Raised now, not after the send-off scene: a direct merge lands while
-          // the scene plays, and the run turning merged reloads this page.
-          // The Orc window holds the offer until the scene ends.
           if (action === 'enqueue-merge') {
             try { if (window.top !== window) window.top.orcMergeRequested(cfg.run); } catch (_error) {}
           }
@@ -3609,7 +3594,8 @@ RECAP_ACTIONS_JS = ACTIONS_LAYOUT_CSS + b"""
             } catch (_error) {}
             window.location.reload();
           };
-          return scene ? scene.finished.then(finishQueue) : finishQueue();
+          if (scene && window === window.top) return scene.finished.then(finishQueue);
+          return finishQueue();
         }
         if (closing) {
           var confirmed = false;
@@ -3663,7 +3649,7 @@ RECAP_ACTIONS_JS = ACTIONS_LAYOUT_CSS + b"""
         (endpoint ? ' \\u2014 refresh and try again' : ' \\u2014 answer in your session');
       btn.textContent = text;
       announce(text);
-      if (canRetry) setTimeout(reset, 3500);
+      if (canRetry) btn.orcErrorReset = setTimeout(reset, 3500);
     }
   }
   // A `menuHost` action mounts inside a design-system split button and the
@@ -4206,10 +4192,84 @@ SHIP_ACTION_SETTINGS_HASH = "#settings/projects/ship-action"
 RECAP_SOURCE_LABELS = {"linear": "Linear", "sentry": "Sentry", "notion": "Notion"}
 
 
-def ship_action(meta):
+def project_ship_action(meta):
+    """The Ship action the run's project is set to, whatever its repository."""
     return project_settings.ship_action(
         _repo_config_entry(meta.get("mainRepoPath")),
         project_settings.default_ship_action(read_config()[0]))
+
+
+# What Ship says beside Open PR, Merge and push and Yeet it while the project
+# has nowhere to push them.
+NO_REMOTE_REASON = "This project has no remote yet"
+# Each repository's answer to "has origin?", kept with the stamp of the git
+# config it was read from. Run listings ask once per run, so this keeps that to
+# one git call per repository, and adding or removing a remote rewrites the
+# config, which makes the next ask read it again.
+_ORIGIN_SEEN = {}
+
+
+def repo_origin_url(repo):
+    """Origin remote URL for `repo`, cached against `.git/config` stat, or None."""
+    if not isinstance(repo, str) or not repo.strip():
+        return None
+    repo = os.path.expanduser(repo)
+    try:
+        st = os.stat(os.path.join(repo, ".git", "config"))
+        stamp = (st.st_mtime_ns, st.st_ino, st.st_size)
+    except OSError:
+        stamp = None
+    seen = _ORIGIN_SEEN.get(repo)
+    if stamp is not None and seen is not None and seen[0] == stamp:
+        return seen[1]
+    rc, out, _ = _repo_git(repo, "remote", "get-url", "origin")
+    url = out.strip() if rc == 0 and out.strip() else None
+    if stamp is not None:
+        _ORIGIN_SEEN[repo] = (stamp, url)
+    return url
+
+
+def repo_has_origin(repo):
+    """Whether `repo` has a remote named origin, offline: nothing fetches."""
+    return repo_origin_url(repo) is not None
+
+
+def repo_github_slug(repo):
+    """The owner/name slug when `repo`'s origin remote points to github.com."""
+    return delivery_status.github_repo(repo_origin_url(repo) or "")
+
+
+def _is_github_repo_run(meta, delivery_groups=None):
+    """True when the run delivers to a GitHub repository."""
+    if delivery_groups:
+        for group in delivery_groups:
+            if isinstance(group, dict) and repo_github_slug(group.get("repoPath")):
+                return True
+    return bool(repo_github_slug(meta.get("mainRepoPath") or meta.get("repoPath")))
+
+
+def ships_without_remote(meta):
+    """True for a single-repository run whose project has no origin remote:
+    there is no PR to open and nothing to push, so Ship merges to main. A run
+    delivering to several repositories keeps each repository's own setting."""
+    repositories = meta.get("repositories")
+    if meta.get("delivery") is not None or (
+            isinstance(repositories, list) and len(repositories) > 1):
+        return False
+    repo = meta.get("mainRepoPath")
+    if not isinstance(repo, str) or not repo.strip():
+        return False
+    return not repo_has_origin(repo)
+
+
+def ship_action(meta):
+    """What Ship delivers this run with: the project's Ship action, or Merge to
+    main while the project has no remote. The saved setting is left alone, so
+    the project's own action comes back once it gains a remote."""
+    action = project_ship_action(meta)
+    if action != "merge" and ships_without_remote(meta):
+        return "merge"
+    return action
 
 
 def pr_push_action():
@@ -4297,7 +4357,7 @@ def main_push_state(repo, branch):
             return None
         return result.stdout.strip() if result.returncode == 0 else None
 
-    if git("remote", "get-url", "origin") is None:
+    if not repo_has_origin(expanded):
         return "no-remote", "this repository has no origin remote"
     local = git("rev-parse", "--verify",
                 "refs/heads/%s^{commit}" % branch.strip())
@@ -4373,7 +4433,6 @@ REPO_SYNC_FETCH_INTERVAL = 300
 REPO_SYNC_ATTEMPTED = {}
 REPO_SYNC_FETCHED = {}
 REPO_SYNC_LOCK = threading.Lock()
-REPO_SYNC_ACTIONS = ("fetch", "pull", "push")
 
 
 def _repo_git(repo, *args, timeout=3):
@@ -4407,28 +4466,15 @@ def repo_default_branch(repo):
     return None
 
 
-def _repo_commits(repo, spec, limit=20):
-    code, out, _ = _repo_git(repo, "log", "--format=%h%x09%s",
-                             "-n", str(limit), spec)
-    if code != 0 or not out:
-        return []
-    rows = []
-    for line in out.splitlines():
-        sha, _, subject = line.partition("\t")
-        rows.append({"sha": sha, "subject": subject})
-    return rows
-
-
-def repo_sync_status(repo, commits=False):
+def repo_sync_status(repo):
     """How far `repo`'s default branch is ahead of and behind origin's copy.
 
     state is ``current``, ``ahead``, ``behind``, ``diverged``, ``no-remote``
-    or ``unknown``; the last two carry a detail. With `commits`, the commits
-    on each side are listed too, newest first.
+    or ``unknown``. The last two carry a detail.
     """
     status = {"branch": None, "state": "unknown", "ahead": 0, "behind": 0,
               "fetchedAt": REPO_SYNC_FETCHED.get(repo)}
-    if _repo_git(repo, "remote", "get-url", "origin")[0] != 0:
+    if not repo_has_origin(repo):
         status.update(state="no-remote",
                       detail="this repository has no origin remote")
         return status
@@ -4449,11 +4495,6 @@ def repo_sync_status(repo, commits=False):
     status.update(ahead=ahead, behind=behind,
                   state=("diverged" if ahead and behind else "ahead" if ahead
                          else "behind" if behind else "current"))
-    if commits:
-        status["aheadCommits"] = (
-            _repo_commits(repo, "%s..%s" % (remote, local)) if ahead else [])
-        status["behindCommits"] = (
-            _repo_commits(repo, "%s..%s" % (local, remote)) if behind else [])
     return status
 
 
@@ -4488,73 +4529,6 @@ def refresh_repo_sync(repo, branch):
         REPO_SYNC_ATTEMPTED[repo] = now
     threading.Thread(target=fetch_repo_origin, args=(repo, branch),
                      daemon=True).start()
-
-
-def repo_sync_action(repo, action):
-    """Run one projects.action repo action. None on success, else why it
-    did not run. Pull only fast-forwards and push never forces, so neither can
-    drop a commit; both hold the repo's merge lock so they never interleave
-    with a queued merge landing on the same branch."""
-    branch = repo_default_branch(repo)
-    if not branch:
-        return "could not find this repository's default branch"
-    if action == "fetch":
-        return fetch_repo_origin(repo, branch)
-    os.makedirs(RUNS, exist_ok=True)
-    with open(merge_lock_path({"mainRepoPath": repo}), "a+") as handle:
-        try:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return "a merge is running in this repository; try again once it lands"
-        try:
-            if action == "pull":
-                return _pull_default_branch(repo, branch)
-            return _push_default_branch(repo, branch)
-        finally:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-
-
-def _pull_default_branch(repo, branch):
-    error = fetch_repo_origin(repo, branch)
-    if error:
-        return error
-    status = repo_sync_status(repo)
-    if status["state"] in ("current", "ahead"):
-        return "%s already has everything on origin" % branch
-    if status["state"] == "diverged":
-        return ("%s has commits origin does not, so it cannot fast-forward; "
-                "merge or rebase it by hand" % branch)
-    if status["state"] != "behind":
-        return status.get("detail") or "could not read %s" % branch
-    remote = "refs/remotes/origin/%s" % branch
-    _, head, _ = _repo_git(repo, "symbolic-ref", "--quiet", "--short", "HEAD")
-    if head == branch:
-        args = ("merge", "--ff-only", "--quiet", remote)
-    else:
-        # git refuses this when another worktree has the branch checked out,
-        # which is what keeps that worktree's files from going stale under it.
-        args = ("fetch", "--quiet", ".", "%s:refs/heads/%s" % (remote, branch))
-    code, out, err = _repo_git(repo, *args, timeout=MAIN_PUSH_TIMEOUT)
-    if code != 0:
-        return _git_failure(err, out, "fast-forward failed")
-    return None
-
-
-def _push_default_branch(repo, branch):
-    status = repo_sync_status(repo)
-    if status["state"] == "current":
-        return "origin/%s already has everything on %s" % (branch, branch)
-    if status["state"] in ("behind", "diverged"):
-        return "origin/%s has commits %s does not; pull first" % (branch, branch)
-    if status["state"] != "ahead":
-        return status.get("detail") or "could not read %s" % branch
-    code, out, err = _repo_git(
-        repo, "push", "--quiet", "origin",
-        "refs/heads/%s:refs/heads/%s" % (branch, branch),
-        timeout=MAIN_PUSH_TIMEOUT)
-    if code != 0:
-        return _git_failure(err, out, "push to origin failed")
-    return None
 
 
 def _offer_merge_to_main(meta):
@@ -5586,7 +5560,7 @@ def deferred_landing_actions_inject(run_id, page):
 def ship_feedback_running(meta, page):
     return (page == SHIP_TAB and meta.get("lifecycleVersion") in (3, 4)
             and meta.get("status") == "running"
-            and meta.get("phase") in ("build", "verify", SHIP_PHASE)
+            and meta.get("phase") in ("build", "verify", *run_lifecycle.SHIP_GATE_PHASES)
             and bool(meta.get("shipFeedback")))
 
 
@@ -5631,6 +5605,20 @@ def merged_landing_actions_cfg(run_id, meta, deferred=False):
                  if group else "%s PR" % match.group(1) if len(pr_urls) > 1 and match else "PR")
         link = {"label": label, "href": url}
         if match:
+            link["icon"] = "github"
+        links.append(link)
+    seen_pr_urls = set(pr_urls)
+    for entry in meta.get("deliveryHistory") if isinstance(meta.get("deliveryHistory"), list) else ():
+        if not isinstance(entry, dict):
+            continue
+        url = entry.get("prUrl")
+        if not (isinstance(url, str) and url.startswith(("http://", "https://")) and url not in seen_pr_urls):
+            continue
+        seen_pr_urls.add(url)
+        pr_match = re.search(r"github\.com/[^/]+/[^/]+/pull/(\d+)", url)
+        label = "PR #%s (earlier)" % pr_match.group(1) if pr_match else "Earlier PR"
+        link = {"label": label, "href": url}
+        if pr_match:
             link["icon"] = "github"
         links.append(link)
     for key, label in (("sourceUrl", RECAP_SOURCE_LABELS.get(meta.get("source"), "Source")),
@@ -5790,6 +5778,7 @@ def final_landing_actions_inject(run_id, page=None, *, delivery_only=False):
         linked_pr = None if grouped else linked_pr_url(meta)
         pr_endpoint = {"endpoint": "send-answers"} if not grouped and use_pr_cli(meta) else {}
         chosen = ship_action(meta)
+        no_remote = not grouped and ships_without_remote(meta)
         # The PR side leads when the project ships by PR. Otherwise Open PR is
         # one of the other delivery actions in the menu beside the lead, and
         # Push to PR stays a plain button beside it, as before.
@@ -5838,6 +5827,15 @@ def final_landing_actions_inject(run_id, page=None, *, delivery_only=False):
                 pr_offer = unavailable
             else:
                 actions.append(unavailable)
+        if no_remote:
+            # Nowhere to open a PR: Merge to main leads, and Open PR waits in
+            # the menu saying why. A PR already linked keeps its own button.
+            if pr_offer is None and not linked_pr:
+                pr_offer = {"label": "Open PR", "action": "pr",
+                            "shipAction": "pr"}
+            if pr_offer is not None and pr_offer.get("action") == "pr":
+                pr_offer.update({"disabled": True,
+                                 "disabledReason": NO_REMOTE_REASON})
         merge_offers = []
         # Grouped delivery uses the same single queue entry as a single-repo
         # run: it is keyed to the primary participant, and orc-merge-main lands
@@ -5898,7 +5896,10 @@ def final_landing_actions_inject(run_id, page=None, *, delivery_only=False):
             else:
                 blocked = None
             merge_offers = [
-                _merge_queue_offer(action, empty, participants_waiting, blocked)
+                _merge_queue_offer(
+                    action, empty, participants_waiting,
+                    NO_REMOTE_REASON if no_remote and action
+                    in project_settings.PUSH_SHIP_ACTIONS else blocked)
                 for action in project_settings.MERGE_SHIP_ACTIONS]
         # The project's Ship action leads, and the menu beside it offers the
         # others for this run and Configure, which opens the Ship action
@@ -5995,7 +5996,7 @@ def final_landing_actions_inject(run_id, page=None, *, delivery_only=False):
     if (queue_state.get("state") in ("waiting-checkout", "waiting-conflict-resolution", "waiting-conflict")
             or (queue_state.get("queued") and queue_state.get("conflictsWithMain"))):
         cfg["title"] = "Merge queued"
-        if queue_state.get("state") in ("waiting-checkout", "waiting-conflict-resolution"):
+        if queue_state.get("state") in ("waiting-checkout", "waiting-conflict-resolution", "waiting-conflict"):
             cfg["checkoutWait"] = True
         cfg["queueNotice"] = {"title": queue_state["detail"]}
     if queue_state.get("state") == "retry-waiting":
@@ -6009,6 +6010,23 @@ def final_landing_actions_inject(run_id, page=None, *, delivery_only=False):
         os.path.join(RUNS, run_id, "launch-delivery-state.json"), {})
     if at_recap_stop and isinstance(launch_state, dict) and launch_state.get("state") == "blocked":
         cfg["queueNotice"] = {"title": "Automatic Ship stopped", "lastFailure": launch_state.get("error")}
+    if (at_recap_stop and not queue_state.get("queued") and "queueNotice" not in cfg
+            and not DEMO.active and delivery_lead is not None
+            and delivery_lead.get("action") in ("pr", "pr-push")
+            and not delivery_lead.get("disabled")
+            and _is_github_repo_run(meta, delivery_groups)):
+        if not settings_backup.gh_path():
+            cfg["githubNotice"] = {
+                "state": "missing",
+                "action": delivery_lead["action"],
+                "hasMenu": bool(delivery_lead.get("menuHost")),
+            }
+        elif not github_repos.account():
+            cfg["githubNotice"] = {
+                "state": "signin",
+                "action": delivery_lead["action"],
+                "hasMenu": bool(delivery_lead.get("menuHost")),
+            }
     if meta.get("lifecycleVersion") == 3:
         cfg["receiptDigest"] = receipt_digest
     elif meta.get("lifecycleVersion") == 4:
@@ -6070,8 +6088,15 @@ def chat_delivery_stamp(run_id, meta=None):
         return None
     meta = run_meta(run_id) if meta is None else meta
     queue, error = _read_merge_queue(meta)
+    chosen = ship_action(meta)
+    gh_stamp = None
+    if chosen == "pr" and _is_github_repo_run(meta):
+        gh_installed = bool(settings_backup.gh_path())
+        checked, login, gen = github_repos.cached_account_state()
+        tick = None if (gh_installed and checked and login) else int(time.monotonic() // github_repos.SIGNED_OUT_TTL)
+        gh_stamp = (gh_installed, checked, login, gen, tick)
     return (stamp, error or _queue_entry(queue, run_id),
-            ship_action(meta), offer_other_ship_actions())
+            chosen, offer_other_ship_actions(), gh_stamp)
 
 
 def _chat_delivery_queue_stamp(meta):
@@ -6179,6 +6204,8 @@ def _chat_delivery_html(inject, *, pr_preview=False, prebuilt=None):
             b'body #orc-next.orc-has-queue-notice .orc-next-actions { justify-content: space-between; align-items: center; gap: 8px 14px; }'
             b'body #orc-next.orc-has-queue-notice .orc-queue-notice { flex: 1 1 260px; margin: 0; }'
             b'body #orc-next.orc-has-queue-notice .orc-queue-actions { flex: none; justify-content: flex-end; margin-left: auto; }'
+            b'body #orc-next.orc-has-github-notice { display: grid; gap: 10px; padding: 10px 14px; }'
+            b'body #orc-next.orc-has-github-notice .orc-next-actions { justify-content: flex-end; }'
             b'body #orc-next { --orc-next-radius: 6px; --orc-next-chip-radius: 6px; }'
             b'body #orc-next button { min-height: 28px; padding: 4px 8px; font-size: 12px; }'
             b'body #orc-next.orc-has-queue-notice button { padding: 4px 10px; }'
@@ -6220,19 +6247,22 @@ def _chat_delivery_html(inject, *, pr_preview=False, prebuilt=None):
     actions.style.cssText += ';position:absolute;top:auto;right:auto;bottom:0;width:' + bounds.width +
       'px;left:' + (bounds.left - left) + 'px';
     function dismiss() { host.close(); }
+    function dismissOnScroll(event) {
+      if (event.target.contains(container)) dismiss();
+    }
     restoreMenuFrame = function () {
       frame.style.cssText = frameStyle;
       container.style.cssText = containerStyle;
       actions.style.cssText = actionsStyle;
       parent.document.removeEventListener('pointerdown', dismiss, true);
       parent.removeEventListener('resize', dismiss);
-      parent.document.removeEventListener('scroll', dismiss, true);
+      parent.document.removeEventListener('scroll', dismissOnScroll, true);
       restoreMenuFrame = null;
       resize();
     };
     parent.document.addEventListener('pointerdown', dismiss, true);
     parent.addEventListener('resize', dismiss);
-    parent.document.addEventListener('scroll', dismiss, true);
+    parent.document.addEventListener('scroll', dismissOnScroll, true);
     requestAnimationFrame(function () { if (host.open) host.show(); });
   }
   document.querySelectorAll('orc-split-button').forEach(function (host) {
@@ -6256,8 +6286,24 @@ def _chat_delivery_html(inject, *, pr_preview=False, prebuilt=None):
     if (value) document.documentElement.dataset.theme = value;
     else delete document.documentElement.dataset.theme;
     var palette = parent.getComputedStyle(parent.document.documentElement);
+    if (palette.colorScheme) document.documentElement.style.colorScheme = palette.colorScheme;
     for (var name of palette) {
       if (name.startsWith('--')) document.documentElement.style.setProperty(name, palette.getPropertyValue(name));
+    }
+    var primary = parent.document.querySelector('orc-button[variant="primary"]');
+    var primaryStyle = primary && parent.getComputedStyle(primary);
+    var fill = primaryStyle ? primaryStyle.getPropertyValue('--orc-green').trim() : '';
+    var ink = primaryStyle ? primaryStyle.getPropertyValue('--orc-button-text').trim() : '';
+    var panel = palette.getPropertyValue('--panel').trim();
+    if (fill && fill !== panel) {
+      document.documentElement.style.setProperty('--orc-next-fill', fill);
+      document.documentElement.style.setProperty('--orc-next-fill-hover', 'color-mix(in srgb, ' + fill + ' 82%, var(--heading, #e0e5e2))');
+      if (ink) document.documentElement.style.setProperty('--orc-next-ink', ink);
+      else document.documentElement.style.removeProperty('--orc-next-ink');
+    } else {
+      document.documentElement.style.removeProperty('--orc-next-fill');
+      document.documentElement.style.removeProperty('--orc-next-fill-hover');
+      document.documentElement.style.removeProperty('--orc-next-ink');
     }
   }
   theme();
@@ -6265,10 +6311,15 @@ def _chat_delivery_html(inject, *, pr_preview=False, prebuilt=None):
   var actionsObserver = new MutationObserver(resize);
   actionsObserver.observe(document.getElementById('orc-next'), { childList: true, subtree: true, characterData: true });
   var observer = new MutationObserver(theme);
-  observer.observe(parent.document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+  observer.observe(parent.document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-fun-mode', 'data-basics-accent', 'style'] });
+  if (parent !== window) parent.addEventListener('orc-theme-painted', theme);
+  var schemeQuery = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+  if (schemeQuery && schemeQuery.addEventListener) schemeQuery.addEventListener('change', theme);
   window.addEventListener('pagehide', function () {
     observer.disconnect();
     actionsObserver.disconnect();
+    if (parent !== window) parent.removeEventListener('orc-theme-painted', theme);
+    if (schemeQuery && schemeQuery.removeEventListener) schemeQuery.removeEventListener('change', theme);
     if (restoreMenuFrame) restoreMenuFrame();
   }, { once: true });
   if (window.frameElement) window.frameElement.dispatchEvent(new Event('orc-delivery-ready'));
@@ -6294,6 +6345,65 @@ def plan_step_list(run_id):
             stat_cache.RUN_FILES.read(os.path.join(RUNS, run_id, PLANNING_SOURCE)))
     except (OSError, UnicodeDecodeError):
         return []
+
+
+GENERIC_PLAN_BUILD_TITLE_PREFIX = "Build what the planning session settled"
+
+
+def is_generic_plan_build_title(title):
+    return isinstance(title, str) and title.strip().startswith(GENERIC_PLAN_BUILD_TITLE_PREFIX)
+
+
+def plan_heading(run_id):
+    """The top `#` heading of a plan run's planning/planning.mdx, or None."""
+    try:
+        text = stat_cache.RUN_FILES.read(os.path.join(RUNS, run_id, PLANNING_SOURCE))
+    except (OSError, UnicodeDecodeError):
+        return None
+    return plan_steps.heading(text) or None
+
+
+def resolve_plan_title(run_id, meta=None):
+    """The plan's own title, falling back to its top `#` heading."""
+    if meta is None:
+        meta = run_meta(run_id)
+    raw = meta.get("title") if isinstance(meta, dict) else None
+    if isinstance(raw, str) and raw.strip():
+        return " ".join(raw.split())
+    return plan_heading(run_id)
+
+
+def _seed_title_line(text):
+    if not isinstance(text, str):
+        return None
+    first = next((line.strip() for line in text.splitlines() if line.strip()), "")
+    if not first:
+        return None
+    cleaned = re.sub(r"^(?:#{1,6}|[-*+]|\d+[.)])\s+", "", first)
+    return " ".join(cleaned.split()) or None
+
+
+def plan_build_fallback_title(meta, parent, raw_metas=None):
+    """For an existing/queued build run still holding the generic handoff
+    placeholder, return its plan's resolved title for display, else None."""
+    if not isinstance(meta, dict) or planning_run(meta):
+        return None
+    if not is_generic_plan_build_title(meta.get("title")):
+        return None
+    plan_id = meta.get("planRunId")
+    if not run_relationships.valid_run_id(plan_id):
+        plan_id = parent.get("sourceRunId") if isinstance(parent, dict) else None
+    if not run_relationships.valid_run_id(plan_id):
+        return None
+    plan_meta = raw_metas.get(plan_id) if isinstance(raw_metas, dict) else None
+    if plan_meta is None:
+        plan_meta = run_meta(plan_id)
+    if not planning_run(plan_meta):
+        return None
+    resolved = resolve_plan_title(plan_id, plan_meta)
+    if not resolved:
+        return None
+    return stub_title(resolved) if len(resolved) > 80 else resolved
 
 
 def plan_names_repositories(steps):
@@ -6396,7 +6506,8 @@ def plan_source_digest(run_id):
 
 
 def planning_fork(run_id, meta, text, step=None, choices=None, cwd=None, token=None,
-                  context_run=None, plan_start=True, stack=None, auto_merge=False):
+                  context_run=None, plan_start=True, stack=None, auto_merge=False,
+                  seed_title=None):
     """Fork a child from a planning session through the context-fork seam
     an answered question's follow-up already uses. `step` is the part of
     the plan the child builds, recorded on its relationship row.
@@ -6418,7 +6529,8 @@ def planning_fork(run_id, meta, text, step=None, choices=None, cwd=None, token=N
         # A plan written on its preset's planner builds on the lead it recorded.
         choices = {**{key: lead[key] for key in BUILD_LEAD_KEYS if key in lead}, **choices}
     agent = choices.get("agent") or (
-        meta.get("harness") if meta.get("harness") in NEW_CONV_AGENTS else "claude")
+        meta.get("harness") if meta.get("harness") in NEW_CONV_AGENTS and agent_signed_in(meta.get("harness"))
+        else default_launch_agent())
     if agent not in NEW_CONV_AGENTS:
         return None, (400, harnesses.refusal(agent))
     if shutil.which(headless_session.agent_binary(agent)) is None:
@@ -6474,14 +6586,23 @@ def planning_fork(run_id, meta, text, step=None, choices=None, cwd=None, token=N
             or permission not in NEW_CONV_PERMISSION_MODES.get(agent, {})):
         return None, (400, "unknown permission mode")
     token = token or secrets.token_hex(12)
+    brief = text
+    if plan_start:
+        brief += ("\n\nThe user selected Start work on this settled plan. "
+                  "Enter Build with `orc-worktree start-minimal`, which creates the local branch "
+                  "and prepares the configured worktree. The Start work action confirms this "
+                  "local setup. Delivery follows the Ship gate.")
+    is_step = type((step or {}).get("planStep")) is int
+    step_title = (step or {}).get("planStepTitle") if is_step else None
+    plan_seed = resolve_plan_title(run_id, meta) if plan_start and not is_step else None
     try:
         _package, context_path, package_path, digest, provenance = \
-            _capture_fork_context(context_run or run_id, text, cwd, agent, token,
+            _capture_fork_context(context_run or run_id, brief, cwd, agent, token,
                                   model=model, effort=effort,
                                   claude_account=choices.get("claudeAccount"),
                                   orchestration=orchestration_enabled, parent_id=run_id,
-                                  step_title=(step or {}).get("planStepTitle")
-                                  if type((step or {}).get("planStep")) is int else None)
+                                  step_title=step_title, plan_title=plan_seed,
+                                  seed_title=seed_title)
     except (OSError, ValueError) as exc:
         return None, (409, str(exc))
     record = {"launchToken": token, "sourceRunId": run_id,
@@ -6542,7 +6663,8 @@ def open_sibling_run(opener_id, repo, task, choices=None):
         # A sibling of a plan's run joins the plan's group, across repositories.
         row.update(planGroup=True, planRepos=max(2, (own_row or {}).get("planRepos") or 2))
     result, error = planning_fork(root, opener, text, row, choices or {}, cwd=cwd,
-                                  context_run=opener_id, plan_start=False)
+                                  context_run=opener_id, plan_start=False,
+                                  seed_title=task)
     if result is not None:
         result = {**result, "groupRunId": root}
     return result, error
@@ -6553,7 +6675,7 @@ def plan_step_reached_ship(meta):
     that run merges."""
     if not meta or meta.get("status") == "cancelled":
         return False
-    return meta.get("phase") in ("ship", "done") or meta.get("status") in (
+    return meta.get("phase") in (*run_lifecycle.SHIP_GATE_PHASES, "done") or meta.get("status") in (
         "merging", "merged", "merged-to-parent", "complete")
 
 
@@ -7254,8 +7376,6 @@ GATE_SYNTH = {
     CLARIFICATION_TAB: GateSynth(
         "clarification/clarification.mdx", "clarification-questions.json",
         "Clarified", "Clarification"),
-    "grilling.html": GateSynth(
-        "grilling.mdx", "grilling-questions.json", "Grilled", "Grilling"),
     "plan.html": GateSynth("plan.mdx", "plan-questions.json", "Planned", "Plan"),
     PLANNING_TAB: GateSynth(PLANNING_SOURCE, PLANNING_QUESTIONS, "Planned", "Planning"),
     local_review.TAB: GateSynth(
@@ -7282,9 +7402,9 @@ GATE_SYNTH = {
 }
 
 # Review and recap may re-enter a running state after a complete artifact was
-# already written. Plan and Grilling pages become dismissible only for a
+# already written. Plan and Clarification pages become dismissible only for a
 # snapshotted gated revision (or, for Plan, a quick run's completed plan during
-# build) — see dismissible_pending_page; initial Plan/Grilling and QA drafts
+# build) — see dismissible_pending_page; initial Plan, Clarification and QA drafts
 # retain the blocking loading state because they are not yet reviewable.
 # Ship drafts also stay hidden until control opens the delivery gate.
 DISMISSIBLE_PENDING_PAGES = frozenset(
@@ -7293,21 +7413,14 @@ DISMISSIBLE_PENDING_PAGES = frozenset(
 # The phases that own each synthesized stage page. A live session spinner only
 # holds the page for its current stage; completed earlier pages stay readable.
 SYNTH_ACTIVE_PHASES = {
-    CLARIFICATION_TAB: GATE_PAGES[CLARIFICATION_TAB].open_phases,
-    "grilling.html": GATE_PAGES["grilling.html"].open_phases,
-    "plan.html": GATE_PAGES["plan.html"].open_phases,
-    PLANNING_TAB: GATE_PAGES[PLANNING_TAB].open_phases,
+    **{page: gate.open_phases for page, gate in GATE_PAGES.items()},
     local_review.TAB: (local_review.PHASE,),
-    "review.html": GATE_PAGES["review.html"].open_phases,
-    "audit.html": GATE_PAGES["audit.html"].open_phases,
-    "build-review.html": GATE_PAGES["build-review.html"].open_phases,
-    "qa-review.html": GATE_PAGES["qa-review.html"].open_phases,
     MVP_TAB: (MVP_PHASE,),
     # Embedded quick QA can write recap directly; older runners also recorded
     # narrower docs/pr phase names or the legacy `ship` name.
     "recap/recap.html": ("qa", "recap", "docs", "pr", LEGACY_RECAP_PHASE),
     "present/present.html": (PRESENT_PHASE,),
-    SHIP_TAB: (SHIP_PHASE,),
+    SHIP_TAB: run_lifecycle.SHIP_GATE_PHASES,
 }
 
 # review.mdx (nee audit.mdx, nee build-review.mdx) is no longer an authored
@@ -7348,8 +7461,15 @@ def gate_source(run_dir, gs):
         if not rel:
             continue
         full = os.path.realpath(os.path.join(run_dir, rel))
-        if full.startswith(run_dir + os.sep) and os.path.isfile(full):
-            return rel
+        if not full.startswith(run_dir + os.sep):
+            continue
+        try:
+            info = os.stat(full)
+        except OSError:
+            continue
+        if not stat.S_ISREG(info.st_mode):
+            continue
+        return rel
     return None
 
 
@@ -7905,7 +8025,6 @@ def gate_delivery_identity(run_id, meta=None, generation=None, page=None):
         return None
     page = page or (
         CLARIFICATION_TAB if phase == "clarification"
-        else "grilling.html" if phase == "grilling"
         else "plan.html" if phase == "plan"
         else PLANNING_TAB if phase == PLANNING_PHASE
         else "review.html" if phase in ("build", "audit", "review")
@@ -7918,8 +8037,6 @@ def gate_delivery_identity(run_id, meta=None, generation=None, page=None):
             return None
     if phase == "clarification" and page in (None, CLARIFICATION_TAB):
         source, _error = clarification_source_identity(run_id)
-    elif phase == "grilling" and page in (None, "grilling.html"):
-        source, _error = grilling_source_identity(run_id)
     elif phase == "plan" and page in (None, "plan.html"):
         source, _error = plan_source_identity(run_id)
     else:
@@ -7980,12 +8097,38 @@ PAGE_TMPL = Template("""<!doctype html>
   });
   var themeKey = JSON.stringify(themes);
   var themeStyles = document.querySelector('link[href="/app-plugin-themes.css"]');
+  var primaryProbe = null;
+  function syncPrimaryButton() {
+    if (typeof getComputedStyle !== 'function' || !document.body) return;
+    if (!primaryProbe) {
+      primaryProbe = document.createElement('orc-button');
+      primaryProbe.setAttribute('variant', 'primary');
+      primaryProbe.setAttribute('aria-hidden', 'true');
+      primaryProbe.hidden = true;
+      document.body.appendChild(primaryProbe);
+    }
+    var primaryStyle = getComputedStyle(primaryProbe);
+    var fill = primaryStyle.getPropertyValue('--orc-green').trim();
+    var ink = primaryStyle.getPropertyValue('--orc-button-text').trim();
+    var panel = getComputedStyle(document.documentElement).getPropertyValue('--panel').trim();
+    if (fill && fill !== panel) {
+      document.documentElement.style.setProperty('--orc-next-fill', fill);
+      document.documentElement.style.setProperty('--orc-next-fill-hover', 'color-mix(in srgb, ' + fill + ' 82%, var(--heading, #e0e5e2))');
+      if (ink) document.documentElement.style.setProperty('--orc-next-ink', ink);
+      else document.documentElement.style.removeProperty('--orc-next-ink');
+    } else {
+      document.documentElement.style.removeProperty('--orc-next-fill');
+      document.documentElement.style.removeProperty('--orc-next-fill-hover');
+      document.documentElement.style.removeProperty('--orc-next-ink');
+    }
+  }
   function applyTheme(theme) {
     if (theme === 'light' || theme === 'dark') {
       document.documentElement.dataset.theme = theme;
     } else {
       delete document.documentElement.dataset.theme;
     }
+    syncPrimaryButton();
   }
   function applyMode(name, accent, catalog) {
     accent = accent || 'green';
@@ -8005,8 +8148,16 @@ PAGE_TMPL = Template("""<!doctype html>
       document.documentElement.toggleAttribute('data-' + theme.id, theme.id === name);
     });
     document.documentElement.dataset.funMode = name;
+    syncPrimaryButton();
+  }
+  if (typeof document.addEventListener === 'function') document.addEventListener('DOMContentLoaded', syncPrimaryButton);
+  if (themeStyles && typeof themeStyles.addEventListener === 'function') themeStyles.addEventListener('load', syncPrimaryButton);
+  if (typeof window.matchMedia === 'function') {
+    var mq = window.matchMedia('(prefers-color-scheme: dark)');
+    if (mq && mq.addEventListener) mq.addEventListener('change', syncPrimaryButton);
   }
   if (window.parent === window) return;
+  if (typeof window.addEventListener === 'function') window.addEventListener('load', syncPrimaryButton);
   try {
     var shellContent = window.parent.document.getElementById('content');
     if (window.frameElement && window.frameElement.parentElement === shellContent) {
@@ -8569,7 +8720,7 @@ body.plan-page .page-header.has-notes-plate .plan-notes-plate {
 }
 
 @media (pointer: coarse) {
-  #send-answers, #copy-answers, #copy-plan-revision { min-height: 44px; touch-action: manipulation; }
+  #send-answers, #copy-answers { min-height: 44px; touch-action: manipulation; }
   #plan-review-rail a { display: inline-flex; align-items: center; min-height: 44px; touch-action: manipulation; }
 }
 #copy-answers:not(:disabled):hover { background: var(--accent-hover); }
@@ -8953,7 +9104,7 @@ function isStandaloneHtmlPath(pathname) {
   const match = path.match(/^[/]runs[/][^/]+[/](.+)/);
   if (!match) return true;
   return ![
-    'clarification/clarification.html', 'grilling.html', 'plan.html',
+    'clarification/clarification.html', 'plan.html',
     'planning/planning.html', 'mvp/mvp.html',
     'review.html', 'audit.html', 'build-review.html', 'qa-review.html',
     'recap/recap.html', 'review/recap.html', 'present/present.html', 'ship/ship.html',
@@ -9739,6 +9890,9 @@ def source_h1(run_dir, source):
     return first[2:].strip() if first.startswith("# ") and first[2:].strip() else None
 
 
+_RUN_ID_STAMP_RE = re.compile(r"-(\d{8})-(\d{4,6})(?:-(\d+))?$")
+
+
 def _subtitle_html(run_id, meta, verb):
     """Muted '<verb> <time>' header subtitle.
 
@@ -9747,10 +9901,10 @@ def _subtitle_html(run_id, meta, verb):
     run chrome/settings, not synthesized artifact headers.
     """
     when = verb
-    m = re.search(r"-(\d{8})-(\d{4})$", run_id)
+    m = _RUN_ID_STAMP_RE.search(run_id)
     if m:
         try:
-            ts = time.strptime(m.group(1) + m.group(2), "%Y%m%d%H%M")
+            ts = time.strptime(m.group(1) + m.group(2)[:4], "%Y%m%d%H%M")
             when = "%s <time datetime=\"%s\">%s</time>" % (
                 verb, time.strftime("%Y-%m-%dT%H:%M", ts), time.strftime("%d %b %Y, %H:%M", ts))
         except ValueError:
@@ -10005,10 +10159,14 @@ def _transcript_signature(paths):
     return tuple(signature)
 
 
-def _cost_identity(meta):
+def _cost_identity(meta, run_id=None):
     """The harness and session whose transcripts a run's cost is read from."""
     harness = run_chat.harness_of(meta)
-    return harness, meta.get("codexThreadId") if harness == "codex" else meta.get("sessionId")
+    if harness == "codex":
+        return harness, meta.get("codexThreadId")
+    if harness == "gemini":
+        return harness, run_id or meta.get("runId")
+    return harness, meta.get("sessionId")
 
 
 def _cost_rows(models):
@@ -10071,7 +10229,34 @@ def run_cost(run_id):
 def run_own_cost(run_id):
     """Estimate on read because a persisted figure would go stale mid-run."""
     meta = run_meta(run_id) or {}
-    harness, session_id = _cost_identity(meta)
+    harness, session_id = _cost_identity(meta, run_id)
+    if harness == "gemini":
+        gemini_mod = harnesses.builtin("gemini")
+        if gemini_mod is None:
+            return {"unavailable": "No Gemini session was recorded for this run."}
+        info = gemini_mod.transcript.cost_usage(os.path.join(RUNS, run_id))
+        if info.get("unavailable"):
+            return {"unavailable": info["unavailable"]}
+        signature = (harness, session_id, _transcript_signature(info["paths"]))
+        with COST_CACHE_LOCK:
+            cached = COST_CACHE.get(run_id)
+        if cached and cached[0] == signature:
+            return cached[1]
+        models = info["models"]
+        if not models:
+            return {"unavailable": "No token usage has been recorded for this run yet."}
+        rows, total, unpriced = _cost_rows(models)
+        payload = {
+            "models": rows,
+            "total": total,
+            "unpriced": unpriced,
+            "subagents": info["subagents"],
+            "unavailable": None,
+            "pricingBasis": "Standard API token rates; excludes cache storage fees.",
+        }
+        with COST_CACHE_LOCK:
+            COST_CACHE[run_id] = (signature, payload)
+        return payload
     if not session_id:
         name = "Codex" if harness == "codex" else "Claude Code"
         return {"unavailable": "No %s session was recorded for this run." % name}
@@ -10150,13 +10335,15 @@ def task_worker_usage(task, meta):
     return usage
 
 
-def usage_cost(calls):
-    """Dollars at API rates for ``calls`` ((key, ledger entry) pairs), or
-    None when none of their models has a price."""
+def usage_totals(calls):
+    """(tokens, cost) for ``calls`` ((key, ledger entry) pairs): every token
+    they used, None when there are none, and dollars at API rates, None when
+    none of their models has a price."""
     bill = run_waterfall.Bill()
     for _, entry in calls:
         bill.add(entry.get("model") or "unknown", entry["tokens"])
-    return bill.view(model_prices.model_cost)["cost"]
+    view = bill.view(model_prices.model_cost)
+    return sum(view["tokens"][field] for field in token_usage.FIELDS) or None, view["cost"]
 
 
 def run_waterfall_payload(run_id, now=None):
@@ -10216,14 +10403,14 @@ def _stored_cost_entry(entry):
     return None
 
 
-def _stored_cost_current(signature, meta):
+def _stored_cost_current(signature, meta, run_id=None):
     """Whether a stored estimate still holds, judged by stat alone.
 
     Finding a run's transcripts globs every Claude project or walks Codex's
     sessions, which across a year of runs costs more than reading them, so an
     estimate stands while its own files are unchanged. A finished run with no
     transcript never gains one."""
-    if signature[:2] != _cost_identity(meta):
+    if signature[:2] != _cost_identity(meta, run_id):
         return False
     if not signature[2]:
         return meta.get("status") in YEAR_FINISHED_STATUSES
@@ -10257,7 +10444,7 @@ def year_in_review_usage(year):
                 continue
             meta = run_meta(run_id) or {}
             entry = _stored_cost_entry(stored.get(run_id))
-            if entry and _stored_cost_current(entry[0], meta):
+            if entry and _stored_cost_current(entry[0], meta, run_id):
                 signature, cost = entry
             else:
                 # Its own figure: a paired plan is counted as its own run.
@@ -10265,7 +10452,7 @@ def year_in_review_usage(year):
                 with COST_CACHE_LOCK:
                     cached = COST_CACHE.get(run_id)
                 signature = (cached[0] if cached and cached[1] is cost
-                             else _cost_identity(meta) + ((),))
+                             else _cost_identity(meta, run_id) + ((),))
             if signature[2] or meta.get("status") in YEAR_FINISHED_STATUSES:
                 kept[run_id] = [signature, cost]
             if cost.get("unavailable"):
@@ -10389,7 +10576,7 @@ def synthesized_stage_pending(run_dir, page, meta=None, run_id=None,
                  and PRESENT_PHASE in gated)
              or (page == SHIP_TAB
                  and meta.get("lifecycleVersion") in (3, 4)
-                 and meta.get("phase") == SHIP_PHASE
+                 and meta.get("phase") in run_lifecycle.SHIP_GATE_PHASES
                  and SHIP_PHASE in gated))
         and status == "running")
     if final_reentry:
@@ -10515,12 +10702,10 @@ def pending_message(meta, fallback, activity=None):
 STAGE_REVISION_PHASE = {
     CLARIFICATION_TAB: "clarification",
     "plan.html": "plan",
-    "grilling.html": "grilling",
 }
 STAGE_REVIEW_DIR = {
     CLARIFICATION_TAB: "clarification-review",
     "plan.html": "plan-review",
-    "grilling.html": "grilling-review",
 }
 
 
@@ -10556,9 +10741,7 @@ def stage_source_submitted(run_dir, page, source):
 def pending_stage_revision_sources(run_dir, meta, page):
     """Accepted stage generation retained while its replacement is written.
 
-    Covers the two structurally identical synthesized gates — Plan and
-    Grilling — whose gated rounds snapshot source + question schema before
-    regenerating."""
+    Plan and Clarification snapshot the source and questions between rounds."""
     gate_phase = STAGE_REVISION_PHASE.get(page)
     gs = GATE_SYNTH.get(page)
     if gate_phase is None or gs is None:
@@ -10600,8 +10783,8 @@ def pending_artifact_content(run_dir, page, src, meta=None, stage_revision=None,
             src = stage_revision["source"]
         elif not is_build_plan(meta or {}, page, activity):
             return ""
-    elif page in ("grilling.html", CLARIFICATION_TAB):
-        # Clarification/Grilling only have prior content to show mid-revision;
+    elif page == CLARIFICATION_TAB:
+        # Clarification only has prior content to show mid-revision;
         # the initial draft keeps the blocking loader like an initial Plan.
         if not stage_revision:
             return ""
@@ -10652,7 +10835,7 @@ def render_gate_page(run_id, page, pending=None, snapshot_ts=None):
     snapshot_questions = None
     if snapshot_ts:
         if page not in (
-                CLARIFICATION_TAB, "grilling.html", "plan.html",
+                CLARIFICATION_TAB, "plan.html",
                 MVP_TAB, PRESENT_TAB, SHIP_TAB, local_review.TAB):
             return None
         src, snapshot_questions = _stage_snapshot_sources(
@@ -10683,7 +10866,7 @@ def render_gate_page(run_id, page, pending=None, snapshot_ts=None):
         meta = dict(meta, status="merging")
     stage_revision = (pending_stage_revision_sources(run_dir, meta, page)
                       if pending and page in (
-                          CLARIFICATION_TAB, "plan.html", "grilling.html")
+                          CLARIFICATION_TAB, "plan.html")
                       else None)
     # one memoized activity read for every liveness-sensitive call below, so a
     # stale held status renders as the live build it still is
@@ -10701,7 +10884,7 @@ def render_gate_page(run_id, page, pending=None, snapshot_ts=None):
     # Retain submitted revision answers, locked by FORM_JS. New questions may
     # arrive before their source is reviewable.
     show_revision_form = bool(
-        pending and page in (CLARIFICATION_TAB, "plan.html", "grilling.html")
+        pending and page in (CLARIFICATION_TAB, "plan.html")
         and stage_revision and pending_content)
     if gs.questions and (not pending or show_revision_form) \
             and not (page == local_review.TAB and meta.get("status") in local_review.TERMINAL):
@@ -10842,11 +11025,9 @@ def pending_stage_page(meta):
         if phase in ("plan", "build"):
             # The minimal shell writes no Plan to stand in for the build.
             return None if minimal_shell_run(meta) else "plan.html"
-        if phase == SHIP_PHASE and not replaces_ship_page(meta):
+        if phase in run_lifecycle.SHIP_GATE_PHASES and not replaces_ship_page(meta):
             return SHIP_TAB
         return None
-    if phase == "grilling":
-        return "grilling.html"
     if phase == "plan":
         return "plan.html"
     if phase in ("build", "ponytail"):
@@ -10894,7 +11075,7 @@ def virtual_gate_entries(run_dir, paths, versions, meta=None,
             continue
         if html_name in paths:
             if html_name in (
-                    CLARIFICATION_TAB, "grilling.html", "plan.html",
+                    CLARIFICATION_TAB, "plan.html",
                     MVP_TAB, PRESENT_TAB, SHIP_TAB, local_review.TAB) \
                     and gs.source in versions:
                 authored = {item["ts"]: item
@@ -10912,13 +11093,6 @@ def virtual_gate_entries(run_dir, paths, versions, meta=None,
                 versions[html_name] = sorted(
                     combined, key=lambda item: item["ts"], reverse=True)
             continue
-        if html_name == "grilling.html" and gs.questions not in paths:
-            try:
-                has_brief = os.path.getsize(os.path.join(run_dir, gs.source)) > 0
-            except OSError:
-                has_brief = False
-            if not has_brief:
-                continue
         if html_name in AUDIT_PAGES and audit_done:
             continue
         src = gs.source if gs.source in paths else None
@@ -10965,7 +11139,7 @@ def virtual_gate_entries(run_dir, paths, versions, meta=None,
         extra.append({"path": html_name, "size": size})
         if src in versions and html_name not in versions:
             if html_name in (
-                    CLARIFICATION_TAB, "grilling.html", "plan.html",
+                    CLARIFICATION_TAB, "plan.html",
                     MVP_TAB, PRESENT_TAB, SHIP_TAB):
                 # Keep raw Markdown history directly addressable while the
                 # Plan tab opens equivalent virtual gate pages. Clone each
@@ -11614,7 +11788,7 @@ def _entry_verdict(entry, meta, index, entries):
             shown += " (+%d more)" % (len(trial_fields["conflictFiles"]) - 3)
         return {
             "state": "waiting-conflict",
-            "detail": "Conflicts with %s in %s (%s)" % (
+            "detail": "Conflicts with %s in %s (%s). Orc resolves it at the front." % (
                 trial.get("targetBranch") or "main", shown, wait_label.lower()),
             **trial_fields,
         }
@@ -12867,7 +13041,7 @@ def dispatch_ship_launches(names=None):
             if os.path.exists(state_path):
                 continue
             meta = run_meta(run_id) or {}
-            if meta.get("lifecycleVersion") != 4 or not at_final_landing_stop(meta):
+            if meta.get("lifecycleVersion") != 4 or not at_advance_ship_stop(meta):
                 continue
             consent = _read_feedback_json(path, {})
             if not isinstance(consent, dict):
@@ -12878,11 +13052,7 @@ def dispatch_ship_launches(names=None):
             except OSError:
                 continue
             error = None
-            if (consent.get("runId") != run_id
-                    or consent.get("schemaVersion") != 1
-                    or consent.get("action") != "merge-and-push"
-                    or consent.get("promptDigest") != prompt_digest
-                    or consent.get("mainRepoPath") != os.path.realpath(meta.get("mainRepoPath") or "")
+            if (not run_relationships.launch_delivery_matches(consent, run_id, meta, prompt_digest)
                     or _unmerged_parent_branch(meta)
                     or len(meta.get("repositories") or []) > 1):
                 error = "Ship launch consent no longer matches this run; merge manually at Ship"
@@ -12909,16 +13079,19 @@ def dispatch_ship_launches(names=None):
 
 
 def use_pr_cli(meta):
-    if not cli_delivery_supported(meta) or meta.get("phase") != SHIP_PHASE or pr_push_pending(meta):
+    if not cli_delivery_supported(meta) or meta.get("phase") not in run_lifecycle.SHIP_GATE_PHASES or pr_push_pending(meta):
         return False
     project = _repo_config_entry(meta.get("mainRepoPath")) or {}
     return not (project.get("offerStagingPrLabel") and project.get("stagingPrLabel"))
 
 
-def deliver_ship_pr(run_id, action, digest):
+def deliver_ship_pr(run_id, action, digest, *, gate="ship", ship_when_done=False):
     if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
         return "delivery authority digest is missing or invalid"
-    return run_pr_cli(run_id, ["--authority", digest, "--action", action])[0]
+    args = ["--authority", digest, "--action", action, "--gate", gate]
+    if ship_when_done:
+        args.append("--ship-when-done")
+    return run_pr_cli(run_id, args)[0]
 
 
 # bin/orc-pr's exit status when the round this click approves already went out.
@@ -12938,7 +13111,11 @@ def run_pr_cli(run_id, args):
         return None, True
     if result.returncode:
         error = result.stderr.strip()
-        return (error.removeprefix("orc-pr: ") if error else "PR delivery failed"), False
+        message = error.removeprefix("orc-pr: ") if error else "PR delivery failed"
+        if (message in (github_cli.GH_SIGNED_OUT_ERROR, github_cli.GH_MISSING_ERROR)
+                or github_cli.is_auth_error(message)):
+            github_repos.clear_account_cache()
+        return message, False
     return None, False
 
 
@@ -12978,7 +13155,7 @@ def ship_at_landing_stop(run_id, skip_digest=None, wanted=lambda: True):
             return None
         meta = run_meta(run_id) or {}
         version = meta.get("lifecycleVersion")
-        if version not in (3, 4) or not at_final_landing_stop(meta):
+        if version not in (3, 4) or not at_advance_ship_stop(meta):
             return None
         digest = (delivery_authority_digest(run_id) if version == 4
                   else verification_receipt_digest(run_id))
@@ -13004,7 +13181,7 @@ def ship_at_landing_stop(run_id, skip_digest=None, wanted=lambda: True):
                 error = None
     # The woken agent may take this run's lock before the send returns.
     if pr_action:
-        error = deliver_ship_pr(run_id, pr_action, digest)
+        error = deliver_ship_pr(run_id, pr_action, digest, ship_when_done=True)
     elif send:
         pane, text, status = send
         failure = paste_to_pane(pane, text, queue_when_busy=True, source="ship-action")
@@ -13255,22 +13432,6 @@ def plan_source_identity(run_id):
             "generation": generation}, None
 
 
-def grilling_source_identity(run_id):
-    """Exact live Grilling source identity used by every review submission."""
-    path = os.path.join(RUNS, run_id, "grilling.mdx")
-    try:
-        with open(path, "rb") as handle:
-            source = handle.read(MAX_FEEDBACK_FILE_BYTES + 1)
-    except OSError:
-        return None, "grilling source is unavailable"
-    if not source or len(source) > MAX_FEEDBACK_FILE_BYTES:
-        return None, "grilling source is unavailable"
-    digest = hashlib.sha256(source).hexdigest()
-    generation = page_gen(run_id, "grilling.html") or "latest:%s" % digest[:16]
-    return {"path": "grilling.mdx", "digest": digest,
-            "generation": generation}, None
-
-
 def clarification_source_identity(run_id):
     """Exact live lifecycle-v3 Clarification identity."""
     relative = "clarification/clarification.mdx"
@@ -13295,22 +13456,6 @@ def _plan_questions(run_id):
     if not isinstance(value, dict) or not isinstance(value.get("questions"), list):
         return None, "plan question state is unavailable"
     return value["questions"], None
-
-
-def _grilling_questions(run_id):
-    """Active questions plus the schema's `notes` flag.
-
-    The flag has to travel with the questions: _build_form renders the notes
-    textarea *inside* #qform, so FORM_JS serializes it as one more control in
-    `els` and the Quick validator's arithmetic is off by one without it.
-    """
-    path = os.path.join(RUNS, run_id, "grilling-questions.json")
-    if not os.path.exists(path):
-        return [], False, None
-    value = _read_feedback_json(path, None)
-    if not isinstance(value, dict) or not isinstance(value.get("questions"), list):
-        return None, False, "grilling question state is unavailable"
-    return value["questions"], bool(value.get("notes")), None
 
 
 def open_question_set(run_id):
@@ -13464,13 +13609,8 @@ def _clarification_questions(run_id):
     return value["questions"], bool(value.get("notes")), None
 
 
-# Shared with `orc-ui open --gate`; tests/test_grilling_form_controls.py pins
-# the count against the rendered markup.
-_form_question_controls = question_sets.form_controls
-
-
-def _quick_grilling_question_error(questions, answers, has_notes=False, *, clarification=False):
-    """Validate the controls for Quick grilling or Clarification."""
+def _clarification_question_error(questions, answers, has_notes=False):
+    """Check submitted controls against the active Clarification form."""
     shape_error = question_sets.form_error(questions)
     if shape_error:
         return shape_error
@@ -13480,16 +13620,15 @@ def _quick_grilling_question_error(questions, answers, has_notes=False, *, clari
     offset = 0
     for question in questions:
         qtype = question.get("type", "single")
-        count = _form_question_controls(question)
+        count = question_sets.form_controls(question)
         controls = els[offset:offset + count]
-        if clarification:
-            choice_count = count - int(qtype == "text" or bool(question.get("other")))
-            choices, fields = controls[:choice_count], controls[choice_count:]
-            if (any(not isinstance(item, dict) or item.keys() != {"c"}
-                    or item["c"] not in (0, 1) for item in choices)
-                    or any(not isinstance(item, dict) or item.keys() != {"v"}
-                           or not isinstance(item["v"], str) for item in fields)):
-                return "Clarification answer controls are malformed"
+        choice_count = count - int(qtype == "text" or bool(question.get("other")))
+        choices, fields = controls[:choice_count], controls[choice_count:]
+        if (any(not isinstance(item, dict) or item.keys() != {"c"}
+                or item["c"] not in (0, 1) for item in choices)
+                or any(not isinstance(item, dict) or item.keys() != {"v"}
+                       or not isinstance(item["v"], str) for item in fields)):
+            return "Clarification answer controls are malformed"
         if qtype == "text":
             answered = bool(controls and isinstance(controls[0], dict)
                             and str(controls[0].get("v", "")).strip())
@@ -13498,17 +13637,14 @@ def _quick_grilling_question_error(questions, answers, has_notes=False, *, clari
                 item.get("c") or str(item.get("v", "")).strip())
                            for item in controls)
         offset += count
-        if not answered:
-            if not clarification:
-                return "confirm decisions requires every Quick answer"
-            if question_sets.requires_answer(question, clarification=True):
-                return "Clarification requires every required answer"
+        if not answered and question_sets.requires_answer(question, clarification=True):
+            return "Clarification requires every required answer"
     # `notes: true` appends a textarea fieldset inside #qform, so it counts as
     # a control too. Omitting it made every notes-bearing form fail closed.
     if has_notes:
         offset += 1
     if offset != len(els):
-        return "Quick grilling answers do not match the active questions"
+        return "Clarification answers do not match the active questions"
     return None
 
 
@@ -13611,43 +13747,6 @@ def plan_notes_for_build(run_id):
             "note wins.\n" + "\n".join(lines))
 
 
-def _current_grilling_feedback(run_id, digest):
-    """Fail closed when comments target exact Grilling generation."""
-    root = os.path.join(RUNS, run_id, "artifact-feedback")
-    if not os.path.isdir(root):
-        return False, None
-
-    def current(item):
-        artifact = item.get("artifact") if isinstance(item, dict) else None
-        return (isinstance(artifact, dict)
-                and artifact.get("key") == "grilling.html"
-                and str(artifact.get("digest", "")).lower() == digest.lower())
-
-    drafts = _read_feedback_json(os.path.join(root, "drafts.json"),
-                                 {"drafts": []})
-    if not isinstance(drafts, dict) or not isinstance(drafts.get("drafts"), list):
-        return True, "Grilling feedback state is unreadable — resolve it before approval"
-    if any(current(item) for item in drafts["drafts"]):
-        return True, "approval is blocked by current Grilling feedback — publish a revision first"
-    for folder in ("events", "batches"):
-        directory = os.path.join(root, folder)
-        try:
-            names = sorted(name for name in os.listdir(directory)
-                           if name.endswith(".json"))
-        except OSError:
-            continue
-        for name in names[:10000]:
-            value = _read_feedback_json(os.path.join(directory, name), None)
-            if not isinstance(value, dict):
-                return True, "Grilling feedback state is unreadable — resolve it before approval"
-            records = [value] if folder == "events" else value.get("items")
-            if not isinstance(records, list):
-                return True, "Grilling feedback state is unreadable — resolve it before approval"
-            if any(current(item) for item in records):
-                return True, "approval is blocked by current Grilling feedback — publish a revision first"
-    return False, None
-
-
 def validate_plan_review(run_id, data):
     """Validate and normalize one generation-bound Plan review envelope."""
     if not isinstance(data, dict) or data.get("schemaVersion") != 1:
@@ -13737,121 +13836,6 @@ def validate_plan_review(run_id, data):
     }, None
 
 
-def validate_grilling_review(run_id, data):
-    """Validate one generation-bound Grilling review without Plan side effects."""
-    if not isinstance(data, dict) or data.get("schemaVersion") != 1:
-        return None, "invalid grilling review"
-    key = data.get("idempotencyKey")
-    if not isinstance(key, str) or not re.fullmatch(
-            r"grilling-[A-Za-z0-9][A-Za-z0-9._:-]{0,118}", key):
-        return None, "invalid idempotency key"
-    digest, generation = data.get("sourceDigest"), data.get("generation")
-    if (not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
-            or not isinstance(generation, str) or not generation
-            or len(generation) > 100):
-        return None, "invalid grilling source identity"
-    source, error = grilling_source_identity(run_id)
-    if error:
-        return None, error
-    if digest != source["digest"] or generation != source["generation"]:
-        return None, "grilling source changed — refresh and review the latest version"
-    answers = data.get("answers")
-    if not isinstance(answers, dict):
-        return None, "invalid answer state"
-    els, notes = answers.get("els", []), answers.get("notes", "")
-    attachments = answers.get("attachments", {})
-    if (not isinstance(els, list) or len(els) > MAX_PLAN_REVIEW_ANSWERS
-            or not isinstance(notes, str)
-            or len(notes.encode("utf-8")) > MAX_FEEDBACK_BODY_BYTES
-            or not isinstance(attachments, (dict, list))):
-        return None, "invalid answer state"
-    selected = data.get("selectedFeedbackDraftIds", [])
-    if (not isinstance(selected, list) or len(selected) > 500
-            or len(set(selected)) != len(selected)
-            or any(not isinstance(item, str) or not re.fullmatch(
-                r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", item)
-                   for item in selected)):
-        return None, "invalid feedback selection"
-    text = data.get("text")
-    if not _bounded_text(text, MAX_FEEDBACK_BODY_BYTES):
-        return None, "invalid grilling review text"
-    questions, has_notes, error = _grilling_questions(run_id)
-    if error:
-        return None, error
-    question_round = os.path.exists(
-        os.path.join(RUNS, run_id, "grilling-questions.json"))
-    meta = run_meta(run_id)
-    mode = meta.get("mode")
-    intent = data.get("intent")
-    if mode == "quick":
-        # A delivered envelope may be retried after the agent has already
-        # folded its answers and advanced. Immutable envelope comparison in
-        # the endpoint still rejects idempotency drift.
-        manifest_path = os.path.join(
-            RUNS, run_id, "grilling-review", "manifests", "%s.json" % key)
-        active = (meta.get("phase") == "grilling"
-                  and meta.get("status") in ("awaiting-gate", "running"))
-        if not active and not os.path.isfile(manifest_path):
-            return None, "Quick grilling gate is busy or no longer open"
-        if not question_round:
-            return None, "Quick grilling has no decisions to confirm"
-        if intent != "confirm-decisions":
-            return None, "Quick grilling only accepts confirm-decisions"
-        quick_error = _quick_grilling_question_error(questions, answers, has_notes)
-        if quick_error:
-            return None, quick_error
-    elif mode not in ("gated", "grilling"):
-        return None, "grilling review is not authorized for this run mode"
-    elif question_round and len(questions) != 1:
-        return None, "grilling must contain exactly one active question"
-    elif meta.get("grillingCompletionVersion") == 1 and not question_round:
-        return None, "Fresh grilling advances directly to Plan"
-    if intent == "approve" and question_round:
-        return None, "approval is blocked by open questions"
-    allowed = (("confirm-decisions", "revise") if question_round
-               else ("approve", "revise"))
-    if intent not in allowed:
-        return None, ("question round requires confirm-decisions or revise"
-                      if question_round else
-                      "question-free grilling requires approve or revise")
-    if intent == "confirm-decisions" and mode != "quick":
-        question = questions[0]
-        answered = False
-        if isinstance(question, dict) and question.get("type") == "text":
-            answered = bool(els and isinstance(els[0], dict)
-                            and str(els[0].get("v", "")).strip())
-        else:
-            answered = any(isinstance(item, dict) and (
-                item.get("c") or str(item.get("v", "")).strip())
-                           for item in els)
-        if not answered:
-            return None, "confirm decisions requires an answer"
-    if intent == "approve":
-        blocked, feedback_error = _current_grilling_feedback(run_id, digest)
-        if blocked:
-            return None, feedback_error
-        if notes.strip():
-            return None, "approval must not include notes"
-        if _nonempty_plan_attachments(attachments):
-            return None, "approval must not include attachments"
-        if selected:
-            return None, "approval must not include comments"
-        if any(isinstance(item, dict) and (
-                item.get("c") or str(item.get("v", "")).strip()) for item in els):
-            return None, "approval must not include answers"
-    normalized_answers = {"v": answers.get("v", 1), "els": els}
-    if notes:
-        normalized_answers["notes"] = notes
-    if attachments:
-        normalized_answers["attachments"] = attachments
-    return {
-        "schemaVersion": 1, "idempotencyKey": key, "source": source,
-        "intent": intent, "answers": normalized_answers,
-        "selectedFeedbackDraftIds": selected, "feedbackBatchId": None,
-        "text": text.strip(),
-    }, None
-
-
 def validate_clarification_review(run_id, data):
     """Validate one digest/generation-bound lifecycle-v3 answer."""
     if not isinstance(data, dict) or data.get("schemaVersion") != 1:
@@ -13892,9 +13876,9 @@ def validate_clarification_review(run_id, data):
     # Clarification runs before any plan exists, so the batch size follows the
     # questions, not the Plan tier: up to question_sets.MAX_FORM_QUESTIONS
     # independent choices in any mode, checked with the rest of the form below.
-    answer_error = _quick_grilling_question_error(questions, answers, has_notes, clarification=True)
+    answer_error = _clarification_question_error(questions, answers, has_notes)
     if answer_error:
-        return None, answer_error.replace("Quick grilling", "Clarification")
+        return None, answer_error
     if data.get("intent") != "answer":
         return None, "clarification requires explicit answer intent"
     selected = data.get("selectedFeedbackDraftIds", [])
@@ -13916,10 +13900,8 @@ def validate_clarification_review(run_id, data):
     }, None
 
 
-def _stage_feedback_batch(run_id, review, stage):
-    """Freeze selected stage drafts once without delivering a second wake."""
-    review_key = ("planReviewIdempotencyKey" if stage == "plan"
-                  else "grillingReviewIdempotencyKey")
+def _plan_feedback_batch(run_id, review):
+    """Freeze selected Plan drafts once without delivering a second wake."""
     supplied = review.get("feedbackBatchId")
     root = _feedback_root(run_id)
     if supplied:
@@ -13930,16 +13912,16 @@ def _stage_feedback_batch(run_id, review, stage):
         items = batch.get("items")
         if not isinstance(items, list) or any(
                 item.get("artifact", {}).get("digest") != review["source"]["digest"]
-                or item.get("artifact", {}).get("phaseOwner") != stage
+                or item.get("artifact", {}).get("phaseOwner") != "plan"
                 for item in items if isinstance(item, dict)):
-            return None, "feedback batch does not match this %s" % stage
+            return None, "feedback batch does not match this plan"
         return supplied, None
     selected = review["selectedFeedbackDraftIds"]
     if not selected:
         return None, None
     suffix = hashlib.sha256(
         (run_id + ":" + review["idempotencyKey"]).encode()).hexdigest()[:20]
-    batch_id = "batch-%s-%s" % (stage, suffix)
+    batch_id = "batch-plan-%s" % suffix
     batch_path = os.path.join(root, "batches", "%s.json" % batch_id)
     state_path = os.path.join(root, "state", "%s.json" % batch_id)
     batch = _read_feedback_json(batch_path, None)
@@ -13954,17 +13936,17 @@ def _stage_feedback_batch(run_id, review, stage):
             return None, "one or more feedback drafts no longer exist"
         items = [dict(by_id[item]) for item in selected]
         if any(item.get("artifact", {}).get("digest") != review["source"]["digest"]
-               or item.get("artifact", {}).get("phaseOwner") != stage
+               or item.get("artifact", {}).get("phaseOwner") != "plan"
                for item in items):
-            return None, "one or more comments target stale %s" % stage
+            return None, "one or more comments target stale plan"
         now = _feedback_now()
         batch = {"schemaVersion": 1, "id": batch_id, "runId": run_id,
                  "createdAt": now, "overallNote": "", "items": items,
-                 review_key: review["idempotencyKey"]}
+                 "planReviewIdempotencyKey": review["idempotencyKey"]}
         if not _atomic_json(batch_path, batch, immutable=True):
             return None, "could not freeze feedback batch"
     elif (batch.get("runId") != run_id
-          or batch.get(review_key) != review["idempotencyKey"]
+          or batch.get("planReviewIdempotencyKey") != review["idempotencyKey"]
           or [item.get("id") for item in batch.get("items", [])] != selected):
         return None, "feedback batch conflicts with this review"
     now = batch.get("createdAt") or _feedback_now()
@@ -13974,9 +13956,9 @@ def _stage_feedback_batch(run_id, review, stage):
         return None, "could not save feedback batch state"
     items = batch.get("items", [])
     for item in items:
-        event_id = "event-%s-%s" % (stage, hashlib.sha256(
+        event_id = "event-plan-%s" % hashlib.sha256(
             (review["idempotencyKey"] + ":" + str(item.get("id"))).encode()
-        ).hexdigest()[:20])
+        ).hexdigest()[:20]
         event = {"schemaVersion": 1, "id": event_id, "kind": "comment",
                  "actor": "user", "createdAt": now,
                  "threadId": item["threadId"], "draftId": item["id"],
@@ -13999,10 +13981,6 @@ def _stage_feedback_batch(run_id, review, stage):
     return batch_id, None
 
 
-def _plan_feedback_batch(run_id, review):
-    return _stage_feedback_batch(run_id, review, "plan")
-
-
 def plan_review_delivery_text(review, manifest):
     """User-pastable review text bound to its immutable manifest and batch."""
     text = review["text"]
@@ -14010,17 +13988,6 @@ def plan_review_delivery_text(review, manifest):
     if batch_id and "\nFeedback batch: %s" % batch_id not in text:
         text += "\nFeedback batch: %s" % batch_id
     manifest_ref = "plan-review/manifests/%s.json" % review["idempotencyKey"]
-    if "\nReview manifest: %s" % manifest_ref not in text:
-        text += "\nReview manifest: %s" % manifest_ref
-    return text
-
-
-def grilling_review_delivery_text(review, manifest):
-    text = review["text"]
-    batch_id = manifest.get("feedbackBatchId")
-    if batch_id and "\nFeedback batch: %s" % batch_id not in text:
-        text += "\nFeedback batch: %s" % batch_id
-    manifest_ref = "grilling-review/manifests/%s.json" % review["idempotencyKey"]
     if "\nReview manifest: %s" % manifest_ref not in text:
         text += "\nReview manifest: %s" % manifest_ref
     return text
@@ -14034,65 +14001,6 @@ def clarification_review_delivery_text(review, chat_submission=None):
     if "\nAnswer manifest: %s" % manifest_ref not in text:
         text += "\nAnswer manifest: %s" % manifest_ref
     return text
-
-
-def approve_grilling_transition(run_id, review, manifest):
-    """Lock exact approved Grilling bytes, then publish Plan-running meta last."""
-    if review.get("intent") != "approve":
-        return None
-    run_dir = os.path.join(RUNS, run_id)
-    manifest_ref = "grilling-review/manifests/%s.json" % review["idempotencyKey"]
-    meta = run_meta(run_id)
-    if meta.get("grillingCompletionVersion") == 1:
-        return "Fresh grilling does not accept exact approval"
-    approval = meta.get("grillingApproval")
-    expected = {
-        "sourceDigest": review["source"]["digest"],
-        "generation": review["source"]["generation"],
-        "manifest": manifest_ref,
-    }
-    if isinstance(approval, dict):
-        if all(approval.get(key) == value for key, value in expected.items()) \
-                and meta.get("phase") == "plan":
-            return None
-        return "grilling approval conflicts with existing transition"
-    if meta.get("phase") != "grilling" or meta.get("status") != "running":
-        return "grilling gate is busy or no longer open"
-    try:
-        with open(os.path.join(run_dir, "grilling.mdx"), "rb") as handle:
-            source = handle.read(MAX_FEEDBACK_FILE_BYTES + 1)
-    except OSError:
-        return "grilling source is unavailable"
-    if hashlib.sha256(source).hexdigest() != expected["sourceDigest"]:
-        return "grilling source changed before transition"
-    brief = os.path.join(run_dir, "inputs", "grilling-brief.md")
-    try:
-        os.makedirs(os.path.dirname(brief), mode=0o700, exist_ok=True)
-        fd = os.open(brief, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(source)
-            handle.flush()
-            os.fsync(handle.fileno())
-    except FileExistsError:
-        if os.path.islink(brief):
-            return "approved grilling brief path is unsafe"
-        try:
-            with open(brief, "rb") as handle:
-                if handle.read() != source:
-                    return "approved grilling brief conflicts with existing input"
-        except OSError:
-            return "approved grilling brief is unreadable"
-    except OSError:
-        return "could not save approved grilling brief"
-    approved_at = manifest.get("createdAt") or _feedback_now()
-    meta["grillingApproval"] = dict(expected, approvedAt=approved_at)
-    meta["mode"] = "gated"
-    meta["phase"] = "plan"
-    meta["status"] = "running"
-    meta["qaEmbeddedInRecap"] = True
-    if not _write_run_meta(run_id, meta):
-        return "approved brief saved but Plan transition could not be published"
-    return None
 
 
 def _feedback_root(run_id):
@@ -14246,7 +14154,7 @@ def validate_feedback_draft(raw, run_id=None):
         return None, "invalid artifact component"
     owner = artifact.get("phaseOwner")
     if owner not in (
-            "clarification", "grilling", "planning", "plan", "build", "verify", "ship",
+            "clarification", "planning", "plan", "build", "verify", "ship",
             "mvp", "review", "qa", "recap", "present"):
         return None, "invalid artifact phase owner"
     sources = artifact.get("sourcePaths")
@@ -14618,8 +14526,9 @@ def record_feedback(run_id, feedback):
     """Record exact feedback against the live final artifact that received it."""
     path = os.path.join(RUNS, run_id, "feedback.md")
     meta = run_meta(run_id)
-    if meta.get("lifecycleVersion") in (3, 4) and meta.get("phase") == SHIP_PHASE:
-        source_rel = "ship/ship.mdx"
+    if meta.get("lifecycleVersion") in (3, 4) and meta.get("phase") in run_lifecycle.SHIP_GATE_PHASES:
+        source_rel = ("pr-body.md" if meta.get("lifecycleVersion") == 4
+                      and os.path.isfile(os.path.join(RUNS, run_id, "pr-body.md")) else "ship/ship.mdx")
         history_key = "shipFeedback"
         digest_key = "shipSha256"
     elif meta.get("phase") == PRESENT_PHASE:
@@ -14778,6 +14687,8 @@ def claim_run_status(run_id, action):
                 return None, "merge blocked by %s (%s)" % (
                     blocker["title"], blocker["runId"])
         meta["status"] = status
+        if phase in run_lifecycle.SHIP_GATE_PHASES and action in ("pr", "pr-push", "feedback"):
+            meta["shipClaim"] = action
         if not _write_run_meta(run_id, meta):
             return None, "could not save run status"
         return status, None
@@ -14798,6 +14709,7 @@ def restore_run_status(run_id, claimed_status, restore_to="awaiting-gate"):
             except (OSError, merge_queue.ProtocolError):
                 return False
         meta["status"] = restore_to
+        meta.pop("shipClaim", None)
         return _write_run_meta(run_id, meta)
 
 
@@ -15234,7 +15146,7 @@ def flush_follow_ups(run_id, now=None):
         last = state.get("lastAttemptAt")
         if last is not None and now - last < FOLLOW_UP_RETRY_SECONDS:
             return False
-        if (any(item.get("source") not in UNQUEUED_SOURCES and not item.get("orc") for item in state["items"])
+        if (_has_queued_change(state)
                 and hold_for_turn(run_id, run_meta(run_id), state)):
             write_follow_ups(run_id, state, "schedule")
             return False
@@ -15408,27 +15320,89 @@ def focus_wants_turn(run_id, meta, queue):
 
 def focus_shipped(meta):
     """The run has reached its Ship stop, whatever it does there now."""
-    return meta.get("phase") == SHIP_PHASE or is_final_landing_phase(meta.get("phase"))
+    return is_final_landing_phase(meta.get("phase"))
 
 
-def low_queue_waiting(run_id, meta, queue, resumed=False, has_place=False):
-    """`focus_waiting` for Queue mode. A build at Ship without the place is
-    delivering (opening a PR, resolving a merge conflict), which the queue
-    leaves alone, and one with the place is making changes."""
+def _has_queued_change(queue):
+    """Whether `queue` holds user-directed changes rather than delivery
+    actions (`ship-action`), inter-run notes (`orc-note`), or Orc notices."""
+    return any(item.get("source") not in UNQUEUED_SOURCES and not item.get("orc")
+               for item in (queue.get("items") or ()))
+
+
+def _ship_gate_stamp(run_id):
+    """Revision stamp of the run's published Ship proof, or empty when
+    none is on disk. Reopening Ship atomically replaces the file, changing
+    the stamp even when meta stayed at `awaiting-gate`."""
+    run_dir = os.path.join(RUNS, run_id)
+    for filename in ("delivery-authority.json", "verification-receipt.json"):
+        try:
+            st = os.stat(os.path.join(run_dir, filename))
+        except OSError:
+            continue
+        return "%s:%d:%d:%d" % (filename, st.st_mtime_ns, st.st_size, st.st_ino)
+    return ""
+
+
+def _at_ship_stop(meta):
+    """Whether a build has opened its Ship stop (or is opening/pushing a PR
+    or resolving a merge conflict at Ship), so Queue mode can hand off."""
+    if not power_mode.builds(meta):
+        return False
+    if at_final_landing_stop(meta):
+        return True
+    return focus_shipped(meta) and (
+        isinstance(meta.get("mergeConflict"), dict)
+        or meta.get("shipClaim") in ("pr", "pr-push")
+    )
+
+
+def _making_ship_changes(run_id, meta, state):
+    """Whether `run_id` was already at its Ship stop when Queue mode gave
+    it the slot for follow-up changes that have not opened a fresh Ship stop."""
+    tracked = (state.get("shipChanges") or {}).get(run_id)
+    if tracked is None or not at_final_landing_stop(meta):
+        return False
+    return tracked == _ship_gate_stamp(run_id)
+
+
+def _has_active_place(run_id, meta, focus):
+    """Whether `run_id` currently holds a place in Queue mode that takes
+    new changes directly. Once a build opens its Ship stop, a stale `turn`
+    or `kept` place no longer counts unless the user started it by hand or
+    Queue mode resumed it for changes there."""
+    if run_id in (focus.get("beside") or ()) or queue_place(run_id) == "hand":
+        return True
+    if _at_ship_stop(meta):
+        return _making_ship_changes(run_id, meta, focus)
+    return run_id in (focus.get("active") or ()) or bool(queue_place(run_id))
+
+
+def low_queue_waiting(run_id, meta, queue, resumed=False, has_place=False, ship_changes=False):
+    """`focus_waiting` for Queue mode. A build at its Ship stop hands off
+    immediately unless Queue mode gave it the slot for follow-up changes
+    there. A build at Ship without the place is delivering (opening a PR,
+    resolving a merge conflict), which the queue leaves alone, and one with
+    the place is making changes."""
     if focus_wants_turn(run_id, meta, queue):
         return False
     if power_mode.builds(meta) and focus_shipped(meta) and not queue.get("focusPaused"):
+        if _at_ship_stop(meta) and not ship_changes:
+            return True
         return not (has_place and not queue.get("runPause")
-                    and (resumed or _terminal_session_activity(run_id) == "running"))
+                    and (resumed or _terminal_session_activity(run_id) == "running"
+                         or _has_queued_change(queue)))
     return focus_waiting(run_id, meta, queue, resumed)
 
 
-def low_queue_keeps(run_id, meta, queue, resumed=False):
-    """Whether the run working in Queue mode keeps its place. A build keeps it
-    until Ship, and a plan until it is ready to read, so one waiting for the
-    user's answer still holds the line. Pause, Stop and a failed turn give it
-    up, and so does Ship once the turn that reached it ends."""
+def low_queue_keeps(run_id, meta, queue, resumed=False, ship_changes=False):
+    """Whether the run working in Queue mode keeps its place. A build keeps
+    it until its Ship stop opens, and a plan until it is ready to read, so
+    one waiting for the user's answer still holds the line. Pause, Stop and
+    a failed turn give it up, and so does Ship as soon as it opens."""
     if queue.get("runPause") or waiting_for_start(meta) or headless_turn_failure(run_id):
+        return False
+    if _at_ship_stop(meta) and not ship_changes:
         return False
     working = resumed or _terminal_session_activity(run_id) == "running"
     if not working and queue.get("held") and not queue.get("focusPaused"):
@@ -15436,11 +15410,10 @@ def low_queue_keeps(run_id, meta, queue, resumed=False):
         queue = displayed_follow_ups(run_id)
         if queue.get("held") and not queue.get("focusPaused"):
             return False
-    if working or queue.get("items"):
+    if working or _has_queued_change(queue):
         return True
     if power_mode.builds(meta):
-        return not (at_final_landing_stop(meta)
-                    or (focus_shipped(meta) and isinstance(meta.get("mergeConflict"), dict)))
+        return not _at_ship_stop(meta)
     return planning_run(meta) and not planning_complete(meta)
 
 
@@ -15456,8 +15429,7 @@ def hold_for_turn(run_id, meta, state):
         return True
     config = read_config()[0]
     if (not runs_schedules() or power_mode.mode(config) != "low" or not low_queue_member(meta, config)
-            or power_mode.has_place(run_id, power_mode.read_focus(CONFIG_DIR))
-            or queue_place(run_id)
+            or _has_active_place(run_id, meta, power_mode.read_focus(CONFIG_DIR))
             or pending_question(meta, os.path.join(RUNS, run_id))):
         return False
     # Resuming must not send what a Stop or a failed delivery holds.
@@ -15493,8 +15465,11 @@ def send_in_turn(run_id, pane, text, **options):
 
 
 def _focus_started(run_id):
-    match = re.search(r"-(\d{8})-(\d{4,6})$", run_id)
-    return match.group(1) + match.group(2).ljust(6, "0") if match else ""
+    match = _RUN_ID_STAMP_RE.search(run_id)
+    if not match:
+        return ""
+    seq = int(match.group(3)) if match.group(3) else 1
+    return "%s%s-%06d" % (match.group(1), match.group(2).ljust(6, "0"), seq)
 
 
 PAUSES_FILE = ".pauses.json"
@@ -15539,6 +15514,18 @@ def focus_pause(run_id):
     if interrupt_run_turn(run_id, run_meta(run_id)) is None:
         note_pause(run_id, "queue")
     return True
+
+
+def _defer_focus_pause(run_id):
+    """Hold a run for its queue turn without interrupting the active turn,
+    for an answered question that just switched to a build and will stop cleanly."""
+    with follow_up_lock(run_id):
+        state = read_follow_ups(run_id)
+        if state.get("held"):
+            return False
+        state.update(held=True, focusPaused=_feedback_now())
+        _queue_focus_note(state)
+        return write_follow_ups(run_id, state, "schedule")
 
 
 def _queue_focus_note(state):
@@ -15597,7 +15584,8 @@ def _existing_queue_exempt_runs(config, names=None):
     names = _run_names() if names is None else names
     exempt = []
     for name in names:
-        if not low_queue_member(run_meta(name), config):
+        meta = run_meta(name)
+        if not low_queue_member(meta, config) or _at_ship_stop(meta):
             continue
         held = read_follow_ups(name)
         if held.get("focusPaused") and not held.get("runPause"):
@@ -15677,7 +15665,8 @@ def _reset_queue_places(names, exempt, *, forget_starts):
             power_mode.write_focus(state, CONFIG_DIR)
 
 
-def _schedule_focus_locked(names=None, *, prioritise=None, start=None, metas=None, exempt=None):
+def _schedule_focus_locked(names=None, *, prioritise=None, start=None, metas=None, exempt=None,
+                           defer_pause=None):
     """Scheduling pass body; caller must hold `power_mode.focus_lock(CONFIG_DIR)`."""
     names = _run_names() if names is None else names
     state = power_mode.read_focus(CONFIG_DIR)
@@ -15740,16 +15729,25 @@ def _schedule_focus_locked(names=None, *, prioritise=None, start=None, metas=Non
             CONFIG_DIR,
         )
     previous = state = _queue_places(queued, state, places, start)
+    prev_active = set(previous.get("active") or [])
+    ship_changes = {
+        name: stamp for name, stamp in (previous.get("shipChanges") or {}).items()
+        if low and name in prev_active and name in metas
+        and _making_ship_changes(name, metas[name], previous)
+    }
 
     def member(name):
-        meta, queue, again = metas[name], held[name], name in resumed
+        meta, queue, again = metas[name], held[name], name in resumed or name == defer_pause
         row = {"id": name, "started": _focus_started(name), "lane": lanes.get(name)}
         if not low:
             return {**row, "waiting": focus_waiting(name, meta, queue, again)}
-        active = name in (previous.get("active") or [])
+        active = name in prev_active
+        changes = name in ship_changes
         return {**row, "waiting": low_queue_waiting(name, meta, queue, again,
-                                                    power_mode.has_place(name, previous)),
-                "keeps": active and low_queue_keeps(name, meta, queue, again),
+                                                    power_mode.has_place(name, previous),
+                                                    ship_changes=changes),
+                "keeps": active and low_queue_keeps(name, meta, queue, again,
+                                                    ship_changes=changes),
                 "shipped": power_mode.builds(meta) and focus_shipped(meta)}
 
     members = [member(name) for name in queued]
@@ -15763,13 +15761,28 @@ def _schedule_focus_locked(names=None, *, prioritise=None, start=None, metas=Non
     for name in state["queue"]:
         if name in runnable or name in waiting:
             continue
-        if not held[name].get("held") and focus_pause(name):
+        pause_fn = _defer_focus_pause if name == defer_pause else focus_pause
+        if not held[name].get("held") and pause_fn(name):
             state["paused"].append(name)
         elif held[name].get("focusPaused"):
             state["paused"].append(name)
+    active_set = set(state["active"])
+    next_ship_changes = {name: stamp for name, stamp in ship_changes.items() if name in active_set}
+    starting_ship_changes = set()
+    if low:
+        for name in state["active"]:
+            if (name not in next_ship_changes and held[name].get("focusPaused")
+                    and not held[name].get("runPause") and name not in state["paused"]
+                    and name in metas and power_mode.builds(metas[name])
+                    and at_final_landing_stop(metas[name])):
+                next_ship_changes[name] = _ship_gate_stamp(name)
+                starting_ship_changes.add(name)
+    if next_ship_changes:
+        state["shipChanges"] = next_ship_changes
     # A resumed run's messages go out below, and the send asks whose turn it is.
     if limited:
         power_mode.write_focus(state, CONFIG_DIR)
+    resumed = {name: at for name, at in resumed.items() if name in runnable}
     # A run that stopped for the user, left the queue, or became the
     # active run releases Orc's queue hold; user Stops stay untouched.
     for name in names:
@@ -15778,6 +15791,12 @@ def _schedule_focus_locked(names=None, *, prioritise=None, start=None, metas=Non
                              and not focus_needs_input(name, metas[name]))
             if focus_resume(name, note=name in runnable or outside_queue) and name in runnable:
                 resumed[name] = now
+            elif name in starting_ship_changes:
+                next_ship_changes.pop(name, None)
+    if next_ship_changes:
+        state["shipChanges"] = next_ship_changes
+    else:
+        state.pop("shipChanges", None)
     if resumed:
         state["resumedAt"] = resumed
     if lanes:
@@ -15786,7 +15805,8 @@ def _schedule_focus_locked(names=None, *, prioritise=None, start=None, metas=Non
     return state if limited else None
 
 
-def schedule_focus(names=None, *, prioritise=None, start=None, metas=None, exempt=None):
+def schedule_focus(names=None, *, prioritise=None, start=None, metas=None, exempt=None,
+                   defer_pause=None):
     """One pass of run-queue scheduling.
 
     In Queue mode only the top-priority working run (plus any run explicitly
@@ -15805,7 +15825,8 @@ def schedule_focus(names=None, *, prioritise=None, start=None, metas=None, exemp
     if not runs_schedules():
         return None
     with power_mode.focus_lock(CONFIG_DIR):
-        return _schedule_focus_locked(names, prioritise=prioritise, start=start, metas=metas, exempt=exempt)
+        return _schedule_focus_locked(names, prioritise=prioritise, start=start, metas=metas,
+                                      exempt=exempt, defer_pause=defer_pause)
 
 
 def focus_marks(state):
@@ -16062,6 +16083,10 @@ def headless_turn_failure(run_id):
 
 
 RELATED_FIX_MERGED_WINDOW_SECONDS = 48 * 3600
+_COMMIT_SHA_RE = re.compile(r"[0-9a-f]{4,64}")
+_COMMIT_ANCESTOR_CACHE = collections.OrderedDict()
+_COMMIT_ANCESTOR_CACHE_LOCK = threading.Lock()
+_COMMIT_ANCESTOR_CACHE_LIMIT = 1024
 
 
 def _iso_epoch(value):
@@ -16078,40 +16103,132 @@ def _run_repo_key(meta):
     return canonical_path(repo) if isinstance(repo, str) and repo else None
 
 
-def fix_run_state(meta):
+def _run_repo_dir(meta):
+    for key in ("mainRepoPath", "repoPath"):
+        raw = meta.get(key)
+        if isinstance(raw, str) and raw.strip():
+            expanded = os.path.expanduser(raw.strip())
+            if os.path.isdir(expanded):
+                return expanded
+    return None
+
+
+def _settled_runs():
+    try:
+        config, _, error = read_config()
+    except OSError:
+        return {}
+    return {} if error else sidebar_settled_state(config)
+
+
+def _is_settled_run(settled_runs, run_id):
+    return isinstance(settled_runs, dict) and type(settled_runs.get(run_id)) in (int, float)
+
+
+def _hex_sha(value):
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip().lower()
+    return cleaned if _COMMIT_SHA_RE.fullmatch(cleaned) else None
+
+
+def _commit_is_ancestor(repo_dir, older, newer):
+    older_sha = _hex_sha(older)
+    newer_sha = _hex_sha(newer)
+    if not older_sha or not newer_sha:
+        return None
+    if older_sha == newer_sha:
+        return True
+    if not repo_dir or not collision_radar.git_dirs(repo_dir)[0]:
+        return None
+    cache_key = (
+        (repo_dir, older_sha, newer_sha)
+        if len(older_sha) >= 40 and len(newer_sha) >= 40 else None
+    )
+    if cache_key is not None:
+        with _COMMIT_ANCESTOR_CACHE_LOCK:
+            cached = _COMMIT_ANCESTOR_CACHE.get(cache_key)
+            if cached is not None:
+                _COMMIT_ANCESTOR_CACHE.move_to_end(cache_key)
+                return cached
+    res = collision_radar.run_git(
+        repo_dir, "merge-base", "--is-ancestor", older_sha, newer_sha,
+        timeout=3, readonly=True,
+    )
+    if res is None or res.returncode not in (0, 1):
+        return None
+    answer = res.returncode == 0
+    if cache_key is not None:
+        with _COMMIT_ANCESTOR_CACHE_LOCK:
+            _COMMIT_ANCESTOR_CACHE[cache_key] = answer
+            _COMMIT_ANCESTOR_CACHE.move_to_end(cache_key)
+            while len(_COMMIT_ANCESTOR_CACHE) > _COMMIT_ANCESTOR_CACHE_LIMIT:
+                _COMMIT_ANCESTOR_CACHE.popitem(last=False)
+    return answer
+
+
+def _run_branched_at(run_id):
+    """When this run cut its branch, as an epoch timestamp, or None when
+    unknown. Prefers the build-spec freeze time recorded by orc-worktree,
+    then the start timestamp embedded in the run id."""
+    auth_path = os.path.join(RUNS, run_id, "inputs", "build-spec", "authority.json")
+    try:
+        data = json.loads(stat_cache.RUN_FILES.read(auth_path))
+    except (OSError, ValueError):
+        data = None
+    if isinstance(data, dict):
+        frozen = _iso_epoch(data.get("frozenAt"))
+        if frozen is not None:
+            return frozen
+    return _run_name_started_at(run_id)
+
+
+def fix_run_state(meta, *, settled=False):
     """"merged" once a fix run's change landed, "working" while it may still
     land, or None once it no longer stands: gone, failed to launch, cancelled,
-    failed, or finished without merging."""
+    failed, finished without merging, or settled without merging."""
     if not isinstance(meta, dict) or not meta or meta.get("launchFailure"):
         return None
     status = meta.get("status")
-    if status in ("cancelled", "complete", "failed"):
+    if status in ("merged", "merged-to-parent"):
+        return "merged"
+    if settled or status in ("cancelled", "complete", "failed"):
         return None
-    return "merged" if status in ("merged", "merged-to-parent") else "working"
+    return "working"
 
 
-def check_fix_run(run_ids):
+def check_fix_run(run_ids, settled_runs=None):
     """The latest run started to fix a failed check that still stands for it,
     as `{id, title, state}`, so a check whose fix run no longer stands fails
     again and offers Fix it."""
-    for run_id in reversed(run_ids or []):
+    if not run_ids:
+        return None
+    if settled_runs is None:
+        settled_runs = _settled_runs()
+    for run_id in reversed(run_ids):
         meta = run_meta(run_id) if run_relationships.valid_run_id(run_id) else {}
-        state = fix_run_state(meta)
+        state = fix_run_state(meta, settled=_is_settled_run(settled_runs, run_id))
         if state:
             return {"id": run_id, "title": meta.get("title") or run_id, "state": state}
     return None
 
 
-def related_fix_candidates(run_id, meta):
+def related_fix_candidates(run_id, meta, settled_runs=None):
     """Other build runs in the same repository that could already be fixing
-    an on-main check failure: builds still in progress, plus builds that merged
-    in the last two days without already being this run's base commit. A
-    failed, finished or long-merged run, or an Orchestrate worker task, is
-    never offered."""
+    an on-main check failure: live builds, plus recent merges whose changes
+    were not already in this run's base commit (or merged after it branched
+    when commit history cannot be checked). Settled unmerged runs, failed or
+    finished unmerged runs, launch failures, and Orchestrate worker tasks are
+    excluded."""
     repo = _run_repo_key(meta)
     if not repo:
         return []
+    if settled_runs is None:
+        settled_runs = _settled_runs()
     base_commit = meta.get("buildBaseCommit")
+    repo_dir = _run_repo_dir(meta)
+    branched_at = None
+    branched_checked = False
     now = time.time()
     merged_cutoff = now - RELATED_FIX_MERGED_WINDOW_SECONDS
     candidates = []
@@ -16130,7 +16247,9 @@ def related_fix_candidates(run_id, meta):
                 or is_orchestration_worker(other_meta)
                 or other_meta.get("lifecycleVersion") in (1, 2)):
             continue
-        state = fix_run_state(other_meta)
+        state = fix_run_state(other_meta, settled=_is_settled_run(settled_runs, other_id))
+        if not state:
+            continue
         merged = state == "merged"
         if not merged and other_meta.get("status") not in LIVE_STATUSES:
             continue
@@ -16141,9 +16260,22 @@ def related_fix_candidates(run_id, meta):
         except OSError:
             mtime = 0
         recency = _iso_epoch(other_meta.get("mergedAt")) or mtime
-        if merged and (recency < merged_cutoff
-                       or (base_commit and other_meta.get("mergeCommit") == base_commit)):
-            continue
+        if merged:
+            if recency < merged_cutoff:
+                continue
+            ancestor = _commit_is_ancestor(
+                repo_dir or _run_repo_dir(other_meta),
+                other_meta.get("mergeCommit"),
+                base_commit,
+            )
+            if ancestor is True:
+                continue
+            if ancestor is None:
+                if not branched_checked:
+                    branched_at = _run_branched_at(run_id)
+                    branched_checked = True
+                if branched_at is not None and recency and recency <= branched_at:
+                    continue
         prompt_path = os.path.join(RUNS, other_id, "inputs", "start-prompt.txt")
         try:
             prompt_text = stat_cache.RUN_FILES.read(prompt_path)[:4000]
@@ -16171,16 +16303,28 @@ def checks_with_fix_runs(rows, run_id=None, meta=None):
     Pull request panel alike."""
     shown = []
     need_related = False
+    settled_runs = None
     for row in rows:
         row = dict(row)
-        fix = check_fix_run(row.pop("fixRuns", None))
+        fix_ids = row.pop("fixRuns", None)
+        if fix_ids:
+            if settled_runs is None:
+                settled_runs = _settled_runs()
+            fix = check_fix_run(fix_ids, settled_runs=settled_runs)
+        else:
+            fix = None
         if fix:
             row["fix"] = fix
         elif row.get("status") == "fail" and row.get("onMain") is True:
             need_related = True
         shown.append(row)
     if need_related and run_id:
-        candidates = related_fix_candidates(run_id, meta if isinstance(meta, dict) else run_meta(run_id))
+        if settled_runs is None:
+            settled_runs = _settled_runs()
+        candidates = related_fix_candidates(
+            run_id, meta if isinstance(meta, dict) else run_meta(run_id),
+            settled_runs=settled_runs,
+        )
         if candidates:
             for row in shown:
                 related = run_checks.match_related_fix_run(row, candidates)
@@ -16229,7 +16373,6 @@ def run_chat_payload(run_id, cursor=None):
     payload["autoMergeChanges"] = auto_merge_changes(run_id)
     payload["mergeConfirmation"] = merge_confirmation(run_id, meta)
     payload["deploy"] = run_deploy_view(run_id, meta)
-    payload["catchUp"] = run_catch_up.view(os.path.join(RUNS, run_id))
     return payload
 
 
@@ -16237,12 +16380,20 @@ def run_factory_payload(run_id):
     """GET /api/runs/<id>/factory: what the Factory tab draws for one run. That
     is the model and effort its own agent runs on, the subagents its transcript
     records and its Orchestrate tasks, without the conversation /chat carries.
-    Each subagent and task carries its estimated ``cost`` in dollars at API
-    rates, None when none of its models has a price or nothing is recorded."""
+    Each subagent and task carries its ``tokens`` and its estimated ``cost``
+    in dollars at API rates, each None when nothing is recorded (and the cost
+    when none of its models has a price)."""
     billed = {}
     payload = run_chat.crew(run_meta(run_id), billed=billed)
     for agent in payload["subagents"]:
-        agent["cost"] = usage_cost(billed.get(agent.get("id"), ()))
+        calls = billed.get(agent.get("id"), ())
+        if calls:
+            tokens, agent["cost"] = usage_totals(calls)
+            # A harness that keeps no total of its own still has the calls it billed.
+            if agent.get("tokens") is None:
+                agent["tokens"] = tokens
+        else:
+            agent.setdefault("cost", None)
     try:
         rows = run_tasks.list_tasks(CONFIG_DIR, run_id)
         sends = run_tasks.list_sends(CONFIG_DIR, run_id)
@@ -16258,7 +16409,7 @@ def factory_task_with_cost(task):
     child = task["childRunId"]
     meta = run_meta(child) if run_tasks.valid_run_id(child) else None
     usage = task_worker_usage(task, meta) if meta else None
-    task["cost"] = usage_cost(usage["calls"]) if usage else None
+    task["tokens"], task["cost"] = usage_totals(usage["calls"]) if usage else (None, None)
     return task
 
 
@@ -16639,6 +16790,67 @@ NEW_CONV_PASTE_VERIFY_ATTEMPTS = 20
 FOLLOW_UP_LAUNCH_CHOICES = ("agent", "claudeAccount", "model", "effort", "orchestration")
 
 
+def _queue_continued_answer(run_id):
+    """Schedule a question run that just turned into a build. When another
+    run holds the queue slot, hold this run cleanly without interrupting its
+    active turn so it can tell the user it is queued and stop."""
+    if not runs_schedules():
+        return None
+    meta = run_meta(run_id)
+    if not focus_queue_member(meta):
+        return None
+    config = read_config()[0]
+    low = power_mode.mode(config) == "low"
+    scheduled = low_queue_member(meta, config) if low else bool(focus_lane(meta)[0])
+    if not scheduled:
+        return None
+    state = schedule_focus(defer_pause=run_id)
+    if state is not None:
+        invalidate_runs_body(queue_changed=True)
+    return focus_marks(state or {}).get(run_id)
+
+
+def _in_place_continuation(run_id, text, project, *, action, label, reopened=False):
+    cwd = configured_repo_cwd(project)
+    # Without its conversation there is no turn to build in, and a delegated
+    # task's answer is its parent's result, which must stay an answer.
+    if not cwd or not delivery_pane(run_id) or run_tasks.task_by_child(CONFIG_DIR, run_id):
+        return None
+    try:
+        with RUN_STATUS_LOCK:
+            result = action(CONFIG_DIR, os.path.join(RUNS, run_id), cwd, text)
+    except (OSError, ValueError) as exc:
+        print("orc-ui: %s %s: %s" % (run_id, label, exc), file=sys.stderr)
+        return None
+    finally:
+        invalidate_runs_body()
+    unsettle_messaged_run(run_id)
+    run_dir = os.path.join(RUNS, run_id)
+    mark = _queue_continued_answer(run_id)
+    extra = {"reopened": True} if reopened else {}
+    if mark and mark.get("paused"):
+        queue_name = "This project's queue" if mark.get("scope") == "project" else "Queue mode"
+        pos = mark["position"]
+        verb = ("reopened for the follow-up fix" if reopened
+                else "switched from a question to a build")
+        return {
+            "ok": True, "state": "continued", **extra, "runId": run_id,
+            "project": result.get("project"),
+            "queued": True, "queuePosition": pos,
+            "instructions": (
+                "[orc hook] %s queued this build at #%d behind another active run. "
+                "Do not run `orc-worktree` or edit files in this turn. Reply in one short "
+                "sentence saying this run has %s and is "
+                "queued at #%d to start when its turn comes, then end your turn."
+                % (queue_name, pos, verb, pos)
+            ),
+        }
+    return {"ok": True, "state": "continued", **extra, "runId": run_id,
+            "project": result.get("project"),
+            "instructions": harness_context.turn_policy(
+                run_meta(run_id), run_dir=run_dir, config_dir=CONFIG_DIR)}
+
+
 def continue_answer(run_id, text, project):
     """Turn an answered question into its follow-up's change run, in place,
     or None when it cannot be and a child run takes the work as before.
@@ -16649,26 +16861,19 @@ def continue_answer(run_id, text, project):
     is sent to a session here. That turn began while the run was an answer,
     which takes no Orchestrate or ownership instructions, so the
     reply carries the ones the change run takes from now on."""
-    cwd = configured_repo_cwd(project)
-    # Without its conversation there is no turn to build in, and a delegated
-    # task's answer is its parent's result, which must stay an answer.
-    if not cwd or not delivery_pane(run_id) or run_tasks.task_by_child(CONFIG_DIR, run_id):
-        return None
-    try:
-        with RUN_STATUS_LOCK:
-            result = run_relationships.continue_question(
-                CONFIG_DIR, os.path.join(RUNS, run_id), cwd, text)
-    except (OSError, ValueError) as exc:
-        print("orc-ui: %s stays an answer: %s" % (run_id, exc), file=sys.stderr)
-        return None
-    finally:
-        invalidate_runs_body()
-    unsettle_messaged_run(run_id)
-    run_dir = os.path.join(RUNS, run_id)
-    return {"ok": True, "state": "continued", "runId": run_id,
-            "project": result.get("project"),
-            "instructions": harness_context.turn_policy(
-                run_meta(run_id), run_dir=run_dir, config_dir=CONFIG_DIR)}
+    return _in_place_continuation(
+        run_id, text, project,
+        action=run_relationships.continue_question, label="stays an answer",
+        reopened=False)
+
+
+def reopen_merged_run(run_id, text, project):
+    """Reopen a single-repository v4 merged run in place for a follow-up fix,
+    or None when it cannot be and a child run takes the work instead."""
+    return _in_place_continuation(
+        run_id, text, project,
+        action=run_relationships.reopen_merged, label="stays merged",
+        reopened=True)
 
 
 # What the plan page's Builds with row may choose for the run Start work
@@ -16881,6 +17086,41 @@ def builtin_harnesses_js():
             + json.dumps(harnesses.builtin_state()).replace("<", "\\u003c") + ";")
 
 
+def claude_signed_in_js(probe=True):
+    """Whether Claude Code is installed and signed in, which decides whether
+    the page's model pickers offer Claude Code."""
+    return "window.ORC_CLAUDE_SIGNED_IN = %s;" % (
+        "true" if AGENT_ACCOUNTS.claude_signed_in(probe=probe) else "false")
+
+
+def codex_signed_in_js(probe=True):
+    """Whether Codex is installed and signed in, which decides whether the
+    page's model pickers offer Codex."""
+    return "window.ORC_CODEX_SIGNED_IN = %s;" % (
+        "true" if AGENT_ACCOUNTS.codex_signed_in(probe=probe) else "false")
+
+
+def agent_signed_in(agent, probe=True):
+    """Whether ``agent`` is signed in and offered to launch new runs."""
+    if agent == "claude":
+        return AGENT_ACCOUNTS.claude_signed_in(probe=probe)
+    if agent == "codex":
+        return AGENT_ACCOUNTS.codex_signed_in(probe=probe)
+    return agent in NEW_CONV_AGENTS
+
+
+def default_launch_agent(probe=True):
+    """The first signed-in agent (Claude Code, Codex, then built-in/plugin harnesses)."""
+    if AGENT_ACCOUNTS.claude_signed_in(probe=probe):
+        return "claude"
+    if AGENT_ACCOUNTS.codex_signed_in(probe=probe):
+        return "codex"
+    for candidate in harnesses.agents():
+        if candidate not in harnesses.CORE_AGENTS:
+            return candidate
+    return "claude"
+
+
 def valid_launch_fast(agent, model, fast):
     if fast == "ultrafast":
         return agent == "codex" and model == "gpt-6.2-sol"
@@ -16924,8 +17164,9 @@ def valid_launch_effort(agent, effort, model=None, mode="orc"):
         return True
     if agent != "codex" or effort != "ultra":
         return False
-    model = model or model_defaults.launch_default(agent)
-    return model in launch_effort_capabilities()[agent]["ultraModels"]
+    capabilities = launch_effort_capabilities().get(agent) or {}
+    model = model or capabilities.get("defaultModel") or model_defaults.launch_default(agent)
+    return model in capabilities.get("ultraModels", ())
 
 
 def launch_model_effort_args(agent, data, mode="orc"):
@@ -17144,7 +17385,7 @@ def stub_title(prompt):
         return "image task (retitle pending)"
     if len(clean) <= 80:
         return clean
-    return clean[:80].rsplit(" ", 1)[0].rstrip(" ,.;:-") + "…"
+    return clean[:79].rsplit(" ", 1)[0].rstrip(" ,.;:-") + "…"
 # END TESTABLE: dispatch-time run stub identity.
 
 
@@ -17207,9 +17448,10 @@ def _context_brief_metadata(prompt, cwd):
     }
     if len(provenance) == 3:
         result["gitProvenance"] = provenance
-    step_title = fields.get("stepTitle")
-    if isinstance(step_title, str) and step_title.strip():
-        result["stepTitle"] = step_title.strip()
+    for key in ("stepTitle", "planTitle", "seedTitle"):
+        value = fields.get(key)
+        if isinstance(value, str) and value.strip():
+            result[key] = value.strip()
     return result
 
 
@@ -17220,8 +17462,15 @@ def _prompt_seed_text(prompt):
     lines = [line.strip() for line in body.splitlines() if line.strip()]
     if not lines:
         return prompt
-    heading = next((re.sub(r"\s+#+\s*$", "", m.group(1)).strip()
-                    for line in lines if (m := re.match(r"^#\s+(.+)$", line))), None)
+    at, heading = next(((index, re.sub(r"\s+#+\s*$", "", m.group(1)).strip())
+                        for index, line in enumerate(lines)
+                        if (m := re.match(r"^#\s+(.+)$", line))), (0, None))
+    # A context brief's heading names its parent ("Context child: <title>",
+    # _capture_fork_context); the request typed under it names the new run.
+    parent = re.match(r"^(?:Context child|Follow-up):\s+(.+)$", heading or "")
+    if parent:
+        request = lines[at + 1] if at + 1 < len(lines) else ""
+        heading = parent.group(1) if not request or request.startswith("#") else request
     return re.sub(r"^(?:#{1,6}|[-*+]|\d+[.)])\s+", "", heading or lines[0]).strip() or prompt
 
 
@@ -17247,24 +17496,24 @@ def precreate_run_stub(cwd, agent, mode, prompt, adopt=None):
     written afresh in place instead. Returns (run_id, run_dir) or (None, None)."""
     context_meta = (_context_brief_metadata(prompt, cwd)
                     if mode in NEW_CONV_MODES else {})
-    # A plan's step run is named after its step, not "Context child: <plan>",
-    # and keeps that name (harness_context tells its agent so).
+    # A plan's step run or whole-plan build is named after its step or plan,
+    # not its request, and keeps that name (harness_context tells its agent so).
     step_title = context_meta.pop("stepTitle", None)
+    plan_seed = context_meta.pop("planTitle", None)
+    seed_title = context_meta.pop("seedTitle", None)
     if step_title:
         context_meta["titleFromStep"] = True
-    seed_prompt = step_title or _prompt_seed_text(prompt)
-    run_id = adopt or stub_run_id(seed_prompt, taken=lambda path: os.path.exists(path) or
-                                  (Path(CONFIG_DIR) / 'orchestration' / (os.path.basename(path) + '.json')).exists())
-    run_dir = os.path.join(RUNS, run_id)
+    elif plan_seed:
+        context_meta["titleFromPlan"] = True
+    seed_prompt = step_title or plan_seed or seed_title or _prompt_seed_text(prompt)
     meta = {
-        "runId": run_id,
         "source": context_meta.get("source", "prompt"),
         "sourceRef": context_meta.get("sourceRef", stub_slug(seed_prompt)),
         "title": stub_title(seed_prompt),
         "mainRepoPath": cwd,
         "repoPath": cwd,
         "mode": NEW_CONV_STUB_MODES.get(mode, "gated"),
-        "phase": "grilling",
+        "phase": "launching",
         "status": "running",
         "harness": agent,
         "host": socket.gethostname().split(".")[0],
@@ -17294,7 +17543,19 @@ def precreate_run_stub(cwd, agent, mode, prompt, adopt=None):
         meta.update(route=local_review.ROUTE, phase=local_review.PHASE,
                     source="local-review")
     try:
-        os.makedirs(os.path.join(run_dir, "inputs"), exist_ok=bool(adopt))
+        while True:
+            run_id = adopt or stub_run_id(seed_prompt, taken=lambda path: os.path.lexists(path) or
+                                          (Path(CONFIG_DIR) / 'orchestration' / (os.path.basename(path) + '.json')).exists())
+            run_dir = os.path.join(RUNS, run_id)
+            try:
+                os.makedirs(run_dir, exist_ok=bool(adopt))
+            except FileExistsError:
+                if adopt:
+                    raise
+            else:
+                break
+        meta["runId"] = run_id
+        os.makedirs(os.path.join(run_dir, "inputs"), exist_ok=True)
         # The earlier launch's write-once files go with it; this launch writes its own.
         stale = (os.path.join(run_dir, "inputs", "launch-delivery.json"),
                  os.path.join(run_dir, "inputs", "deferred-launch.json"),
@@ -17306,7 +17567,6 @@ def precreate_run_stub(cwd, agent, mode, prompt, adopt=None):
                 os.unlink(path)
         with open(os.path.join(run_dir, "inputs", "start-prompt.txt"), "w") as handle:
             handle.write(prompt + "\n")
-        open(os.path.join(run_dir, "grilling.mdx"), "a").close()
     except OSError:
         return None, None
     if not _write_run_meta(run_id, meta):
@@ -17319,11 +17579,11 @@ def precreate_run_stub(cwd, agent, mode, prompt, adopt=None):
     return run_id, run_dir
 
 
-# A composer request that reaches Orc twice inside this window, such as after a
-# restart mid-launch, opens the run the first one made instead of a copy.
+# A new composer request with the same contents counts as a repeat inside this
+# window. Request IDs and explicit confirmations also identify launch retries.
 COMPOSER_REPEAT_SECONDS = 5 * 60
 COMPOSER_REQUEST_FILE = os.path.join("inputs", "launch-request.json")
-# Composer launches this server is still reserving, keyed by request digest.
+# Composer launches this server is starting, keyed by request ID or legacy digest.
 _COMPOSER_LAUNCHING = {}
 _COMPOSER_LAUNCHING_LOCK = threading.Lock()
 
@@ -17339,10 +17599,36 @@ def composer_request_digest(project, mode, prompt, tickets, meeting):
     return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
 
 
-def _composer_repeat_on_disk(digest):
-    """The newest run inside the window whose saved request has `digest`, as
-    (run_id, stuck); `stuck` means it never got its agent. Cancelled and failed
-    runs do not count."""
+def _read_composer_json(path):
+    try:
+        with open(path) as handle:
+            record = json.load(handle)
+    except (OSError, ValueError):
+        return {}
+    return record if isinstance(record, dict) else {}
+
+
+def _composer_request_record(run_dir):
+    return _read_composer_json(os.path.join(run_dir, COMPOSER_REQUEST_FILE))
+
+
+def _composer_receipt_path(request_id):
+    return os.path.join(RUNS, ".composer-requests", request_id + ".json")
+
+
+def _composer_receipt(request_id):
+    if request_id:
+        receipt = _read_composer_json(_composer_receipt_path(request_id))
+        run_id = receipt.get("runId")
+        if _existing_run_id(run_id):
+            saved = _composer_request_record(os.path.join(RUNS, run_id))
+            if saved.get("requestId") == request_id and saved.get("digest") == receipt.get("digest"):
+                return receipt
+    return {}
+
+
+def _composer_repeat_on_disk(digest, request_id, confirm):
+    """Find a matching recent run, including launch records from before the index."""
     cutoff = time.time() - COMPOSER_REPEAT_SECONDS
     newest = None
     try:
@@ -17351,51 +17637,72 @@ def _composer_repeat_on_disk(digest):
         return None
     for entry in entries:
         try:
-            # A folder made inside the window was modified inside it too.
-            if not entry.is_dir() or entry.stat().st_mtime < cutoff:
+            if entry.name.startswith(".") or not entry.is_dir() or entry.stat().st_mtime < cutoff:
                 continue
-            with open(os.path.join(entry.path, COMPOSER_REQUEST_FILE)) as handle:
-                record = json.load(handle)
-        except (OSError, ValueError):
+        except OSError:
             continue
-        if not isinstance(record, dict) or record.get("digest") != digest:
+        record = _composer_request_record(entry.path)
+        if record.get("digest") != digest:
             continue
+        if request_id and record.get("requestId") == request_id:
+            return entry.name, True
         at = record.get("at")
-        if not isinstance(at, (int, float)) or at < cutoff:
+        if confirm or not isinstance(at, (int, float)) or at < cutoff:
             continue
         meta = run_meta(entry.name)
         if meta.get("status") == "cancelled" or meta.get("launchFailure"):
             continue
         if newest is None or at > newest[0]:
             newest = (at, entry.name)
-    if newest is None:
-        return None
-    return newest[1], not headless_session.read_launch(os.path.join(RUNS, newest[1]))
+    return (newest[1], False) if newest else None
 
 
-def composer_repeat(digest, claim=False):
-    """The run an identical composer request already made, as (run_id, None),
-    waiting out one this server is still reserving. Otherwise (None, launch):
-    with `claim`, `launch` registers this request until `finish_composer_launch`,
-    and names in `adopt` a stuck run to start in place."""
+def composer_repeat(digest, claim=False, request_id=None, repeat_of=None, launch_id=None):
+    """Return (reply, None) for a repeat or (None, launch) for a new start."""
     while True:
         with _COMPOSER_LAUNCHING_LOCK:
-            pending = _COMPOSER_LAUNCHING.get(digest)
+            own = _COMPOSER_LAUNCHING.get(request_id) if request_id else None
+            receipt = {} if own else _composer_receipt(request_id)
+            identity = own or receipt
+            if identity and identity.get("digest") != digest:
+                return {"state": "request-conflict"}, None
+            retry_id = receipt.get("runId")
+            pending = own
+            if not (pending or retry_id or repeat_of):
+                pending = next((launch for launch in reversed(_COMPOSER_LAUNCHING.values())
+                                if launch["digest"] == digest), None)
             if pending is None:
-                repeat = _composer_repeat_on_disk(digest)
-                if repeat and not repeat[1]:
-                    return repeat[0], None
-                launch = {"digest": digest, "adopt": repeat[0] if repeat else None,
-                          "runId": None, "reserved": threading.Event()}
+                match = ((retry_id, True) if retry_id else
+                         _composer_repeat_on_disk(digest, request_id, confirm=bool(repeat_of)))
+                adopt = None
+                previous = {}
+                if match:
+                    run_id, retry = match
+                    if request_id and not retry:
+                        return {"runId": run_id, "state": "repeat"}, None
+                    run_dir = os.path.join(RUNS, run_id)
+                    meta = run_meta(run_id)
+                    if (meta.get("launchFailure") or meta.get("status") == "cancelled"
+                            or headless_session.read_launch(run_dir)):
+                        return {"runId": run_id, "state": "started"}, None
+                    adopt = run_id
+                    previous = _composer_request_record(run_dir)
+                launch = {"digest": digest, "adopt": adopt,
+                          "requestId": previous.get("requestId", request_id),
+                          "repeatOf": previous.get("repeatOf", repeat_of),
+                          "launchId": launch_id, "runId": None, "reserved": threading.Event()}
                 if claim:
-                    _COMPOSER_LAUNCHING[digest] = launch
+                    _COMPOSER_LAUNCHING[launch["requestId"] or digest] = launch
                 return None, launch
         pending["reserved"].wait(NEW_CONV_RESERVE_WAIT)
         if pending["runId"]:
-            return pending["runId"], None
+            if request_id and pending.get("requestId") != request_id:
+                return {"runId": pending["runId"], "state": "repeat"}, None
+            return {"runId": pending["runId"], "state": "started",
+                    **({"launchId": pending["launchId"]} if request_id else {})}, None
         # Its reservation failed or is slow; look again once it has gone.
         with _COMPOSER_LAUNCHING_LOCK:
-            if _COMPOSER_LAUNCHING.get(digest) is pending:
+            if _COMPOSER_LAUNCHING.get(pending.get("requestId") or digest) is pending:
                 return None, None
 
 
@@ -17405,10 +17712,37 @@ def reserve_composer_launch(launch, run_id):
 
 
 def finish_composer_launch(launch):
+    key = launch.get("requestId") or launch["digest"]
     with _COMPOSER_LAUNCHING_LOCK:
-        if _COMPOSER_LAUNCHING.get(launch["digest"]) is launch:
-            del _COMPOSER_LAUNCHING[launch["digest"]]
+        if _COMPOSER_LAUNCHING.get(key) is launch:
+            del _COMPOSER_LAUNCHING[key]
     launch["reserved"].set()
+
+
+def _composer_ticket_images(run_id, record):
+    if "ticketImages" in record:
+        return record["ticketImages"]
+    # An older launch saved its prompt after appending the ticket images.
+    try:
+        with open(os.path.join(RUNS, run_id, "inputs", "start-prompt.txt")) as handle:
+            _, paths = run_chat.split_attachments(handle.read())
+    except (OSError, UnicodeError):
+        return None
+    return [os.path.basename(path) for path in paths
+            if os.path.dirname(path) == ticket_image_dir()]
+
+
+def _copied_ticket_images(copy):
+    """Images kept with an edited ticket badge must belong to its source run."""
+    if not isinstance(copy, dict) or not _existing_run_id(copy.get("runId")):
+        raise ValueError("The source run for this note is unavailable")
+    source = copy["runId"]
+    record = _composer_request_record(os.path.join(RUNS, source))
+    allowed = _composer_ticket_images(source, record) or []
+    images = copy.get("images", [])
+    if not isinstance(images, list) or any(not isinstance(name, str) or name not in allowed for name in images):
+        raise ValueError("The source note's images are unavailable")
+    return images
 
 
 def stub_run_entry(run_id, run_dir):
@@ -17422,8 +17756,7 @@ def stub_run_entry(run_id, run_dir):
     except (OSError, ValueError):
         return None
     return {"id": run_id, "mtime": time.time(), "meta": meta, "files": [],
-            "versions": {}, "planLatestFeedback": [],
-            "grillingLatestFeedback": [], "pending": True}
+            "versions": {}, "planLatestFeedback": [], "pending": True}
 
 
 def record_launch_failure(run_id, stage, message):
@@ -17485,29 +17818,67 @@ def orchestrator_run_mode(kind, review=False, follows=False):
     return "orc" if follows else "orc-plan"
 
 
+def orchestrator_continue_run(run_id, prompt, launch=None):
+    """Send an approved Continue card's prompt to the run it continues. With
+    ``launch`` naming a runner other than the run's own, switch the run's
+    session to it and send the prompt with the switch, through the chat's
+    Switch & continue path, which stops a running turn first; otherwise the
+    prompt queues as a chat message. Returns the run ID or raises with the
+    reason."""
+    if not run_relationships.valid_run_id(run_id) or not os.path.isdir(os.path.join(RUNS, run_id)):
+        raise ValueError("The PR's run %s is no longer on this machine." % run_id)
+    meta = run_meta(run_id)
+    data = {"text": prompt}
+    action, path = "chat_send", "/runs/%s/chat-send" % run_id
+    if launch and not _same_runner(meta, launch):
+        data = {"agent": launch["agent"], "expectedOwner": run_rescue.owner(meta), "prompt": prompt,
+                **{key: launch[key] for key in ("model", "effort", "fast") if launch.get(key)}}
+        token = (meta.get("sessionRescue") or {}).get("token")
+        if token:
+            data["expectedGeneration"] = token
+        account = launch.get("account") or (meta.get("claudeAccount") if meta.get("harness") == "claude" else None)
+        if launch["agent"] == "claude" and account:
+            data["claudeAccount"] = account
+        action, path = "rescue_session", "/runs/%s/rescue" % run_id
+    request = operations.application_request(globals(), "POST", path, json.dumps(data).encode())
+    getattr(request, action)(run_id, data)
+    result = request.result
+    if result is None or result.status >= 400:
+        raise ValueError("Could not continue %s: %s" % (run_id, (result.data or {}).get("error")
+                                                         if result else "no answer"))
+    return run_id
+
+
+def _same_runner(meta, launch):
+    """Whether ``launch`` is the runner the run's session is on now."""
+    agent = meta.get("harness") or ("claude" if meta.get("sessionId") else None)
+    if launch.get("agent") != agent:
+        return False
+    if (launch.get("model") or None) != (meta.get("launchModel") or meta.get("orchestratorModel") or meta.get("model") or None):
+        return False
+    if launch.get("effort") and launch["effort"] != meta.get("launchEffort"):
+        return False
+    if bool(launch.get("fast")) != bool(meta.get("launchFast")):
+        return False
+    return not launch.get("account") or launch["account"] == (meta.get("claudeAccount") or claude_accounts.DEFAULT)
+
+
 def orchestrator_start_run(project, kind, prompt, launch, continue_run=None, parent_run=None, pr=None, source=None):
     """Start a run the orchestrator proposed and you approved, in the
     configured project named ``project``, on the card's ``launch`` runner,
     through the composer's own launch path. A new piece of work starts as a
     plan run (``orchestrator_run_mode``). A runner this machine cannot
     launch fails the card; it never starts on another one. A PR card sends
-    its prompt to the PR's own run (``continue_run``, ``launch`` None) instead, or starts
+    its prompt to the PR's own run (``continue_run``) instead, first switching
+    that run's session to ``launch`` when the card chose another runner, as the
+    chat's Switch does (``orchestrator_continue_run``), or starts
     its run nested under an earlier one (``parent_run``): feedback under the
     run that built the PR, a review in the PR's review worktree under an
     earlier review. The Pull requests page's Resolve the conflict button
     starts its run here too, as `source` "pr-page" for usage.
     Returns the run ID or raises with the reason."""
     if continue_run:
-        if not run_relationships.valid_run_id(continue_run) or not os.path.isdir(os.path.join(RUNS, continue_run)):
-            raise ValueError("The PR's run %s is no longer on this machine." % continue_run)
-        request = operations.application_request(globals(), "POST", "/runs/%s/chat-send" % continue_run,
-                                                  json.dumps({"text": prompt}).encode())
-        request.chat_send(continue_run, {"text": prompt})
-        result = request.result
-        if result is None or result.status >= 400:
-            raise ValueError("Could not continue %s: %s" % (continue_run, (result.data or {}).get("error")
-                                                             if result else "no answer"))
-        return continue_run
+        return orchestrator_continue_run(continue_run, prompt, launch)
     cwd = None
     if pr and pr.get("reason") == "rereview":
         # The review checks out in the project Review locally uses for this
@@ -17639,10 +18010,18 @@ def _reserve_launch(cwd, agent, mode, prompt, permission_args, launch_action,
         return None, None, None, (500, "could not create run stub")
     adopted = bool(composer_request and composer_request.get("adopt"))
     try:
-        # First, so a restart from here on still finds the run this request made.
         if composer_request and not _atomic_json(os.path.join(run_dir, COMPOSER_REQUEST_FILE), {
-                "schemaVersion": 1, "digest": composer_request["digest"], "at": time.time()}):
+                "schemaVersion": 1, "digest": composer_request["digest"], "at": time.time(),
+                "ticketImages": composer_request.get("ticketImages", []),
+                **{key: composer_request[key] for key in ("requestId", "repeatOf")
+                   if composer_request.get(key)}}):
             message = "could not save launch request"
+            _abort_reserved_stub(run_id, run_dir, adopted, "reserve", message)
+            return None, None, None, (500, message)
+        request_id = composer_request and composer_request.get("requestId")
+        if request_id and not _atomic_json(_composer_receipt_path(request_id), {
+                "runId": run_id, "digest": composer_request["digest"]}):
+            message = "could not save launch request receipt"
             _abort_reserved_stub(run_id, run_dir, adopted, "reserve", message)
             return None, None, None, (500, message)
         stub = run_meta(run_id)
@@ -18442,6 +18821,20 @@ def _follow_up_landed_lines(meta, source_dir):
     for url in urls:
         if isinstance(url, str) and url:
             lines.append("- PR: %s" % url)
+    history = meta.get("deliveryHistory")
+    if isinstance(history, list):
+        for item in history:
+            if not isinstance(item, dict):
+                continue
+            parts = []
+            if isinstance(item.get("branch"), str) and item["branch"]:
+                parts.append("branch `%s`" % item["branch"])
+            if isinstance(item.get("mergeCommit"), str) and item["mergeCommit"]:
+                parts.append("commit `%s`" % item["mergeCommit"][:7])
+            if isinstance(item.get("prUrl"), str) and item["prUrl"]:
+                parts.append(item["prUrl"])
+            if parts:
+                lines.append("- Earlier delivery #%s: %s" % (item.get("round", "?"), ", ".join(parts)))
     files = _diff_file_stats(source_dir)
     if files:
         lines += ["", "Files changed:", ""]
@@ -18476,14 +18869,15 @@ def _git_context_provenance(meta, target_cwd):
 
 def _capture_fork_context(source_id, text, target_cwd, agent, token,
                           follow_up=False, model=None, effort=None, claude_account=None,
-                          orchestration=False, parent_id=None, step_title=None):
+                          orchestration=False, parent_id=None, step_title=None,
+                          plan_title=None, seed_title=None):
     source_dir = os.path.realpath(os.path.join(RUNS, source_id))
     if not run_relationships.valid_run_id(source_id) \
             or not source_dir.startswith(os.path.realpath(RUNS) + os.sep) \
             or not os.path.isdir(source_dir):
         raise ValueError("source run not found")
     meta = run_meta(source_id)
-    title = meta.get("title") or source_id
+    title = (resolve_plan_title(source_id, meta) if planning_run(meta) else meta.get("title")) or source_id
     artifacts = []
     used = 0
     wanted = _follow_up_artifacts(source_dir) if follow_up else FORK_CONTEXT_ARTIFACTS
@@ -18533,9 +18927,16 @@ def _capture_fork_context(source_id, text, target_cwd, agent, token,
         "targetRepo": canonical_path(target_cwd), "contextPackage": package_path,
         "launchToken": token,
     }
-    # A plan's step run opens under its step's name (precreate_run_stub).
+    # A plan's step run or whole-plan build opens under its step's or plan's
+    # name; a sibling or read-only delegated task seeds from its task text.
     if isinstance(step_title, str) and step_title.strip():
         frontmatter["stepTitle"] = " ".join(step_title.split())
+    elif isinstance(plan_title, str) and plan_title.strip():
+        frontmatter["planTitle"] = " ".join(plan_title.split())
+    else:
+        cleaned_seed = _seed_title_line(seed_title)
+        if cleaned_seed:
+            frontmatter["seedTitle"] = cleaned_seed
     if provenance:
         frontmatter.update(provenance)
     lines = ["---"] + ["%s: %s" % (key, json.dumps(value))
@@ -18726,14 +19127,14 @@ EVALS_CANDIDATE_KEYS = {"agent", "model", "effort", "fast", "orchestration",
                         "orchestrationPreset", "prompt", "label"}
 # A child stopped at one of these gates is waiting on its user, not finished:
 # comparing it there would judge a plan instead of the work.
-EVALS_OPEN_GATE_PHASES = ("grilling", "clarification", "plan", "planning")
+EVALS_OPEN_GATE_PHASES = ("clarification", "plan", "planning")
 EVALS_SETTLED_STATUSES = ("escalated", "complete", "merged", "merged-to-parent",
                           "cancelled", "failed")
 EVALS_REPORT_REQUEST = (
     "Every evals candidate has settled. Write the comparison report now: follow "
     "skills/_shared/evals.md from `bin/orc-evals-report gather`, judge the "
-    "candidates blind, then publish evals-report.md with "
-    "`bin/orc-evals-report publish`.")
+    "candidates blind, then publish evals-report.md and the verdict with "
+    "`bin/orc-evals-report publish --report <file> --verdict <json>`.")
 
 
 def evals_candidates(evals):
@@ -18958,6 +19359,125 @@ def request_evals_reports(names, metas=None):
     return asked
 
 
+EVALS_JUDGE_NOW_REQUEST = (
+    "Judge now: write the comparison report with the candidates that have "
+    "settled, without waiting for the rest. Follow skills/_shared/evals.md from "
+    "`bin/orc-evals-report gather`, judge only the settled candidates blind, and "
+    "say in the report that it leaves out %s. Then publish evals-report.md and "
+    "the verdict with `bin/orc-evals-report publish --report <file> --verdict <json>`.")
+EVALS_JUDGE_NOW_REFUSAL = ("Judge now needs at least two settled candidates "
+                           "and one that has not settled")
+EVALS_GATE_NAMES = {"clarification": "Clarification",
+                    "plan": "Plan", "planning": "Plan"}
+
+
+def evals_child_unsettled_reason(child):
+    """Why an unsettled candidate is left out of an early report, in words."""
+    meta = run_meta(child.get("childRunId")) if child.get("childRunId") else None
+    if meta and meta.get("status") == "awaiting-gate" \
+            and meta.get("phase") in EVALS_GATE_NAMES:
+        return "waiting at its %s gate" % EVALS_GATE_NAMES[meta["phase"]]
+    return "still running" if meta else "not started"
+
+
+def evals_judge_now(name):
+    """Ask an evals parent for its report before every child settles, when at
+    least two have and one has not. The candidates it leaves out are named in
+    the request and kept on the parent, and a candidate that settles later
+    asks for no second report. Returns (evals, None) or (None, (code, error))."""
+    meta = run_meta(name)
+    evals = meta.get("evals") if meta and meta.get("route") == EVALS_ROUTE else None
+    if not isinstance(evals, dict):
+        return None, (409, "not an evals run")
+    if evals.get("reportRequestedAt"):
+        return None, (409, "the report has already been asked for")
+    children = {child.get("index"): child for child in evals.get("children") or []}
+    settled, left_out = 0, []
+    for candidate in evals.get("candidates") or []:
+        child = children.get(candidate.get("index"))
+        if child and evals_child_settled(child):
+            settled += 1
+        else:
+            left_out.append({"index": candidate.get("index"),
+                             "label": candidate.get("label") or "",
+                             "reason": evals_child_unsettled_reason(child or {})})
+    if settled < 2 or not left_out:
+        return None, (409, EVALS_JUDGE_NOW_REFUSAL)
+    now = _feedback_now()
+    with RUN_STATUS_LOCK:
+        meta = run_meta(name)
+        evals = meta.get("evals") or {}
+        if evals.get("reportRequestedAt"):
+            return None, (409, "the report has already been asked for")
+        evals["reportRequestedAt"] = now
+        evals["judgedEarly"] = {"at": now, "leftOut": left_out}
+        if not _write_run_meta(name, meta):
+            return None, (500, "could not save the report request")
+    named = "; ".join("%s (%s)" % (entry["label"], entry["reason"]) for entry in left_out)
+    _, error = queue_follow_up(name, EVALS_JUDGE_NOW_REQUEST % named, source="chat", orc=True)
+    if error:
+        with RUN_STATUS_LOCK:
+            meta = run_meta(name)
+            meta.setdefault("evals", {})["reportRequestError"] = error[1]
+            _write_run_meta(name, meta)
+        return None, error
+    invalidate_runs_body()
+    return evals, None
+
+
+def evals_pick_winner(name, child_id):
+    """Deliver one candidate of an evals parent as its Ship bar's lead action
+    would: queue its merge, or open its PR where the project ships by PR,
+    bound to the Ship evidence on disk now. The client cancels the others
+    once this is accepted. Returns (state, None) or (None, (code, error))."""
+    meta = run_meta(name)
+    evals = meta.get("evals") if meta and meta.get("route") == EVALS_ROUTE else None
+    if not isinstance(evals, dict):
+        return None, (409, "not an evals run")
+    child = next((entry for entry in evals.get("children") or []
+                  if entry.get("childRunId") == child_id), None)
+    if not isinstance(child_id, str) or not child_id or child is None:
+        return None, (404, "not a candidate of this eval")
+    child_meta = run_meta(child_id)
+    if not child_meta:
+        return None, (404, "run not found")
+    if child_meta.get("remote") is True:
+        return None, (409, "this candidate runs on another computer; ship it from its own Ship")
+    if child_meta.get("lifecycleVersion") != 4 or not at_final_landing_stop(child_meta):
+        return None, (409, "this candidate is not waiting at its Ship gate")
+    if len(child_meta.get("repositories") or []) > 1:
+        return None, (409, "this candidate changes more than one repository; ship it from its own Ship")
+    action = ship_action(child_meta)
+    if action == "pr" and not use_pr_cli(child_meta):
+        return None, (409, "this candidate's PR is opened from its Ship; open its Ship")
+    digest = delivery_authority_digest(child_id)
+    if not digest:
+        return None, (409, "this candidate's Ship evidence is missing")
+    if action == "pr":
+        # Synchronous, as the Ship bar's Open PR is: orc-pr holds the run's
+        # lock itself and returns once GitHub has the PR.
+        error, already = run_pr_cli(child_id, [
+            "--authority", digest, "--gate", child_meta["phase"],
+            "--action", "pr-push" if linked_pr_url(child_meta) else "pr"])
+        state = {"pr": True, "alreadyDelivered": already}
+    else:
+        state, error = enqueue_merge(
+            child_id, expected_authority_digest=digest,
+            push_after_merge=action in project_settings.PUSH_SHIP_ACTIONS,
+            delivery_action=action)
+    if error:
+        return None, (404 if error == "run not found" else 409, error)
+    with RUN_STATUS_LOCK:
+        meta = run_meta(name)
+        meta.setdefault("evals", {})["pick"] = {
+            "childRunId": child_id, "index": child.get("index"),
+            "label": child.get("label"), "at": _feedback_now()}
+        _write_run_meta(name, meta)
+    # The panel's row reads Picked from the list, which must not lag the write.
+    invalidate_runs_body()
+    return state, None
+
+
 _DEFAULT_EVALUATE_TURN_EXIT_NUDGE = turn_nudges.evaluate_turn_exit_nudge
 TURN_NUDGE_CLEAN = {}
 TURN_NUDGE_CLEAN_MAX = 8192
@@ -19085,8 +19605,8 @@ def planner_launch(agent, data, preset_id, project):
     data, buildLead), where data carries the planner's model, effort and speed
     in place of the lead's and buildLead is the lead setup the composer sent.
     None when the preset has no planner or it cannot launch here, and the plan
-    runs on the lead as before. A planner saved with no effort takes the
-    composer's where its model accepts it."""
+    runs on the lead as before. Use the composer's effort when the planner
+    supports it, falling back to the planner's saved effort."""
     found = orchestration_rules({"orchestrationPreset": preset_id})
     planner = found["routes"].get(orchestrate_rules.PLANNER)
     if planner is None or found["preset"]["id"] != preset_id:
@@ -19096,9 +19616,11 @@ def planner_launch(agent, data, preset_id, project):
         to, model = harnesses.local_mode(to, model) or (None, None)
     if to not in NEW_CONV_AGENTS or shutil.which(headless_session.agent_binary(to)) is None:
         return None
-    effort = planner["effort"][1] if planner.get("effort") else data.get("effort")
-    if not valid_launch_effort(to, effort, model, "orc-plan"):
-        effort = None
+    effort = data.get("effort")
+    if effort is None or not valid_launch_effort(to, effort, model, "orc-plan"):
+        effort = planner["effort"][1] if planner.get("effort") else None
+        if not valid_launch_effort(to, effort, model, "orc-plan"):
+            effort = None
     fast = planner.get("fast", False) if to == planner["provider"] else False
     if not valid_launch_fast(to, model, fast):
         fast = False
@@ -19295,7 +19817,7 @@ def delegate_task(run_id, data):
               % (kind, task_id, text.strip()))
     try:
         _, context_path, package_path, digest, provenance = _capture_fork_context(
-            run_id, prompt, cwd, selection["agent"], token)
+            run_id, prompt, cwd, selection["agent"], token, seed_title=text.strip())
         record = {"launchToken": token, "sourceRunId": run_id, "targetProject": cwd,
                   "agent": selection["agent"], "taskSelection": selection,
                   "text": prompt, "contextPath": context_path,
@@ -19763,9 +20285,15 @@ def sweep_finished_turns(names, now=None):
         agent = state.get("harness")
         if agent not in harness_cache:
             harness_cache[agent] = harnesses.get(agent)
-        settle = (getattr(harness_cache[agent], "settle_turn", None)
-                  or headless_session.settle_replied_turn)
-        if settle(run_dir, state, now):
+        custom_settle = getattr(harness_cache[agent], "settle_turn", None)
+        if custom_settle is not None:
+            stopped_turn = custom_settle(run_dir, state, now)
+        else:
+            meta = run_meta(run_id)
+            stopped_turn = headless_session.settle_replied_turn(
+                run_dir, state, now, meta=meta,
+                pending_question=lambda: bool(pending_question(meta, run_dir)))
+        if stopped_turn:
             stopped.append(run_id)
     return stopped
 
@@ -19919,6 +20447,8 @@ def scan_versions(run_dir, watch=None):
     if not os.path.isdir(vroot):
         return versions
     for root, dirs, fnames in os.walk(vroot):
+        if root == vroot:
+            dirs[:] = [name for name in dirs if name.lower() != "grilling.html"]
         if watch is not None:
             watch.append((root, _mtime_ns(root)))
         for fn in sorted(fnames):
@@ -20208,7 +20738,7 @@ def _artifact_feedback_events(run_dir):
     return events
 
 
-def _stage_feedback_by_version(run_dir, artifact_key):
+def _plan_feedback_by_version(run_dir):
     """Group stage feedback threads by authoritative source digest/version."""
     grouped = collections.OrderedDict()
     for event in _artifact_feedback_events(run_dir):
@@ -20248,7 +20778,7 @@ def _stage_feedback_by_version(run_dir, artifact_key):
     by_version = {}
     for thread in grouped.values():
         artifact = thread.pop("artifact")
-        if not isinstance(artifact, dict) or artifact.get("key") != artifact_key:
+        if not isinstance(artifact, dict) or artifact.get("key") != "plan.html":
             continue
         keys = {artifact.get("digest"), artifact.get("version"), artifact.get("sourcePath")}
         for key in (value for value in keys if isinstance(value, str) and value):
@@ -20256,18 +20786,14 @@ def _stage_feedback_by_version(run_dir, artifact_key):
     return by_version
 
 
-def _plan_feedback_by_version(run_dir):
-    return _stage_feedback_by_version(run_dir, "plan.html")
-
-
-def _attach_stage_refinements(run_dir, versions, stage):
+def attach_plan_refinements(run_dir, versions):
     """Annotate document snapshots with answers, successor diff, and feedback."""
-    source = "%s.mdx" % stage
-    questions_source = "%s-questions.json" % stage
-    answers_source = "%s-answers.json" % stage
-    page = "%s.html" % stage
+    source = "plan.mdx"
+    questions_source = "plan-questions.json"
+    answers_source = "plan-answers.json"
+    page = "plan.html"
     snapshots = versions.get(source)
-    feedback_by_version = _stage_feedback_by_version(run_dir, page)
+    feedback_by_version = _plan_feedback_by_version(run_dir)
     latest = latest_bytes = None
     try:
         with open(os.path.join(run_dir, source), "rb") as handle:
@@ -20312,10 +20838,10 @@ def _attach_stage_refinements(run_dir, versions, stage):
         # same safeguard for malformed/legacy histories and absent Latest.
         if newer is None or older == newer:
             continue
-        answers_name = ("%s-answers.%s.json" % (stage, snapshot["ts"])
+        answers_name = ("plan-answers.%s.json" % snapshot["ts"]
                         if direct_answers else
                         (answers_source if index == 0 else
-                         "%s-answers.%s.json" % (stage, ordered[index - 1]["ts"])))
+                         "plan-answers.%s.json" % ordered[index - 1]["ts"]))
         saved = _read_json(os.path.join(run_dir, answers_name))
         qsnapshot = question_for_plan.get(snapshot["ts"])
         schema = (_read_json(os.path.join(run_dir, qsnapshot["path"]))
@@ -20329,14 +20855,6 @@ def _attach_stage_refinements(run_dir, versions, stage):
                             hashlib.sha256(older_bytes).hexdigest(), []),
         }
     return latest_feedback
-
-
-def attach_plan_refinements(run_dir, versions):
-    return _attach_stage_refinements(run_dir, versions, "plan")
-
-
-def attach_grilling_refinements(run_dir, versions):
-    return _attach_stage_refinements(run_dir, versions, "grilling")
 
 
 def queued_run_state():
@@ -20427,8 +20945,8 @@ def title_pending(meta, run_dir):
     `titlePending`; the adopting skill writes a real title and drops the marker.
     Flag the run as pending in between so callers can show it under the prompt
     echo without treating it as a fully-named run yet."""
-    if not meta.get("titlePending") or meta.get("status") != "running":
-        return False  # a gate, escalation or terminal state always shows
+    if not meta.get("titlePending") or meta.get("status") != "running" or planning_complete(meta):
+        return False  # a gate, escalation, finished plan or terminal state always shows
     try:
         st = os.stat(run_dir)
     except OSError:
@@ -20661,10 +21179,11 @@ def _settled_disk_key_hash(
     run_dir, mtimes, text, is_orc_release_run, row_release_version,
     row_ship_action, row_scripts, generic_saved_server, app_servers_key,
     row_app_health, mcp_helpers_key, linear_workspace, has_thread_link,
-    row_review_approved, row_review_posts, own,
+    row_review_outcome, row_review_posts, own,
 ):
     payload = (
         settled_rows_cache.SCHEMA_VERSION,
+        tuple(GATE_SYNTH),
         run_dir,
         mtimes,
         is_orc_release_run,
@@ -20677,7 +21196,7 @@ def _settled_disk_key_hash(
         mcp_helpers_key,
         linear_workspace,
         has_thread_link,
-        row_review_approved,
+        row_review_outcome,
         row_review_posts,
         own,
     )
@@ -20775,7 +21294,12 @@ def run_inventory(run_dir, name, raw_meta, digest=None, *, unreadable=None, watc
     the raw meta.json bytes, which it already holds, instead of paying for a
     sorted re-encode of every finished run's meta on each poll, together with
     the archive record's mtime: archiving moves files without touching
-    meta.json, so an archived run must still walk again once."""
+    meta.json, so an archived run must still walk again once.
+
+    `watch`, when given, collects every walked path with its stamp for a live
+    row's reuse check. Only callers that may keep a live row pass it, and a
+    cached run keeps the list only while they do: for thousands of shelved
+    runs it was most of this cache's memory."""
     terminal = raw_meta.get("status") in FINISHED_STATUSES
     if not terminal:
         digest = None
@@ -20784,14 +21308,19 @@ def run_inventory(run_dir, name, raw_meta, digest=None, *, unreadable=None, watc
     if terminal:
         with RUN_INVENTORY_CACHE_LOCK:
             cached = RUN_INVENTORY_CACHE.get(name)
-        if cached is not None and cached["digest"] == digest:
-            if watch is not None and cached.get("watch") is not None:
-                watch.extend(cached["watch"])
-            return _inventory_copy(cached)
+            if cached is not None and cached["digest"] == digest:
+                if watch is None:
+                    # A shelved run's row is reused by its folder times, never
+                    # by this list of every file it holds, so it is not kept.
+                    cached["watch"] = None
+                    return _inventory_copy(cached)
+                if cached.get("watch") is not None:
+                    watch.extend(cached["watch"])
+                    return _inventory_copy(cached)
+                # Wanted again (the run left the shelf): walk to rebuild it.
     files = []
     max_mtime = os.path.getmtime(run_dir)
-    collect_watch = watch is not None or terminal
-    walked_watch = [] if collect_watch else None
+    walked_watch = [] if watch is not None else None
     # ponytail: plain os.walk. A hand-rolled os.scandir recursion measured
     # no faster than this and followed symlinked directories (a run's
     # shots/node_modules), which os.walk deliberately does not.
@@ -20815,6 +21344,9 @@ def run_inventory(run_dir, name, raw_meta, digest=None, *, unreadable=None, watc
                 walked_watch.append((full, (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)))
             if st.st_mtime > max_mtime:
                 max_mtime = st.st_mtime
+            if root == run_dir and (fn.lower() == "grilling.html"
+                                    or (fn == "grilling.mdx" and not st.st_size)):
+                continue
             row = {"path": os.path.relpath(full, run_dir), "size": st.st_size}
             if fn.lower().endswith(MEDIA_VERSION_SUFFIXES) or (fn == "answer.md" and root == run_dir):
                 # The viewer appends this to the media's URL: a browser keeps
@@ -20868,10 +21400,6 @@ def restore_candidates(only=None):
     return []
 
 
-def dev_server_token(server):
-    return hashlib.sha256(json.dumps(server, sort_keys=True).encode()).hexdigest()
-
-
 def live_dev_servers():
     live = []
     for run in scan_cached():
@@ -20891,8 +21419,6 @@ def live_dev_servers():
                     else "Run finished" if meta.get("status") in ("complete", "cancelled")
                     else "Run offline" if meta.get("sessionAlive") is False
                     else None),
-                "serverToken": dev_server_token(server),
-                "canStop": worktree.get("adapter") == "generic" and worktree.get("enabled") is True,
             })
     return live
 
@@ -20947,36 +21473,59 @@ def main_server_live(state):
             "_roots": _server_roots(server, path)}
 
 
-def hidden_server_projects(config):
+def _ui_project_list(config, name):
+    """The canonical `~/` project paths saved under config["ui"][name]."""
     ui = config.get("ui") if isinstance(config, dict) else None
-    raw = ui.get("hiddenServerProjects") if isinstance(ui, dict) else None
+    raw = ui.get(name) if isinstance(ui, dict) else None
     if not isinstance(raw, list):
         return []
     return [canonical_path(key) for key in raw if isinstance(key, str) and key]
 
 
-def update_hidden_server_projects(data):
-    if not isinstance(data, dict) or set(data) != {"project", "hidden"}:
-        raise ValueError("expected project and hidden")
-    project, hidden = data["project"], data["hidden"]
+def _update_ui_project_list(name, key, data):
+    """Add or remove one project in config["ui"][name] from a
+    {project, <key>: bool} request; an added project goes last."""
+    if not isinstance(data, dict) or set(data) != {"project", key}:
+        raise ValueError(f"expected project and {key}")
+    project, on = data["project"], data[key]
     if not isinstance(project, str) or not project.strip() or len(project) > 4096:
         raise ValueError("invalid project")
-    if type(hidden) is not bool:
-        raise ValueError("hidden must be a boolean")
-    key = canonical_path(project.strip())
+    if type(on) is not bool:
+        raise ValueError(f"{key} must be a boolean")
+    path = canonical_path(project.strip())
     with config_write_guard():
         config, _, error = read_config()
         if error:
             raise ValueError("config.json could not be read")
-        current = hidden_server_projects(config)
-        result = [entry for entry in current if entry != key] + ([key] if hidden else [])
+        current = _ui_project_list(config, name)
+        if on and path in current:
+            result = current
+        else:
+            result = [entry for entry in current if entry != path] + ([path] if on else [])
         ui = config.get("ui") if isinstance(config.get("ui"), dict) else {}
-        if result != ui.get("hiddenServerProjects"):
-            config = {**config, "ui": {**ui, "hiddenServerProjects": result}}
+        if result != ui.get(name):
+            config = {**config, "ui": {**ui, name: result}}
             _, error = _write_config_atomic(config)
             if error:
                 raise OSError(error)
         return result
+
+
+def hidden_server_projects(config):
+    return _ui_project_list(config, "hiddenServerProjects")
+
+
+def update_hidden_server_projects(data):
+    return _update_ui_project_list("hiddenServerProjects", "hidden", data)
+
+
+def pinned_server_projects(config):
+    """Pinned Servers projects, oldest pin first."""
+    return _ui_project_list(config, "pinnedServerProjects")
+
+
+def update_pinned_server_projects(data):
+    return _update_ui_project_list("pinnedServerProjects", "pinned", data)
 
 
 def project_verification_status(project):
@@ -21080,8 +21629,6 @@ def _server_worktree_row(path, branch, owner, configured=False):
     if isinstance(server, dict) and _worktree_server_alive(server):
         row["server"] = {
             "port": server.get("port"), "url": worktree.get("url"),
-            "serverToken": dev_server_token(server),
-            "canStop": worktree.get("adapter") == "generic" and worktree.get("enabled") is True,
             "_roots": _server_roots(server, path),
         }
     elif worktree.get("adapter") == "devd" and worktree.get("url"):
@@ -21091,7 +21638,7 @@ def _server_worktree_row(path, branch, owner, configured=False):
             up = WORKTREE_APP_HEALTH.get(run_id) == "up"
         if up:
             row["server"] = {"port": None, "url": worktree.get("url"),
-                             "serverToken": None, "canStop": False, "memoryBytes": None}
+                             "memoryBytes": None}
     return row
 
 
@@ -21199,14 +21746,17 @@ def servers_snapshot(config):
         if path not in owners or isinstance(worktree.get("server"), dict):
             owners[path] = (run.get("id"), meta, worktree)
     hidden = set(hidden_server_projects(config))
+    pin_order = {key: index for index, key in
+                 reversed(list(enumerate(pinned_server_projects(config))))}
     states = main_server_states()
     with MAIN_SERVER_OPS_LOCK:
         ops = dict(MAIN_SERVER_OPS)
-    listed = scan_projects(config, runs, last_edited=False)
+    listed = scan_projects(config, runs, settings_details=False)
     keys = {project["key"] for project in listed}
     roots = {project["key"]: os.path.realpath(os.path.expanduser(project["key"]))
              for project in listed}
     listings = git_worktrees.many_checkouts(roots.values())
+    helpers = None
     projects = []
     for project in listed:
         key = project["key"]
@@ -21217,7 +21767,8 @@ def servers_snapshot(config):
         # it is already a row under the project that owns it.
         if main_path != root and canonical_path(main_path) in keys:
             continue
-        configured = _repo_worktree_server({"mainRepoPath": key}) is not None
+        entry = _repo_config_entry(key) or {}
+        configured = isinstance(entry.get("worktreeServer"), dict)
         branch, worktrees = None, []
         for checkout in checkouts or []:
             path = os.path.realpath(checkout["path"])
@@ -21229,19 +21780,22 @@ def servers_snapshot(config):
                 row["agent"] = agent_runs.get((key, "fix", path))
                 worktrees.append(row)
         op = ops.get(key) or {}
-        entry = _repo_config_entry(key) or {}
-        devd = devd_launch.is_devd_repo(key)
         # What Needs you offers a project with no dev server: the command its
         # files suggest, and whether saving one can work at all.
         setup = None
-        if not configured and not devd and checkouts is not None:
-            setup = {"suggestion": _servers_suggestion(root),
-                     "worktreesOff": entry.get("worktree") is False,
-                     "agent": agent_runs.get((key, "setup", None))}
+        if not configured and checkouts is not None:
+            if helpers is None:
+                helpers = rails_helpers.configuration(APP_PLUGINS)
+            if not devd_launch.is_devd_repo(root, helpers):
+                setup = {"suggestion": _servers_suggestion(root),
+                         "worktreesOff": entry.get("worktree") is False,
+                         "agent": agent_runs.get((key, "setup", None))}
         projects.append({
             "key": key,
             "name": os.path.basename(key.rstrip("/")) or key,
             "hidden": key in hidden,
+            "pinned": key in pin_order,
+            "pinOrder": pin_order.get(key),
             "git": checkouts is not None,
             "setup": setup,
             "main": {
@@ -21318,7 +21872,7 @@ def servers_agent_request(data):
     path = os.path.realpath(os.path.expanduser(raw))
     if path != os.path.realpath(repo) and not is_project_worktree(repo, path):
         raise LookupError("That checkout is not part of %s." % name)
-    if server is None and not devd_launch.is_devd_repo(key):
+    if server is None and not devd_launch.is_devd_repo(repo):
         raise ValueError("%s has no dev server to fix." % name)
     error = _servers_failure(key, repo, path) or "It stopped without an error Orc could read."
     command = (server or {}).get("command")
@@ -21464,7 +22018,7 @@ def _closing_fields(run):
         meta.get("planMerged"),
         meta.get("deliveryStatus"),
         meta.get("prBody"),
-        meta.get("unread"),
+        meta.get("unreadVersion"),
     )
 
 
@@ -21600,7 +22154,7 @@ def _keep_runs_snapshot(encoded, at):
 _BOOT_CARRIED_META_KEYS = (
     "projectContext", "releaseInSettings", "releaseVersion",
     "shipAction", "offerMergeToMain",
-    "linearTicket", "threadLink", "slackReviewPosts", "reviewApproved",
+    "linearTicket", "threadLink", "slackReviewPosts", "reviewOutcome",
     "appServers", "mcpServers", "projectScripts",
     "links", "linkedBy", "continuedBy",
     "relationshipChildren", "relationshipLaunches", "planProgress", "planMockups", "runGroup", "runNote",
@@ -21692,6 +22246,51 @@ def _attach_run_relationships(meta, name, raw_metas, links_out, links_in,
             "contextPackage": parent.get("contextPackage"),
             "gitProvenance": parent.get("gitProvenance"),
         }
+    fallback_title = plan_build_fallback_title(meta, parent, raw_metas)
+    if fallback_title:
+        meta["title"] = fallback_title
+
+
+def _pane_activity(meta):
+    return (meta.get("sessionActivity")
+            if meta.get("sessionAlive")
+            and meta.get("sessionActivity") in ("running", "idle")
+            else None)
+
+
+def _derive_run_artifacts(run_dir, meta, files, versions, *,
+                          pending, question_run, pane_activity, persisted_status):
+    attach_recap_feedback(run_dir, meta, versions)
+    attach_present_feedback(run_dir, meta, versions)
+    attach_ship_feedback(run_dir, meta, versions)
+    plan_latest_feedback = attach_plan_refinements(run_dir, versions)
+    virtual = []
+    if not pending and not question_run:
+        # Keep the awaiting-artifacts placeholder until adoption or grace expiry.
+        virtual = virtual_gate_entries(
+            run_dir, {f["path"] for f in files}, versions, meta,
+            pane_activity=pane_activity,
+            persisted_status=persisted_status)
+    files.extend(virtual)
+    return virtual, plan_latest_feedback
+
+
+def _boot_live_phase(meta):
+    phase = meta.get("phase")
+    return SHIP_PHASE if phase == run_lifecycle.SHIP_REVIEW else phase
+
+
+def _boot_row_inventory_changed(saved, meta, prev_pending, pending):
+    """True when a live row's reconciled state may have added or changed tabs
+    since the cached run-list snapshot was saved."""
+    return (saved.get("status") != meta.get("status")
+            or _boot_live_phase(saved) != _boot_live_phase(meta)
+            or saved.get("planning") != meta.get("planning")
+            or saved.get("outcome") != meta.get("outcome")
+            or saved.get("gatedPhases") != meta.get("gatedPhases")
+            or saved.get("prFeedback") != meta.get("prFeedback")
+            or saved.get("review") != meta.get("review")
+            or bool(prev_pending) != bool(pending))
 
 
 def _reconcile_boot_live_with_chunks(raw_live, queued):
@@ -21756,6 +22355,7 @@ def _reconcile_boot_live_with_chunks(raw_live, queued):
             meta["mergeWaitingOn"] = saved["mergeWaitingOn"]
         project_focus_queue(meta, name, focus)
         meta.update(session.display_fields())
+        pending = title_pending(meta, run_dir)
         if (meta.get("orchestration") is True and meta.get("status") in LIVE_STATUSES
                 and not meta.get("orchestrationQueueHeld") and "tasksRunning" in saved):
             meta["tasksRunning"] = saved["tasksRunning"]
@@ -21775,6 +22375,7 @@ def _reconcile_boot_live_with_chunks(raw_live, queued):
                     meta[key] = saved[key]
             if "secretRequests" in saved:
                 meta["secretRequests"] = saved["secretRequests"]
+                meta["secretRequestIds"] = saved.get("secretRequestIds", [])
                 meta["waitingOnYou"] = True
         elif question_run and meta.get("sessionAlive") is True and "pendingQuestion" in saved:
             meta["pendingQuestion"] = saved["pendingQuestion"]
@@ -21795,10 +22396,30 @@ def _reconcile_boot_live_with_chunks(raw_live, queued):
         if pr_body:
             meta["prBody"] = pr_body
         updated_row = {**row, "meta": meta}
-        if title_pending(meta, run_dir):
+        if pending:
             updated_row["pending"] = True
         else:
             updated_row.pop("pending", None)
+        if _boot_row_inventory_changed(saved, meta, row.get("pending"), pending):
+            try:
+                files, max_mtime, versions = run_inventory(run_dir, name, current)
+            except OSError:
+                files = None
+            if files is not None:
+                question_run = is_question_run(meta, artifact_paths=files)
+                _, plan_latest_feedback = _derive_run_artifacts(
+                    run_dir, meta, files, versions,
+                    pending=pending, question_run=question_run,
+                    pane_activity=_pane_activity(meta),
+                    persisted_status=current.get("status"))
+                updated_row.update(
+                    mtime=max_mtime,
+                    files=files,
+                    versions=versions,
+                    planLatestFeedback=plan_latest_feedback or [],
+                )
+        if meta.get("phase") == run_lifecycle.SHIP_REVIEW:
+            meta["phase"] = SHIP_PHASE
         reconciled.append(updated_row)
         reconciled_ids.add(name)
         question_flags[name] = question_run
@@ -21839,6 +22460,7 @@ def _reconcile_boot_live_with_chunks(raw_live, queued):
                 meta["shipAction"] = ship_action(meta)
                 meta["offerMergeToMain"] = meta["shipAction"] != "pr"
                 meta.update(session.display_fields())
+                child_pending = title_pending(meta, child_dir)
                 if meta.get("status") in ("merged", "merged-to-parent"):
                     meta["phase"] = "done"
                 question_run = is_question_run(meta, run_dir=child_dir)
@@ -21854,16 +22476,22 @@ def _reconcile_boot_live_with_chunks(raw_live, queued):
                 except OSError:
                     continue
                 question_run = is_question_run(meta, artifact_paths=files)
+                _, plan_latest_feedback = _derive_run_artifacts(
+                    child_dir, meta, files, versions,
+                    pending=child_pending, question_run=question_run,
+                    pane_activity=_pane_activity(meta),
+                    persisted_status=current.get("status"))
+                if meta.get("phase") == run_lifecycle.SHIP_REVIEW:
+                    meta["phase"] = SHIP_PHASE
                 child_entry = {
                     "id": child_id,
                     "mtime": max_mtime,
                     "meta": meta,
                     "files": files,
                     "versions": versions,
-                    "planLatestFeedback": [],
-                    "grillingLatestFeedback": [],
+                    "planLatestFeedback": plan_latest_feedback or [],
                 }
-                if title_pending(meta, child_dir):
+                if child_pending:
                     child_entry["pending"] = True
                 if not _settled_row(child_entry, settled_runs):
                     reconciled.append(child_entry)
@@ -22213,14 +22841,20 @@ def scan():
     try:
         pr_service = pr_manager_service()
         review_posts = pr_service.review_posts() if pr_service is not None else {}
-        approved_prs = pr_service.approved_by_you() if pr_service is not None else set()
+        waiting_reviews = {key for key in map(run_pull_request.waiting_review_key, raw_metas.values()) if key}
+        review_outcomes = pr_service.review_outcomes(waiting_reviews) if pr_service is not None else {}
     except Exception:  # a bad PR cache must not take the run list down
-        review_posts, approved_prs = {}, set()
+        review_posts, review_outcomes = {}, {}
     settled_runs = sidebar_settled_state(config)
     mcp_helpers = run_mcp._helpers()
+    # A row's shipAction falls back to Merge to main while its project has no
+    # remote, so gaining or losing one rebuilds the rows like a config edit.
+    project_origins = tuple(
+        (repo, repo_has_origin(repo))
+        for repo in sorted((config or {}).get("repos") or {}))
     generation = settled_row_generation(
         (config, linear_workspace, release_versions, orc_repo,
-         review_posts, approved_prs, mcp_helpers))
+         review_posts, review_outcomes, mcp_helpers, project_origins))
     with WORKTREE_APP_HEALTH_LOCK:
         app_health = dict(WORKTREE_APP_HEALTH)
     cache_path = _settled_rows_cache_path()
@@ -22310,7 +22944,7 @@ def scan():
             mcp_helpers_key,
             linear_workspace,
             has_thread_link,
-            run_pull_request.review_approved(raw_meta, approved_prs),
+            run_pull_request.review_outcome(raw_meta, review_outcomes),
             row_review_posts,
             own + (parent_mockup_mtime,),
         )
@@ -22323,6 +22957,7 @@ def scan():
         text = raw_texts.get(name)
         raw_meta = raw_metas[name]
         parent = parent_row.get(name)
+        fallback_title = plan_build_fallback_title(raw_meta, parent, raw_metas)
         children = children_of.get(name)
         children_statuses = (
             [raw_metas.get(row.get("childRunId"), {}).get("status") for row in children]
@@ -22339,7 +22974,8 @@ def scan():
                 links_out.get(name), links_in.get(name), parent, children,
                 children_statuses, focus.get(name), app_health.get(name),
                 _row_app_servers_key(raw_meta), question_projects.get(name),
-                _group_signature(name, parent, children, children_of, raw_metas, latest_notes))
+                _group_signature(name, parent, children, children_of, raw_metas, latest_notes),
+                fallback_title)
             reuse_key = settled_row_key(name, run_dir, text, raw_meta, generation, settled_own)
             if reuse_key is not None:
                 settled_mtimes = (reuse_key[2], reuse_key[3], reuse_key[4])
@@ -22403,7 +23039,7 @@ def scan():
                 _group_signature(name, parent, children, children_of, raw_metas, latest_notes),
                 focus.get(name), app_health.get(name),
                 _row_app_servers_key(raw_meta), question_projects.get(name),
-                tasks_running, parent_mockup_mtime)
+                tasks_running, parent_mockup_mtime, fallback_title)
         if live_key is not None:
             reused_live, live_ver = live_row_reused(name, live_key, now)
             if reused_live is not None:
@@ -22427,7 +23063,9 @@ def scan():
                 dp = run_dir + "/" + dot_name
                 if os.path.exists(dp):
                     pre_watch.append((dp, _file_stamp(dp)))
-            inv_watch = []
+            # A run on the shelf keeps a settled row, which never reads the
+            # walk's stamps; if it still turns out live, it is not kept below.
+            inv_watch = [] if reuse_key is None else None
         meta = json.loads(text) if text is not None else {}
         session = session_reads.read(name, meta)
         meta = dict(session.meta)
@@ -22501,9 +23139,10 @@ def scan():
             run_pull_request.linked_urls(meta, prompt_text), review_posts)
         if slack_posts:
             meta["slackReviewPosts"] = slack_posts
-        meta.pop("reviewApproved", None)  # payload-only
-        if run_pull_request.review_approved(meta, approved_prs):
-            meta["reviewApproved"] = True
+        meta.pop("reviewOutcome", None)  # payload-only
+        review_outcome = run_pull_request.review_outcome(meta, review_outcomes)
+        if review_outcome:
+            meta["reviewOutcome"] = review_outcome
         meta.pop("appServers", None)  # payload-only
         repo_key = meta.get("mainRepoPath")
         repo_key = repo_key if isinstance(repo_key, str) else None
@@ -22580,6 +23219,14 @@ def scan():
                 meta["pendingQuestion"] = q  # payload-only, same as above
                 if meta.get("harness") == "codex":
                     meta["questionCount"] = len(q["questions"])
+                turn = meta.get("headlessTurn")
+                if (isinstance(turn, dict) and turn.get("state") == "running"
+                        and turn.get("backgroundTasks") and not turn.get("replied")):
+                    promoted = headless_session.turn_state(run_dir, meta=meta, pending_question=True)
+                    if promoted is not None:
+                        meta["headlessTurn"] = promoted
+                        if promoted.get("replied"):
+                            meta["sessionActivity"] = "idle"
         elif question_run and meta.get("sessionAlive") is True:
             # An answered run's follow-up turn can still ask before it decides.
             # Snapshot only: no transcript read per answered run per poll.
@@ -22587,10 +23234,12 @@ def scan():
             if q:
                 meta["pendingQuestion"] = q
         meta.pop("secretRequests", None)
+        meta.pop("secretRequestIds", None)
         if not question_run and meta.get("status") in LIVE_STATUSES:
             asks = keychain_secrets.pending(run_dir)
             if asks:
                 meta["secretRequests"] = len(asks)  # payload-only
+                meta["secretRequestIds"] = [ask["id"] for ask in asks if ask.get("id")]
                 meta["waitingOnYou"] = True
         meta.pop("prReview", None)
         pr_review = pr_updates.summary(run_dir, meta)
@@ -22631,10 +23280,7 @@ def scan():
         # untouched (a copy that preserves timestamps) — snapshots are covered
         # by the inventory signature, and nothing Orc writes does that.
         # Only a live session's reconciled activity gates synthesized pages.
-        pane_activity = (meta.get("sessionActivity")
-                         if meta.get("sessionAlive")
-                         and meta.get("sessionActivity") in ("running", "idle")
-                         else None)
+        pane_activity = _pane_activity(meta)
         persisted_status = raw_meta.get("status")
         derived_key = (max_mtime, len(files), _versions_signature(versions),
                        pending, pane_activity, persisted_status)
@@ -22643,36 +23289,24 @@ def scan():
         if cached is not None and cached["key"] == derived_key:
             versions = cached["versions"]
             plan_latest_feedback = cached["plan"]
-            grilling_latest_feedback = cached["grilling"]
             files.extend(cached["virtual"])
         else:
-            attach_recap_feedback(run_dir, meta, versions)
-            attach_present_feedback(run_dir, meta, versions)
-            attach_ship_feedback(run_dir, meta, versions)
-            plan_latest_feedback = attach_plan_refinements(run_dir, versions)
-            grilling_latest_feedback = attach_grilling_refinements(
-                run_dir, versions)
-            virtual = []
-            if not pending and not question_run:
-                # A pending stub advertises no virtual gate tabs at all
-                # (grilling, plan, review, recap, …): its only artifact is the
-                # hook-seeded empty grilling.mdx, and any tab would mask the
-                # viewer's "awaiting artifacts" placeholder until adoption or
-                # grace expiry.
-                virtual = virtual_gate_entries(
-                    run_dir, {f["path"] for f in files}, versions, meta,
-                    pane_activity=pane_activity,
-                    persisted_status=persisted_status)
-            files.extend(virtual)
+            virtual, plan_latest_feedback = _derive_run_artifacts(
+                run_dir, meta, files, versions,
+                pending=pending, question_run=question_run,
+                pane_activity=pane_activity, persisted_status=persisted_status)
             with RUN_DERIVED_CACHE_LOCK:
                 RUN_DERIVED_CACHE[name] = {
                     "key": derived_key, "versions": versions,
                     "plan": plan_latest_feedback,
-                    "grilling": grilling_latest_feedback, "virtual": virtual,
+                    "virtual": virtual,
                 }
         _attach_run_relationships(
             meta, name, raw_metas, links_out, links_in,
             children_of, parent_row, question_run, latest_notes)
+        # Both gates present the same manual Ship actions in the run list.
+        if meta.get("phase") == run_lifecycle.SHIP_REVIEW:
+            meta["phase"] = SHIP_PHASE
         run_entry = {
             "id": name,
             "mtime": max_mtime,
@@ -22680,7 +23314,6 @@ def scan():
             "files": files,
             "versions": versions,
             "planLatestFeedback": plan_latest_feedback or [],
-            "grillingLatestFeedback": grilling_latest_feedback or [],
         }
         if pending:
             run_entry["pending"] = True
@@ -22711,7 +23344,7 @@ def scan():
         else:
             codex_watch = _codex_rollout_watch(meta, run_dir)
             if (live_key is not None and not unreadable_hit
-                    and codex_watch is not None
+                    and codex_watch is not None and inv_watch is not None
                     and _live_row_cacheable(run_entry, pending, harness)):
                 effective_pre = pre_watch
                 if headless_mtime is None and os.path.isdir(headless_dir):
@@ -22782,7 +23415,7 @@ def scan():
     delivery_status.attach(runs, RUNS, orc_repo, OWNS_NATIVE_APP, row_versions=row_versions,
                            github=integrations.enabled(read_config()[0], "github"))
     pr_body_sync.attach(runs, RUNS)
-    run_unread.observe(UNREAD_PATH, runs)
+    run_unread.observe(UNREAD_PATH, runs, raw_metas)
     runs.sort(key=lambda r: r["mtime"], reverse=True)
     with LAST_SCAN_VERSIONS_LOCK:
         LAST_SCAN_VERSIONS["payload"] = runs
@@ -23308,7 +23941,9 @@ def read_config():
             config = json.load(f)
     except (OSError, ValueError):
         return {}, mtime, True
-    value = ((config if isinstance(config, dict) else {}), mtime, False)
+    if not isinstance(config, dict):
+        return {}, mtime, True
+    value = (config, mtime, False)
     if CONFIG_KEEPER is not None:
         try:
             CONFIG_KEEPER.accept(value[0])
@@ -23622,21 +24257,55 @@ def _automatic_teardown_eligible(name, meta, config):
         or _pr_delivered(meta))
 
 
-def _finish_automatic_teardown(name, outcome, now=None):
-    """Publish a worker result for subsequent watcher ticks."""
+def _finish_single_flight(schedule, name, outcome, now=None):
+    """Publish a cleanup worker's result for subsequent watcher ticks:
+    success holds until the run leaves the watcher, a failure cools down
+    for longer each time in a row, and anything else forgets the run."""
     with TEARDOWN_SCHEDULE_LOCK:
         if outcome == "success":
-            TEARDOWN_SCHEDULE[name] = {"state": "complete"}
+            schedule[name] = {"state": "complete"}
         elif outcome == "failure":
-            failures = (TEARDOWN_SCHEDULE.get(name) or {}).get("failures", 0) + 1
-            TEARDOWN_SCHEDULE[name] = {
+            failures = (schedule.get(name) or {}).get("failures", 0) + 1
+            schedule[name] = {
                 "state": "cooldown",
                 "failures": failures,
                 "retryAt": (time.monotonic() if now is None else now)
                 + min(TEARDOWN_RETRY_COOLDOWN * 2 ** (failures - 1), TEARDOWN_RETRY_MAX),
             }
         else:
-            TEARDOWN_SCHEDULE.pop(name, None)
+            schedule.pop(name, None)
+
+
+def _start_single_flight(schedule, name, eligible, worker, now=None):
+    """Start worker(name) on its own thread when the run is eligible and no
+    worker for it is running, done, or cooling down. An ineligible run
+    drops any pending retry and its count of failures."""
+    if not eligible:
+        with TEARDOWN_SCHEDULE_LOCK:
+            current = schedule.get(name)
+            if not current or current.get("state") != "running":
+                schedule.pop(name, None)
+        return False
+    current_time = time.monotonic() if now is None else now
+    with TEARDOWN_SCHEDULE_LOCK:
+        current = schedule.get(name)
+        if current and current.get("state") in ("running", "complete"):
+            return False
+        if (current and current.get("state") == "cooldown"
+                and current_time < current.get("retryAt", 0)):
+            return False
+        schedule[name] = {
+            "state": "running", "failures": (current or {}).get("failures", 0)}
+    try:
+        threading.Thread(target=worker, args=(name,), daemon=True).start()
+    except Exception:
+        _finish_single_flight(schedule, name, "failure", current_time)
+        return False
+    return True
+
+
+def _finish_automatic_teardown(name, outcome, now=None):
+    _finish_single_flight(TEARDOWN_SCHEDULE, name, outcome, now)
 
 
 def _fresh_automatic_teardown_context(name):
@@ -23680,29 +24349,85 @@ def teardown_merged_worktree(name, meta, config, now=None):
     dirt, and keeps the branch. This scheduler adds single-flight execution and
     bounded retries without persisting cleanup state.
     """
-    if not _automatic_teardown_eligible(name, meta, config):
-        with TEARDOWN_SCHEDULE_LOCK:
-            current = TEARDOWN_SCHEDULE.get(name)
-            if not current or current.get("state") != "running":
-                TEARDOWN_SCHEDULE.pop(name, None)
+    return _start_single_flight(
+        TEARDOWN_SCHEDULE, name, _automatic_teardown_eligible(name, meta, config),
+        _run_automatic_worktree_teardown, now)
+
+
+# Settled runs whose dev server this process stopped or is stopping. Same
+# single-flight, cooldown and lock as TEARDOWN_SCHEDULE.
+SERVER_STOP_SCHEDULE = {}
+
+
+def _run_server_running(name, meta):
+    """Whether the run's own dev server is up, by the same signals the
+    Servers page shows: orc-devd's status or the app probe for a devd
+    worktree, the recorded process for any other."""
+    wt = meta.get("worktree")
+    if not isinstance(wt, dict) or not wt.get("enabled"):
         return False
-    current_time = time.monotonic() if now is None else now
-    with TEARDOWN_SCHEDULE_LOCK:
-        current = TEARDOWN_SCHEDULE.get(name)
-        if current and current.get("state") in ("running", "complete"):
-            return False
-        if (current and current.get("state") == "cooldown"
-                and current_time < current.get("retryAt", 0)):
-            return False
-        TEARDOWN_SCHEDULE[name] = {
-            "state": "running", "failures": (current or {}).get("failures", 0)}
+    devd_id = _devd_id(wt)
+    if devd_id:
+        with DEVD_STATUS_LOCK:
+            if (DEVD_STATUS.get(devd_id) or {}).get("running") is True:
+                return True
+        with WORKTREE_APP_HEALTH_LOCK:
+            return WORKTREE_APP_HEALTH.get(name) == "up"
+    server = wt.get("server")
+    return isinstance(server, dict) and _worktree_server_alive(server)
+
+
+def _settled_server_stop_eligible(name, meta, config):
+    """A run on the settled shelf keeps no dev server running. Worktree
+    teardown already stops the server of the Orc-made worktrees it removes;
+    this covers every other settled run: a checkout Orc must not delete,
+    such as a PR review's or an adopted feedback checkout, and a settled
+    run whose worktree teardown does not take, such as a finished review
+    still at its gate or a PR closed without merging."""
+    wt_conf = config.get("worktree") if isinstance(config, dict) else None
+    if isinstance(wt_conf, dict) and wt_conf.get("autoTeardownOnMerge") is False:
+        return False
+    return _run_settled(name, config) \
+        and _run_server_running(name, meta) \
+        and not _automatic_teardown_eligible(name, meta, config) \
+        and not _devd_family_open(meta)
+
+
+def _stop_run_server(name, meta):
+    """(ok) for stopping one run's dev server, leaving its checkout alone."""
+    wt = meta.get("worktree")
+    devd_id = _devd_id(wt)
+    if devd_id:
+        ok, error = _devd("stop", devd_id)
+        if not ok:
+            print("settled-server-stop: %s: %s" % (name, error), file=sys.stderr)
+        return ok
+    return _stop_generic_worktree_server(name, wt)
+
+
+def _run_settled_server_stop(name):
+    """Revalidate against fresh state, then stop the server."""
     try:
-        threading.Thread(target=_run_automatic_worktree_teardown,
-                         args=(name,), daemon=True).start()
+        meta, config = _fresh_automatic_teardown_context(name)
+        if not _settled_server_stop_eligible(name, meta, config):
+            _finish_single_flight(SERVER_STOP_SCHEDULE, name, "ineligible")
+            return
+        ok = _stop_run_server(name, meta)
+        if ok:
+            print("settled-server-stop: stopped the dev server of %s" % name,
+                  file=sys.stderr)
     except Exception:
-        _finish_automatic_teardown(name, "failure", current_time)
-        return False
-    return True
+        ok = False
+    _finish_single_flight(SERVER_STOP_SCHEDULE, name, "success" if ok else "failure")
+
+
+def stop_settled_run_server(name, meta, config, now=None):
+    """Schedule stopping the dev server of a settled run that worktree
+    teardown leaves in place. Once stopped it stays complete for this
+    process, so a server someone restarts by hand stays up."""
+    return _start_single_flight(
+        SERVER_STOP_SCHEDULE, name, _settled_server_stop_eligible(name, meta, config),
+        _run_settled_server_stop, now)
 
 
 def teardown_disposable_dirt(status_lines):
@@ -23812,7 +24537,6 @@ def detect_worktree_server(project_key):
 
 
 def _devd_bin():
-    import rails_helpers
     return rails_helpers.command()
 
 
@@ -24565,6 +25289,14 @@ def watch_runs():
                     archive_thread = threading.Thread(target=sweep_settled_run_assets, daemon=True)
                     archive_thread.start()
 
+                if tick % RUN_SEARCH_REFRESH_EVERY == 0:
+                    # Its own thread, never two at once; a fault here must not
+                    # cost the tick the passes below.
+                    try:
+                        RUN_SEARCH.refresh_soon()
+                    except Exception:
+                        pass
+
                 if (OWNS_NATIVE_APP and not IS_PREVIEW and tick % GIT_PLUGIN_CHECK_EVERY == 0
                         and (git_plugin_thread is None or not git_plugin_thread.is_alive())):
                     git_plugin_thread = threading.Thread(target=check_git_plugins, daemon=True)
@@ -24594,6 +25326,7 @@ def watch_runs():
                         settle_redirected_stub(name, meta, settle_since)
                     cleanup_terminal_agent_browser(name, meta)
                     teardown_merged_worktree(name, teardown_meta, config)
+                    stop_settled_run_server(name, teardown_meta, config)
             finally:
                 _WATCH_TLS.names = None
                 _WATCH_TLS.dir_mtimes = None
@@ -25169,7 +25902,7 @@ def _run_name_started_at(run_id):
     """The local start time a run's name ends with, or None when it carries
     none. Kept per name: a name never changes, and parsing thousands of them
     for each project listing took longer than reading the runs."""
-    match = re.search(r"-(\d{8})-(\d{4,6})$", run_id)
+    match = _RUN_ID_STAMP_RE.search(run_id)
     if not match:
         return None
     stamp = match.group(1) + match.group(2)
@@ -25180,7 +25913,7 @@ def _run_name_started_at(run_id):
         return None
 
 
-def scan_projects(config, runs=None, last_edited=True):
+def scan_projects(config, runs=None, settings_details=True):
     """Union of every distinct meta.json mainRepoPath under RUNS and every
     config.repos key, deduped on home-agnostic canonical identity, with run
     counts/last-run times, for the Settings page. Projects that no longer
@@ -25189,8 +25922,8 @@ def scan_projects(config, runs=None, last_edited=True):
     config.ui.projectOrder pins known projects first. Unlisted projects append
     in first-seen order (oldest run first), with config-only projects last.
 
-    `runs` reuses a caller's run_metas(); `last_edited=False` skips the
-    per-project file walk for a caller that never shows it."""
+    `runs` reuses a caller's run_metas(); `settings_details=False` skips
+    the file walk and GitHub owner lookup that only Settings shows."""
     projects = {}
     config_positions = {}
 
@@ -25246,8 +25979,8 @@ def scan_projects(config, runs=None, last_edited=True):
             "runCount": entry["runCount"],
             "lastRun": entry["lastRun"],
             "lastEdited": project_last_edited(canon)
-            if last_edited and entry["runCount"] == 0 else None,
-            "githubOwner": project_github_owner(canon),
+            if settings_details and entry["runCount"] == 0 else None,
+            "githubOwner": project_github_owner(canon) if settings_details else None,
         })
     def fallback_order(project):
         entry = projects[project["key"]]
@@ -25924,6 +26657,9 @@ def complete_folder_paths(raw_prefix):
 PROJECT_HOMES = ("~/Projects", "~/projects", "~/Code", "~/code", "~/Developer",
                  "~/dev", "~/src", "~/repos", "~/git", "~/work", "~/Sites")
 NAME_SEARCH_FOLDER_LIMIT = 10
+# Folders one level inside a root (an org or work folder) the name search also
+# looks through, so a big root stays a cheap search.
+NAME_SEARCH_NESTED_LIMIT = 200
 
 
 def project_folder_roots(config):
@@ -25957,31 +26693,61 @@ def project_folder_roots(config):
 
 def find_project_folders(raw_name):
     """Git checkouts on this machine named like raw_name that are not projects
-    yet, best match first, so Add project finds one by its name alone. Other
-    folders, such as the ones holding worktrees, still add by their path."""
+    yet, best match first, so Add project finds one by its name alone. It
+    looks in each root and one folder further (root/org/repo), skipping the
+    insides of checkouts, which are not separate projects, and the worktrees
+    a folder there holds. Those, and other folders, still add by their path."""
     needle = raw_name.strip().lower()
     if len(needle) < 2 or needle.startswith(("~", ".")) or "/" in needle or "\\" in needle:
         return []
     config, _mtime, _broken = read_config()
     registered = set(_github_project_keys(config))
     matches = []
-    for root in project_folder_roots(config):
+
+    def scan(folder, path_head, depth, nested):
         try:
-            with os.scandir(os.path.expanduser(root)) as entries:
+            with os.scandir(folder) as entries:
                 for entry in entries:
+                    if entry.name.startswith("."):
+                        continue
+                    try:
+                        if not entry.is_dir():
+                            continue
+                    except OSError:
+                        continue
                     rank = folder_match_rank(entry.name, needle)
                     # A loose letter-by-letter match across every root names
                     # too many unrelated folders.
-                    if entry.name.startswith(".") or rank is None or rank > 3 or not entry.is_dir():
+                    matched = rank is not None and rank <= 3
+                    if nested is None and not matched:
                         continue
-                    if not os.path.exists(os.path.join(entry.path, ".git")):
+                    git = os.path.join(entry.path, ".git")
+                    # One folder down, only a repository's own checkout: the
+                    # worktrees inside a sibling `<repo>-worktrees/` folder
+                    # (their .git is a file) are not projects of their own.
+                    checkout = os.path.exists(git) if nested is not None else os.path.isdir(git)
+                    if not checkout and nested is not None and len(nested) < NAME_SEARCH_NESTED_LIMIT:
+                        nested.append((entry.path, path_head + entry.name + "/"))
+                    if not checkout or not matched:
                         continue
-                    path = root + "/" + entry.name
+                    path = path_head + entry.name
                     if canonical_path(path) not in registered:
-                        matches.append((rank, entry.name.lower(), path))
+                        matches.append((rank, depth, entry.name.lower(), path))
         except OSError:
-            continue
-    return [path for _rank, _lowered, path in sorted(matches)[:NAME_SEARCH_FOLDER_LIMIT]]
+            return
+
+    for root in project_folder_roots(config):
+        nested = []
+        scan(os.path.expanduser(root), root + "/", 1, nested)
+        for folder, path_head in nested:
+            scan(folder, path_head, 2, None)
+    # A root inside another root (~/work/apps under ~/work) reaches the same
+    # checkout twice; the closer, better match stays.
+    found = []
+    for match in sorted(matches):
+        if match[-1] not in found:
+            found.append(match[-1])
+    return found[:NAME_SEARCH_FOLDER_LIMIT]
 
 
 def add_project(raw_path):
@@ -26075,7 +26841,7 @@ def github_repos_payload(query):
 SLACK_CALLBACK = "/api/integrations/slack/callback"
 
 
-def integrations_payload(redirect_uri=None):
+def integrations_payload(redirect_uri=None, refresh=False):
     """Settings' Integrations page: each service's switch, whether it is
     connected and what Orc does with it on its own. Nothing here reads Slack
     or Notion; GitHub's login is gh's own, cached by github_repos.
@@ -26101,10 +26867,33 @@ def integrations_payload(redirect_uri=None):
             except (OSError, ValueError, KeyError):
                 continue
     gh_installed = bool(settings_backup.gh_path())
-    login = github_repos.account() if gh_installed and not DEMO.active else None
+    login = github_repos.account(refresh=refresh) if gh_installed and not DEMO.active else None
+    signing_in = GITHUB_CLI.signing_in() if gh_installed and not DEMO.active else False
     return {"slack": integrations.slack_status(config, pr_status, redirect_uri),
-            "github": integrations.github_status(config, login, gh_installed),
+            "github": integrations.github_status(
+                config, login, gh_installed,
+                signing_in=signing_in, install=github_cli.gh_install()),
             "notion": integrations.notion_status(config, vaults)}
+
+
+def integrations_github_action(data, redirect_uri, local):
+    """(body, status) for the GitHub CLI sign-in and re-check actions."""
+    action = data.get("action")
+    if action not in ("sign-in", "check"):
+        return {"error": "action must be sign-in or check"}, 400
+    if action == "check":
+        return integrations_payload(redirect_uri, refresh=True), 200
+    if IS_PREVIEW or DEMO.active:
+        return {"error": "Sign in to GitHub from Orc itself, not from a preview."}, 409
+    if not local:
+        return {"error": "Sign in to GitHub from Orc on this computer."}, 403
+    try:
+        GITHUB_CLI.sign_in()
+    except github_cli.GithubCliError as error:
+        return {"error": str(error)}, 409
+    except OSError as error:
+        return {"error": "Could not open Terminal to sign in to GitHub: %s" % (error.strerror or error)}, 500
+    return integrations_payload(redirect_uri), 200
 
 
 def integrations_slack_action(data, redirect_uri, local):
@@ -27284,6 +28073,8 @@ class ApplicationHandler:
             if no_fast:
                 body = body.replace(b"window.ORC_CLAUDE_FAST_UNAVAILABLE = [];",
                                     b"window.ORC_CLAUDE_FAST_UNAVAILABLE = " + json.dumps(no_fast).encode() + b";")
+            if usage_analytics.collection_enabled(usage_config_dir()):
+                body = body.replace(b"window.ORC_COLLECT_USAGE = false;", b"window.ORC_COLLECT_USAGE = true;")
             if not shows_usage():
                 body = body.replace(b"window.ORC_SHOW_USAGE = true;", b"window.ORC_SHOW_USAGE = false;")
             if pr_push_action() != project_settings.DEFAULT_PR_PUSH_ACTION:
@@ -27305,6 +28096,11 @@ class ApplicationHandler:
             body = body.replace(b"window.ORC_APP_PLUGINS = null;",
                                 b"window.ORC_APP_PLUGINS = " + json.dumps(plugins).replace('<', '\\u003c').encode() + b";")
             body = body.replace(b"window.ORC_BUILTIN_HARNESSES = null;", builtin_harnesses_js().encode())
+            probe = not self._on_lan() if hasattr(self, "headers") else True
+            body = body.replace(b"window.ORC_CLAUDE_SIGNED_IN = false;",
+                                claude_signed_in_js(probe=probe).encode())
+            body = body.replace(b"window.ORC_CODEX_SIGNED_IN = false;",
+                                codex_signed_in_js(probe=probe).encode())
             styles = ''.join('<link rel="stylesheet" data-app-plugin-style="%s" href="%s">' %
                              (row['id'], row['base'] + row['contributes']['theme']['css'])
                              for row in plugins['plugins'] if row['enabled'] and not row['error'] and row.get('contributes', {}).get('theme'))
@@ -27336,8 +28132,11 @@ class ApplicationHandler:
         if path == '/app-plugin-themes.css':
             return self._respond(200, APP_PLUGINS.theme_css().encode(), 'text/css', {'Cache-Control': 'no-store'})
         if path == '/app-plugin-state.js':
+            probe = not self._on_lan() if hasattr(self, "headers") else True
             body = ('window.ORC_APP_PLUGINS = ' + json.dumps(self._initial_app_plugins()).replace('<', '\\u003c') + ';\n'
-                    + builtin_harnesses_js())
+                    + builtin_harnesses_js() + '\n'
+                    + claude_signed_in_js(probe=probe) + '\n'
+                    + codex_signed_in_js(probe=probe))
             return self._respond(200, body.encode(), 'text/javascript', {'Cache-Control': 'no-store'})
         if path.startswith('/app-plugin-assets/'):
             try:
@@ -27348,7 +28147,8 @@ class ApplicationHandler:
             return
         if path in (
             "/activity.css", "/animations-gallery.css", "/answer-mode.css", "/app-plugins.css", "/chat.css",
-            "/command-palette.css", "/control.css", "/dev-servers.css", "/diff-panel.css", "/factory.css",
+            "/command-palette.css", "/control.css", "/dev-servers.css", "/diff-panel.css",
+            "/factory.css",
             "/landing-actions.js", "/laptop-cover.js", "/markdown-editor.css", "/marked.min.js", "/mcp-tab.css",
             "/md-callouts.css", "/md-callouts.js", "/md-copy.js", "/mobile-shell.css", "/now-playing.css",
             "/orc-aliases.css", "/orchestrate.css", "/plan-page.css", "/project-home.css", "/provider-usage.css",
@@ -27450,6 +28250,18 @@ class ApplicationHandler:
             self.send_header("Cache-Control", "public, max-age=31536000, immutable")
             self.end_headers()
             return self.wfile.write(body)
+        if path == "/api/run-search":
+            query = parse_qs(urlsplit(self.path).query)
+            text = (query.get("q") or [""])[0].strip()
+            try:
+                limit = int((query.get("limit") or [run_search.DEFAULT_LIMIT])[0])
+            except ValueError:
+                limit = run_search.DEFAULT_LIMIT
+            # A demo shows fictional runs, so it must not find real ones.
+            body = (run_search.empty_result(text, None) if DEMO.active
+                    else RUN_SEARCH.search(text, limit, (query.get("offset") or [0])[0]))
+            return self._respond(200, json.dumps(body).encode(), "application/json",
+                                 {"Cache-Control": "no-store"})
         if path == "/api/runs":
             # The viewer names its part in a header: Playwright route globs
             # such as **/api/runs never match a query string.
@@ -27459,8 +28271,8 @@ class ApplicationHandler:
                 entry = runs_body_entry(part)
                 body, etag = entry["body"], entry["etag"]
             else:
-                result = operations.runs_list(globals(), raw=True)
-                body, etag, entry = result.data, result.headers["ETag"], {}
+                body, etag = operations.runs_list(globals())
+                entry = {}
             config = read_config()[0]
             headers = {"ETag": etag, "X-Orc-Build": UI_BUILD,
                        "Vary": "X-Orc-Runs-Part, " + runs_delta.DELTA_BASE_HEADER,
@@ -27485,22 +28297,27 @@ class ApplicationHandler:
                         headers[runs_delta.DELTA_RESPONSE_HEADER] = "1"
             return self._respond(200, body, "application/json", headers)
         if re.fullmatch(r"/api/runs/[^/]+", path):
-            result = operations.OperationService(globals()).call(
-                "runs.get", {"runId": path.rsplit("/", 1)[1]}, ["orc:read"])
-            return self._respond(result.status, json.dumps(result.data).encode(), result.content_type)
+            run_id = path.rsplit("/", 1)[1]
+            try:
+                operations.run_directory(globals(), run_id)
+                body = json.dumps(run_meta(run_id)).encode()
+            except operations.OperationError as error:
+                return self.json_error(error.status, str(error), False)
+            except (ValueError, TypeError, OSError) as error:
+                return self.json_error(400, "operation failed: " + str(error), False)
+            return self.send_body(body, "application/json")
         if dispatch_domain(self, "GET", path):
             return
         if path == "/api/repo-status":
             # Only configured projects: every one costs git subprocesses and
             # may start a background fetch.
             query = parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
-            commits = (query.get("commits") or [""])[0] == "1"
             projects = []
             for project in dict.fromkeys(query.get("project") or []):
                 cwd = configured_repo_cwd(project)
                 if not cwd:
                     continue
-                status = repo_sync_status(cwd, commits=commits)
+                status = repo_sync_status(cwd)
                 if status["branch"] and status["state"] != "no-remote":
                     refresh_repo_sync(cwd, status["branch"])
                 projects.append(dict(status, project=project))
@@ -27873,7 +28690,10 @@ class ApplicationHandler:
             return self.get_secrets()
         if path == "/api/model-catalog":
             config, _, _ = read_config()
-            return self.send_body(json.dumps({"models": model_catalog.snapshot(harnesses.agents()),
+            probe = not self._on_lan() if hasattr(self, "headers") else True
+            catalog_agents = [agent for agent in harnesses.agents()
+                              if agent_signed_in(agent, probe=probe)]
+            return self.send_body(json.dumps({"models": model_catalog.snapshot(catalog_agents),
                 "hidden": config.get("ui", {}).get("hiddenModels", []),
                 "pinned": pinned_models(config.get("ui", {}))}).encode(), "application/json")
         if path == "/api/agent-accounts":
@@ -28006,8 +28826,13 @@ class ApplicationHandler:
                 "paths": complete_folder_paths(prefix) if rooted else find_project_folders(prefix),
             }).encode(), "application/json")
         if path == "/api/integrations":
-            return self.send_body(json.dumps(integrations_payload(self._slack_redirect_uri())).encode(),
-                                  "application/json")
+            refresh = parse_qs(self.path.partition("?")[2]).get("refresh") == ["1"]
+            return self._respond(
+                200,
+                json.dumps(integrations_payload(self._slack_redirect_uri(), refresh=refresh)).encode(),
+                "application/json",
+                {"Cache-Control": "no-store"},
+            )
         if path == "/api/integrations/slack/callback":   # SLACK_CALLBACK
             return self.get_integrations_slack_callback()
         if path == "/api/github-repos":
@@ -28020,29 +28845,18 @@ class ApplicationHandler:
                 query = self.path.partition("?")[2]
                 projects = parse_qs(query).get("projects", [])
             try:
-                archive = exports.create(globals(), projects, http_owned=True)
+                with exports.open_archive(globals(), projects) as (archive, filename, size):
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/zip")
+                    self.send_header("Cache-Control", "no-store" if projects is None else "no-cache")
+                    self.send_header("Content-Disposition", 'attachment; filename="%s"' % filename)
+                    self.send_header("Content-Length", str(size))
+                    self.end_headers()
+                    shutil.copyfileobj(archive, self.wfile, exports.COPY_BUFFER_SIZE)
             except exports.ExportError as error:
                 return self.json_error(error.status, str(error))
-            try:
-                self.send_response(200)
-                self.send_header("Content-Type", "application/zip")
-                self.send_header("Cache-Control", "no-store" if projects is None else "no-cache")
-                self.send_header("Content-Disposition",
-                                 'attachment; filename="%s"' % archive["filename"])
-                self.send_header("Content-Length", str(archive["size"]))
-                self.end_headers()
-                offset = 0
-                while offset < archive["size"]:
-                    chunk = exports.read(archive["handle"], offset)
-                    self.wfile.write(base64.b64decode(chunk["data"]))
-                    offset = chunk["nextOffset"]
             except (BrokenPipeError, ConnectionResetError):
                 pass
-            finally:
-                try:
-                    exports.release(archive["handle"])
-                except exports.ExportError:
-                    pass
             return None
         if path.startswith("/api/gallery-gif/"):
             token = path[len("/api/gallery-gif/"):]
@@ -28080,6 +28894,8 @@ class ApplicationHandler:
                 parts = rel.split("/")
                 run_id = parts[0]
                 rest = "/".join(parts[1:])
+                if retired_gate_html(full):
+                    return self.send_error(404)
                 if rest in ("chat-delivery", "chat-delivery-version", "pr-delivery"):
                     if not os.path.isdir(os.path.join(RUNS, run_id)):
                         return self.send_error(404)
@@ -28204,15 +29020,13 @@ class ApplicationHandler:
                         pending_revision = (pending_stage_revision_sources(
                             os.path.join(RUNS, run_id), run_meta(run_id), page)
                             if pending and page in (
-                                CLARIFICATION_TAB, "plan.html", "grilling.html")
+                                CLARIFICATION_TAB, "plan.html")
                             else None)
                         snap_ts = (snapshot_ts if snap else
                                    (pending_revision or {}).get("ts"))
                         gen = page_gen(run_id, page, snap_ts)
                         review_identity, _identity_error = (
                             plan_source_identity(run_id) if page == "plan.html" and not snap
-                            else grilling_source_identity(run_id)
-                            if page == "grilling.html" and not snap
                             else clarification_source_identity(run_id)
                             if page == CLARIFICATION_TAB and not snap else (None, None))
                         delivery_generation = (
@@ -28222,11 +29036,6 @@ class ApplicationHandler:
                                    if gen else gate.answers)
                         answers_url = "/runs/%s/%s" % (quote(run_id), answers)
                         gate_meta = run_meta(run_id)
-                        has_grilling_questions = os.path.exists(
-                            os.path.join(RUNS, run_id, "grilling-questions.json"))
-                        keep_grilling_form = (
-                            page == "grilling.html"
-                            and (snap or has_grilling_questions))
                         # Quick keeps a real form on its own gates (Plan and
                         # Clarification); its automatic gates drop the form
                         # instead of rendering it locked. A closed Plan gate
@@ -28234,11 +29043,7 @@ class ApplicationHandler:
                         quick_form_page = page in ("plan.html", CLARIFICATION_TAB)
                         inert_gate = (
                             (gate_meta.get("mode") == "quick"
-                             and not keep_grilling_form
                              and not quick_form_page)
-                            or (page == "grilling.html"
-                                and not keep_grilling_form
-                                and gate_meta.get("grillingCompletionVersion") == 1)
                             # A complete planning session has no round left
                             # to answer, so no notes box or Copy answers. Its
                             # Start buttons are on the plan page
@@ -28248,7 +29053,6 @@ class ApplicationHandler:
                         inject = (SUBMIT_CHORD_JS + FORM_JS
                                   .replace(b"__INERT__", b"1" if inert_gate else b"0")
                                   .replace(b"__PLAN__", b"1" if page == "plan.html" else b"0")
-                                  .replace(b"__GRILLING__", b"1" if page == "grilling.html" else b"0")
                                   .replace(b"__CLARIFICATION__",
                                            b"1" if page == CLARIFICATION_TAB else b"0")
                                   .replace(b"__SOURCE_DIGEST__", (
@@ -28571,8 +29375,6 @@ class ApplicationHandler:
         if self._remote_origin():
             if self.link_phone_request(action):
                 return
-        if action in ("bots", "import-bot") or action.startswith("bots/"):
-            return self.bots_retired()
         if self._on_lan():
             return self.json_error(403, "Manage linked laptops from Orc on the laptop itself.", False)
         if self.command == "POST" and not _origin_may_mutate(self.headers):
@@ -29124,6 +29926,12 @@ class ApplicationHandler:
             return self.json_error(400, "scope must be turn or branch", False)
         run_dir = os.path.join(RUNS, run_id)
         meta = run_meta(run_id)
+        proof = None
+        if at_final_landing_stop(meta):
+            if meta.get("lifecycleVersion") == 4:
+                proof = delivery_authority_digest(run_id)
+            elif meta.get("lifecycleVersion") == 3:
+                proof = verification_receipt_digest(run_id)
         snapshot = run_diff.read_diff(run_dir, meta, scope=scope)
         # view=panel is the form the side panel draws; without it the patch
         # is whole, for the download.
@@ -29134,6 +29942,9 @@ class ApplicationHandler:
             "Accept-Ranges": "bytes",
             "X-Content-Type-Options": "nosniff",
         }
+        if panel and proof:
+            headers["X-Orc-Ship-Proof"] = proof
+            headers["ETag"] = etag = f'{etag[:-1]}-{proof}"'
         if self.headers.get("If-None-Match") == etag:
             return self._respond(304, b"", None, headers)
         if panel:
@@ -29423,6 +30234,9 @@ class ApplicationHandler:
         # reaches every open page without a reload.
         state['builtinHarnesses'] = [{'id': row['id'], 'signedIn': row['signedIn']}
                                      for row in harnesses.builtin_state()]
+        probe = not self._on_lan() if hasattr(self, "headers") else True
+        state['claudeSignedIn'] = AGENT_ACCOUNTS.claude_signed_in(probe=probe)
+        state['codexSignedIn'] = AGENT_ACCOUNTS.codex_signed_in(probe=probe)
         return state
 
     def post_app_plugins(self):
@@ -29452,11 +30266,21 @@ class ApplicationHandler:
                 APP_PLUGINS.setup(data.get('plugins'), revision)
             elif action == 'apply':
                 APP_PLUGIN_RUNTIME.apply(revision)
+            elif action == 'resolve-git':
+                # Reads the repository; changes nothing, so the revision is not checked.
+                if not isinstance(data.get('text'), str):
+                    raise app_plugins.PluginError('Give the repository address or its page link')
+                return self._respond(200, json.dumps(APP_PLUGINS.resolve_git(data['text'])).encode(),
+                                     'application/json', {'Cache-Control': 'no-store'})
             elif action == 'install-git':
                 url, branch, subdir = (data.get(key) for key in ('url', 'branch', 'subdir'))
-                if not isinstance(url, str) or not isinstance(branch, str) or not isinstance(subdir or '', str):
+                if not isinstance(url, str) or not isinstance(branch or '', str) or not isinstance(subdir or '', str):
                     raise app_plugins.PluginError('Give the repository address and a branch')
-                installed = APP_PLUGINS.install_git(url.strip(), (subdir or '').strip(), branch=branch.strip(),
+                # No branch: the repository's own default, never a guessed main.
+                branch = (branch or '').strip() or APP_PLUGINS.remote_branches(url.strip())[0]
+                if not branch:
+                    raise app_plugins.PluginError('The repository has no branches to install from')
+                installed = APP_PLUGINS.install_git(url.strip(), (subdir or '').strip(), branch=branch,
                                                     follow=data.get('follow') is True, expected_revision=revision)
                 return self._respond(200, json.dumps({**self._app_plugins_payload(),
                                                       'installedId': installed['installedId'],
@@ -29472,6 +30296,8 @@ class ApplicationHandler:
                 raise app_plugins.PluginError('Unknown plugin action')
         except app_plugins.Conflict as error:
             return self.json_error(409, str(error))
+        except app_plugins.GitFailure as error:
+            return self.json_error(400, str(error), code=error.kind)
         except (app_plugins.PluginError, OSError) as error:
             return self.json_error(400, str(error))
         return self.get_app_plugins()
@@ -29555,6 +30381,55 @@ class ApplicationHandler:
             return self.json_error(500, "Finder did not open: " + str(error))
         if opened.returncode != 0:
             return self.json_error(500, "Finder did not open: " + opened.stderr.strip())
+        return self.send_body(json.dumps({"ok": True}).encode(), "application/json")
+
+    def post_run_asset(self, run_id):
+        """POST /api/runs/<id>/asset {action, place, path, name?}: the Assets
+        tab's right-click menu. `open` opens the file in its default app,
+        `reveal` selects it in Finder, `rename` renames it in its folder and
+        answers its new path, `delete` moves it to the Trash. `place` is
+        "checkout" or "run", the run's own folder."""
+        if not _origin_may_mutate(self.headers):
+            return self.json_error(403, "cross-site request rejected")
+        if not self._secret_entry_local():
+            return self.json_error(403, "Change a run's files from Orc on the Mac that runs it.", False)
+        data = self.read_json_object(16 * 1024)
+        if not isinstance(data, dict):
+            return self.json_error(400, "Invalid request.", False)
+        action, place = data.get("action"), data.get("place")
+        if action not in ("open", "reveal", "rename", "delete") or place not in run_assets.PLACES:
+            return self.json_error(400, "Unknown asset action.", False)
+        run_dir = os.path.realpath(os.path.join(RUNS, run_id))
+        if not os.path.isdir(run_dir):
+            return self.json_error(404, "No such run.", False)
+        meta = run_meta(run_id)
+        if meta.get("remote") or meta.get("host") not in (None, LOCAL_HOST):
+            return self.json_error(404, "This run's files are on another machine.", False)
+        worktree = meta.get("worktree") or {}
+        if place == "checkout" and worktree.get("enabled") and not os.path.isdir(worktree.get("path") or ""):
+            # run_checkout_dir would fall back to the main checkout, where the
+            # same path is someone else's file.
+            return self.json_error(409, "This run's worktree is gone, so its files are too.", False)
+        root = run_dir if place == "run" else run_checkout_dir(meta)
+        if not root or not os.path.isdir(root):
+            return self.json_error(404, "This run has no checkout on this Mac.", False)
+        try:
+            if action == "rename":
+                renamed = run_assets.rename(root, place, data.get("path"), data.get("name"))
+                return self.send_body(json.dumps({"ok": True, "path": renamed}).encode(), "application/json")
+            if action == "delete":
+                done = run_assets.delete(root, place, data.get("path"))
+                return self.send_body(json.dumps({"ok": True, "deleted": done}).encode(), "application/json")
+            target = run_assets.locate(root, data.get("path"))
+        except run_assets.AssetError as error:
+            return self.json_error(error.status, error.message, False)
+        app = "Finder" if action == "reveal" else "The app"
+        try:
+            opened = windows_host.desktop_open(target, select=action == "reveal")
+        except (OSError, subprocess.TimeoutExpired) as error:
+            return self.json_error(500, f"{app} did not open: {error}")
+        if opened.returncode != 0:
+            return self.json_error(500, f"{app} did not open: {opened.stderr.strip()}")
         return self.send_body(json.dumps({"ok": True}).encode(), "application/json")
 
     def _resolve_local_image_path(self, raw_url):
@@ -29809,41 +30684,16 @@ class ApplicationHandler:
         return self.send_body(json.dumps({"ok": True}).encode(), "application/json")
 
     def post_run_read(self, run_id):
-        """The user opened a run that stopped while they were away."""
+        """Record the outstanding actions displayed when the user opened the run."""
         if not os.path.isfile(os.path.join(RUNS, run_id, "meta.json")):
             return self.json_error(404, "run not found", False)
         try:
-            if run_unread.mark_read(UNREAD_PATH, run_id):
+            if run_unread.mark_read(UNREAD_PATH, run_id, self.headers.get("X-Orc-Unread-Version")):
                 invalidate_runs_body()
                 _refresh_boot_live()
         except OSError:
             return self.json_error(503, "Could not save that.", True)
         return self.send_body(json.dumps({"ok": True}).encode(), "application/json")
-
-    def post_catch_up(self, run_id):
-        """Write the one-off catch-up for a run that has sat untouched, or
-        dismiss the one on show."""
-        run_dir = os.path.join(RUNS, run_id)
-        if not os.path.isfile(os.path.join(run_dir, "meta.json")):
-            return self.json_error(404, "run not found", False)
-        data = self.read_json_object(1024)
-        if data is None:
-            return self.json_error(400, "expected a JSON object")
-        try:
-            if data.get("dismiss") is True:
-                run_catch_up.dismiss(run_dir)
-                saved = None
-            else:
-                meta = run_meta(run_id)
-                days = data.get("days")
-                saved = run_catch_up.generate(
-                    run_dir, meta, run_chat.timeline(meta).get("items", []),
-                    days if type(days) is int else None)
-        except run_catch_up.CatchUpError as exc:
-            return self.json_error(409, str(exc), True)
-        except OSError:
-            return self.json_error(503, "Could not save the catch-up.", True)
-        return self.send_body(json.dumps({"ok": True, "catchUp": saved}).encode(), "application/json")
 
     def post_run_mcp(self, run_id):
         """One MCP tab action on one of the run's MCP servers (run_mcp.act)."""
@@ -29855,6 +30705,33 @@ class ApplicationHandler:
         status, body = run_mcp.act(run_id, run_meta(run_id), data,
                                    client_info={"name": "orc", "title": "Orc", "version": orc_version() or "0.0.0"})
         return self._respond(status, json.dumps(body).encode(), "application/json")
+
+    def _plan_export_run_dir(self, run_id):
+        if (isinstance(self, operations.ApplicationRequest) or DEMO.active
+                or self.headers.get(peer_view.LINKED_HEADER) or not self._host_owner()):
+            self.json_error(403, "Export to Claude from Orc on the host computer.", False)
+            return None
+        run_dir = Path(RUNS, run_id)
+        if run_dir.is_symlink() or not (run_dir / PLANNING_SOURCE).is_file():
+            self.json_error(404, "This run has no plan to export.", False)
+            return None
+        return run_dir
+
+    def post_plan_export(self, run_id):
+        run_dir = self._plan_export_run_dir(run_id)
+        if run_dir is None:
+            return
+        data = self.read_json_object(16 * 1024)
+        if data is None:
+            return self.json_error(400, "Invalid export request.", False)
+        try:
+            result = plan_exports.export_plan(run_dir, Path(CONFIG_DIR) / "plan-exports", data,
+                                              run_meta(run_id).get("title") or run_id)
+        except plan_exports.ExportError as exc:
+            return self.json_error(exc.status, str(exc), False, code="export_uncertain" if exc.uncertain else None)
+        except (OSError, ValueError):
+            return self.json_error(409, "Could not read this plan or its export record.", False)
+        return self.send_body(json.dumps(result).encode(), "application/json")
 
     def do_POST(self):
         if not self._lan_gate():
@@ -29887,16 +30764,19 @@ class ApplicationHandler:
         read_match = re.fullmatch(r"/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/read", path)
         if read_match:
             return self.post_run_read(read_match[1])
-        catch_up_match = re.fullmatch(r"/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/catch-up", path)
-        if catch_up_match:
-            return self.post_catch_up(catch_up_match[1])
         mcp_match = re.fullmatch(r"/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/mcp", path)
         if mcp_match:
             return self.post_run_mcp(mcp_match[1])
+        export_match = re.fullmatch(r"/api/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/plan-export", path)
+        if export_match:
+            return self.post_plan_export(export_match[1])
         if path in ("/api/secrets", "/api/secrets/delete"):
             return self.post_secrets(path.endswith("/delete"))
         if path == "/api/finder/reveal":
             return self.post_finder_reveal()
+        asset_match = re.fullmatch(r"/api/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/asset", path)
+        if asset_match:
+            return self.post_run_asset(asset_match[1])
         if path == "/api/image/reveal":
             return self.post_image_reveal()
         if path == "/api/installer/open":
@@ -29919,12 +30799,12 @@ class ApplicationHandler:
             return self.post_lan_action(path[len("/api/lan/"):])
         if path.startswith("/api/link/"):
             return self.link_request(path[len("/api/link/"):])
-        if path == "/api/dev-servers/stop":
-            return self.stop_dev_server()
         if path == "/api/servers/main":
             return self.post_main_server()
         if path == "/api/servers/visibility":
             return self.post_server_visibility()
+        if path == "/api/servers/pin":
+            return self.post_server_pin()
         if path == "/api/servers/agent":
             return self.post_servers_agent()
         if path == "/api/project-verification":
@@ -29937,8 +30817,8 @@ class ApplicationHandler:
             return self.post_project_clone()
         if path == "/api/integrations/slack":
             return self.post_integrations_slack()
-        if path == "/api/repo-action":
-            return self.post_repo_action()
+        if path == "/api/integrations/github":
+            return self.post_integrations_github()
         if path == "/api/sidebar-settled":
             return self.post_sidebar_settled()
         if path == "/api/priority-runs":
@@ -29952,7 +30832,7 @@ class ApplicationHandler:
         if path == "/api/theme":
             return self.post_theme()
         if path in ("/api/chat-settings/change", "/api/chat-settings/undo", "/api/chat-settings/prefs",
-                    "/api/chat-settings/dev-server"):
+                    "/api/chat-settings/dev-server", "/api/chat-settings/deploy-command"):
             return self.post_chat_settings(path.rsplit("/", 1)[1])
         if path == "/api/power-mode":
             return self.post_power_mode()
@@ -29962,8 +30842,6 @@ class ApplicationHandler:
             return self.post_navigate()
         if path == "/api/new-conversation":
             return self.post_new_conversation()
-        if path == "/api/collision-radar":
-            return self.post_collision_radar()
         if path in ("/api/cloud/sign-in", "/api/cloud/sign-out", "/api/cloud/sync", "/api/cloud/revoke"):
             return self.post_cloud(path.rsplit("/", 1)[1])
         if path in ("/api/devices/sign-out", "/api/devices/sign-out-all"):
@@ -30035,7 +30913,10 @@ class ApplicationHandler:
             with os.fdopen(fd, "wb") as f:
                 f.write(encoded)
             os.replace(tmp, dest)
-            pr_body_edits.record(run_dir, path, encoded)
+            try:
+                pr_body_edits.record(run_dir, path, encoded)
+            finally:
+                invalidate_runs_body()
         except OSError:
             return self.json_error(500, "could not write PR body")
         return self.send_body(
@@ -30166,7 +31047,9 @@ class ApplicationHandler:
             return self.json_error(400, "format must be gif or mp4")
         if deliver not in ("link", "download", "copy"):
             return self.json_error(400, "deliver must be link, download, or copy")
-        if fmt == "gif" and length > GALLERY_GIF_MAX_BODY_BYTES:
+        slideshow = fmt == "gif" and payload.get("delaysCs") is not None
+        if fmt == "gif" and length > (GALLERY_SLIDESHOW_GIF_MAX_BODY_BYTES if slideshow
+                                      else GALLERY_GIF_MAX_BODY_BYTES):
             return self.json_error(413, "capture exceeds size limit")
         local = self._secret_entry_local()
         if deliver == "copy" and not local:
@@ -30174,7 +31057,10 @@ class ApplicationHandler:
         raw_frames = payload.get("frames")
         if not isinstance(raw_frames, list) or not raw_frames:
             return self.json_error(400, "frames required")
-        if len(raw_frames) > (GALLERY_MP4_MAX_FRAMES if fmt == "mp4" else GALLERY_GIF_MAX_FRAMES):
+        max_frames = (GALLERY_MP4_MAX_FRAMES if fmt == "mp4"
+                      else GALLERY_SLIDESHOW_GIF_MAX_FRAMES if slideshow
+                      else GALLERY_GIF_MAX_FRAMES)
+        if len(raw_frames) > max_frames:
             return self.json_error(400, "too many frames")
         kinds = ("png", "jpeg") if fmt == "mp4" else ("png",)
         frames = []
@@ -30572,45 +31458,6 @@ class ApplicationHandler:
                 return self.json_error(500, "batch frozen but could not record event", False)
         return self.deliver_artifact_feedback(
             run_id, batch_id, batch_state, state_path)
-
-    def artifact_feedback_thread(self, run_id, data):
-        state = feedback_state(run_id)
-        if not state["canMutate"]:
-            return self.json_error(409, "run is not accepting artifact feedback", False)
-        action = data.get("action") if isinstance(data, dict) else None
-        thread_id = data.get("threadId") if isinstance(data, dict) else None
-        if action not in ("resolve", "reopen"):
-            return self.json_error(400, "invalid thread action")
-        if not isinstance(thread_id, str) or not re.fullmatch(
-                r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", thread_id):
-            return self.json_error(400, "invalid thread id")
-        events = [item for item in state["events"] if item.get("threadId") == thread_id]
-        if not events:
-            return self.json_error(404, "feedback thread not found", False)
-        resolved = False
-        for item in events:
-            if item.get("kind") == "resolve":
-                resolved = True
-            elif item.get("kind") == "reopen":
-                resolved = False
-        requested = action == "resolve"
-        if resolved == requested:
-            return self.send_body(json.dumps({"ok": True, "unchanged": True}).encode(),
-                                  "application/json")
-        context = next((item for item in events if item.get("artifact") and item.get("anchor")),
-                       events[0])
-        now = _feedback_now()
-        event = {"schemaVersion": 1, "id": _feedback_id("event"),
-                 "kind": action, "actor": "user", "createdAt": now,
-                 "threadId": thread_id}
-        for key in ("artifact", "anchor"):
-            if context.get(key) is not None:
-                event[key] = context[key]
-        root = _feedback_root(run_id)
-        if not _atomic_json(os.path.join(root, "events", "%s.json" % event["id"]),
-                            event, immutable=True):
-            return self.json_error(500, "could not update feedback thread")
-        return self.send_body(json.dumps({"event": event}).encode(), "application/json")
 
     def send_answers(self, run_id, data, *, review_answers=False):
         text = data.get("text") if isinstance(data, dict) else None
@@ -31033,168 +31880,6 @@ class ApplicationHandler:
                 "idempotent": False,
             }).encode(), "application/json")
 
-    def grilling_review_submit(self, run_id, data):
-        """Commit one Grilling review; preserve legacy exact approval."""
-        with run_mutation_lock(run_id):
-            delivery = data.get("delivery", "send") if isinstance(data, dict) else None
-            if delivery not in ("send", "copy"):
-                return self.json_error(400, "invalid grilling review delivery")
-            review, error = validate_grilling_review(run_id, data)
-            if error:
-                return self.json_error(409, error)
-            delivery_identity = {
-                "phase": "grilling",
-                "generation": review["source"]["generation"],
-                "gatePage": "grilling.html",
-            }
-            key = review["idempotencyKey"]
-            root = os.path.join(RUNS, run_id, "grilling-review")
-            envelope_path = os.path.join(root, "envelopes", "%s.json" % key)
-            state_path = os.path.join(root, "state", "%s.json" % key)
-            manifest_path = os.path.join(root, "manifests", "%s.json" % key)
-            manifest = _read_feedback_json(manifest_path, None)
-            if manifest is not None:
-                review["feedbackBatchId"] = manifest.get("feedbackBatchId")
-                existing = _read_feedback_json(envelope_path, None)
-                if not isinstance(existing, dict) or existing != review:
-                    return self.json_error(
-                        409, "idempotency key belongs to a different review", False)
-                state = _read_feedback_json(state_path, None)
-                # A delivered envelope whose gate is awaiting again means the
-                # session consumed the paste and reopened with byte-identical
-                # source (same content-bound key) — fall through and redeliver
-                # instead of returning inert success. A real delivery claims the
-                # run out of awaiting-gate, so a double-click still lands here.
-                gate_meta = run_meta(run_id)
-                gate_reopened = (delivery == "send"
-                                 and gate_meta.get("phase") == "grilling"
-                                 and gate_meta.get("status") == "awaiting-gate")
-                if (isinstance(state, dict) and state.get("status") == "delivered"
-                        and not gate_reopened):
-                    transition_error = approve_grilling_transition(run_id, review, manifest)
-                    if transition_error:
-                        return self.json_error(409, transition_error, False)
-                    return self.send_body(json.dumps({
-                        "ok": True, "status": "delivered",
-                        "batchId": manifest.get("feedbackBatchId"),
-                        "delivery": state.get("delivery", "send"),
-                        "text": grilling_review_delivery_text(review, manifest),
-                        "deliveryIdentity": delivery_identity,
-                        "idempotent": True,
-                    }).encode(), "application/json")
-                if (delivery == "copy" and isinstance(state, dict)
-                        and state.get("status") == "prepared"):
-                    return self.send_body(json.dumps({
-                        "ok": True, "status": "prepared",
-                        "batchId": manifest.get("feedbackBatchId"),
-                        "delivery": "copy",
-                        "text": grilling_review_delivery_text(review, manifest),
-                        "idempotent": True,
-                    }).encode(), "application/json")
-                if isinstance(state, dict) and state.get("status") == "dispatching":
-                    return self.json_error(
-                        409, "review delivery outcome is pending — check the session", False)
-                if state is None and not _atomic_json(state_path, {
-                        "schemaVersion": 1, "idempotencyKey": key,
-                        "status": "created", "updatedAt": _feedback_now()}):
-                    return self.json_error(500, "could not recover review state")
-            else:
-                meta = run_meta(run_id)
-                if (meta.get("phase") != "grilling"
-                        or meta.get("status") != "awaiting-gate"
-                        or meta.get("mode") not in ("gated", "grilling", "quick")):
-                    return self.json_error(409, "grilling gate is busy or no longer open")
-                pane = delivery_pane(run_id)
-                if delivery == "send" and not pane:
-                    return self.json_error(409, "run has no live session — use Copy answers")
-                batch_id, error = _stage_feedback_batch(run_id, review, "grilling")
-                if error:
-                    return self.json_error(409, error)
-                review["feedbackBatchId"] = batch_id
-                if not _atomic_json(envelope_path, review, immutable=True):
-                    return self.json_error(500, "could not freeze grilling review")
-                if not _atomic_json(state_path, {
-                        "schemaVersion": 1, "idempotencyKey": key,
-                        "status": "created", "updatedAt": _feedback_now()}):
-                    return self.json_error(500, "could not save grilling review state")
-                manifest = {
-                    "schemaVersion": 1, "idempotencyKey": key,
-                    "runId": run_id, "sourceDigest": review["source"]["digest"],
-                    "generation": review["source"]["generation"],
-                    "intent": review["intent"],
-                    "envelope": "grilling-review/envelopes/%s.json" % key,
-                    "feedbackBatchId": batch_id, "createdAt": _feedback_now(),
-                }
-                if not _atomic_json(manifest_path, manifest, immutable=True):
-                    return self.json_error(500, "could not commit grilling review")
-            if delivery == "copy":
-                prepared = {"schemaVersion": 1, "idempotencyKey": key,
-                            "status": "prepared", "delivery": "copy",
-                            "updatedAt": _feedback_now(),
-                            "preparedAt": _feedback_now()}
-                if not _atomic_json(state_path, prepared):
-                    return self.json_error(500, "could not prepare grilling review copy")
-                return self.send_body(json.dumps({
-                    "ok": True, "status": "prepared",
-                    "batchId": manifest.get("feedbackBatchId"),
-                    "delivery": "copy",
-                    "text": grilling_review_delivery_text(review, manifest),
-                    "idempotent": False,
-                }).encode(), "application/json")
-            meta = run_meta(run_id)
-            if meta.get("status") != "awaiting-gate" or meta.get("phase") != "grilling":
-                return self.json_error(409, "grilling gate is busy or no longer open")
-            pane = delivery_pane(run_id)
-            if not pane:
-                return self.json_error(409, "run has no live session — use Copy answers")
-            dispatching = {"schemaVersion": 1, "idempotencyKey": key,
-                           "status": "dispatching", "updatedAt": _feedback_now()}
-            if not _atomic_json(state_path, dispatching):
-                return self.json_error(500, "could not claim grilling review delivery")
-            status, error, delivery_identity = claim_gate_delivery(
-                run_id, review["source"]["generation"])
-            if error:
-                _atomic_json(state_path, dict(
-                    dispatching, status="created", updatedAt=_feedback_now(),
-                    deliveryError=error))
-                return self.json_error(409, error)
-            text = grilling_review_delivery_text(review, manifest)
-            result = send_in_turn(run_id, pane, text)
-            if result:
-                restored = restore_run_status(run_id, status, "awaiting-gate")
-                _atomic_json(state_path, dict(
-                    dispatching, status="created", updatedAt=_feedback_now(),
-                    deliveryError=result[1]))
-                if not restored:
-                    return self.json_error(
-                        500, result[1] + "; could not restore run status", False)
-                return self.json_error(result[0], result[1])
-            delivered = {"schemaVersion": 1, "idempotencyKey": key,
-                         "status": "delivered", "delivery": "send",
-                         "updatedAt": _feedback_now(), "deliveredAt": _feedback_now()}
-            if not _atomic_json(state_path, delivered):
-                return self.json_error(
-                    500, "review sent but delivery receipt could not be saved", False)
-            batch_id = manifest.get("feedbackBatchId")
-            if batch_id:
-                feedback_state_path = os.path.join(
-                    _feedback_root(run_id), "state", "%s.json" % batch_id)
-                batch_state = _read_feedback_json(feedback_state_path, {})
-                _atomic_json(feedback_state_path, dict(
-                    batch_state, status="delivered", delivery="grilling-review",
-                    updatedAt=_feedback_now(), deliveredAt=_feedback_now(),
-                    grillingReviewIdempotencyKey=key))
-            record_sent_phase(run_id)
-            transition_error = approve_grilling_transition(run_id, review, manifest)
-            if transition_error:
-                return self.json_error(500, transition_error, False)
-            return self.send_body(json.dumps({
-                "ok": True, "status": "delivered",
-                "batchId": manifest.get("feedbackBatchId"),
-                "delivery": "send", "deliveryIdentity": delivery_identity,
-                "idempotent": False,
-            }).encode(), "application/json")
-
     def plan_review_submit(self, run_id, data):
         """Commit one Plan review packet, then wake its session at most once."""
         with run_mutation_lock(run_id):
@@ -31223,9 +31908,8 @@ class ApplicationHandler:
                     return self.json_error(
                         409, "idempotency key belongs to a different review", False)
                 state = _read_feedback_json(state_path, None)
-                # Same redelivery rule as grilling_review_submit: delivered +
-                # gate awaiting again = the session consumed the paste and
-                # reopened with identical source; fall through and re-paste.
+                # The session may have reopened the gate with identical source
+                # after consuming the last delivery. Send again in that case.
                 gate_meta = run_meta(run_id)
                 gate_reopened = (delivery == "send"
                                  and gate_meta.get("phase") == "plan"
@@ -31374,7 +32058,8 @@ class ApplicationHandler:
         # Recap textarea: dismiss the decision prompt, resume the quick run,
         # retain the exact request against that recap revision.
         if at_final_landing_stop(meta):
-            return self.send_answers(run_id, {"text": text, "action": "feedback"})
+            binding = "authorityDigest" if meta.get("lifecycleVersion") == 4 else "receiptDigest"
+            return self.send_answers(run_id, {"text": text, "action": "feedback", binding: data.get("shipProof")})
         pane = delivery_pane(run_id)
         if not pane:
             return self.json_error(409, "run has no live session recorded")
@@ -31393,43 +32078,6 @@ class ApplicationHandler:
                     _write_run_meta(run_id, current)
             return self.json_error(*result)
         self.send_body(b"{}", "application/json")
-
-    def send_btw(self, run_id, data):
-        text = data.get("text") if isinstance(data, dict) else None
-        if not isinstance(text, str) or not text.strip():
-            return self.json_error(400, "a note is required")
-        mode = data.get("mode", "now")
-        if mode not in ("queue", "now"):
-            return self.json_error(400, "mode must be queue or now")
-        note = text.strip()
-        if len(note) > BTW_MAX_CHARS:
-            return self.json_error(
-                400, "note is too long (max %d characters)" % BTW_MAX_CHARS)
-        meta = run_meta(run_id)
-        if meta.get("status") != "running":
-            return self.json_error(
-                409, "the session is not running — use the gate instead", False)
-        pane = delivery_pane(run_id)
-        if not pane:
-            return self.json_error(409, "run has no live session recorded")
-        if mode == "now":
-            if claude_question_snapshot(os.path.join(RUNS, run_id), meta):
-                return self.json_error(409, "answer the agent's question first", False)
-            with follow_up_lock(run_id):
-                if read_follow_ups(run_id).get("runPause"):
-                    return self.json_error(409, "Resume the run or queue this note.", False)
-                delivery = _prompt_now_delivery(pane, "/btw " + note)
-            if delivery.busy:
-                return self.json_error(409, "the agent did not stop in time; your note was not sent", True)
-            if delivery.error:
-                return self.json_error(*delivery.error, delivery.certainty == "definitely_unsent")
-            return self.send_body(b'{"sent": true}', "application/json")
-        _, error = queue_follow_up(run_id, note)
-        if error:
-            return self.json_error(*error)
-        sent = flush_follow_ups(run_id)
-        payload = dict(read_follow_ups(run_id), sent=sent)
-        self.send_body(json.dumps(payload).encode(), "application/json")
 
     def chat_send(self, run_id, data, *, forwarded_from=None, retry=False):
         def delivered(payload):
@@ -31616,7 +32264,28 @@ class ApplicationHandler:
         payload = dict(queue, items=chat_queue_view(run_id, queue["items"]), sent=sent)
         return self.send_body(json.dumps(payload).encode(), "application/json")
 
-    def chat_stop(self, run_id):
+    def chat_stop(self, run_id, options=None):
+        if isinstance(options, dict) and options.get("backgroundOnly") is True:
+            run_dir = os.path.join(RUNS, run_id)
+            meta = run_meta(run_id)
+            state = headless_session.running_turn(run_dir)
+            if not state:
+                return self.json_error(409, "no background task is running", False)
+            stopped = headless_session.settle_replied_turn(
+                run_dir, state, time.time(), meta=meta,
+                pending_question=lambda: bool(pending_question(meta, run_dir)),
+                min_age=0)
+            if not stopped:
+                return self.json_error(409, "no leftover background task is running", False)
+            if _follow_ups_exists(run_id):
+                with follow_up_lock(run_id):
+                    queue = read_follow_ups(run_id)
+                    if not queue.get("held") and queue["items"] and "lastAttemptAt" in queue:
+                        queue.pop("lastAttemptAt", None)
+                        write_follow_ups(run_id, queue, "edit")
+                flush_follow_ups(run_id)
+            invalidate_runs_body()
+            return self.send_body(b'{"stopped": true}', "application/json")
         with follow_up_lock(run_id):
             state = read_follow_ups(run_id)
             state["held"] = True
@@ -32025,6 +32694,14 @@ class ApplicationHandler:
             continued = continue_answer(run_id, text, meta.get("mainRepoPath"))
             if continued:
                 return self.send_body(json.dumps(continued).encode(), "application/json")
+        if (data.get("takeOver") is True and meta.get("reopenedAt")
+                and meta.get("status") != "merged" and not question):
+            # A retried takeover: the merged run already reopened for this fix.
+            continued = reopen_merged_run(run_id, text, meta.get("mainRepoPath"))
+            if continued:
+                return self.send_body(json.dumps(continued).encode(), "application/json")
+            return self.json_error(
+                409, "this merged run already reopened as a change run", False)
         if not question and meta.get("status") != "merged":
             return self.json_error(
                 409, "only a merged run or an answered question can be followed up", False)
@@ -32035,6 +32712,15 @@ class ApplicationHandler:
         except ValueError as exc:
             return self.json_error(400, str(exc))
         project = meta.get("mainRepoPath") or meta.get("repoPath")
+        if (not question and data.get("takeOver") is True and mode == "orc"
+                and "childRunId" not in data
+                and not any(key in data for key in FOLLOW_UP_LAUNCH_CHOICES)):
+            continued = reopen_merged_run(run_id, text, project)
+            if continued:
+                return self.send_body(json.dumps(continued).encode(), "application/json")
+            if run_meta(run_id).get("status") != "merged":
+                return self.json_error(
+                    409, "this merged run already reopened as a change run", False)
         store = run_relationships.read_store(CONFIG_DIR)
         children = []
         for row in store["children"]:
@@ -32061,8 +32747,10 @@ class ApplicationHandler:
                 if run_meta(run_id).get("outcome") != "question":
                     return self.json_error(
                         409, "this answer already continued as a change run", False)
+        probe = not self._on_lan() if hasattr(self, "headers") else True
         agent = data.get("agent") or (
-            meta.get("harness") if meta.get("harness") in NEW_CONV_AGENTS else "claude")
+            meta.get("harness") if meta.get("harness") in NEW_CONV_AGENTS and agent_signed_in(meta.get("harness"), probe=probe)
+            else default_launch_agent(probe=probe))
         if shutil.which(headless_session.agent_binary(agent)) is None:
             return self.json_error(409, agent + " not found on PATH")
         cwd = configured_repo_cwd(project)
@@ -32164,22 +32852,6 @@ class ApplicationHandler:
             "ok": True, "childRunId": result.get("runId"),
             "groupRunId": result.get("groupRunId")}).encode(), "application/json")
 
-    def planning_done(self, run_id):
-        # Done: the planning record closes. Same terminal triple a published
-        # question run carries, under the planning outcome.
-        with RUN_STATUS_LOCK:
-            meta = run_meta(run_id)
-            if not planning_complete(meta):
-                return self.json_error(409, "planning session is not complete", False)
-            if planning_outcome(meta):
-                return self.send_body(b'{"ok": true}', "application/json")
-            meta["outcome"] = PLANNING_OUTCOME
-            meta["phase"] = "done"
-            meta["status"] = "complete"
-            if not _write_run_meta(run_id, meta):
-                return self.json_error(500, "could not save run status")
-        self.send_body(b'{"ok": true}', "application/json")
-
     def plan_reveal(self, run_id):
         # View plan played the reveal: record it once, so every device opens
         # the Planning tab from now on.
@@ -32257,6 +32929,19 @@ class ApplicationHandler:
         invalidate_runs_body()
         self.send_body(json.dumps({"ok": True, "settled": settled}).encode(), "application/json")
 
+    def evals_judge(self, run_id):
+        evals, error = evals_judge_now(run_id)
+        if error:
+            return self.json_error(error[0], error[1], False)
+        self.send_body(json.dumps({"ok": True, "judgedEarly": evals.get("judgedEarly")}).encode(),
+                       "application/json")
+
+    def evals_pick(self, run_id, child_id):
+        state, error = evals_pick_winner(run_id, child_id)
+        if error:
+            return self.json_error(error[0], error[1], False)
+        self.send_body(json.dumps(state).encode(), "application/json")
+
     def cancel_run(self, run_id, data):
         reason = data.get("reason") if isinstance(data, dict) else None
         if reason is not None and (not isinstance(reason, str) or len(reason) > 500):
@@ -32265,44 +32950,6 @@ class ApplicationHandler:
         if error:
             return self.json_error(*error)
         self.send_body(json.dumps(body).encode(), "application/json")
-
-    def stop_dev_server(self):
-        if not _origin_may_mutate(self.headers):
-            return self.json_error(403, "cross-site request rejected")
-        data = self.read_json_object(4096)
-        if not isinstance(data, dict):
-            return self.json_error(400, "invalid server request")
-        run_id = data.get("run")
-        if (not isinstance(run_id, str) or not run_id or run_id.startswith(".")
-                or "/" in run_id or "\\" in run_id):
-            return self.json_error(400, "invalid run")
-        run_dir = os.path.realpath(os.path.join(RUNS, run_id))
-        if not run_dir.startswith(os.path.realpath(RUNS) + os.sep) or not os.path.isdir(run_dir):
-            return self.json_error(404, "run not found")
-        # Finished runs can still own live processes. Only runtime cleanup is
-        # allowed here; lifecycle and delivery actions keep their own guards.
-        with run_mutation_lock(run_id):
-            wt = run_meta(run_id).get("worktree") or {}
-            server = wt.get("server") if isinstance(wt, dict) else None
-            if (not isinstance(server, dict)
-                    or data.get("serverToken") != dev_server_token(server)):
-                return self.json_error(409, "Server changed. Refresh and try again.")
-            if wt.get("adapter") != "generic" or wt.get("enabled") is not True:
-                return self.json_error(409, "Server cannot be stopped from this panel.")
-            operation = wt.get("operation") or {}
-            if operation.get("state") in ("requested", "running"):
-                return self.json_error(409, "A worktree operation is already running.")
-            try:
-                result = subprocess.run(
-                    [sys.executable, _worktree_helper_path(), "stop-server", "--run-dir", run_dir],
-                    capture_output=True, timeout=30)
-            except (OSError, subprocess.SubprocessError):
-                return self.json_error(500, "Could not stop server. Refresh and try again.")
-            invalidate_runs_body()
-            if result.returncode:
-                payload = _worktree_helper_json(result.stderr)
-                return self.json_error(409, payload.get("error") or "Could not stop server.")
-        return self.send_body(b'{"ok": true}', "application/json")
 
     def post_main_server(self):
         if not _origin_may_mutate(self.headers):
@@ -32348,22 +32995,30 @@ class ApplicationHandler:
         if existing:
             return self.send_body(json.dumps({"ok": True, "runId": existing["id"], "state": "started",
                                               "alreadyStarted": True}).encode(), "application/json")
-        launch = {name: data[name] for name in ("agent", "claudeAccount") if name in data}
-        launch.setdefault("agent", "claude")
+        launch = {name: data[name] for name in ("agent", "claudeAccount") if name in data and data[name]}
+        if "agent" not in launch:
+            launch["agent"] = default_launch_agent(
+                probe=not self._on_lan() if hasattr(self, "headers") else True)
         return self.start_run({**launch, "repo": task["project"], "mode": "orc", "prompt": prompt,
                                "launchAction": "start"}, meta_fields={"serversTask": task})
 
-    def post_server_visibility(self):
+    def _post_server_project_list(self, update, answer, noun):
+        """Hide or pin one Servers project, answering the saved list."""
         if not _origin_may_mutate(self.headers):
             return self.json_error(403, "cross-site request rejected")
         try:
-            hidden = update_hidden_server_projects(self.read_json_object(8192))
+            saved = update(self.read_json_object(8192))
         except ValueError as exc:
             return self.json_error(400, str(exc))
         except OSError:
-            return self.json_error(500, "could not save hidden projects")
-        return self.send_body(json.dumps({"hiddenProjects": hidden}).encode(),
-                              "application/json")
+            return self.json_error(500, f"could not save {noun} projects")
+        return self.send_body(json.dumps({answer: saved}).encode(), "application/json")
+
+    def post_server_visibility(self):
+        return self._post_server_project_list(update_hidden_server_projects, "hiddenProjects", "hidden")
+
+    def post_server_pin(self):
+        return self._post_server_project_list(update_pinned_server_projects, "pinnedProjects", "pinned")
 
     def worktree_app_action(self, run_id, data):
         # Start/stop the rails worktree app, or hand off to the shared
@@ -32675,36 +33330,6 @@ class ApplicationHandler:
             return self.send_body(json.dumps({"ok": True, "herdrTab": record["herdrTab"]}).encode(), "application/json")
         return self.send_body(json.dumps({"ok": True, "terminalTab": record["terminalTab"]}).encode(), "application/json")
 
-    def post_collision_radar(self):
-        if not _origin_may_mutate(self.headers):
-            return self.json_error(403, "cross-site POST rejected")
-        data = self.read_json_object(256 * 1024)
-        if data is None:
-            return self.json_error(400, "invalid JSON")
-        raw_repo = data.get("repo")
-        if not isinstance(raw_repo, str) or not raw_repo.strip():
-            return self.send_body(json.dumps({"collisions": []}).encode(), "application/json")
-        project = configured_repo_cwd(raw_repo)
-        if not project:
-            return self.send_body(json.dumps({"collisions": []}).encode(), "application/json")
-        prompt = data.get("prompt") if isinstance(data.get("prompt"), str) else ""
-        tickets = data.get("tickets")
-        if isinstance(tickets, list):
-            parts = [prompt]
-            for ticket_id in tickets[:20]:
-                if isinstance(ticket_id, str) and ticket_id:
-                    ticket = read_ticket(ticket_id)
-                    if isinstance(ticket, dict):
-                        parts.append(str(ticket.get("title") or ""))
-                        parts.append(str(ticket.get("body") or ""))
-            prompt = "\n".join(p for p in parts if p)
-        settled = sidebar_settled_state(read_config()[0])
-        settled_run_ids = {run_id for run_id, at in settled.items() if type(at) in (int, float)}
-        collisions = collision_radar.predict_collisions(
-            RUNS, project, prompt, settled_run_ids=settled_run_ids
-        )
-        return self.send_body(json.dumps({"collisions": collisions}).encode(), "application/json")
-
     def post_new_conversation(self):
         if not _origin_may_mutate(self.headers):
             return self.json_error(403, "cross-site POST rejected")
@@ -32722,14 +33347,23 @@ class ApplicationHandler:
             return self.json_error(400, "expected an object")
         return self.start_run(data, composer=True)
 
-    def send_composer_repeat(self, run_id):
-        """Open the run an identical composer request already made."""
-        if not run_id:
+    def send_composer_repeat(self, reply, request_id):
+        if not reply:
             return self.json_error(409, "This request is already starting")
+        if reply["state"] == "request-conflict":
+            return self.json_error(409, "This requestId belongs to a different request")
+        if reply["state"] == "repeat":
+            return self.send_body(json.dumps(dict(reply, ok=True)).encode(), "application/json")
+        run_id = reply["runId"]
+        launch = read_launch(reply.get("launchId")) if request_id else None
         run = stub_run_entry(run_id, os.path.join(RUNS, run_id))
+        failure = run and run["meta"].get("launchFailure") if request_id else None
+        state = "failed" if failure else (launch or {}).get("state", "started")
         return self.send_body(json.dumps({
-            "ok": True, "runId": run_id, "state": "started", "alreadyStarted": True,
-            **({"run": dict(run, pending=False)} if run else {})}).encode(), "application/json")
+            **(launch or {}), "ok": True, "runId": run_id, "state": state,
+            "alreadyStarted": True, **({"error": failure["error"]} if failure else {}),
+            **({"run": dict(run, pending=state in ("launching", "needs-trust"))} if run else {})
+        }).encode(), "application/json")
 
     def start_qa_review(self, pr, checkout, launch, review_prompt):
         """Review in Orc on the pull request `pr` (a Pull requests detail)
@@ -32746,8 +33380,8 @@ class ApplicationHandler:
         Callers inside the server may pass `cwd`, a worktree of that project,
         to run there while the run still files under the project. `qa` makes
         it Review in Orc's review of a pull request (`start_qa_review`). A
-        `composer` request opens the run an identical one made inside
-        `COMPOSER_REPEAT_SECONDS` instead. `meta_fields`, from callers inside
+        `composer` request reuses a matching recent run or asks before doing
+        so when it opts in with `repeatPolicy`. `meta_fields`, from callers inside
         the server, go into the run's meta as soon as its folder exists."""
         agent = data.get("agent")
         mode = data.get("mode")
@@ -32869,28 +33503,60 @@ class ApplicationHandler:
                 or not all(isinstance(ticket_id, str) and ticket_id for ticket_id in tickets):
             return self.json_error(400, "tickets must be a list of ticket ids")
         tickets = list(dict.fromkeys(tickets))
+        request_id = repeat_of = None
+        if composer and data.get("repeatPolicy") == "ask":
+            try:
+                request_id = str(uuid.UUID(data.get("requestId")))
+            except (ValueError, TypeError, AttributeError):
+                return self.json_error(400, "requestId must be a UUID")
+            repeat_of = data.get("repeatOf")
+            if repeat_of is not None and (not isinstance(repeat_of, str) or not repeat_of):
+                return self.json_error(400, "repeatOf must be a run ID")
+        project = configured_repo_cwd(data.get("repo"))
+        if not project:
+            return self.json_error(400, "repo is not a configured project")
         # Before the tickets are read: the first launch used them up.
-        digest = None
-        if composer and configured_repo_cwd(data.get("repo")):
-            digest = composer_request_digest(configured_repo_cwd(data.get("repo")),
-                                             mode, prompt, tickets, meeting)
-            repeat, launch = composer_repeat(digest)
-            if repeat or launch is None:
-                return self.send_composer_repeat(repeat)
+        digest = composer_request_digest(project, mode, prompt, tickets, meeting) if composer else None
+        material_run = None
+        material_record = None
+        if digest:
+            repeat, launch = composer_repeat(digest, request_id=request_id, repeat_of=repeat_of)
+            if launch is None:
+                return self.send_composer_repeat(repeat, request_id)
+            material_run = launch["adopt"] or repeat_of
+            if material_run:
+                if not _existing_run_id(material_run):
+                    return self.json_error(409, "The repeated run is no longer available")
+                material_record = _composer_request_record(os.path.join(RUNS, material_run))
+                if not launch["adopt"] and material_record.get("digest") != digest:
+                    return self.json_error(409, "The repeated run belongs to a different request")
         linked = []
-        for ticket_id in tickets:
-            ticket = read_ticket(ticket_id)
-            if ticket is None:
-                return self.json_error(400, "ticket not found: " + ticket_key(ticket_id))
-            linked.append(ticket)
+        live_tickets = []
+        copies = data.get("ticketCopies", {}) if request_id else {}
+        if not isinstance(copies, dict) or copies.keys() - set(tickets):
+            return self.json_error(400, "ticketCopies must refer to notes in this prompt")
+        if tickets and material_run and request_id:
+            images = _composer_ticket_images(material_run, material_record)
+            if images is None:
+                return self.json_error(409, "The repeated run's ticket images are unavailable")
+            linked.append({"images": images})
+        else:
+            for ticket_id in tickets:
+                if ticket_id in copies:
+                    try:
+                        linked.append({"images": _copied_ticket_images(copies[ticket_id])})
+                    except ValueError as exc:
+                        return self.json_error(400, str(exc))
+                    continue
+                ticket = read_ticket(ticket_id)
+                if ticket is None:
+                    return self.json_error(400, "ticket not found: " + ticket_key(ticket_id))
+                linked.append(ticket)
+                live_tickets.append(ticket_id)
         # The composer sends text and ticket IDs; ticket image paths live on the stored tickets.
         prompt = ticket_image_references(prompt, linked)
         if not prompt.strip():
             return self.json_error(400, "prompt is empty")
-        # all allowlist checks land together, before any environment probe
-        project = configured_repo_cwd(data.get("repo"))
-        if not project:
-            return self.json_error(400, "repo is not a configured project")
         checkout_failure = None
         if mode == "orc-review" and cwd is None and qa is None and review_launch_pr_url(prompt):
             # A review launched by a PR's link gets the PR's own checkout, as
@@ -32977,14 +33643,17 @@ class ApplicationHandler:
         # request answers as soon as the run folder exists — the point where
         # the run is real, listed and openable. Whatever happens after that
         # lands in the launch record, which the composer polls.
+        launch_id = uuid.uuid4().hex
         composer_launch = None
         if digest:
-            repeat, composer_launch = composer_repeat(digest, claim=True)
+            repeat, composer_launch = composer_repeat(digest, claim=True, request_id=request_id,
+                                                      repeat_of=repeat_of, launch_id=launch_id)
             if composer_launch is None:
-                return self.send_composer_repeat(repeat)
+                return self.send_composer_repeat(repeat, request_id)
+            composer_launch["ticketImages"] = list(dict.fromkeys(
+                name for ticket in linked for name in (ticket.get("images") or [])))
             if composer_launch["adopt"]:
                 extra = dict(extra or {}, alreadyStarted=True)
-        launch_id = uuid.uuid4().hex
         reserved = threading.Event()
         outcome = {}
         source = "calendar" if meeting else LAUNCH_USAGE_SOURCE.get() or "composer"
@@ -33053,8 +33722,8 @@ class ApplicationHandler:
                       % (transport, cwd, agent, msg), file=sys.stderr)
                 _record_launch(launch_id, state="failed", error=msg)
             else:
-                if tickets:
-                    result = dict(result, **consume_tickets(tickets))
+                if live_tickets:
+                    result = dict(result, **consume_tickets(live_tickets))
                 if "reserved" not in outcome:
                     note_follow_up_run(follow_up, result.get("runId"))
                 _record_launch(launch_id, state="started", **result)
@@ -33117,47 +33786,6 @@ class ApplicationHandler:
         return self.send_body(json.dumps(
             {"ok": True, "accepted": accepted, "dropped": dropped}).encode(), "application/json")
 
-    # ---------- Bots ----------
-    def bots_retired(self):
-        payload = {"error": "Orc has one assistant per machine now. Open it at #bots, or use /api/assistant.",
-                   "code": "one_assistant"}
-        return self._respond(410, json.dumps(payload).encode(), "application/json")
-
-    # browser-side Settings page endpoint: POST /api/config {config, baseMtime}
-    # writes ~/.orc/config.json atomically, guarded against a concurrent editor
-    # clobbering someone else's write (baseMtime must match the file's current
-    # mtime, None meaning "file doesn't exist yet").
-    def post_repo_action(self):
-        # POST /api/repo-action {project, action}: fetch, pull (fast-forward
-        # only) or push a configured project's default branch, then answer
-        # with its fresh status so the dialog redraws from one response.
-        try:
-            length = int(self.headers.get("Content-Length") or 0)
-        except ValueError:
-            return self.send_error(400)
-        if length <= 0 or length > 64 * 1024:
-            return self.send_error(400)
-        try:
-            data = json.loads(self.rfile.read(length))
-        except ValueError:
-            return self.json_error(400, "invalid JSON", False)
-        if (not isinstance(data, dict)
-                or not isinstance(data.get("project"), str)
-                or data.get("action") not in REPO_SYNC_ACTIONS):
-            return self.json_error(
-                400, "expected {project: string, action: fetch|pull|push}",
-                False)
-        cwd = configured_repo_cwd(data["project"])
-        if not cwd:
-            return self.json_error(404, "not a configured project", False)
-        error = repo_sync_action(cwd, data["action"])
-        if error:
-            return self.json_error(409, error, False)
-        status = dict(repo_sync_status(cwd, commits=True),
-                      project=data["project"])
-        self.send_body(json.dumps({"ok": True, "status": status}).encode(),
-                       "application/json")
-
     def post_project_delete(self):
         try:
             length = int(self.headers.get("Content-Length") or 0)
@@ -33213,6 +33841,15 @@ class ApplicationHandler:
         if data is None or not isinstance(data.get("action"), str):
             return self.json_error(400, "expected {action: string}", False)
         body, status = integrations_slack_action(data, self._slack_redirect_uri(), self._secret_entry_local())
+        return self._respond(status, json.dumps(body).encode(), "application/json")
+
+    def post_integrations_github(self):
+        if not _origin_may_mutate(self.headers):
+            return self.json_error(403, "cross-site POST rejected", False)
+        data = self.read_json_object(4 * 1024)
+        if data is None or not isinstance(data.get("action"), str):
+            return self.json_error(400, "expected {action: string}", False)
+        body, status = integrations_github_action(data, self._slack_redirect_uri(), self._secret_entry_local())
         return self._respond(status, json.dumps(body).encode(), "application/json")
 
     def get_integrations_slack_callback(self):
@@ -33356,13 +33993,14 @@ class ApplicationHandler:
 
     def post_chat_settings(self, action):
         """A setting a chat changed (`change`: {setting, value, source}), a
-        project's Live dev server a run saved (`dev-server`: {project,
-        command, install, copy, replace, source}), its Undo (`undo`: {id}),
-        or a browser's own Settings flip of a browser setting (`prefs`:
+        project's Live dev server (`dev-server`: {project, command, install,
+        copy, replace, source}) or Deploy after merge command (`deploy-command`:
+        {project, command, replace, source}) a run saved, its Undo (`undo`:
+        {id}), or a browser's own Settings flip of a browser setting (`prefs`:
         {key: bool}) for every other browser to follow."""
         if not _origin_may_mutate(self.headers):
             return self.json_error(403, "cross-site request rejected")
-        data = self.read_json_object(16384 if action == "dev-server" else 4096)
+        data = self.read_json_object(16384 if action in ("dev-server", "deploy-command") else 4096)
         if data is None:
             return self.json_error(400, "expected a JSON object")
         try:
@@ -33382,6 +34020,10 @@ class ApplicationHandler:
                     result = chat_settings.save_dev_server(
                         chat_settings_stores(), data.get("project"),
                         {name: data.get(name) for name in ("command", "install", "copy")}, source,
+                        replace=data.get("replace") is True)
+                elif action == "deploy-command":
+                    result = chat_settings.save_deploy_command(
+                        chat_settings_stores(), data.get("project"), data.get("command"), source,
                         replace=data.get("replace") is True)
                 else:
                     result = chat_settings.change(chat_settings_stores(), data.get("setting"), data.get("value"), source)
@@ -33564,6 +34206,10 @@ class ApplicationHandler:
         return self.send_body(json.dumps({**AGENT_ACCOUNTS.snapshot(), "started": started}).encode(),
                               "application/json")
 
+    # browser-side Settings page endpoint: POST /api/config {config, baseMtime}
+    # writes ~/.orc/config.json atomically, guarded against a concurrent editor
+    # clobbering someone else's write (baseMtime must match the file's current
+    # mtime, None meaning "file doesn't exist yet").
     def post_config(self):
         try:
             length = int(self.headers.get("Content-Length") or 0)
@@ -33799,6 +34445,8 @@ class ApplicationHandler:
                     meta["phase"] = "ship" if meta.get("branch") else "plan"
                     if status == "running":
                         meta.pop("noDiffCompletion", None)
+                        if meta["phase"] == "ship":
+                            meta["shipClaim"] = "reopened"
             try:
                 run_lifecycle.validate(run_lifecycle.state(original), run_lifecycle.state(meta),
                                        owner=run_id, caller="PATCH")
@@ -33882,7 +34530,7 @@ class FileOriginHandler(BaseHTTPRequestHandler):
         if not origin.own_host(self.headers.get("Host")):
             return self.send_error(403)
         full = origin.resolve(self.path.split("?", 1)[0])
-        if full is None:
+        if full is None or retired_gate_html(full):
             return self.send_error(404)
         return self.send_file(full)
 
@@ -34169,27 +34817,31 @@ LINK_VIEWS = peer_view.Views(LINK, PORT, PORT + 3, LINK_DIR, same_version=link_s
 
 CODEX_AUTO_RESET = provider_usage.CodexAutoReset(CONFIG_DIR)
 AGENT_ACCOUNTS = agent_accounts.Accounts(CONFIG_DIR)
+GITHUB_CLI = github_cli.GithubCli(CONFIG_DIR)
 CLOUD = cloud_account.Cloud(CONFIG_DIR, update_config, applied=cloud_settings_applied)
 
 
 def migrate_ship_when_done():
-    """Carry over an older Auto merge plugin opt-out before adopt_upgrades()
-    prunes the retired plugin record."""
+    """Apply the saved Auto merge choice through the guarded settings writer."""
     try:
         ship_when_done.migrate_plugin_choice(
-            str(APP_PLUGINS.state_path), read_config, update_config)
-    except OSError as error:
+            APP_PLUGINS.state_path, read_config, update_config,
+            clear_pending=APP_PLUGINS.clear_auto_merge_opt_out)
+    except (app_plugins.PluginError, OSError) as error:
         print("Ship when done migration: %s" % error, file=sys.stderr)
 
 
 if __name__ == "__main__":
-    url = "http://127.0.0.1:%d/" % PORT
-    try:
-        server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
-    except OSError:
-        print("port %d busy — viewer likely already running at %s" % (PORT, url))
-        sys.exit(0)
-    print("orc viewer: %s  (runs: %s)" % (url, RUNS))
+    if sys.argv[2:3] == ["--listen-fd"]:
+        from release_health import server_from_fd
+        server = server_from_fd(int(sys.argv[3]), Handler)
+    else:
+        try:
+            server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+        except OSError:
+            print("port %d busy — viewer likely already running at %s" % (PORT, UI_URL))
+            sys.exit(0)
+    print("orc viewer: %s  (runs: %s)" % (UI_URL, RUNS))
     if RUN_FILE_ORIGIN.start(FileOriginHandler, PORT + run_file_origin.PORT_OFFSET) is None:
         print("run files: no port for their own origin; pages stay sandboxed")
     if not IS_PREVIEW:
@@ -34201,11 +34853,11 @@ if __name__ == "__main__":
             except OSError as error:
                 print("settings backup: %s" % error, file=sys.stderr)
         pin_default_ship_action()
-        migrate_ship_when_done()
         try:
             APP_PLUGINS.adopt_upgrades()
         except (app_plugins.PluginError, OSError) as error:
             print("application plugins: %s" % error)
+        migrate_ship_when_done()
         ORCHESTRATE_SERVICE.migrate()
     if OWNS_NATIVE_APP:
         threading.Thread(target=CODEX_AUTO_RESET.watch, args=(codex_auto_reset_available,),
@@ -34234,13 +34886,36 @@ if __name__ == "__main__":
     if not IS_PREVIEW:
         threading.Thread(target=watch_runs, daemon=True).start()
         threading.Thread(target=watch_settled_workers, daemon=True).start()
+        # Every machine indexes its runs' contents once, in the background;
+        # title search works meanwhile and watch_runs keeps it current.
+        RUN_SEARCH.refresh_soon()
     # A day-old or missing rate is fetched now, not on the first window's ask.
     if EXCHANGE_RATE.stale():
         EXCHANGE_RATE.refresh_soon()
+
+    terminated = []
+
+    def stop_on_term(_signum, _frame):
+        # orc-ui stops the server with SIGTERM, whose default ends Python
+        # without running the finally below, orphaning the LAN advert.
+        terminated.append(True)
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, stop_on_term)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        # Free the port first: orc-ui waits about a second for it before a
+        # restart starts the next server.
+        server.server_close()
+        LINK.close()
         close_tailscale()
         mcp_inspect.SESSIONS.close_all()
+        if terminated:
+            # As SIGTERM always did, end now: a normal exit would wait on
+            # worker pools and any thread still busy with a request.
+            sys.stdout.flush()
+            sys.stderr.flush()
+            os._exit(0)

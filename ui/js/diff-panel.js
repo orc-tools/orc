@@ -7,9 +7,9 @@ import { filesPanelAvailable, hideFilesPanel, showFilesPanel } from './files-pan
 import { showReviewPanel } from './review-panel.js';
 import { showAnswerPanel } from './answer-panel.js';
 import { hasDiagram, hasTechDoc, showDiagramPanel, showTechDocPanel } from './markdown-panel.js';
+import { pauseClipsOutsideRun } from './clip-player.js';
 import { hasAssets, onRunDiffFiles, runDiffFiles, showAssetsPanel } from './assets-panel.js';
 import { prBodyPaths, prPanelAvailable, retirePrPanelUnlessRun, showPrPanel } from './pr-panel.js';
-import { hasEvals, showEvalsPanel } from './evals-panel.js';
 import { shortcutMatches } from './shortcuts.js';
 import { isFinalReady, isFlashcardRun, isPlanningComplete } from './run-presentation.js';
 
@@ -24,14 +24,13 @@ const SIDE_PANEL_GO = '<svg class="side-panel-chip-go" width="12" height="12" vi
 let diffPanelOpen = false;
 let diffPanelSync = () => {};
 let diffPanelToggle = () => {};
-const SIDE_PANEL_VIEWS = ['diff', 'files', 'pr', 'review', 'answer', 'diagram', 'techdoc', 'assets', 'evals'];
+const SIDE_PANEL_VIEWS = ['diff', 'files', 'pr', 'review', 'answer', 'diagram', 'techdoc', 'assets'];
 export function isDiffPanelOpen() { return diffPanelOpen; }
 // Called on every openRun pass so route and poll updates reach whichever tab is open.
 export function syncDiffPanel() { diffPanelSync(); }
 export function toggleDiffPanel() { diffPanelToggle(); }
-// A planning session whose questions are all answered (Plan ready, Start work)
-// has nothing for the panel to show, so it gets neither the panel nor its chip.
-export function sidePanelAvailable(run) { return !!run && !isPlanningComplete(run.meta); }
+// A settled plan only needs the panel when its Chat offers clips to play.
+export function sidePanelAvailable(run) { return !!run && (!isPlanningComplete(run.meta) || hasAssets(run, { playableOnly: true })); }
 
 const diffPatchOf = run => run?.files.find(file => file.path === 'diff.patch') || null;
 const diffUrl = (id, scope) => `/api/runs/${encodeURIComponent(id)}/diff?scope=${encodeURIComponent(scope)}`;
@@ -160,15 +159,12 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
     openRunId = id;
     maximized = false;
     chosenView = isQuestionRun(run) ? 'answer'
-      : hasEvals(run) ? 'evals'
       : prPanelAvailable(run) ? 'pr' : 'diff';
     returnFocus = null;
     if (id) rememberRun(id);
     if (id && !openByRun.has(id)) {
-      // An eval has no diff of its own: its panel is the comparison, so it
-      // starts open until the user closes it.
-      let open = hasEvals(run);
-      try { open = (localStorage.getItem(OPEN_KEY + id) ?? (open ? '1' : '0')) === '1'; } catch {}
+      let open = false;
+      try { open = localStorage.getItem(OPEN_KEY + id) === '1'; } catch {}
       openByRun.set(id, open);
     }
     diffPanelOpen = openByRun.get(id) || false;
@@ -247,14 +243,13 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
       { view: 'answer', label: card ? 'Flashcard' : 'Answer', shown: isQuestionRun(run), result: true },
       { view: 'diagram', label: 'Diagram', shown: hasDiagram(run), result: true },
       { view: 'techdoc', label: 'Tech doc', shown: hasTechDoc(run), result: true },
-      { view: 'evals', label: 'Evals', shown: hasEvals(run), result: true },
       { view: 'assets', label: 'Assets', shown: hasAssets(run), result: true },
       { view: 'review', label: 'Review', shown: !!run && reviewsForRun(run.id).length > 0, result: true },
     ];
   }
 
   // The results lead in the order a person comes to the panel for them.
-  const RESULT_ORDER = ['pr', 'answer', 'review', 'evals', 'diagram', 'techdoc', 'assets'];
+  const RESULT_ORDER = ['pr', 'answer', 'review', 'diagram', 'techdoc', 'assets'];
 
   function syncChip(run, tabs) {
     const chip = $('links').querySelector('.side-panel-chip');
@@ -312,7 +307,6 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
     if (chosenView === 'answer' && !isQuestionRun(run)) return 'diff';
     if (chosenView === 'diagram' && !hasDiagram(run)) return 'diff';
     if (chosenView === 'techdoc' && !hasTechDoc(run)) return 'diff';
-    if (chosenView === 'evals' && !hasEvals(run)) return 'diff';
     if (chosenView === 'assets' && !hasAssets(run)) return 'diff';
     if (chosenView === 'review' && !reviewsForRun(run?.id).length) return 'diff';
     return chosenView;
@@ -354,7 +348,6 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
     $('run-panel-answer').hidden = view !== 'answer';
     $('run-panel-diagram').hidden = view !== 'diagram';
     $('run-panel-techdoc').hidden = view !== 'techdoc';
-    $('run-panel-evals').hidden = view !== 'evals';
     $('run-panel-assets').hidden = view !== 'assets';
   }
 
@@ -417,6 +410,7 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
     renderDiffPanel(api, text, run.id, {
       truncated,
       downloadUrl,
+      proof: response.headers.get('X-Orc-Ship-Proof'),
       downloadName: scope === 'turn' ? 'turn-diff.patch' : 'diff.patch',
     });
     body.scrollTop = scrollTop;
@@ -515,6 +509,8 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
       else revealPrBody(run, ready);
     }
     const show = diffPanelOpen && sidePanelAvailable(run);
+    const view = show ? viewFor(run) : null;
+    pauseClipsOutsideRun('assets', view === 'assets' ? run.id : null);
     const moved = panel.hidden === show;
     panel.hidden = !show;
     // Chat keeps a link on its Ship line for as long as the panel is shut.
@@ -532,7 +528,6 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
       return;
     }
     setWidth(storedWidth(), false);
-    const view = viewFor(run);
     paintTabs(view);
     const visibleTabKey = tabs.filter(tab => tab.shown).map(tab => tab.view).join(',');
     const tabKey = `${run?.id || ''}:${view}:${visibleTabKey}`;
@@ -548,7 +543,6 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
     if (view === 'answer') { showAnswerPanel(run); return; }
     if (view === 'diagram') { showDiagramPanel(run); return; }
     if (view === 'techdoc') { showTechDocPanel(run); return; }
-    if (view === 'evals') { showEvalsPanel(run); return; }
     if (view === 'assets') { showAssetsPanel(run); return; }
     if (view === 'pr') { showPrPanel(run); return; }
     if (view === 'review') { showReviewPanel(run); return; }
@@ -713,6 +707,9 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
   // coming back brings it back.
   new MutationObserver(() => diffPanelSync()).observe($('head'), { attributes: true, attributeFilter: ['hidden'] });
   window.addEventListener('hashchange', () => diffPanelSync());
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) pauseClipsOutsideRun('assets', null);
+  });
   window.addEventListener('orc-files-provider-changed', () => diffPanelSync());
   // The Assets tab appears once the run's diff is read.
   onRunDiffFiles(runId => { if (currentRun()?.id === runId) diffPanelSync(); });

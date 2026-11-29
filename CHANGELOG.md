@@ -7,6 +7,31 @@ Each release is a `## v<version>` section, newest first, written and reviewed
 by the publisher before it goes out. A release bundles every change since the
 one before.
 
+## v3.217.0 (2026-11-29)
+
+- Composer's Plan button now has a menu to choose Plan first or Build now, and its colours follow your theme.
+- Merged runs now read "Merged" in purple on the done bar, sidebar and header, and you can start follow-up fixes on a merged run.
+- Search now looks inside runs: prompts, files and changed paths show up under title matches in the sidebar and Cmd+K, and sidebar search opens matching plans.
+- First run is friendlier: Welcome leads with agents and adding a project, Browse… picks a project folder in the Mac and Windows apps, and project name search finds checkouts one folder deeper.
+- The Factory floor is redrawn flat in every theme, and its nodes show tokens, time and cost for the run.
+- Gemini now shows live tokens and estimated costs. Codex and Gemini models are hidden from the model picker, and signed-out Codex from sidebar usage, until you sign in.
+- Skills: a calmer list with harness chips, Sync all with Undo, and you can pause and resume a skill from its row.
+- Plans: plan builds are named after their plan, answered revisions stay on the plan and its build, ready plans open straight to the Plan tab, and the run list shows "Plan ready".
+- Repeating a prompt in the composer now offers a choice, and the notice names the matching run.
+- Evals reports have a full run page with the verdict first, a ranked board and the judge's scores. The Evals panel lets you compare candidates, judge now, pick a winner and reuse saved lineups.
+- Ship send-offs now play when delivery really starts, such as Merged and PR opened, instead of on click.
+- Right-click menu on Assets rows to open, reveal, copy path, rename or delete. Clips from Chat and Ship open in Assets, and playback no longer jumps to the next clip.
+- The Servers page draws projects as stacks on a floor, with pinned projects in front.
+- Export to Notion is simpler, with a choice of MCP session or API token, and the plan Share menu has export choices.
+- Calendar now uses read-only iCal with a numbered setup guide; Google sign-in and event editing are gone.
+- Install plugins from one pasted Git link, using HTTPS or SSH, with clear errors when it fails.
+- You can hide a failed check from Chat's checks card, and drag the sidebar's bottom buttons into your own order.
+- Answer mode lets you pick "Something else", and "Your turn" badges are now warm yellow.
+- Save a project's Deploy after merge command, and the sidebar now says "Ready to merge".
+- Settings section tabs show arrows when some are hidden, Basics run tabs have a sliding hover highlight, and new sounds were added: brush sweep, cuckoo call and power down.
+- Many small fixes: queued merge conflicts stay out of Needs you, chat scrolling stays put when switching runs or when a live turn folds, sidebar scroll jumps are gone, menus stay open during background scrolling, and the app waits longer for a slow server start.
+- The installer keeps your saved theme on reinstall, uses a four-step update, and caps the Mac app cache at five builds.
+
 ## v3.157.0 (2026-11-27)
 
 - New Integrations section in Settings for Slack, GitHub and Notion, with a switch for each. Orc now reads Slack with its own sign-in and checks it every 3 minutes.
@@ -58,3 +83,7 @@ one before.
 | `terminal` scene module | — | The maximised terminal now opens with the screen change every theme shares, so a theme's `terminal` module is no longer loaded. The manifest entry is still accepted; remove it and the module. |
 | `stagePiece`, `stageRandom` from `/js/terminal-stage.js` | — | Removed with terminal scenes; drop the import with your `terminal` module. |
 | `.stage-fx-…` | — | Removed with terminal scenes; remove `stage-fx-` rules from your theme. |
+| Factory skin of three.js parts (`floor`, `hall`, `station`, `carrier`, `view`, `layout`, …) passed to `createFactory` | Flat SVG parts (`ground`, `hall`, `station`, `creature`, `ruin`, `advisor`, `crate`, `blip`, `page`, `path`) | The Factory floor is now flat SVG, tipped back a little. Each part returns SVG markup drawn about its own spot; README.md lists them. A skin of three.js parts gets the stock floor, as long as its scene module imports nothing removed below; one that imports `createLayout`, `paintedCamera`, `HALL` or `DOOR` fails to load, its other scenes with it. |
+| `DOOR`, `HALL` from `/theme-kit/<api>/factory-layout.js` | `HALL_RIM`, `STATION_RIM`, `TILT` | The hall stands at the floor's origin and has no door; size a hall or station drawing with the rims. |
+| `createLayout` from `/theme-kit/<api>/factory-layout.js` | `slotPosition` | Stations stand in rings round the hall and a skin no longer reshapes them; read where a station stands with `slotPosition(slot)`. |
+| `paintedCamera` from `/theme-kit/<api>/factory-layout.js` | — | A painted floor is no longer drawn; draw the floor's parts as SVG instead. |

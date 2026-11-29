@@ -13,7 +13,7 @@ const STRAIGHT = [0, 0];
 // percentage of the paper's box, as in CSS.
 export const SCENES = {
   yeet: {
-    name: 'yeet', label: 'Yeet animation', seam: TORN, length: 4.95,
+    name: 'yeet', title: 'Merging', seam: TORN, length: 4.95,
     lands: 3.32,
     pose(time) {
       const open = sceneEase(sceneRange(time, .15, 1.25));
@@ -37,7 +37,7 @@ export const SCENES = {
     },
   },
   pr: {
-    name: 'pr', label: 'PR opened animation', seam: STRAIGHT, length: 5.1,
+    name: 'pr', title: 'Opening PR', seam: STRAIGHT, length: 5.1,
     lands: 3.05,
     pose(time) {
       const doors = sceneEase(sceneRange(time, .1, .95)) - sceneEase(sceneRange(time, 3.95, 4.5));
@@ -88,6 +88,35 @@ export const SCENES = {
     },
   },
 };
+
+// A plain send-off for a theme with no cast (Basics): the page parts down a
+// straight seam and stays open, and the scene draws its own word, so the
+// host's word and flash stay out. It keeps each event's length and beat.
+const plainScene = ({ name, title, length, lands }) => ({
+  name, title, seam: STRAIGHT, length, lands,
+  pose(time) {
+    const doors = sceneEase(sceneRange(time, .1, .95));
+    return {
+      papers: doorPapers(doors),
+      reveal: doors < 1 ? [0, 50 * (1 - doors)] : null,
+      zoom: 1,
+      word: { opacity: 0, rotate: 0, y: 0, scale: 1 },
+      flash: 0,
+      layer: 1 - sceneEase(sceneRange(time, length - .45, length)),
+    };
+  },
+});
+const PLAIN_SCENES = { yeet: plainScene(SCENES.yeet), pr: plainScene(SCENES.pr) };
+
+// The choreography a theme's look asks for: `plain: true` takes the plain one.
+export function sceneSpec(name, look) {
+  return (look?.plain && PLAIN_SCENES[name]) || SCENES[name];
+}
+
+// Some themes tell the story entirely in the picture, without an overlay.
+export function sendOffWord(spec, look, caption = spec.title) {
+  return look.words[spec.name] === '' ? '' : caption;
+}
 
 function doorPapers(doors) {
   return [-1, 1].map(side => ({ x: side * doors * 51, y: 0, rotate: 0, scale: 1, opacity: 1 }));

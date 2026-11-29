@@ -81,7 +81,9 @@ explicitly installed external packages. Swamp is required so there is always a
 real fallback, and Skills is required because it is part of Orc. A required
 package is switched on at startup even where an older Orc had it off. A fresh unattended installation can select optional packages with
 `./install.sh --plugins=ocean` (empty `--plugins=` selects only the fallback).
-Without that flag, first launch shows the picker. Existing registry choices survive
+Without that flag, a fresh shell install completes default plugin setup
+automatically (required packages plus any marked `onByDefault`), and optional
+plugins stay available in Settings. Existing registry choices survive
 reruns. Upgrades from before this registry retain the previously available bundled
 themes, including browser-local preferences.
 
@@ -101,12 +103,12 @@ A bundled package that takes over behaviour core used to have sets
 existed installs and enables it once, the next time Orc starts or installs, so
 the behaviour keeps working without a manual step. The registry records each
 adopted id in `upgradeAdopted`, so a later disable or removal sticks. A fresh
-setup, the first-launch picker and an explicit `--plugins` choice record every
-such package without enabling the ones the person left out.
+default setup and an explicit `--plugins` choice record every
+such package without enabling the ones left out.
 `orc-app-plugin adopt` runs the same step by hand.
 
-An optional package that sets `"onByDefault": true` starts ticked in Orc's
-first-launch picker, so a setup there has it on unless the person unticks it.
+An optional package that sets `"onByDefault": true` is included in a fresh
+shell install's automatic default setup.
 The installer's Plugins step does not offer it, and `./install.sh
 --plugins=…` installs only the packages it names. Auto merge sets it together
 with `adoptOnUpgrade`, so an install that never had it gets it once and
@@ -215,7 +217,10 @@ Scene modules default-export an object with `look` and constructors (`yeet`, `pr
 and, optionally, `clear`); constructors return `{canvas, render(time), dispose()}`, with
 `masksPage: true` from one that hides itself behind the page (see `createPageMask` below), so the
 host does not also cut its usual window in the canvas as the page opens. See the
-existing packages for the choreography arguments. `clear` is the All settled scene, which
+existing packages for the choreography arguments: a constructor gets `(container, title,
+word)`, where `word` is what the host says over the scene. A look with `plain: true` (Basics)
+takes the plain choreography in `ui/js/scene-poses.js`: the page parts down a straight seam,
+and the host's own word stays hidden, so the scene draws `word` itself. `clear` is the All settled scene, which
 plays when settling a run leaves none listed: a theme without one gets Swamp's, and
 `look.words.clear` names its word, which lands at `CLEAR_LANDS`, and `createFireworks`
 from `ui/yeet/party.js` draws the shells every bundled theme sets off then. A cast posed from keyframes that throws sprites
@@ -235,165 +240,95 @@ bundle carries only the theme's own code.
 A scene module may also export `factory(container, options)`, the floor of a
 run's Factory tab; a theme without one gets Swamp's. The bundled themes build it
 with `createFactory(container, skin, options)` from `ui/yeet/factory.js` and keep
-the skin in `factory.js` beside the scene. The engine owns the data, layout and
-choreography: the run's own agent is the hall at the back, and each subagent and
-Orchestrate worker gets a station either side of the aisle that leads to the
-hall's door. Only what the run really handed over moves between them. A train of
-blips leaves the hall for a station each time its agent is given instructions,
-longer for a bigger hand-off. A finished job's crate pops out of its station and
-rides the skin's carrier back into the hall, followed by blips for the size of
-the result; an Orchestrate worker's crate waits outside its station until the
-main agent has taken the result. A station whose agent has finished or been
-stopped stands lit a few seconds more, then is decommissioned: its lights
-flicker out to weathered copies of its materials, it slumps and leans, and a
-cordon goes up round it. It stays in its slot, greyer and more overgrown the
-longer ago its agent closed (a day brings the most), until the floor is full
-and a newcomer needs the slot; the oldest decommissioned station makes way
-first. A floor that opens on a run already shows its closed agents' stations
-decommissioned. A failed station stays lit. A skin is an object of optional parts. Each builder receives a kit: the resolved `palette`, `mode`, `software` and
-`reducedMotion`; colour helpers `color` and `blend`; material helpers
-`mat(color, {rough, metal, emissive, glow, opacity, flat, doubleSide})`,
-`basic(color, {opacity, additive, doubleSide})`, `canvas(w, h, draw, {repeat,
-nearest})`, `picture(url, loaded)` (a texture of an image beside the skin,
-`new URL(file, import.meta.url).href`, freed with the scene, with `loaded`
-called once it is in), `painted(draw, {width, height, repeat, nearest, rough, metal,
-emissive, glow, basic, transparent, opacity, additive, doubleSide})` and
-`lamp()`, the shared `windows` and `beacon` materials; shape and ground helpers
-`ground({radius, color, rough, metal, draw, repeat, y, z})`, `gable(width,
-depth, rise, roofMat, {bodyMat, trimMat, overhang, thickness})`, `shadow`,
-`halo`, `box`, `cylinder`, `sphere`, `sawtooth` and `shadows`; and `stock`, the
-default parts, to build on. A colour is a palette key, a CSS colour or a number.
+the skin in `factory.js` beside the scene. The floor is flat SVG, tipped back a
+little so a round platform shows as an ellipse with a short side below it. The
+engine owns the data, layout and choreography: the run's own agent is the hall
+in the middle, and each subagent and Orchestrate worker gets a platform in the
+rings round it (`slotPosition` in `factory-layout.js`), the sides and the front
+first, joined to the hall by a curved path. The path to a station still at work
+is the bright one. Only what the run really handed over moves along them: blips
+run out to a station each time its agent is given instructions, more for a
+bigger hand-off; a finished job's crate pops up, rides the path back into the
+hall and is counted as it lands, followed by blips for the size of the result;
+and an Orchestrate worker's crate waits on its platform until the main agent has
+taken the result. A station whose agent has finished or been stopped stands lit
+a few seconds more, then is decommissioned: whoever works it leaves, its lamp
+goes out, its path is taken up and it turns to its empty look, greyer the
+longer ago its agent closed (a day brings the most). It keeps its place until
+the floor is full and a newcomer needs it; the oldest decommissioned station
+makes way first. A floor that opens on a run already shows its closed agents'
+stations decommissioned. A failed station stays lit, ringed in `--red`. The
+advisor the main agent asks reads on its own platform beside the hall while it
+reads, pages drifting to it along a dotted way; its answer goes back as a light.
+Picking a piece zooms the floor in on it, and dragging, the wheel and the
+corner buttons pan and zoom it.
 
-- `palette: {light, dark}` sets CSS colours for `ground`, `horizon`, `zenith`,
-  `line`, `aisle`, `body`, `trim`, `roof`, `accent`, `worker`, `busy`, `ok`,
-  `fail`, `idle`, `crate`, `tape`, `smoke`, `glow`, `window`, `door`, `sun`,
-  `sky`, `dust` (what a decommissioned station's materials fade towards) and
-  `moss` (the stock ruin's weeds: green by default, set it to frost, snow or
-  dust where weeds would not grow), and the numbers `sunIntensity`,
-  `skyIntensity`, `envIntensity`, `exposure`, `fogNear` and `fogSpan`. Keys
-  left out come from the theme's tokens; other keys are the skin's own.
-  Optional `backdrop`, `pad`, `dock`, `ghost` and `ruin` override the stage CSS
-  backdrop, station plinths, receiving pallet, queued scaffold and
-  decommissioned dressing (`false` omits `pad`, `dock` or `ruin`).
-- `layout: {bend, stagger, jitter, turn}` reshapes the floor, each within its
-  limit. `bend` (±0.8) slants every row into a chevron by that much per column:
-  negative sweeps the outer stations back beside the hall, positive brings them
-  forward. `stagger` (0 to 0.5) slides the right-hand rows forward by that share
-  of a row, `jitter` (0 to 0.25) nudges each station off the grid, and `turn`
-  (0 to 0.6 radians) angles station fronts from the aisle towards the camera.
-  `view: {elevation, azimuth}` sets the camera's height (0.4 to 0.8 radians,
-  0.55 by default) and its side (±0.3, 0.075 by default).
-  An illustrated floor can supply `layout.position(spot)` to set world
-  `{x, z, yaw}` and `layout.driveway(spot)` to return ground waypoints
-  `[[x, z], …]` from the parcel pickup to the hall door.
-  `layout.preferredColumns` lists column indices by agent kind. Both sides
-  of each row fill before the next row, and existing stations keep their lots.
-  `view.overview(aspect, {rows, columns, reach, front})` can return a Vector3
-  `target` and a `distance` for the opening view. `view.sway` controls
-  the idle orbit amplitude and `view.softwarePixelRatio` the render scale
-  (0.5–1) on a software GPU.
-- `view.painting` makes the floor a painting, seen only from where it was
-  painted: `{size: [width, height], fov, elevation, eyeHeight, anchor: {at:
-  [px, py], on: {x, z}}}` places the painter (a frame `size` pixels, `fov`
-  degrees up its height, `elevation` radians below the horizon, `eyeHeight`
-  above the ground, with frame pixel `at` on the ground point `on`), and
-  `paintedCamera` from `factory-layout.js` gives the skin the same mapping
-  (`ground`, `wall`, `sheet` and back to `frame`) to lay its plates and
-  cut-outs on their painted pixels. The camera never moves: panning, zooming,
-  focusing a station and trips slide and scale a window on the painting
-  instead, within `art` (`{left, top, right, bottom}`, the painted extent in
-  frame pixels, which no view shows past) and no closer than `sharp` painting
-  pixels to a CSS pixel. `overview({rows, columns, reach, front})` returns the
-  frame box `{left, top, right, bottom}` to fit for the used floor (the hall
-  and every station without it), and towns stand `period` pixels apart along
-  one strip, east or west of each other, so a plate `period` wide that tiles
-  joins one town's painting to the next. Nothing on a painted floor bends: the
-  engine neither slumps, leans, wobbles nor weathers a station, nor pulses the
-  hall, so a skin shows those moments in its own pictures through `frame` and
-  `react`.
-- `floor(kit)`, `hall(kit)`, `station(kit, kind, spot)`, `crate(kit)` and
-  `decor(kit)` each return an Object3D. `kind` is `subagent` or `worker`, and
-  `spot` is `{slot, side, row, column, index}`: where the station stands and how
-  many of its kind came before it, so a skin can build each one differently. A hall stands at its
-  origin facing +z, about 4.9 by 3.1, with its door at z 1.4; its `userData`
-  names the rolling `door`, the `beacon` that blinks while the run waits on you,
-  a `chimney` Vector3 for smoke, an optional `intake` Vector3 where crates go in
-  when that is not the door (an air carrier flies on to hover over it, and a
-  ground one lobs the crate up to it from the door), optional `spin`, `swing` and `frame`, a
-  `labelY`, and an optional `react(event, station)` called with `delivery` as a
-  crate lands and `spawn` as a station is sent out. A station also faces +z (the engine turns it to the aisle) within
-  about 1.9 by 1.7; its `userData` names its state `lamp` (a mesh using
-  `kit.lamp()`), `spin` (`[part, axis, speed]`), `swing` (`[part, axis, amount,
-  speed]`) and optional `frame(time, dt, station)` for the parts that move while
-  it works, optional `occupants` (the Object3Ds of whoever works there: its
-  creatures, crew or performers, which leave in a puff of dust as the station
-  is decommissioned, so a decommissioned station stands empty, and come back
-  if its agent works again), a `puff` Vector3, a `labelY`, and an optional `react(state,
-  station)` called as its agent changes state, with `instructions` as a train
-  from the hall arrives and with `decommission` as the station starts to power
-  down. The hall's `react` also gets `send` as a train leaves it. `station`
-  carries `state` (`queued`, `running`, `done`, `failed`, `stopped` or
-  `unknown`), `activity` (0 to 1, easing in while it runs), and `doneAt` and
-  `failedAt` on the frame clock (`-Infinity` when it was already so on the first
-  snapshot). Decor stays outside x ±9.6, z -7 to 10.
-- The hall can also set `labelX` and `labelZ` to hang its label over the
-  facade. `ghost(kit, kind, spot)` can draw the queued station in its lot,
-  with `queuedLabelY` on the station model giving its label height.
-  Set `puff` to `false` when the station shows failures through its own artwork.
-  `pileSpot(index)` returns a world-space Vector3 for each delivered parcel.
-- `ruin(kit, kind, spot)` returns an Object3D laid round a decommissioned
-  station on the ground, within about 2.1 by 1.9 (just outside the station's
-  own 1.9 by 1.7), called as `station` is. It rises in once the station has
-  slumped. Its `userData` may name
-  `frame(time, dt, station)`, where `station.weathered` (0 to 1) says how long
-  ago the agent closed: it eases up from 0 as the ruin goes up, and reaches 1 a
-  day on. The stock ruin is a taped cordon with one end snapped and stirring,
-  a CLOSED plaque, rubble and `moss` weeds that grow with `weathered`. While a
-  station stands decommissioned the engine stops calling its `frame` and keeps
-  its parts where they were, wearing weathered copies of their materials (the
-  lamp goes dark instead) with its `occupants` gone, and its `react` hears
-  `decommission` as that starts.
-- `carrier(kit)` returns `{object, hold, route, cruise, pose}`. The crate rides
-  at `hold`; `route` is `air` (an arc at `cruise` height) or `ground` (between
-  the rows and up the aisle); `pose(object, {time, travel, phase, speed})` adds
-  the carrier's own motion each frame after the engine has placed it. A
-  finished carrier's geometry is freed but not its materials, so build it from
-  the kit's.
-- `packet(kit, direction)` returns the Object3D for one blip of a hand-off:
-  `down` for instructions leaving the hall, `up` for a result's bytes behind
-  its carrier. The engine moves it along the carrier's route at 0.1 above the
-  floor (or lobs it over the floor where the carrier flies), turned to face its
-  way, and frees its geometry on arrival, so build it from the kit's materials.
-- `advisor(kit)` returns an Object3D for the advisor the main agent asks: a
-  character drawn for the theme's world, facing +z within about 2.1 by 2.1.
-  It stands beside the hall only while it reads (the stock one is a robed
-  reader at a lectern in the theme's colours). The engine raises it in, sends
-  pages from the hall to it every second or so, and when it answers sends a
-  light back to the hall before it leaves. Its `userData` may name `labelY`,
-  `page` (a Vector3 where pages land, such as the book it reads), and
-  `frame(time, dt, advisor)` and `react(event, advisor)`, where
-  `advisor.activity` eases from 0 to 1 while it reads and `event` is
-  `arrive`, `answer` (before the light leaves) or `leave` (an ask that came to
-  nothing). The hall's `react` hears `advice` as the light lands. It stands at
-  world `{x: -4.4, z: -5.6, yaw: 0.6}`; `layout.advisor` moves it, which a
-  painted floor or a wide hall needs. `pageColor` sets the pages' colour.
-- `weather(kit)` returns `{object, frame(time, dt), dispose()}` for ambient
-  motion, and `frame(time, dt, kit)` runs every frame. `kit.traffic` says what
-  is really on its way: `down` and `up` count the hand-offs in flight, `flow`
-  eases to 1 while there are any, `clock` only runs while they do, and
-  `progress` is the share of the crew that has closed. Motion along the aisle
-  that reads as something travelling should run on these, not on `time`, so the
-  floor is still when nothing is being handed over.
+A skin is an object of optional parts; a part the skin leaves out, or one that
+draws no SVG (a skin made for the old three.js floor), comes from `stock`. Each
+part returns SVG markup, drawn about its own spot on the floor at 0,0 with y
+down the screen, in CSS pixels at the floor's own scale: a station's top is
+about 34 by 18 (`STATION_RIM`) with a side about 9 deep, and the hall's about 92
+by 44 (`HALL_RIM`). Each builder receives a kit: the resolved `palette` (plain
+CSS colours), `mode`, `reducedMotion`, `color(keyOrColour)`, `n(number)` (to a
+tenth) and shape helpers that return markup: `disc({rx, ry, side, top, wall,
+rim, rimWidth, dash, shadow})` (a round platform and its shadow), `slab({rx, ry,
+side, top, left, right, rim, rimWidth, dash, shadow})` (a square one turned to
+a diamond), `cube({size, height, color, x, y})` (a box seen from its corner),
+`shadow(rx, ry, y)`, and the advisor's `books({x, y})` and `openBook()`. A
+colour is a palette key or a CSS colour. `createKit(skin, {mode})` builds the
+same kit outside a page, for tests.
 
-Every run's floor is a town on one map, and all towns share the skin's
-scenery. When the Factory moves to another run, the engine draws the scene
-twice for the length of the trip, once for the town being left with its crew
-and once for the town ahead, about 108 units apart. The trip is a whole number
-of repeats of the floor's widest tiled texture, so the two grounds meet without
-a seam: tile the ground (`kit.ground` with `repeat`), and fade the rim of any
-other wide sheet rather than ending it on a hard edge. A painted floor's towns
-stand its `period` apart instead, each drawn through the window slid over it,
-the town ahead laid whole over the one left.
+- `palette: {light, dark}` sets CSS colours by name. The engine reads
+  `ground` (the floor's colour, which it sets as `--factory-stage-bg`),
+  `shadow`, `post` (a lamp's post), `crate`, `blip`, `page`, `pageEdge`,
+  `link` (the advisor's dotted way), `light` (its answer), `ring` (a picked
+  piece), `ruin`, `ruinEdge`, `off` (an unlit bulb), `cloud` (under a cloud
+  agent's platform) and the lamp colours `busy`, `ok`, `fail`, `queued`,
+  `idle` and `wait`. Keys left out come from the theme's tokens; other keys are
+  the skin's own. Values are strings. `backdrop(kit)` may return a CSS
+  background to stand the floor on instead of the plain `ground`, such as the
+  theme's own sky.
+- `ground(kit)` returns `{tile: {width, height, svg}}`, one tile of the
+  ground's decoration, laid as a pattern under the whole map so every run's
+  town shares it; keep it sparse and seamless.
+- `hall(kit)` returns `{svg, creature, creatureScale, lamps, label, rim,
+  front}`: `creature` (`[x, y]`) is where the main agent's creature stands
+  (1.5 times its size unless `creatureScale` says otherwise), `lamps` the feet
+  of the lamp posts the engine lights in the main agent's state, `label` how
+  far above the hall's spot its label hangs, `rim` its top's `{rx, ry}` for
+  paths, picking and the ring, and `front` markup laid over the creature.
+- `station(kit, kind, spot)` returns `{svg, creature, lamp, job, label,
+  queuedLabel, rim, front}`, where `job` is where an uncollected result's crate
+  waits. `kind` is `subagent` or `worker`, and `spot` is `{slot, side, ring,
+  index}`: where the station stands and how many of its kind came before it, so
+  a skin can draw each one differently. A queued station stands faint with
+  nobody at it.
+- `creature(kit, kind, spot)` returns markup for whoever works there, about 22
+  across, with `kind` `main`, `advisor`, `worker` or `subagent` (`spot` is null
+  for the first two).
+- `ruin(kit, kind, spot)` returns `{svg, lamp}`, the decommissioned station's
+  empty look; the engine adds an unlit lamp.
+- `advisor(kit)` returns `{svg, creature, creatureScale, lamp, page, label,
+  rim, front}` for the advisor's own platform; `page` is where pages land.
+- `crate(kit)`, `blip(kit, direction)` (`down` for instructions, `up` for a
+  result's bytes) and `page(kit)` return markup for what travels; `path(kit)`
+  returns the path's stroke layers, bottom first: `[{color, width, dash,
+  opacity, cap}]` (`cap` is a `stroke-linecap`, round by default). A skin with
+  `mirror: true` draws its crate and blips facing right, and the engine turns
+  them to face the way they travel.
+
+Motion is the engine's: it moves things with `transform` and `opacity` and
+writes nothing on a frame where nothing moves. A skin marks the parts that move
+while a piece works with the classes `ff-bob` (every creature has it),
+`ff-glow`, `ff-pulse` and `ff-rise`, which never run with reduced motion; an
+inline `animation-delay` staggers one. Draw with plain shapes and solid fills:
+no filters, SMIL, text, pictures, ids or links, so floors never clash and
+WebKit never repaints for a filter. `tests/test-factory-skins.js` holds every
+bundled skin to this.
+
+Every run's floor is a town on one map. When the Factory moves to another run,
+the view slides over the shared ground from the town being left to the one
+ahead, which fills in as its feed lands.
 
 The sidebar's Settled shelf, closed as a tab at the foot of the run list and
 open as a drawer over it, takes its shape from tokens a theme may set:
@@ -404,10 +339,10 @@ open as a drawer over it, takes its shape from tokens a theme may set:
 The closed shelf spans the sidebar from edge to edge, clear of the list's
 scrollbar, and the list ends where it begins however tall a theme makes it.
 
-Theme CSS may set `--factory-stage-bg` for the backdrop behind the canvas. Keep
-geometry low-poly: up to 24 stations draw every frame. `orc-shot factory --theme
-<id> --gif` captures a delivery in progress (in this checkout). Swamp's palette generator remains
-`bin/orc-theme --write`.
+A skin's `backdrop`, or else its `ground`, sets `--factory-stage-bg`, the
+backdrop behind the floor.
+`orc-shot factory --theme <id> --gif` captures a delivery in progress (in this
+checkout). Swamp's palette generator remains `bin/orc-theme --write`.
 
 Other supported contributions:
 

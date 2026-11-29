@@ -319,6 +319,7 @@
 :root[data-orbit] .run:has(.state-reviewing, .state-done) .name::before { color: var(--purple); box-shadow: var(--orbit-lamp-on); }
 :root[data-orbit] .run:has(.state-ready) .name::before { color: var(--green); box-shadow: var(--orbit-lamp-on); }
 :root[data-orbit] .run:has(.state-started, .state-waiting) .name::before { color: var(--orange); box-shadow: var(--orbit-lamp-on); }
+:root[data-orbit] .run:has(.state-idle) .name::before { color: var(--yellow); box-shadow: var(--orbit-lamp-on); }
 :root[data-orbit] .run:has(.state-cancelled) .name::before { color: var(--red); box-shadow: var(--orbit-lamp-on); }
 :root[data-orbit] .run:has(.state-blocked) .name::before { color: var(--orbit-flare); box-shadow: var(--orbit-lamp-alert); }
 :root[data-orbit] .run[data-unread] .name::before { color: var(--orbit-flare); box-shadow: var(--orbit-lamp-alert); }

@@ -321,18 +321,6 @@ def settings(event: dict[str, Any]) -> None:
     emit()
 
 
-def run_init(_event: dict[str, Any]) -> None:
-    emit()
-
-
-def idle(_event: dict[str, Any]) -> None:
-    emit()
-
-
-def gate(_event: dict[str, Any]) -> None:
-    emit()
-
-
 class Args:
     def __init__(self, action: str, harness: str | None) -> None:
         self.action = action
@@ -379,7 +367,10 @@ def main() -> None:
                 f"http://127.0.0.1:4173/#{retired.get('runId', '')}. "
                 "Do not resume or commit from this session.",
             )
-    globals()[args.action.replace("-", "_")](event)
+    if args.action == "worktree":
+        worktree(event)
+    elif args.action == "settings":
+        settings(event)
 
 
 if __name__ == "__main__":

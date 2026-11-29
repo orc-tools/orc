@@ -11,12 +11,25 @@ import threading
 import headless_session
 import headless_transcript
 import model_prices
+import token_usage
 
 # Antigravity's own record of each conversation. It keeps growing while the
 # agent works even after the stream-json output Orc reads has gone quiet.
 BRAIN = Path.home() / '.gemini' / 'antigravity-cli' / 'brain'
 CONVERSATION = re.compile(r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\Z')
-EFFORT_SUFFIX = re.compile(r'^(gemini-[a-z0-9._-]+|claude-[a-z0-9._-]+)-(low|medium|high|xhigh|max)\Z')
+EFFORT_SUFFIX = re.compile(r'^(gemini-[a-z0-9._-]+|claude-[a-z0-9._-]+)-(low|medium|high|xhigh|max|ultra)\Z')
+ORCHESTRATOR_MODELS = {
+    'gemini-pro-orchestrator-neon': ('gemini-4-neon', 'gemini-4-hydrogen'),
+    'gemini-pro-orchestrator': ('gemini-4-carbon', 'gemini-4-hydrogen'),
+    'gemini-pro-orchestrator-argon': ('gemini-4-argon', 'gemini-4-hydrogen'),
+}
+_USAGE_FIELDS = (
+    'input_tokens',
+    'output_tokens',
+    'cache_read_tokens',
+    'cache_read_input_tokens',
+    'cache_creation_input_tokens',
+)
 SUBAGENT_CONVERSATION = re.compile(r'"conversationId"\s*:\s*"([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})"')
 SYSTEM_SENDER = re.compile(r'\[Message\][^\n]*?\bsender=([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})\b')
 TASK_STARTED = re.compile(r'running as a background task with task id: (\S+)')
@@ -52,6 +65,63 @@ def split_model(raw):
     if match:
         return match.group(1), match.group(2)
     return slug, None
+
+
+def orchestrator_model(wrapper, phase='planner'):
+    """The real underlying model an Orchestrator wrapper bills a phase under."""
+    pair = ORCHESTRATOR_MODELS.get(wrapper)
+    if pair is None:
+        return None
+    return pair[1] if phase == 'executor' else pair[0]
+
+
+def _usage_counts(usage):
+    if not isinstance(usage, dict):
+        return None
+    counts = {}
+    has_positive = False
+    for key in _USAGE_FIELDS:
+        value = usage.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0:
+            ival = int(value)
+            counts[key] = ival
+            if ival > 0:
+                has_positive = True
+    return counts if has_positive else None
+
+
+def _brain_step_map(conversation_id):
+    records = _read_brain_records(brain_log(conversation_id))
+    steps = {}
+    last_model = None
+    for record in records:
+        rtype = record.get('type')
+        if rtype not in ('PLANNER_RESPONSE', 'CHECKPOINT'):
+            continue
+        parsed_model, _ = split_model(record.get('model'))
+        if parsed_model:
+            last_model = parsed_model
+        step_idx = record.get('step_index')
+        if isinstance(step_idx, int):
+            steps[step_idx] = {
+                'model': parsed_model or last_model,
+                'usage': _usage_counts(record),
+                'at': _iso_stamp(record.get('created_at')),
+            }
+    return steps
+
+
+def _resolve_step_model(step_index, init_model, phase, brain_steps):
+    if step_index is not None:
+        brain_model = (brain_steps.get(step_index) or {}).get('model')
+        if brain_model:
+            return brain_model
+    orch = orchestrator_model(init_model, phase)
+    if orch:
+        return orch
+    if isinstance(init_model, str) and init_model and init_model != 'default':
+        return split_model(init_model)[0]
+    return None
 
 
 def _size(text):
@@ -454,6 +524,7 @@ def _child_brain_stats(conversation_id, active, db_row=None, billed=None):
     finish_text = None
     first_prompt = None
     calls = []
+    last_raw_model = None
     for idx, record in enumerate(records):
         at = _iso_stamp(record.get('created_at'))
         if at:
@@ -461,9 +532,12 @@ def _child_brain_stats(conversation_id, active, db_row=None, billed=None):
             updated = at
         if first_prompt is None and record.get('type') in ('USER_INPUT', 'SYSTEM_MESSAGE'):
             first_prompt = _extract_user_prompt(record.get('content'))
-        if record.get('type') != 'PLANNER_RESPONSE':
+        rtype = record.get('type')
+        if rtype not in ('PLANNER_RESPONSE', 'CHECKPOINT'):
             continue
-        raw_model = record.get('model')
+        raw_model = record.get('model') or last_raw_model
+        if record.get('model'):
+            last_raw_model = record.get('model')
         parsed_model, parsed_effort = split_model(raw_model)
         model = parsed_model or model
         effort = parsed_effort or effort
@@ -476,8 +550,9 @@ def _child_brain_stats(conversation_id, active, db_row=None, billed=None):
                     'cache_read_tokens': record.get('cache_read_tokens') or 0,
                     'output_tokens': record.get('output_tokens') or 0,
                 }
+                clean_model = parsed_model or raw_model
                 calls.append(('gemini:%s:%s' % (conversation_id, record.get('step_index', idx)),
-                              {'at': at, 'model': raw_model, 'tokens': model_prices.claude_tokens(raw_model, usage)}))
+                              {'at': at, 'model': clean_model, 'tokens': model_prices.claude_tokens(clean_model, usage)}))
         content = record.get('content')
         if isinstance(content, str) and content.strip():
             last_text = content
@@ -567,6 +642,8 @@ def _orchestrator_rows(summary, parent_records, active):
         phase = 'planner'
         saw_user = False
         latest_brain_epoch = None
+        last_raw_model = None
+        model_tokens = {'planner': {}, 'executor': {}}
         for record in parent_records:
             rtype = record.get('type')
             at = _iso_stamp(record.get('created_at'))
@@ -592,10 +669,13 @@ def _orchestrator_rows(summary, parent_records, active):
                         planner['endedAt'] = None
                         planner['updatedAt'] = at
                 saw_user = True
-            elif rtype == 'PLANNER_RESPONSE':
+            elif rtype in ('PLANNER_RESPONSE', 'CHECKPOINT'):
                 target = planner if phase == 'planner' else executor
                 target['seen'] = True
-                model, effort = split_model(record.get('model'))
+                raw_model = record.get('model') or last_raw_model
+                if record.get('model'):
+                    last_raw_model = record.get('model')
+                model, effort = split_model(raw_model)
                 target['model'] = model or target.get('model')
                 target['effort'] = effort or target.get('effort')
                 target['startedAt'] = target.get('startedAt') or at
@@ -603,6 +683,15 @@ def _orchestrator_rows(summary, parent_records, active):
                 step_tokens = _planner_tokens(record)
                 if step_tokens is not None:
                     target['tokens'] = (target.get('tokens') or 0) + step_tokens
+                    bill_model = model or target.get('model')
+                    if bill_model:
+                        usage = {
+                            'input_tokens': record.get('input_tokens') or 0,
+                            'cache_read_tokens': record.get('cache_read_tokens') or 0,
+                            'output_tokens': record.get('output_tokens') or 0,
+                        }
+                        bucket = model_tokens[phase].setdefault(bill_model, token_usage.blank())
+                        token_usage.add(bucket, model_prices.claude_tokens(bill_model, usage))
                 for call in (record.get('tool_calls') or ()):
                     if not isinstance(call, dict):
                         continue
@@ -629,6 +718,14 @@ def _orchestrator_rows(summary, parent_records, active):
         for role_name, row in (('planner', planner), ('executor', executor)):
             if not row.pop('seen', False):
                 continue
+            cost, priced = 0.0, False
+            for m, toks in model_tokens[role_name].items():
+                amount = model_prices.model_cost(m, toks)
+                if amount is not None:
+                    priced = True
+                    cost += amount
+            if priced:
+                row['cost'] = cost
             if live_turn and phase == role_name:
                 row['status'] = 'running'
                 row['endedAt'] = None
@@ -1295,6 +1392,23 @@ def finished_turn(run_dir, state, quiet_since):
     return None if at is None else {'at': max(at, written), 'response': text}
 
 
+def _conversation_id(records):
+    for event in records:
+        cid = event.get('conversation_id') or _object(event.get('result')).get('conversation_id')
+        if isinstance(cid, str) and CONVERSATION.fullmatch(cid):
+            return cid
+    return None
+
+
+def _emit_step_usage(out, uuid, stamp, msg_id, model, usage):
+    rec = _message('assistant', uuid, stamp, [])
+    rec['message']['usage'] = usage
+    rec['message']['id'] = msg_id
+    if model:
+        rec['message']['model'] = model
+    out.append(rec)
+
+
 def _normalise(records, run_dir, previous):
     settled, ended = {}, set()
     for event in records:
@@ -1303,12 +1417,22 @@ def _normalise(records, run_dir, previous):
             settled[int(identity[1])] = event
         elif identity and event.get('event') == 'result':
             ended.add(int(identity[1]))
+    conv_id = _conversation_id(records)
+    brain_steps = _brain_step_map(conv_id)
+    brain_has_usage = any(info.get('usage') for info in brain_steps.values())
     out = []
     steps = {}
     current_turn = None
     responded = False
     finished_response = False
     error_slot = None
+    init_model = None
+    phase = 'planner'
+    seen_handoff_steps = set()
+    seen_usage_steps = set()
+    billed_totals = {}
+    turn_had_step_usage = False
+    last_stamp = None
     for event in records:
         uid = event['uuid']
         identity = re.fullmatch(r'gemini-raw-(\d+)-(\d+)', str(uid))
@@ -1316,9 +1440,12 @@ def _normalise(records, run_dir, previous):
             continue
         turn = int(identity[1])
         stamp = event['timestamp']
+        last_stamp = stamp
         if turn != current_turn:
             current_turn, responded, finished_response, steps, error_slot = turn, False, False, {}, None
             last_reply = None
+            phase = 'planner'
+            turn_had_step_usage = False
             earlier = previous.get('gemini-user-%d' % turn) or {}
             prompt = headless_session.turn_prompt(run_dir, turn) or earlier.get('text')
             if prompt:
@@ -1328,6 +1455,8 @@ def _normalise(records, run_dir, previous):
         if event.get('event') == 'init':
             init = _object(event.get('init'))
             model = init.get('model')
+            if isinstance(model, str) and model.strip():
+                init_model = model.strip()
             out.append(dict(type='system', subtype='init', uuid=uid, timestamp=stamp,
                             session_id=event.get('conversation_id'), cwd=init.get('cwd'),
                             **({'model': model.strip()} if isinstance(model, str) and model.strip() else {})))
@@ -1350,6 +1479,9 @@ def _normalise(records, run_dir, previous):
             elif step.get('step_type') == 'tool':
                 info = _object(step.get('tool_info'))
                 name = info.get('name') or step.get('tool_name') or 'tool'
+                if name in ('exit_plan_mode', 'enter_plan_mode') and key not in seen_handoff_steps:
+                    seen_handoff_steps.add(key)
+                    phase = 'executor' if name == 'exit_plan_mode' else 'planner'
                 out.append(_message('assistant', uid + '-call', stamp,
                                     [{'type': 'tool_use', 'id': identity, 'name': name, 'input': _object(info.get('parameters'))}]))
                 if step.get('state') == 'DONE':
@@ -1387,6 +1519,16 @@ def _normalise(records, run_dir, previous):
                 # reserve the step's slot so in-turn recovery stays ordered.
                 error_slot = (len(out), stamp)
                 out.append(None)
+            if step.get('state') == 'DONE' and key not in seen_usage_steps:
+                step_usage = _usage_counts(step.get('usage'))
+                if step_usage:
+                    step_model = _resolve_step_model(key, init_model, phase, brain_steps)
+                    msg_id = 'gemini:%s:%d' % (conv_id, key) if conv_id else identity
+                    _emit_step_usage(out, identity + '-usage', stamp, msg_id, step_model, step_usage)
+                    seen_usage_steps.add(key)
+                    turn_had_step_usage = True
+                    for field, value in step_usage.items():
+                        billed_totals[field] = billed_totals.get(field, 0) + value
         elif event.get('event') == 'result' or (event.get('event') == SETTLED and turn not in ended):
             # A settled turn whose process was killed before agy wrote its
             # result ends at Orc's own record instead.
@@ -1435,12 +1577,34 @@ def _normalise(records, run_dir, previous):
                     out.append(_message('assistant', uid + '-error', stamp,
                                         [{'type': 'text', 'text': text}], isApiErrorMessage=True))
             usage = _object(result.get('usage'))
-            out.append(_message('assistant', uid + '-usage', stamp, []))
-            out[-1]['message']['usage'] = usage
-            out[-1]['message']['id'] = uid
+            if not turn_had_step_usage and not brain_has_usage:
+                raw_counts = _usage_counts(usage)
+                if raw_counts:
+                    # agy's result.usage is cumulative across turns, so bill only growth.
+                    delta = {}
+                    for field, value in raw_counts.items():
+                        prev = billed_totals.get(field, 0)
+                        if value > prev:
+                            delta[field] = value - prev
+                        billed_totals[field] = max(prev, value)
+                    if delta:
+                        step_model = _resolve_step_model(None, init_model, phase, brain_steps)
+                        _emit_step_usage(out, uid + '-usage', stamp, uid, step_model, delta)
             out.append(dict(type='result', uuid=uid, timestamp=stamp, is_error=turn_failed,
                             result=permission_error or (response if isinstance(response, str) else ''),
                             usage=result.get('usage') or {}))
+    if brain_has_usage:
+        for step_idx in sorted(brain_steps):
+            if step_idx in seen_usage_steps:
+                continue
+            info = brain_steps[step_idx]
+            b_usage = info.get('usage')
+            if not b_usage:
+                continue
+            step_model = info.get('model') or _resolve_step_model(step_idx, init_model, phase, brain_steps)
+            msg_id = 'gemini:%s:%d' % (conv_id, step_idx) if conv_id else 'gemini-brain-step-%d' % step_idx
+            _emit_step_usage(out, 'gemini-brain-step-%d-usage' % step_idx,
+                             info.get('at') or last_stamp, msg_id, step_model, b_usage)
     for key, text in steps.items():
         if text:
             out.append(_message('assistant', 'gemini-%d-step-%d' % (current_turn, key), stamp,
@@ -1480,3 +1644,52 @@ def sync(run_dir, final=False, strict=False):
             if os.path.exists(temporary):
                 os.unlink(temporary)
     return str(target)
+
+
+def cost_usage(run_dir):
+    """Per-model token totals, signature paths, and child transcript count for
+    a Gemini run's Cost card and Year in review."""
+    import run_chat
+
+    run_path = Path(run_dir)
+    headless_dir = run_path / headless_session.STATE_DIR
+    if not headless_dir.is_dir():
+        return {'unavailable': 'No Gemini session was recorded for this run.'}
+    raw_path = headless_dir / 'gemini-raw-transcript.jsonl'
+    turn_paths = sorted(headless_dir.glob('turn-*.jsonl'))
+    has_raw = raw_path.is_file() or bool(turn_paths)
+    target = Path(headless_session.harness_transcript(str(run_path), 'gemini'))
+    if has_raw:
+        sync(str(run_path))
+    if not target.is_file() or not target.stat().st_size:
+        if (headless_dir / 'launch.json').is_file():
+            return {'unavailable': "This run's session transcript is no longer on disk."}
+        return {'unavailable': 'No Gemini session was recorded for this run.'}
+
+    reader = run_chat.summary_reader('gemini', target)
+    with reader.lock:
+        reader.poll()
+        billed = {}
+        rows = subagents_snapshot(reader.summary, active=False, billed=billed)
+        parent_calls = reader.summary.calls_billed()
+        parent_id = reader.summary.id
+
+    child_brain_paths = sorted({
+        str(p) for row in rows
+        if row.get('kind') != 'orchestrator' and isinstance(row.get('id'), str)
+        for p in (brain_log(row['id']),) if p is not None and p.is_file()
+    })
+    sig_paths = [str(target)]
+    for extra in (headless_dir, raw_path, *turn_paths, headless_dir / 'state.json', brain_log(parent_id)):
+        if extra is not None and extra.exists():
+            sig_paths.append(str(extra))
+    sig_paths.extend(child_brain_paths)
+
+    models, seen = {}, set()
+    for key, entry in [*parent_calls, *(call for calls in billed.values() for call in calls)]:
+        if key in seen:
+            continue
+        seen.add(key)
+        model = entry.get('model') or 'unknown'
+        token_usage.add(models.setdefault(model, token_usage.blank()), entry['tokens'])
+    return {'models': models, 'paths': sig_paths, 'subagents': len(child_brain_paths)}

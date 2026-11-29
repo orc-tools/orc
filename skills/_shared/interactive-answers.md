@@ -72,6 +72,10 @@ runs need no migration.
 
 ## Contributor checks
 
+Keep the renderer on demand. Opening a Markdown-only answer should never
+request the renderer bundle. Prioritize keeping existing interactive views
+readable and usable over adding new renderer features.
+
 `tests/fixtures/structured-answer/` contains an example comparing json-render
 uses in Orc, with explicit assessment language and a source link. The isolated
 Playwright fixture server publishes it through the real CLI as

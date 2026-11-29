@@ -365,6 +365,7 @@
 :root[data-synthwave] .run:has(.state-reviewing, .state-done) .name { --synthwave-meter: var(--purple); }
 :root[data-synthwave] .run:has(.state-ready) .name { --synthwave-meter: var(--green); }
 :root[data-synthwave] .run:has(.state-started, .state-waiting, .state-blocked) .name { --synthwave-meter: var(--orange); }
+:root[data-synthwave] .run:has(.state-idle) .name { --synthwave-meter: var(--yellow); }
 :root[data-synthwave] .run:has(.state-cancelled) .name { --synthwave-meter: var(--red); }
 :root[data-synthwave] .run[data-unread] .name { --synthwave-meter: var(--synthwave-pink); }
 :root[data-synthwave] .run .name::before, :root[data-synthwave] .run .name::after { color: var(--synthwave-meter, var(--muted)); }

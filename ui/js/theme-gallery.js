@@ -2,7 +2,7 @@
 // with that theme's own files (ui/theme-preview.css is the model). Picking
 // one uses it, and installs it first when this Orc does not have it yet.
 
-import { prefillNewConversation } from './panel-navigation.js';
+import { openThemeComposer } from './panel-navigation.js';
 import { $, esc, focusTemporarily, setThemeMode, themeMode } from './core.js';
 import { refreshAppPlugins } from './app-plugins.js';
 import {
@@ -32,16 +32,6 @@ const MINI_RUNS = [
 
 const IN_USE_ICON = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>';
 const MAKE_ICON = '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
-
-const THEME_PROMPT = `Make me a custom Orc theme as its own application plugin.
-Theme idea: <describe the look, mood and colours you want>
-
-Read ~/.orc/runtime/current/app-plugins/THEMING.md, which lists every token and hook Orc promises a theme, and the Package contract in ~/.orc/runtime/current/app-plugins/README.md.
-Create the package in ~/.orc/custom-plugins/<id>, outside any repository. Use a lowercase kebab-case id that does not clash with a bundled theme.
-- orc-plugin.json: apiVersion 1, id, name, version, description, and contributes.theme with id, label, description, css "theme.css" and icon "icon.png".
-- theme.css: set every palette token under :root[data-<id>] for light. Give dark twice, as :root[data-<id>][data-theme="dark"] and as :root[data-<id>]:not([data-theme="light"]) inside @media (prefers-color-scheme: dark). Name anything of your own --<id>-….
-- icon.png: a 256×256 square icon for the plugin hub.
-Run \`orc-app-plugin check ~/.orc/custom-plugins/<id>\` and fix every ✗ line, then run \`orc-app-plugin link ~/.orc/custom-plugins/<id>\` so edits show as you make them. It then appears in Settings → Visuals.`;
 
 const isThemePlugin = plugin => Boolean(plugin.contributes?.theme);
 // The theme's own name, as the Settings header and the command palette give it.
@@ -152,13 +142,14 @@ function basicsAccentOptionsHtml() {
 
 const COLOR_SCHEME_HINT = 'Follow your operating system or pick Light or Dark.';
 const MOTION_HINT = 'Reduces character animations and background effects such as moving emojis and fireflies. Settle animations still play, and send-offs stay off. Saved in this browser only; until you choose here, it follows the Animations answer from the installer.';
-const FACTORY_VISUALS_HINT = 'Shows the Factory tab on runs so you can follow subagents and Orchestrate workers. Basics uses a flowchart. Saved in this browser only.';
+const FACTORY_VISUALS_HINT = 'Shows each run’s Factory tab, where you can follow connected runs, subagents and Orchestrate workers. Basics uses a flowchart for the agent floor. Saved in this browser only.';
 // Send-offs are full-screen motion, so Reduce animations or the system's
 // reduced motion greys out their switch, shows it off and says why.
 const sendOffsHeldText = () => (animationsOff()
   ? 'Off while Reduce animations is on, since send-offs are full-screen motion.'
   : 'Off while your system reduces motion, since send-offs are full-screen motion.');
-const SEND_OFFS_HINT = "Plays a full-screen scene from your theme's characters when a run merges or opens a pull request. Turning it on previews a send-off. Saved in this browser only.";
+// Basics has no characters: its send-off is type and a line in the accent.
+const sendOffsHint = (theme = paintedFunMode()) => `Plays a full-screen scene ${theme === 'basics' ? 'in your accent colour' : "from your theme's characters"} when you choose a merge or Open PR on the Ship page. Turning it on previews a send-off. Saved in this browser only.`;
 
 export const motionVisualsCardHtml = () => `<div class="settings-card" id="theme-settings" data-settings-anchor="motion">
     <fieldset class="settings-fieldset">
@@ -184,8 +175,8 @@ export const motionVisualsCardHtml = () => `<div class="settings-card" id="theme
             <p class="settings-hint" id="hint-animations-off">${MOTION_HINT}</p>
           </div>
           <div class="theme-option-item" id="send-offs-option"${reducedMotion() ? ' data-motion-held' : ''}>
-            <orc-switch class="settings-check" id="set-send-offs" name="set-send-offs" label="Send-offs" description="${SEND_OFFS_HINT}"${sendOffsEnabled() && !reducedMotion() ? ' checked' : ''}${reducedMotion() ? ' disabled' : ''}></orc-switch>
-            <p class="settings-hint" id="hint-send-offs">${SEND_OFFS_HINT}</p>
+            <orc-switch class="settings-check" id="set-send-offs" name="set-send-offs" label="Send-offs" description="${sendOffsHint()}"${sendOffsEnabled() && !reducedMotion() ? ' checked' : ''}${reducedMotion() ? ' disabled' : ''}></orc-switch>
+            <p class="settings-hint" id="hint-send-offs">${sendOffsHint()}</p>
             <p class="settings-note theme-option-held" id="send-offs-held"${reducedMotion() ? '' : ' hidden'}>${HUB_ICONS.lock}<span data-send-offs-held>${sendOffsHeldText()}</span></p>
           </div>
         </div>
@@ -345,7 +336,7 @@ export function mountThemeGallery() {
         <div class="app-plugin-sections" id="theme-gallery-groups" data-theme-groups>
           ${pluginGroupHtml('private', 'theme-group-private', 'themes', '<div class="theme-grid" data-theme-grid="private"></div>')}
           ${pluginGroupHtml('public', 'theme-group-public', 'themes', `<div class="theme-grid" data-theme-grid="public">
-          <button type="button" id="theme-generate-open" class="theme-card theme-card-make" data-theme-make aria-haspopup="dialog" aria-labelledby="theme-generate-name" aria-describedby="theme-generate-desc">
+          <button type="button" id="theme-generate-open" class="theme-card theme-card-make" data-theme-make aria-labelledby="theme-generate-name" aria-describedby="theme-generate-desc">
             <span class="theme-card-screen theme-card-make-screen" aria-hidden="true">${MAKE_ICON}</span>
             <span class="theme-card-caption"><span class="theme-card-name" id="theme-generate-name">Generate your own theme…</span><span class="theme-card-desc" id="theme-generate-desc">Describe one and have a run build it.</span></span>
           </button>
@@ -517,6 +508,14 @@ function mountThemeOptions(signal) {
     sendOffsHeld.querySelector('[data-send-offs-held]').textContent = sendOffsHeldText();
   };
   onReducedMotionChange(() => { motionSwitch.checked = animationsOff(); paintSendOffs(); }, { signal });
+  // Picking a theme on this screen changes what the hint promises. The card
+  // can leave the page before its listeners do, so it keeps its own nodes.
+  const sendOffsHintText = $('hint-send-offs');
+  window.addEventListener('orc-theme-painted', () => {
+    const hint = sendOffsHint();
+    sendOffsHintText.textContent = hint;
+    sendOffsSwitch.setAttribute('description', hint);
+  }, { signal });
   onFactoryVisualsChange(() => { factorySwitch.checked = factoryVisualsEnabled(); }, { signal });
   onSendOffsChange(paintSendOffs, { signal });
   window.addEventListener('orc:theme-mode', () => {
@@ -566,34 +565,7 @@ function mountThemeOptions(signal) {
     }
   }, { signal });
 
-  const dialog = $('theme-generate-dialog');
-  const prompt = $('theme-generate-prompt');
-  const status = $('theme-generate-status');
-  let openingComposer = false;
   $('theme-gallery').addEventListener('click', event => {
-    if (!event.target.closest('#theme-generate-open')) return;
-    if (!prompt.value.trim()) prompt.value = THEME_PROMPT;
-    status.textContent = '';
-    openingComposer = false;
-    dialog.show();
-    prompt.focus();
+    if (event.target.closest('#theme-generate-open')) openThemeComposer();
   }, { signal });
-  dialog.onclose = () => { if (!openingComposer) $('theme-generate-open')?.focus(); };
-  $('theme-generate-cancel').onclick = () => dialog.close();
-  $('theme-generate-copy').onclick = async () => {
-    try {
-      await navigator.clipboard.writeText(prompt.value);
-      status.className = 'settings-note ok';
-      status.textContent = 'Prompt copied.';
-    } catch {
-      status.className = 'settings-note error';
-      status.textContent = 'Couldn’t copy. Select the text and copy it yourself.';
-    }
-  };
-  $('theme-generate-composer').onclick = () => {
-    openingComposer = true;
-    prefillNewConversation(prompt.value);
-    dialog.close();
-    location.hash = 'new';
-  };
 }

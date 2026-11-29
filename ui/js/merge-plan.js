@@ -3,7 +3,7 @@
 
 import { applyMergeQueueChanges, refresh } from './panel-navigation.js';
 import { mergeSelectedIds } from './merge-selection.js';
-import { bindContextMenu, placeContextMenu } from './context-menu.js';
+import { bindContextMenu, hideContextMenu, placeContextMenu } from './context-menu.js';
 import { $, announce, esc, isReadOnlyRun, runs, toast } from './core.js';
 import { openRunRename } from './run-rename.js';
 import { runPauseActions } from './run-presentation.js';
@@ -130,7 +130,7 @@ function openRunMenu(row, x, y) {
 
 function closeRunMenu({ refocus = false } = {}) {
   if (runMenu.hidden) return;
-  runMenu.hidden = true;
+  hideContextMenu(runMenu);
   const row = [...document.querySelectorAll('#list .run')].find(el => el.dataset.id === runMenuTarget);
   if (refocus) row?.querySelector('.run-link')?.focus();
   runMenuTarget = null;

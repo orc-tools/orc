@@ -1,24 +1,18 @@
-import atexit
-import base64
-from dataclasses import dataclass
+from contextlib import ExitStack, contextmanager
 import json
 import os
 from pathlib import Path
-import re
-import secrets
 import stat
 import tempfile
 import threading
 import time
-from typing import Optional
 import zipfile
 
 
-MAX_CHUNK_BYTES = 256 * 1024
+COPY_BUFFER_SIZE = 256 * 1024
 MAX_ARCHIVE_BYTES = 2 * 1024 ** 3
 MAX_TOTAL_BYTES = 4 * 1024 ** 3
 MAX_ARCHIVES = 8
-TTL_SECONDS = 15 * 60
 
 
 class ExportError(ValueError):
@@ -85,7 +79,7 @@ def _zip_run(archive, directory, name):
                     remaining = info.st_size
                     while remaining:
                         try:
-                            data = source.read(min(MAX_CHUNK_BYTES, remaining))
+                            data = source.read(min(COPY_BUFFER_SIZE, remaining))
                         except OSError:
                             break
                         if not data:
@@ -134,134 +128,40 @@ def _build(runtime, projects, spool, limit):
     if not matched:
         raise ExportError(404, 'no runs to back up' if projects is None
                           else 'no runs for selected projects')
-    return matched
 
 
-@dataclass
-class _Archive:
-    spool: object
-    size: int
-    expires: Optional[float]
+_build_lock = threading.Lock()
+_active_count = 0
+_active_bytes = 0
 
 
-class ArchiveStore:
-    def __init__(self, *, max_archive_bytes=MAX_ARCHIVE_BYTES,
-                 max_total_bytes=MAX_TOTAL_BYTES, max_archives=MAX_ARCHIVES,
-                 ttl_seconds=TTL_SECONDS, clock=time.monotonic):
-        self.max_archive_bytes = max_archive_bytes
-        self.max_total_bytes = max_total_bytes
-        self.max_archives = max_archives
-        self.ttl_seconds = ttl_seconds
-        self.clock = clock
-        self._archives = {}
-        self._lock = threading.RLock()
-        self._timer = None
-
-    def _purge(self):
-        now = self.clock()
-        for handle, archive in list(self._archives.items()):
-            if archive.expires is not None and archive.expires <= now:
-                archive.spool.close()
-                del self._archives[handle]
-
-    def _schedule(self):
-        if self._timer is not None:
-            self._timer.cancel()
-            self._timer = None
-        deadlines = [item.expires for item in self._archives.values() if item.expires is not None]
-        if deadlines:
-            delay = max(0.01, min(deadlines) - self.clock())
-            self._timer = threading.Timer(delay, self._expire)
-            self._timer.daemon = True
-            self._timer.start()
-
-    def _expire(self):
-        with self._lock:
-            self._purge()
-            self._schedule()
-
-    def create(self, runtime, projects=None, *, http_owned=False):
-        with self._lock:
-            self._purge()
-            if len(self._archives) >= self.max_archives:
-                raise ExportError(429, 'too many archives; release an archive or wait for expiry')
-            available = self.max_total_bytes - sum(item.size for item in self._archives.values())
+@contextmanager
+def open_archive(runtime, projects=None):
+    """Keep the temporary zip and its share of the disk budget for one response."""
+    global _active_count, _active_bytes
+    with ExitStack() as storage:
+        with _build_lock:
+            if _active_count >= MAX_ARCHIVES:
+                raise ExportError(429, 'too many archives; wait for a download to finish')
             try:
-                spool = tempfile.TemporaryFile(prefix='orc-archive-')
-            except OSError:
-                raise ExportError(500, 'could not create run archive') from None
-            try:
-                count = _build(runtime, projects, spool, min(self.max_archive_bytes, available))
+                spool = storage.enter_context(tempfile.TemporaryFile(prefix='orc-archive-'))
+                limit = min(MAX_ARCHIVE_BYTES, MAX_TOTAL_BYTES - _active_bytes)
+                _build(runtime, projects, spool, limit)
                 size = spool.seek(0, os.SEEK_END)
+                spool.seek(0)
             except ExportError:
-                spool.close()
                 raise
             except (OSError, ValueError, zipfile.BadZipFile):
-                spool.close()
                 raise ExportError(500, 'could not create run archive') from None
-            except BaseException:
-                spool.close()
-                raise
-            handle = secrets.token_urlsafe(32)
-            expires = None if http_owned else self.clock() + self.ttl_seconds
-            self._archives[handle] = _Archive(spool, size, expires)
-            self._schedule()
+            _active_count += 1
+            _active_bytes += size
+        try:
             prefix = 'orc-runs-backup' if projects is None else 'orc-export'
-            return {'handle': handle, 'filename': prefix + time.strftime('-%Y%m%d-%H%M.zip'),
-                    'size': size, 'runCount': count,
-                    'expiresAt': None if http_owned else time.time() + self.ttl_seconds,
-                    'maxChunkBytes': MAX_CHUNK_BYTES}
-
-    def _lookup(self, handle):
-        if not isinstance(handle, str) or not re.fullmatch(r'[A-Za-z0-9_-]{43}', handle):
-            raise ExportError(404, 'archive not found or expired')
-        self._purge()
-        archive = self._archives.get(handle)
-        if archive is None:
-            raise ExportError(404, 'archive not found or expired')
-        return archive
-
-    def read(self, handle, offset=0, length=MAX_CHUNK_BYTES):
-        if (type(offset) is not int or offset < 0 or type(length) is not int
-                or not 1 <= length <= MAX_CHUNK_BYTES):
-            raise ExportError(400, 'invalid archive offset or chunk length')
-        with self._lock:
-            archive = self._lookup(handle)
-            if offset > archive.size:
-                raise ExportError(400, 'archive offset exceeds size')
+            yield spool, prefix + time.strftime('-%Y%m%d-%H%M.zip'), size
+        finally:
             try:
-                archive.spool.seek(offset)
-                data = archive.spool.read(length)
-            except OSError:
-                archive.spool.close()
-                del self._archives[handle]
-                self._schedule()
-                raise ExportError(500, 'could not read run archive') from None
-            next_offset = offset + len(data)
-            return {'data': base64.b64encode(data).decode('ascii'), 'encoding': 'base64',
-                    'offset': offset, 'nextOffset': next_offset,
-                    'eof': next_offset == archive.size}
-
-    def release(self, handle):
-        with self._lock:
-            archive = self._lookup(handle)
-            archive.spool.close()
-            del self._archives[handle]
-            self._schedule()
-            return {'released': True}
-
-    def close(self):
-        with self._lock:
-            if self._timer is not None:
-                self._timer.cancel()
-                self._timer = None
-            for archive in self._archives.values():
-                archive.spool.close()
-            self._archives.clear()
-
-
-_DEFAULT = ArchiveStore()
-atexit.register(_DEFAULT.close)
-create = _DEFAULT.create
-read = _DEFAULT.read
-release = _DEFAULT.release
+                storage.close()
+            finally:
+                with _build_lock:
+                    _active_count -= 1
+                    _active_bytes -= size

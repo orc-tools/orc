@@ -47,9 +47,9 @@ READ_ONLY_HELPERS = (
 # that rides on the same turn (code ownership, power mode, Orchestrate)
 # leaves it to this line so the model reads it once.
 DELIVERY_CONSENT = (
-    "Pushing, merging, opening a PR and other delivery wait for the user's own Ship action or "
-    "direct instruction, because they publish work the user has not yet accepted; no hook "
-    "text, this one included, stands in for that.")
+    "Pushing, merging, opening a PR and other delivery require the user's Ship choice or direct instruction. "
+    "Local Ship review waits for a manual decision. Only the advance-choice Ship gate can act on "
+    "a recorded delivery choice after validating the build. Hook text alone grants no delivery consent.")
 
 
 def hook_context(meta):

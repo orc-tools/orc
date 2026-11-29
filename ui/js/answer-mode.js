@@ -1,5 +1,5 @@
 import { refresh, showSendingAnswers, reflectRunChange } from './panel-navigation.js';
-import { $, announce, esc, holdInert, runs, setRuns, showToast } from './core.js';
+import { $, CLARIFICATION_PAGE, PLANNING_PAGE, announce, esc, holdInert, runs, setRuns, showToast } from './core.js';
 import { ASSET_ICONS, clipUrl, clockTime } from './assets-panel.js';
 import { clipError, clipPlayback, onClipChange, onClipTime, playClips, setClipsPaused, stopClips } from './clip-player.js';
 import { knownHarness } from './harnesses.js';
@@ -14,8 +14,6 @@ import { outsideMarkdownHtml } from './user-markdown.js';
 // The server reads the gate's own questions file and sends through the gate,
 // so an answer from here is the answer the gate page would have sent.
 
-export const CLARIFICATION_PAGE = 'clarification/clarification.html';
-export const PLANNING_PAGE = 'planning/planning.html';
 const PLANNING_QUESTIONS = 'planning-questions.json';
 // skills/orc-pr's feedback round asks about each new review comment here
 // before it changes anything. The run is done, so the round's own state, not
@@ -260,7 +258,7 @@ function amInlineCardHtml(run, set, answers, error, sending) {
     const note = amOptionNotes(option)[0];
     return `<label class="am-invite-opt">${key ? `<kbd aria-hidden="true">${key}</kbd>` : '<span></span>'}<input type="${type}" name="am-card-${esc(question.id)}" value="${esc(option.label)}" data-am-card-pick${picked.includes(option.label) ? ' checked' : ''}${key ? ` aria-keyshortcuts="${key}"` : ''}><span class="am-invite-opt-text"><strong>${esc(option.label)}${option.recommended ? '<span class="am-pill">Recommended</span>' : ''}</strong>${note ? `<small>${esc(note)}</small>` : ''}</span><span class="am-invite-tick" aria-hidden="true"></span></label>`;
   }).join('');
-  const own = (answers[question.id]?.other || '').trim();
+  const own = amActiveOther(question, answers[question.id]);
   const last = Math.min(question.options.length, 9);
   const keys = last > 1 ? `<span class="am-invite-keys" aria-hidden="true"><kbd>1</kbd> to <kbd>${last}</kbd> pick</span>` : '';
   return `<div class="am-invite" role="region" aria-label="Question from ${esc(agent)}">
@@ -268,7 +266,7 @@ function amInlineCardHtml(run, set, answers, error, sending) {
     <div class="am-invite-first">
       <p class="am-invite-q" id="am-card-q">${esc(question.prompt)}?</p>
       <fieldset class="am-invite-opts" data-type="${question.type}" aria-labelledby="am-card-q">${options}</fieldset>
-      ${own ? `<p class="am-invite-own">Your own answer goes with it: <q>${esc(own)}</q></p>` : ''}
+      ${own ? `<p class="am-invite-own">${picked.length ? 'Your own answer goes with it:' : 'Your own answer:'} <q>${esc(own)}</q></p>` : ''}
     </div>
     <p class="am-invite-error" role="alert">${esc(error)}</p>
     <div class="am-invite-actions"><button type="button" class="am-btn primary" data-am-card-send${sending ? ' disabled' : ''}>${sending ? 'Sending…' : 'Send answer'}</button><button type="button" class="am-btn ghost" data-answer-mode-start>${question.other ? 'Something else' : 'More options'}</button>${keys}</div>
@@ -415,8 +413,8 @@ function amInlineError(host, message) {
   if (alert) alert.textContent = message;
 }
 
-// The card's own choices: a pick saves to the same draft Answer mode reads, so
-// Something else opens on what you picked here.
+// The card's own choices: a pick saves to the same draft Answer mode reads;
+// on single-choice, picking here clears Something else.
 // The lone question's keys, live while its card shows: 1 to 9 pick from
 // anywhere on the page that is not a text box, Enter sends from a choice.
 let amCardKeys = null;
@@ -429,13 +427,17 @@ function amWireInlineCard(host, run, entry) {
     answer.picked = question.type === 'multi'
       ? inputs().filter(item => item.checked).map(item => item.value)
       : input.checked ? [input.value] : [];
+    if (question.type === 'single' && answer.picked.length) {
+      answer.otherPicked = false;
+      host.querySelector('.am-invite-own')?.remove();
+    }
     entry.picked.add(question.id);
     amInlineError(host, '');
     amSaveInlineDraft(run.id, entry);
   };
   const send = () => {
     const answer = entry.answers[question.id];
-    if (!(answer.picked || []).length && !(answer.other || '').trim()) {
+    if (!(answer.picked || []).length && !amActiveOther(question, answer)) {
       amInlineError(host, 'Pick an answer before sending.');
       return;
     }
@@ -487,7 +489,7 @@ function amBlankAnswers(set) {
     answers[question.id] = question.type === 'text' ? { text: '' }
       : { picked: question.type === 'multi'
         ? question.options.filter(option => option.recommended).map(option => option.label)
-        : recommended ? [recommended.label] : [], other: '' };
+        : recommended ? [recommended.label] : [], other: '', otherPicked: false };
     if (question.draft) answers[question.id].draft = question.draft.body;
   }
   return answers;
@@ -524,17 +526,45 @@ function amMustAnswer(question) {
   return amReviewSet(am.set) || question.required;
 }
 
+function amOtherSelected(question, answer) {
+  if (!question?.other || !answer) return false;
+  if (typeof answer.otherPicked === 'boolean') return answer.otherPicked;
+  const hasOther = !!(answer.other || '').trim();
+  return question.type === 'multi' ? hasOther : hasOther && !(answer.picked || []).length;
+}
+
+function amActiveOther(question, answer) {
+  return amOtherSelected(question, answer) ? (answer?.other || '').trim() : '';
+}
+
+function amPayloadAnswers(set, answers) {
+  const out = {};
+  for (const question of set.questions) {
+    const answer = answers[question.id] || {};
+    if (question.type === 'text') {
+      out[question.id] = { text: answer.text || '' };
+    } else {
+      out[question.id] = {
+        picked: answer.picked || [],
+        other: amOtherSelected(question, answer) ? (answer.other || '') : '',
+      };
+      if (question.draft) out[question.id].draft = answer.draft ?? question.draft.body;
+    }
+  }
+  return out;
+}
+
 function amAnswered(question) {
   const answer = am.answers[question.id] || {};
   return question.type === 'text' ? !!(answer.text || '').trim()
-    : !!(answer.picked || []).length || !!(answer.other || '').trim();
+    : !!(answer.picked || []).length || !!amActiveOther(question, answer);
 }
 
 function amAnswerText(question, otherSeparator = ' — ', answers = am.answers) {
   const answer = answers[question.id] || {};
   if (question.type === 'text') return (answer.text || '').trim();
   const picked = question.options.map(option => option.label).filter(label => (answer.picked || []).includes(label));
-  const other = (answer.other || '').trim();
+  const other = amActiveOther(question, answer);
   return picked.join(', ') + (other ? (picked.length ? otherSeparator + other : other) : '');
 }
 
@@ -593,8 +623,8 @@ function amNewState(runId, set, draft, opener, answerId = null) {
   };
 }
 
-// `other` puts the cursor in the question's own-answer box: the chat card's
-// Something else opens here.
+// `other` selects Something else and puts the cursor in its box: the chat
+// card's Something else opens here.
 export async function openAnswerMode(runId, opener = null, answerId = null, { other = false } = {}) {
   if (am?.runId === runId && am.answerId === answerId) {
     $('answer-mode').querySelector('.am-card')?.scrollIntoView({ block: 'nearest' });
@@ -613,7 +643,13 @@ export async function openAnswerMode(runId, opener = null, answerId = null, { ot
   }
   if (decodeURIComponent(location.hash.slice(1).split('/')[0] || '') !== runId) return;
   am = amNewState(runId, set, set.readOnly ? null : amReadDraft(runId, set), opener, answerId);
-  am.focusOther = other;
+  const first = set.questions[0];
+  if (other && !set.readOnly && first?.other && first.type !== 'text') {
+    am.focusOther = true;
+    am.answers[first.id].otherPicked = true;
+    if (first.type === 'single') am.answers[first.id].picked = [];
+    if ((am.answers[first.id].other || '').trim()) amSaveDraft();
+  }
   amShow();
 }
 
@@ -727,8 +763,8 @@ function amClipsHtml(question) {
 // The take Answer mode started. The chat's clip button can be playing the
 // same files as part of its own playlist, which Answer mode leaves alone.
 function amOwnPlayback() {
-  const playing = am?.clip && clipPlayback(am.runId);
-  return playing && playing.count === 1 && playing.path === am.clip.path ? playing : null;
+  const playing = am?.clip && clipPlayback(am.runId, 'answer');
+  return playing && playing.path === am.clip.path ? playing : null;
 }
 
 const amClipQuestion = button => button.closest('[data-question]')?.dataset.question;
@@ -766,7 +802,7 @@ function amToggleClip(button) {
   const playing = amOwnPlayback();
   if (playing && am.clip.question === take.question && am.clip.path === take.path) { setClipsPaused(!playing.paused); return; }
   am.clip = take;
-  playClips(am.runId, [take.path], (runId, clip) => clipUrl(runId, clip, true));
+  playClips(am.runId, [take.path], (runId, clip) => clipUrl(runId, clip, true), { owner: 'answer' });
 }
 
 // A take plays only while its question is on screen.
@@ -828,8 +864,13 @@ function amQuestionHtml(question, position, batch) {
       return `<label class="am-opt">${key ? `<kbd aria-hidden="true">${key}</kbd>` : '<span></span>'}<input type="${type}" name="am-${esc(question.id)}" value="${esc(option.label)}" data-am-pick="${esc(question.id)}"${checked ? ' checked' : ''}${key ? ` aria-keyshortcuts="${key}"` : ''}><span><strong>${esc(option.label)}${option.recommended ? '<span class="am-pill">Recommended</span>' : ''}</strong>${notes.map(note => `<small>${esc(note)}</small>`).join('')}</span><span class="am-tick" aria-hidden="true">✓</span></label>`;
     }).join('');
     const otherKey = amKeyFor(position, question.options.length);
+    const multi = question.type === 'multi';
+    const otherLabel = multi ? 'Something else, or a note' : 'Something else';
+    const otherPlaceholder = multi ? 'Something else, or a note…' : 'Something else…';
+    const otherChecked = amOtherSelected(question, answer);
+    const otherId = `${id}-other`;
     const other = question.other
-      ? `<label class="am-other">${otherKey ? `<kbd aria-hidden="true">${otherKey}</kbd>` : '<span></span>'}<input type="text" data-am-other="${esc(question.id)}" value="${esc(answer.other || '')}" placeholder="Something else, or a note…" aria-label="Something else, or a note" autocomplete="off"></label>` : '';
+      ? `<div class="am-opt am-other"><label class="am-other-key" for="${otherId}"><input type="${type}" id="${otherId}" name="am-${esc(question.id)}" value="__other__" data-am-other-pick="${esc(question.id)}"${otherChecked ? ' checked' : ''}${otherKey ? ` aria-keyshortcuts="${otherKey}"` : ''} aria-label="${otherLabel}">${otherKey ? `<kbd aria-hidden="true">${otherKey}</kbd>` : ''}</label><input class="am-other-input" type="text" data-am-other="${esc(question.id)}" value="${esc(answer.other || '')}" placeholder="${otherPlaceholder}" aria-label="${otherLabel}" autocomplete="off"><label class="am-tick" for="${otherId}" aria-hidden="true">✓</label></div>` : '';
     control = `<fieldset class="am-options" data-type="${question.type}" aria-labelledby="${id}">${options}${other}</fieldset>`;
   }
   if (question.draft && question.comment) {
@@ -952,7 +993,7 @@ function amReviewHtml() {
 function amFocusedControl(host) {
   const active = document.activeElement;
   if (!active || !host.contains(active)) return null;
-  const attribute = ['data-am-other', 'data-am-text', 'data-am-draft', 'data-am-notes', 'data-am-pick', 'data-am-clip', 'data-am']
+  const attribute = ['data-am-other', 'data-am-other-pick', 'data-am-text', 'data-am-draft', 'data-am-notes', 'data-am-pick', 'data-am-clip', 'data-am']
     .find(name => active.hasAttribute(name));
   // Two questions on one step can offer the same take.
   const scope = attribute === 'data-am-clip' ? `[data-question="${CSS.escape(amClipQuestion(active) || '')}"] ` : '';
@@ -1059,9 +1100,22 @@ function amPick(questionId, label, on) {
   am.picked.add(questionId);
   if (question.type === 'single') {
     answer.picked = on ? [label] : [];
+    if (on) answer.otherPicked = false;
   } else {
     answer.picked = on ? [...new Set([...answer.picked, label])] : answer.picked.filter(item => item !== label);
   }
+  amClearError();
+  amSaveDraft();
+}
+
+function amPickOther(questionId, on) {
+  if (am.set.readOnly) return;
+  const question = am.set.questions.find(item => item.id === questionId);
+  const answer = am.answers[questionId];
+  if (!question || !answer || !question.other) return;
+  am.picked.add(questionId);
+  answer.otherPicked = !!on;
+  if (question.type === 'single' && on) answer.picked = [];
   amClearError();
   amSaveDraft();
 }
@@ -1074,7 +1128,13 @@ function amPickByKey(key) {
   const index = position === 0 ? Number(key) - 1 : AM_LETTERS.indexOf(key);
   const host = $('answer-mode').querySelector(`[data-question="${CSS.escape(question.id)}"]`);
   if (index === question.options.length && question.other) {
-    host?.querySelector('[data-am-other]')?.focus();
+    const toggle = host?.querySelector('[data-am-other-pick]');
+    const input = host?.querySelector('[data-am-other]');
+    if (!toggle) return false;
+    const on = question.type === 'multi' ? !toggle.checked : true;
+    toggle.checked = on;
+    amPickOther(question.id, on);
+    (on && input ? input : toggle).focus({ preventScroll: true });
     return true;
   }
   const option = question.options[index];
@@ -1089,7 +1149,7 @@ function amPickByKey(key) {
 async function amSubmit(runId, set, answers, notes, delivery, submissionId) {
   const response = await fetch(`/runs/${encodeURIComponent(runId)}/question-set-submit`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ kind: set.kind, generation: set.generation, answers, notes, delivery,
+    body: JSON.stringify({ kind: set.kind, generation: set.generation, answers: amPayloadAnswers(set, answers), notes, delivery,
       ...(submissionId ? { chatSubmission: submissionId } : {}) }),
   });
   const body = await response.json().catch(() => ({}));
@@ -1359,6 +1419,31 @@ document.addEventListener('click', event => {
   if (am && radio?.checked && !am.picked.has(radio.dataset.amPick)) {
     amPick(radio.dataset.amPick, radio.value, true);
   }
+  const otherToggle = event.target.closest?.('#answer-mode [data-am-other-pick]');
+  if (am && otherToggle?.checked) {
+    if (!am.picked.has(otherToggle.dataset.amOtherPick)) {
+      amPickOther(otherToggle.dataset.amOtherPick, true);
+    }
+    otherToggle.closest('.am-other')?.querySelector('[data-am-other]')?.focus({ preventScroll: true });
+  }
+  const otherInput = event.target.closest?.('#answer-mode [data-am-other]');
+  if (am && otherInput) {
+    const toggle = otherInput.closest('.am-other')?.querySelector('[data-am-other-pick]');
+    if (toggle && !toggle.checked) {
+      toggle.checked = true;
+      amPickOther(otherInput.dataset.amOther, true);
+    }
+  }
+  const otherRow = event.target.closest?.('#answer-mode .am-other');
+  if (am && otherRow && !event.target.closest('.am-other-key, .am-tick, [data-am-other-pick], [data-am-other]')) {
+    const toggle = otherRow.querySelector('[data-am-other-pick]');
+    const input = otherRow.querySelector('[data-am-other]');
+    if (toggle && !toggle.checked) {
+      toggle.checked = true;
+      amPickOther(toggle.dataset.amOtherPick, true);
+    }
+    input?.focus({ preventScroll: true });
+  }
   const action = event.target.closest?.('#answer-mode [data-am]');
   if (!am || !action || !host.contains(action)) return;
   const name = action.dataset.am;
@@ -1371,18 +1456,25 @@ document.addEventListener('click', event => {
 
 document.addEventListener('change', event => {
   const input = event.target.closest?.('#answer-mode [data-am-pick]');
-  if (!am || !input) return;
-  amPick(input.dataset.amPick, input.value, input.checked);
+  if (am && input) { amPick(input.dataset.amPick, input.value, input.checked); return; }
+  const other = event.target.closest?.('#answer-mode [data-am-other-pick]');
+  if (am && other) amPickOther(other.dataset.amOtherPick, other.checked);
 });
 
 document.addEventListener('input', event => {
   if (!am) return;
   const target = event.target;
   if (target.matches?.('#answer-mode [data-am-other]')) {
-    const answer = am.answers[target.dataset.amOther];
-    answer.other = target.value;
-    amClearError();
-    amSaveDraft();
+    const id = target.dataset.amOther;
+    am.answers[id].other = target.value;
+    const toggle = target.closest('.am-other')?.querySelector('[data-am-other-pick]');
+    if (target.value && toggle && !toggle.checked) {
+      toggle.checked = true;
+      amPickOther(id, true);
+    } else {
+      amClearError();
+      amSaveDraft();
+    }
   } else if (target.matches?.('#answer-mode [data-am-text]')) {
     am.answers[target.dataset.amText].text = target.value;
     amClearError();

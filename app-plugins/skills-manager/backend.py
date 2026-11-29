@@ -11,7 +11,7 @@ from . import skills_store
 PREFIX = "/api/skills-manager"
 BODY_LIMIT = 2 * skills_store.SKILL_MD_MAX_BYTES + 32 * 1024
 SKILL_FILE_RE = re.compile(r"/api/skills-manager/skills/([a-z0-9._-]+)/files/(.+)")
-SKILL_ROUTE_RE = re.compile(r"/api/skills-manager/skills/([a-z0-9._-]+)(/sync|/update|/configure|/markdown|/delete|/restore)?")
+SKILL_ROUTE_RE = re.compile(r"/api/skills-manager/skills/([a-z0-9._-]+)(/sync|/update|/configure|/markdown|/delete|/restore|/ignore|/tidy)?")
 
 
 def _only(data: dict, *allowed: str) -> None:
@@ -201,10 +201,22 @@ class Service:
 
         if path == PREFIX + "/sync-all":
             _only(data, "strategy", "revision")
-            result = store.sync_all(
-                strategy=data.get("strategy") or "safe",
-                expected_revision=data.get("revision"),
-            )
+            strategy = data.get("strategy") or "tidy"
+            with self._check_lock:
+                self._checking = True
+                try:
+                    result = store.sync_all(
+                        strategy=strategy,
+                        expected_revision=data.get("revision"),
+                        allow_network=self.allow_network,
+                    )
+                finally:
+                    self._checking = False
+            return 200, self._decorate_snapshot(result, handler)
+
+        if path == PREFIX + "/undo":
+            _only(data, "token", "revision")
+            result = store.undo(data.get("token"), expected_revision=data.get("revision"))
             return 200, self._decorate_snapshot(result, handler)
 
         if path == PREFIX + "/check-updates":
@@ -223,9 +235,10 @@ class Service:
             return 200, self._decorate_snapshot(result, handler)
 
         if path == PREFIX + "/settings":
-            _only(data, "defaultTargets", "autoSyncNewAccounts", "updateCheckInterval", "applyToGlobalSkills", "revision")
+            _only(data, "defaultTargets", "caredTargets", "autoSyncNewAccounts", "updateCheckInterval", "applyToGlobalSkills", "revision")
             result = store.update_settings(
                 default_targets=data.get("defaultTargets"),
+                cared_targets=data.get("caredTargets"),
                 auto_sync_new_accounts=data.get("autoSyncNewAccounts"),
                 update_check_interval=data.get("updateCheckInterval"),
                 apply_to_global_skills=bool(data.get("applyToGlobalSkills")),
@@ -297,6 +310,26 @@ class Service:
                 confirm=bool(data.get("confirm")),
                 expected_revision=data.get("revision"),
             )
+            return 200, self._decorate_snapshot(result, handler)
+
+        if action == "/ignore":
+            _only(data, "ignored", "revision")
+            result = store.set_ignored(slug, data.get("ignored"), expected_revision=data.get("revision"))
+            return 200, self._decorate_snapshot(result, handler)
+
+        if action == "/tidy":
+            _only(data, "kind", "revision")
+            with self._check_lock:
+                self._checking = True
+                try:
+                    result = store.tidy_skill(
+                        slug,
+                        kind=data.get("kind"),
+                        allow_network=self.allow_network,
+                        expected_revision=data.get("revision"),
+                    )
+                finally:
+                    self._checking = False
             return 200, self._decorate_snapshot(result, handler)
 
         if action == "/restore":

@@ -5,8 +5,11 @@ import { esc, relativeStamp } from '/js/core.js';
 import { outsideMarkdownHtml } from '/js/user-markdown.js';
 import {
   SKILL_MD_LIMIT,
+  cadenceLine,
   detectSkillInputKind,
   filterSkills,
+  headline,
+  listSections,
   needsSync,
   plural,
   skillTone,
@@ -17,10 +20,11 @@ import {
   splitFrontMatter,
   stateGlyph,
   stateWord,
+  tidyLine,
   uniqueLines,
 } from './model.js';
 import { crestSvg } from './crest.js';
-import { ICON_ATTRS, LINK_WORDS, SKILLS_HASH, linkMarkHtml, skillTagsHtml, syncTablesHtml } from './table.js';
+import { ICON_ATTRS, SKILLS_HASH, harnessChipsHtml, skillListHtml, skillTagsHtml } from './list.js';
 
 export const TRASH_PATH = '~/.orc/skills-manager/.trash';
 
@@ -51,14 +55,6 @@ function relativeOrNever(iso) {
   return `Checked ${relativeStamp(dt).replace(/^./, c => c.toLowerCase())}`;
 }
 
-function shownSkills(state) {
-  return filterSkills(state.snapshot?.skills, {
-    filter: state.filterMode,
-    query: state.searchQuery,
-    targetFilter: state.targetFilter,
-  });
-}
-
 export function addHintHtml(text) {
   const hint = detectSkillInputKind(text);
   const paste = 'Press <kbd class="skills-kbd">⌘V</kbd> anywhere on this screen to paste and add.';
@@ -68,12 +64,12 @@ export function addHintHtml(text) {
 }
 
 function topRegion(state) {
+  const line = headline(state.snapshot);
+  const open = addOpen(state);
   return `<div class="skills-top">
-    <div class="skills-top-text">
-      <h2 id="skills-title" tabindex="-1">Skills</h2>
-      <p class="skills-lede">One copy of each skill, linked into Carbon, Codex, Shared (.agents), every Claude login and your projects.</p>
-    </div>
-    ${canManage(state) ? '<button type="button" class="settings-btn-inline" id="skills-new-open" data-act="new-open">New skill</button>' : ''}
+    <h2 id="skills-title" tabindex="-1">Skills</h2>
+    <p class="skills-lede">${state.snapshot ? `<strong>${esc(line.count)}</strong>${esc(line.rest)}` : ''}</p>
+    ${canManage(state) ? `<button type="button" class="settings-btn-inline" id="skills-add-open" data-act="add-toggle" aria-expanded="${open}" aria-controls="skills-r-add">Add a skill</button>` : ''}
   </div>`;
 }
 
@@ -81,11 +77,18 @@ function listStatusRegion(state) {
   return `${state.snapshot && state.listError ? `<p class="skills-status is-error" role="status">${esc(state.listError)}</p>` : ''}${statusHtml(state, 'list')}`;
 }
 
+// The add bar opens from Add a skill, and on its own when a link is pasted
+// anywhere on the screen.
+function addOpen(state) {
+  return Boolean(state.addOpen || state.quickInput || state.busyKey === 'install');
+}
+
 function addRegion(state) {
   if (!state.snapshot) return { html: '' };
   if (!canManage(state)) {
-    return { html: '<p class="skills-note">Open Orc on this Mac to add, edit, update, or re-sync skills.</p>' };
+    return { html: '<p class="skills-note">Open Orc on this Mac to add, move, update or sync skills.</p>' };
   }
+  if (!addOpen(state)) return { html: '' };
   const projects = state.snapshot.projects || [];
   const adding = state.busyKey === 'install';
   const disabled = adding ? 'disabled' : '';
@@ -96,13 +99,14 @@ function addRegion(state) {
         placeholder="Paste a GitHub URL, skills.sh link, npx skills add …, owner/repo or ~/path"
         value="${esc(value)}" aria-describedby="skills-add-hint" ${disabled}>
       <orc-select id="skills-quickadd-scope" class="skills-select" name="scope" aria-label="Install scope" size="compact" ${disabled}>
-        <option value="global"${state.quickScope === 'global' ? ' selected' : ''}>Global · all harnesses</option>
+        <option value="global"${state.quickScope === 'global' ? ' selected' : ''}>Global</option>
         ${projects.map(p => `<option value="project:${esc(p.id)}"${state.quickScope === `project:${p.id}` ? ' selected' : ''}>Project · ${esc(p.name)}</option>`).join('')}
       </orc-select>
       <button type="button" class="settings-btn-inline" id="skills-paste-btn" data-act="paste" ${disabled}>Paste</button>
-      <button type="submit" class="settings-btn-inline skills-primary" id="skills-install-btn" ${disabled}>${adding ? 'Adding…' : 'Add &amp; sync'}</button>
+      <button type="submit" class="settings-btn-inline skills-primary" id="skills-install-btn" ${disabled}>${adding ? 'Adding…' : 'Add'}</button>
     </form>
     <p class="skills-add-hint" id="skills-add-hint">${addHintHtml(value)}</p>
+    <p class="skills-add-hint"><button type="button" class="skills-link-btn" id="skills-new-open" data-act="new-open">Or write a new skill from scratch</button></p>
     ${statusHtml(state, 'install')}
   </section>`;
   // The typed text stays out of the key: the field is its own source of truth
@@ -110,109 +114,43 @@ function addRegion(state) {
   return { html: form(state.quickInput), key: form('') };
 }
 
-function noticesRegion(state) {
+function careRegion(state) {
+  if (!state.snapshot) return '';
+  return harnessChipsHtml(state.snapshot.targets, { manage: canManage(state), busyKey: state.busyKey });
+}
+
+// One box and one button: what needs tidying and what Sync all does about it.
+function tidyRegion(state) {
   const { snapshot } = state;
   if (!snapshot) return '';
-  const summary = snapshot.summary || {};
+  const line = tidyLine(snapshot.summary, { allowNetwork: snapshot.allowNetwork !== false });
+  if (!line.lead) return '';
   const manage = canManage(state);
-  const blocks = [];
-
-  if (summary.needsAttention > 0) {
-    const syncing = state.busyKey === 'sync-all';
-    const hasConflicts = summary.conflicts > 0;
-    const desc = hasConflicts && summary.drifted > 0
-      ? `${summary.drifted} ${plural(summary.drifted, 'skill is', 'skills are')} missing on one or more instances and ${summary.conflicts} ${plural(summary.conflicts, 'has', 'have')} diverged edits.`
-      : hasConflicts
-        ? `${summary.conflicts} ${plural(summary.conflicts, 'skill has', 'skills have')} diverged copies or broken links across your instances.`
-        : `${summary.drifted} ${plural(summary.drifted, 'skill is', 'skills are')} missing from one or more configured harnesses or Claude logins.`;
-    blocks.push(`<div class="skills-notice is-drift" role="region" aria-label="Cross-instance sync drift">
-      <div class="skills-notice-text">
-        <strong>Instances are out of sync.</strong>
-        <span>${esc(desc)}</span>
-      </div>
-      ${manage ? `<div class="skills-notice-actions">
-        <button type="button" class="settings-btn-inline skills-primary" id="skills-sync-all-btn" data-act="sync-all" ${syncing ? 'disabled' : ''}>${syncing ? 'Syncing…' : 'Sync all'}</button>
-      </div>` : ''}
-    </div>`);
-  }
-
-  if (summary.updatesAvailable > 0) {
-    const updating = state.busyKey === 'update-all';
-    const n = summary.updatesAvailable;
-    blocks.push(`<div class="skills-notice is-update" role="region" aria-label="Skill updates available">
-      <div class="skills-notice-text">
-        <strong>${n} skill ${plural(n, 'update is', 'updates are')} ready.</strong>
-        <span>Newer upstream commits or markdown changes were found during update checks.</span>
-      </div>
-      ${manage ? `<div class="skills-notice-actions">
-        <button type="button" class="settings-btn-inline skills-primary" id="skills-update-all-btn" data-act="update-all" ${updating ? 'disabled' : ''}>${updating ? 'Updating…' : `Update all (${n})`}</button>
-      </div>` : ''}
-    </div>`);
-  }
-
-  return blocks.length ? `<div class="skills-notices">${blocks.join('')}</div>` : '';
+  const syncing = state.busyKey === 'sync-all';
+  return `<section class="skills-tidy" aria-label="Sync all">
+    <p><strong>${esc(line.lead)}</strong> ${manage ? esc(line.text) : 'Open Orc on this Mac to sync them.'}</p>
+    ${manage ? `<button type="button" class="settings-btn-inline skills-primary" id="skills-sync-all-btn" data-act="sync-all" ${state.busyKey ? 'disabled' : ''}>${syncing ? 'Syncing…' : 'Sync all'}</button>` : ''}
+  </section>`;
 }
+
+const FILTERS = [
+  { id: 'all', label: 'All' },
+  { id: 'global', label: 'Global' },
+  { id: 'project', label: 'Project' },
+];
 
 function toolbarRegion(state) {
   const all = state.snapshot?.skills || [];
   if (!all.length) return { html: '' };
-  const mine = all.filter(s => s.kind !== 'orc-plugin');
-  const pluginCount = all.length - mine.length;
-  const counts = {
-    all: all.length,
-    attention: mine.filter(needsSync).length,
-    updates: mine.filter(s => s.source?.updateAvailable).length,
-    global: mine.filter(s => s.scope === 'global').length,
-    project: mine.filter(s => s.scope === 'project' || (s.projects || []).length > 0).length,
-    plugins: pluginCount,
-  };
-  const tabs = [
-    { id: 'all', label: 'All' },
-    { id: 'attention', label: 'Needs sync' },
-    { id: 'updates', label: 'Updates' },
-    { id: 'global', label: 'Global' },
-    { id: 'project', label: 'Project' },
-    ...(pluginCount ? [{ id: 'plugins', label: 'Orc plugins' }] : []),
-  ];
-  const target = (state.snapshot.targets || []).find(t => t.id === state.targetFilter);
+  const counts = Object.fromEntries(FILTERS.map(f => [f.id, filterSkills(all, { filter: f.id }).length]));
   const bar = value => `<div class="skills-toolbar">
-    <div class="skills-filters" role="group" aria-label="Filter skills">
-      ${tabs.map(tab => `<button type="button" class="skills-filter-btn" data-act="filter" data-filter="${tab.id}" aria-pressed="${state.filterMode === tab.id}">
-        <span>${esc(tab.label)}</span><span class="skills-filter-count">${counts[tab.id]}</span>
-      </button>`).join('')}
-      ${target ? `<button type="button" class="skills-filter-btn" data-act="target-filter" data-target="${esc(target.id)}" aria-pressed="true"><span>In ${esc(target.label)}</span><span aria-hidden="true">×</span></button>` : ''}
+    <div class="skills-filters" role="group" aria-label="Show">
+      ${FILTERS.map(f => `<button type="button" class="skills-filter-btn" data-act="filter" data-filter="${f.id}" aria-pressed="${state.filterMode === f.id}">${esc(f.label)}<span class="skills-filter-count">${counts[f.id]}</span></button>`).join('')}
     </div>
     <input id="skills-search-input" class="skills-search" type="search" autocomplete="off" spellcheck="false"
-      placeholder="Filter skills, /slug, or harness…" aria-label="Filter skills" value="${esc(value)}">
+      placeholder="Find a skill…" aria-label="Find a skill" value="${esc(value)}">
   </div>`;
   return { html: bar(state.searchQuery), key: bar('') };
-}
-
-// The key to the cells and the update check, on one line above the tables.
-// A state no skill is in stays out of the key.
-const LEGEND_ALWAYS = new Set(['synced', 'missing', 'diverged']);
-
-function metaRegion(state) {
-  const { snapshot } = state;
-  const skills = snapshot?.skills || [];
-  if (!skills.length) return '';
-  const manage = canManage(state);
-  const settings = snapshot.settings || {};
-  const interval = settings.updateCheckInterval || 'daily';
-  const checking = state.busyKey === 'check-updates';
-  const seen = new Set(skills.flatMap(skill => (skill.scope === 'project' ? [] : skill.instances || []).map(inst => inst.state)));
-  const legend = Object.keys(LINK_WORDS).filter(name => LEGEND_ALWAYS.has(name) || seen.has(name)).map(name =>
-    `<li class="skills-legend-item">${linkMarkHtml(name, { decorative: true })}${esc(LINK_WORDS[name])}</li>`).join('');
-  return `<div class="skills-meta">
-    <ul class="skills-legend" aria-label="What a cell means">${legend}</ul>
-    <div class="skills-cadence">
-      <span>${esc(relativeOrNever(settings.lastUpdateCheckAt))} · Auto-check</span>
-      <orc-select id="skills-interval-select" class="skills-select" aria-label="Auto-check" size="compact" data-change="interval" ${!manage ? 'disabled' : ''}>
-        ${INTERVAL_OPTIONS.map(opt => `<option value="${opt.id}"${opt.id === interval ? ' selected' : ''}>${esc(opt.label)}</option>`).join('')}
-      </orc-select>
-      ${manage ? `<button type="button" class="settings-btn-inline" id="skills-check-updates-btn" data-act="check-updates" ${checking ? 'disabled' : ''}>${checking ? 'Checking…' : 'Check updates'}</button>` : ''}
-    </div>
-  </div>`;
 }
 
 function rosterRegion(state) {
@@ -224,41 +162,63 @@ function rosterRegion(state) {
   const manage = canManage(state);
   if (!all.length) {
     return `<section class="skills-empty" aria-labelledby="skills-empty-title">
-      <h3 id="skills-empty-title">No skills installed yet</h3>
-      <p class="skills-note">Paste any GitHub skill link, <code class="skills-mono" translate="no">skills.sh</code> URL or <code class="skills-mono" translate="no">owner/repo</code> shorthand above, or create a skill from scratch. Orc keeps one copy and links it into every harness, and each skill becomes a row here.</p>
+      <h3 id="skills-empty-title">No skills yet</h3>
+      <p class="skills-note">Paste a GitHub skill link, a <code class="skills-mono" translate="no">skills.sh</code> URL or <code class="skills-mono" translate="no">owner/repo</code>, or write one from scratch. Orc keeps one copy and links it into every harness you care about.</p>
       ${manage ? `<div class="skills-empty-actions">
         <button type="button" class="settings-btn-inline skills-primary" data-act="focus-add">Paste a link</button>
-        <button type="button" class="settings-btn-inline" data-act="new-open">Create blank skill</button>
+        <button type="button" class="settings-btn-inline" data-act="new-open">Write a new skill</button>
       </div>` : ''}
     </section>`;
   }
-  const tables = syncTablesHtml({
-    skills: all,
-    shown: shownSkills(state),
+  const list = skillListHtml({
+    sections: listSections(all, { filter: state.filterMode, query: state.searchQuery }),
     targets: snapshot.targets || [],
     projects: snapshot.projects || [],
     manage,
     busyKey: state.busyKey,
-    removing: state.removing,
-    targetFilter: state.targetFilter,
+    menu: state.menu,
+    expanded: state.expanded,
+    lastToggledSlug: state.lastToggledSlug,
+    showIgnored: state.showIgnored,
+    searching: Boolean(state.searchQuery.trim()),
   });
-  return tables || `<section class="skills-empty" aria-labelledby="skills-filtered-title">
+  return list || `<section class="skills-empty" aria-labelledby="skills-filtered-title">
     <h3 id="skills-filtered-title">No matching skills</h3>
-    <p class="skills-note">Nothing matched the current filter or search query.</p>
+    <p class="skills-note">Nothing matched the filter or search.</p>
     <div class="skills-empty-actions">
       <button type="button" class="settings-btn-inline" data-act="reset-filters">Show all skills</button>
     </div>
   </section>`;
 }
 
+// The line under the list: when updates were last checked, the ignored
+// skills, and the defaults.
+function footRegion(state) {
+  const { snapshot } = state;
+  if (!snapshot?.skills?.length) return '';
+  const settings = snapshot.settings || {};
+  const ignored = Number(snapshot.summary?.ignored) || 0;
+  const cadence = cadenceLine(settings.lastUpdateCheckAt, settings.updateCheckInterval || 'daily', Date.now(),
+    dt => relativeStamp(dt).replace(/^./, c => c.toLowerCase()));
+  return `<div class="skills-foot">
+    <span>${esc(cadence)}</span>
+    <span class="skills-foot-acts">
+      ${ignored ? `<span>${ignored} ignored</span><span aria-hidden="true">·</span><button type="button" class="skills-link-btn" data-act="show-ignored" aria-pressed="${state.showIgnored}">${state.showIgnored ? 'Hide' : 'Show'}</button>` : ''}
+      ${ignored && canManage(state) ? '<span aria-hidden="true">·</span>' : ''}
+      ${canManage(state) ? `<button type="button" class="skills-link-btn" id="skills-defaults-toggle" data-act="defaults-toggle" aria-expanded="${state.defaultsOpen}" aria-controls="skills-r-defaults">Defaults</button>` : ''}
+    </span>
+  </div>`;
+}
+
 export const LIST_SKELETON = `<div id="skills-r-top"></div>
   <div id="skills-r-add"></div>
   <div class="skills-list">
+    <div id="skills-r-care"></div>
     <div id="skills-r-list-status"></div>
-    <div id="skills-r-notices"></div>
+    <div id="skills-r-tidy"></div>
     <div id="skills-r-toolbar"></div>
-    <div id="skills-r-meta"></div>
     <div id="skills-r-roster"></div>
+    <div id="skills-r-foot"></div>
   </div>
   <div id="skills-r-defaults"></div>`;
 
@@ -266,12 +226,13 @@ export function listRegions(state) {
   return [
     { id: 'skills-r-top', html: topRegion(state) },
     { id: 'skills-r-add', ...addRegion(state) },
+    { id: 'skills-r-care', html: careRegion(state) },
     { id: 'skills-r-list-status', html: listStatusRegion(state) },
-    { id: 'skills-r-notices', html: noticesRegion(state) },
+    { id: 'skills-r-tidy', html: tidyRegion(state) },
     { id: 'skills-r-toolbar', ...toolbarRegion(state) },
-    { id: 'skills-r-meta', html: metaRegion(state) },
     { id: 'skills-r-roster', html: rosterRegion(state) },
-    { id: 'skills-r-defaults', html: state.snapshot && canManage(state) ? settingsCardHtml(state.snapshot) : '' },
+    { id: 'skills-r-foot', html: footRegion(state) },
+    { id: 'skills-r-defaults', html: state.snapshot && state.defaultsOpen && canManage(state) ? settingsCardHtml(state) : '' },
   ];
 }
 
@@ -592,36 +553,30 @@ export function chooseListHtml(chooseState) {
   }).join('');
 }
 
-export function settingsCardHtml(data) {
-  const targets = data.targets || [];
-  const settings = data.settings || {};
-  const defaults = new Set(settings.defaultTargets || []);
+// The defaults, opened from the foot of the list: new Claude logins and how
+// often to look for updates. Which harnesses get skills is the chips above.
+export function settingsCardHtml(state) {
+  const settings = state.snapshot.settings || {};
   const interval = settings.updateCheckInterval || 'daily';
+  const checking = state.busyKey === 'check-updates';
   return `<section class="skills-settings-card" aria-labelledby="skills-defaults-title">
     <h3 id="skills-defaults-title">Defaults</h3>
-    <div class="skills-field">
-      <span>Default global harnesses</span>
-      <p class="skills-note">New and global skills link into every checked harness automatically.</p>
-      <div class="skills-settings-checks">
-        ${targets.map(t => `<label class="skills-settings-check">
-          <input type="checkbox" data-skills-setting-target="${esc(t.id)}" ${defaults.has(t.id) ? 'checked' : ''}>
-          <span>${esc(t.label)} <code class="skills-mono" translate="no">(${esc(t.displayPath)})</code></span>
-        </label>`).join('')}
-      </div>
-    </div>
     <label class="skills-settings-check">
       <input type="checkbox" id="skills-setting-autosync" ${settings.autoSyncNewAccounts !== false ? 'checked' : ''}>
-      <span>Automatically include newly signed-in Claude Code accounts</span>
+      <span>Care about Claude Code logins as they sign in</span>
     </label>
     <div class="skills-field">
-      <span>Automatic update checks</span>
-      <orc-select id="skills-setting-interval" aria-label="Automatic update checks">
-        ${INTERVAL_OPTIONS.map(opt => `<option value="${opt.id}"${opt.id === interval ? ' selected' : ''}>${esc(opt.label)}</option>`).join('')}
-      </orc-select>
+      <span>Check for updates</span>
+      <div class="skills-panel-actions">
+        <orc-select id="skills-setting-interval" aria-label="Check for updates">
+          ${INTERVAL_OPTIONS.map(opt => `<option value="${opt.id}"${opt.id === interval ? ' selected' : ''}>${esc(opt.label)}</option>`).join('')}
+        </orc-select>
+        <button type="button" class="settings-btn-inline" id="skills-check-updates-btn" data-act="check-updates" ${checking ? 'disabled' : ''}>${checking ? 'Checking…' : 'Check now'}</button>
+      </div>
     </div>
     <p id="skills-plugin-settings-status" class="skills-status" role="status" aria-live="polite"></p>
     <div class="skills-panel-actions">
-      <button type="button" class="settings-btn-inline skills-primary" id="skills-setting-save" data-act="settings-save">Save &amp; apply to global skills</button>
+      <button type="button" class="settings-btn-inline skills-primary" id="skills-setting-save" data-act="settings-save">Save defaults</button>
     </div>
   </section>`;
 }

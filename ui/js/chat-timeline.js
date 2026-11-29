@@ -124,22 +124,6 @@ export function transcriptSettled(items) {
   return false;
 }
 
-// A run counts as left alone once its conversation has been quiet this long.
-export const CATCH_UP_IDLE_DAYS = 3;
-const DAY_MS = 86400000;
-
-// What the Chat shows about catching up: the saved summary while nothing has
-// been said since it was written, else the offer to write one for a run left
-// alone, else nothing.
-export function catchUpState(items, saved, { now = Date.now(), working = false } = {}) {
-  let last = NaN;
-  for (let i = items.length - 1; i >= 0 && Number.isNaN(last); i--) last = Date.parse(items[i].at || '');
-  if (Number.isNaN(last)) return null;
-  if (saved?.text && Date.parse(saved.at || '') >= last) return { summary: saved };
-  const days = Math.floor((now - last) / DAY_MS);
-  return !working && days >= CATCH_UP_IDLE_DAYS ? { offer: true, days } : null;
-}
-
 // A prompt the heartbeat has not caught up with yet still reads as work.
 const FRESH_PROMPT_MS = 20000;
 export function chatWorking({ items = [], sessionRunning = false, sessionIdle = false, starting = false, now = Date.now() } = {}) {
@@ -275,7 +259,7 @@ function filesRow(id, files, { expanded, fromDiff, hasDiff, folderClips = [] }) 
     deletions: files.reduce((sum, file) => sum + file.deletions, 0),
     more: files.length - shown.length, moreId, collapsible: files.length > FILES_SHOWN, fromDiff, hasDiff,
     clips: [...changed, ...runFolder], runFolderClips: runFolder,
-    assets: files.filter(file => file.media).length + runFolder.length,
+    assets: new Set([...files.filter(file => file.media).map(file => file.path), ...runFolder]).size,
   };
 }
 
@@ -321,6 +305,60 @@ const staysVisible = (item, terminal) => item === terminal || item.kind === 'use
   || item.kind === 'compaction' || item.kind === 'interrupt' || item.kind === 'auto-merge'
   || (item.kind === 'notice' && item.tone !== 'info')
   || (item.kind === 'tool' && item.category === 'plan');
+
+// A live turn's group lists its finished steps one line each, so a step that
+// finishes adds a line rather than rewriting the one above it. Past this
+// many, unexpanded older steps fold behind a toggle while manually expanded
+// steps stay open until closed.
+export const LOG_STEPS = 3;
+export const failedExit = item => Number.isInteger(item.exitCode) && item.exitCode !== 0;
+
+export function hasDetail(item) {
+  if (item.images?.length) return true;
+  if (item.kind === 'thinking') return !!item.text;
+  if (item.category === 'read' && !item.output) return false;
+  return !!((item.detail && item.detail !== item.title) || item.output || item.diff || item.description
+    || (item.todos && item.todos.length) || failedExit(item));
+}
+
+export const earlierToggleKey = rowId => `earlier:${rowId}`;
+export const stepToggleKey = (rowId, itemId) => `${rowId}:${itemId}`;
+export const isStepExpanded = (rowId, item, expanded) =>
+  hasDetail(item) && expanded.has(stepToggleKey(rowId, item.id));
+
+export function workLogState(row, expanded) {
+  const items = row.items;
+  const cutoff = Math.max(0, items.length - LOG_STEPS);
+  const earlier = items.slice(0, cutoff);
+  const recent = items.slice(cutoff);
+  const openEarlier = [];
+  let hiddenCount = 0;
+  for (const item of earlier) {
+    if (isStepExpanded(row.id, item, expanded)) openEarlier.push(item);
+    else hiddenCount += 1;
+  }
+  const open = hiddenCount > 0 && expanded.has(earlierToggleKey(row.id));
+  return {
+    toggleKey: earlierToggleKey(row.id),
+    hiddenCount,
+    open,
+    shown: open ? items : [...openEarlier, ...recent],
+  };
+}
+
+function turnWorkExpansionKey(workIds, expanded) {
+  if (!expanded.size || !workIds.length) return '';
+  const hits = [];
+  for (const key of expanded) {
+    for (const gid of workIds) {
+      if (key === earlierToggleKey(gid) || key.startsWith(`${gid}:`)) {
+        hits.push(key);
+        break;
+      }
+    }
+  }
+  return hits.length ? hits.sort().join('\0') : '';
+}
 
 // An empty thought between two tool calls is the model pausing, not news. It
 // only shows when a group has nothing else to say.
@@ -677,6 +715,7 @@ export function chatRows(items, {
     const prior = reusable && cache.completed.get(turn.prompt);
     if (prior && prior.open === open && prior.filesOpen === filesOpen
         && prior.hasDiff === hasDiff && prior.pausedBy === pausedBy
+        && prior.workExpanded === turnWorkExpansionKey(prior.workIds, expanded)
         && (prior.body === turn.body || (prior.body.length === turn.body.length
           && turn.body.every((item, i) => item === prior.body[i])))) {
       for (const row of prior.rows) rows.push(row);
@@ -723,16 +762,29 @@ export function chatRows(items, {
     // The fold line always shows when the final reply landed, so that reply
     // keeps no hover time of its own.
     const foldAt = foldable.length ? (stop || terminal)?.at || null : null;
+    const allGrouped = groupRows(shown, { afterNotice, switchedAfterNotice });
+    const workIds = allGrouped.filter(row => row.kind === 'work').map(row => row.id);
     if (foldable.length) {
       const ms = turnDuration(turn);
       const interrupted = body.some(item => item.kind === 'interrupt');
       const ended = pausedBy ? pausedLabel(pausedBy) : 'Stopped';
       const verb = interrupted ? `${ended} after` : 'Worked for';
-      rows.push({ kind: 'fold', id: foldId, expanded: open, at: foldAt,
+      rows.push({ kind: 'fold', id: foldId, expanded: open, at: foldAt, workIds,
                   label: ms === null ? (interrupted ? ended : 'Worked') : `${verb} ${formatDuration(ms)}` });
     }
-    const visible = foldable.length && !open ? shown.filter(item => staysVisible(item, terminal)) : shown;
-    for (const row of groupRows(visible, { afterNotice, switchedAfterNotice })) {
+    const turnRows = foldable.length && !open
+      ? allGrouped.flatMap(row => {
+          if (row.kind === 'work') {
+            if (workLogState(row, expanded).open) return [{ ...row, log: true }];
+            const openItems = row.items.filter(item => isStepExpanded(row.id, item, expanded));
+            return openItems.length ? [{ ...row, items: openItems, log: false, pinned: true }] : [];
+          }
+          if (row.kind === 'resumed') return [row];
+          if (row.kind === 'divider' && (row.item.kind === 'quota-reset' || row.item.kind === 'stream-resumed')) return [row];
+          return staysVisible(row.item, terminal) ? [row] : [];
+        })
+      : allGrouped;
+    for (const row of turnRows) {
       if (row.kind === 'interrupt' && pausedBy) row.pausedBy = pausedBy;
       if (row.kind === 'assistant' && row.item === terminal) {
         row.terminal = true;
@@ -758,7 +810,9 @@ export function chatRows(items, {
     const resetDivider = afterTurn.get(index);
     if (resetDivider) rows.push(resetDivider);
     if (reusable) cache.completed.set(turn.prompt, {
-      open, filesOpen, hasDiff, pausedBy, body: turn.body, rows: rows.slice(start),
+      open, filesOpen, hasDiff, pausedBy, workIds,
+      workExpanded: turnWorkExpansionKey(workIds, expanded),
+      body: turn.body, rows: rows.slice(start),
     });
   });
   pushUpdatesBefore(null);
@@ -791,10 +845,16 @@ export function chatRows(items, {
     rows.push({ kind: 'turn-failed', id: `turn-failed:${turnFailure.turn}`, turn: turnFailure.turn,
                 text: `${agentName} couldn't finish: ${turnFailure.error}` });
   }
-  // The agent replied, but tasks it started keep its process, and the next
-  // message, waiting until they end or Orc stops them.
+  // Active runs waiting on background tasks quietly name what Claude waits on;
+  // leftover tasks after a gate, question, or finished reply also carry
+  // settleAt / leftover so Chat offers Stop it now.
   if (!working && background?.tasks?.length) {
-    rows.push({ kind: 'background', id: 'background', tasks: background.tasks, settleAt: background.settleAt || null });
+    rows.push({
+      kind: 'background', id: 'background',
+      tasks: background.tasks,
+      settleAt: background.settleAt || null,
+      ...(background.leftover ? { leftover: true } : {}),
+    });
   }
   for (const entry of outbox) rows.push({ kind: 'outbox', id: `outbox:${entry.id}`, entry });
   for (const entry of queued) rows.push({ kind: 'queued', id: `queued:${entry.id}`, entry, stranded: entry.stranded ?? queueStranded });

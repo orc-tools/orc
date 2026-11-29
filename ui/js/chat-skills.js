@@ -165,7 +165,7 @@ function bindSkillMark(area, surface, lookup, mentioned, signal) {
     unhover();
     if (!hit) return;
     hovered = hit;
-    showHoverCard(rect, markCardHtml(hit, lookup));
+    showHoverCard(rect, markCardHtml(hit, lookup), area);
   });
   area.addEventListener('pointerleave', unhover);
   area.addEventListener('keydown', unhover);

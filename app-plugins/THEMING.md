@@ -111,7 +111,7 @@ Fonts, corners and the few effects Orc leaves to the theme.
 | `--typing-glow` | A box-shadow on the composer while you type (none by default) |
 | `--float-shadow` | The one shadow under every floating layer: menus, popovers, tooltips, toasts, drawers and anything being dragged. One layer with no spread, as it is also used inside drop-shadow() |
 | `--nc-beam-underlay` | The colour of the composer's rim under its beam; the shell sets it on .newconv-prompt:has(textarea:focus), so set it there too |
-| `--factory-stage-bg` | The backdrop behind the Factory tab's canvas |
+| `--factory-stage-bg` | The ground behind the Factory floor, set from the floor's skin |
 | `--settled-shelf-bg` | Background of the Settled shelf at the foot of the run list |
 | `--settled-shelf-border-color` | Border colour of the Settled shelf |
 | `--settled-shelf-border-width` | Border widths of the Settled shelf (1px 1px 0 by default) |
@@ -149,6 +149,7 @@ Shape, borders, backgrounds and shadows for individual parts of the shell. Any y
 | `--tab-font` | Font shorthand for run tab labels |
 | `--tab-indicator-height` | Height of the sliding active tab indicator |
 | `--tab-indicator-color` | Fill of the sliding active tab indicator |
+| `--tab-hover-indicator-color` | Fill of the sliding hover pill behind an inactive run tab |
 | `--composer-border-width` | Border width of the prompt composer |
 | `--composer-border-color` | Border colour of the prompt composer |
 | `--composer-radius` | Corner radius of the prompt composer |
@@ -271,6 +272,7 @@ Stable `data-part` hooks on the main regions of the shell. Prefer these over ids
 | `[data-part="tab-list"]` | The strip of tab buttons inside the tab bar |
 | `[data-part="tab"]` | An individual tab button inside [data-part="tab-list"] |
 | `[data-part="tab-indicator"]` | The sliding active indicator behind the selected tab |
+| `[data-part="tab-hover-indicator"]` | The sliding hover pill behind an inactive run tab |
 | `[data-part="answer-card"]` | The inline invitation card when questions are waiting |
 | `[data-part="terminal-stage"]` | The run terminal stage |
 | `[data-part="new-run"]` | The new-conversation screen |
@@ -278,7 +280,7 @@ Stable `data-part` hooks on the main regions of the shell. Prefer these over ids
 | `[data-part="chat"]` | The chat column for a run |
 | `[data-part="transcript-message"]` | A user or assistant message row in the chat transcript |
 | `[data-part="chat-bubble"]` | A message bubble inside a user transcript row |
-| `[data-part="factory-stage"]` | The 3D stage area inside the Factory tab |
+| `[data-part="factory-stage"]` | The floor's stage area inside the Factory tab |
 | `[data-part="factory-roster"]` | The agent roster beside the Factory stage |
 | `[data-part="side-panel"]` | The side panel beside a run (diff, files, browser) |
 | `[data-part="command-palette"]` | The ⌘K command palette dialog |
@@ -366,7 +368,8 @@ Shadow-DOM `part` names exposed on `<orc-*>` design-system and composer controls
 | `#settled-head` | The button heading the Settled shelf |
 | `#search-wrap` | The search row under the sidebar head: the search field, the filter menu and New |
 | `#chat-send` | The chat composer's Send button |
-| `#nc-send` | The new-run screen's Start button, inside its composer; it carries [disabled] until there is something to send and [hidden] when Copy prompt takes its place |
+| `#nc-send` | The new-run screen's primary action button, inside its composer; it carries [disabled] until there is something to send |
+| `#nc-start` | The new-run screen's split button around nc-send: its ::part(trigger) is the arrow that opens the Plan first / Build now menu, and ::part(menu) is that menu; it carries [data-no-choice] while the draft or another control already decides what Enter starts |
 | `#chat-stop` | The chat composer's Stop button |
 
 ### Classes
@@ -413,6 +416,7 @@ Shadow-DOM `part` names exposed on `<orc-*>` design-system and composer controls
 | `.am-trail` | The row of question markers |
 | `.factory-main` | The Factory tab's stage |
 | `.factory-summary` | The Factory tab's summary line |
+| `.factory-tally` | The run's tokens, agent time and cost under the Factory's main agent |
 | `.factory-agent` | An agent row beside the Factory floor |
 | `.factory-label` | A station's floating label |
 | `.factory-label-name` | The name in a station label |
@@ -432,8 +436,10 @@ Shadow-DOM `part` names exposed on `<orc-*>` design-system and composer controls
 | `.stale-tag` | The label on a run gone quiet |
 | `.focus-tag` | The label on the active run in Queue mode |
 | `.pushed-tag` | The label on a run whose branch is pushed |
+| `.merged-tag` | The Merged label beside a merged run's title |
 | `.live-tag` | The label on a run with a live preview |
 | `.evals-candidate-tag` | An evals candidate's model, which titles its row under the parent |
+| `.state-idle` | State class: idle, waiting for your turn |
 | `.state-started` | State class: started |
 | `.state-waiting` | State class: waiting on another run |
 | `.state-working` | State class: working |
@@ -446,6 +452,7 @@ Shadow-DOM `part` names exposed on `<orc-*>` design-system and composer controls
 | `.settled-drawer` | The Settled shelf when it opens as a drawer |
 | `.logo-word` | The word inside #logo |
 | `.tab-indicator` | The sliding marker under the selected run tab |
+| `.tab-hover-indicator` | The sliding hover pill behind an inactive run tab |
 | `.dot` | The live status dot |
 | `.chat-body` | The chat's message column |
 | `.chat-reviews` | Review cards under the chat |
@@ -522,8 +529,8 @@ README.md describes what a scene module exports and what a Factory skin receives
 | `/theme-kit/2/three.js` | three.js r186, every export | all of three.js |
 | `/theme-kit/2/stage.js` | The scene stage and easing helpers every scene uses | `back`, `clamp`, `createStage`, `fall`, `keys`, `mix`, `out`, `pulse`, `range`, `smooth`, `wearSkin`, `whip`, `wobble` |
 | `/theme-kit/2/party.js` | The All settled fireworks | `CLEAR_LANDS`, `createFireworks`, `finale` |
-| `/theme-kit/2/factory.js` | The Factory engine; a skin is the second argument | `createFactory`, `stock` |
-| `/theme-kit/2/factory-layout.js` | Where Factory stations stand, and the camera a painted floor is seen through | `CAPACITY`, `DOOR`, `HALL`, `createLayout`, `paintedCamera` |
+| `/theme-kit/2/factory.js` | The Factory engine, a flat SVG floor; a skin is the second argument | `createFactory`, `createKit`, `stock` |
+| `/theme-kit/2/factory-layout.js` | Where Factory stations stand on the flat floor, tipped back by TILT | `CAPACITY`, `HALL_RIM`, `STATION_RIM`, `TILT`, `slotPosition` |
 | `/theme-kit/2/swamp.js` | Swamp's scene module, to build on | `default` |
 
 ## Page modules

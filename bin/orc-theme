@@ -2,7 +2,7 @@
 """Check or synchronize Orc's embedded theme declarations.
 
 `app-plugins/swamp/tokens.json` is the palette. This writes it into the theme
-stylesheet, the reference page, the deck and `DESIGN.md`, then rebuilds the
+stylesheet, the reference page and `DESIGN.md`, then rebuilds the
 design sidecar, `.impeccable/design.json`, from `DESIGN.md`, so a token lookup
 gives one answer.
 
@@ -28,7 +28,6 @@ CANONICAL = ROOT / "skills" / "_shared" / "orc-theme.md"
 TARGETS = {
     ROOT / "app-plugins" / "swamp" / "theme.css": ("day", "night", "night"),
     CANONICAL: ("day", "night", "night", "day"),
-    ROOT / "docs" / "deck" / "index.html": ("night",),
 }
 DESIGN = ROOT / "DESIGN.md"
 SIDECAR = ROOT / ".impeccable" / "design.json"

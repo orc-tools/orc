@@ -1,6 +1,7 @@
 // What each subscription has left. The rows at the foot of the sidebar are
 // drawn here; Settings → Account draws each login's card (account-logins.js)
 // from the pieces this file exports.
+import { newRequestId } from './request-id.js';
 import { GEAR_ICON, esc } from './core.js';
 import { harnessFor } from './harnesses.js';
 
@@ -490,15 +491,6 @@ function pendingResetKey() {
   return sessionStorage.getItem(RESET_ATTEMPT_KEY);
 }
 
-function newResetKey() {
-  if (crypto.randomUUID) return crypto.randomUUID();
-  const bytes = crypto.getRandomValues(new Uint8Array(16));
-  bytes[6] = (bytes[6] & 15) | 64;
-  bytes[8] = (bytes[8] & 63) | 128;
-  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-}
-
 function redeemButtonHtml(available, retry) {
   if (!available && !retry && !redeeming) return '';
   return `<button type="button" class="settings-btn-inline" data-usage-redeem aria-haspopup="dialog"
@@ -559,7 +551,7 @@ function showResetConfirmation(autoAccount = null) {
 
 async function redeemReset() {
   if (redeeming) return;
-  const key = pendingResetKey() || newResetKey();
+  const key = pendingResetKey() || newRequestId();
   sessionStorage.setItem(RESET_ATTEMPT_KEY, key);
   redeeming = true;
   resetMessage = 'Redeeming usage reset…';
@@ -737,6 +729,12 @@ function syncGemini() {
   refreshUsage();
 }
 
+// Signed-out Codex (including when the CLI is not installed) stays out of
+// the sidebar list, freeing a row slot; Settings → Account keeps its card.
+function visibleInSidebar(provider) {
+  return !(provider.provider === 'codex' && provider.signedOut === true);
+}
+
 function renderUsage() {
   const resetControl = ['[data-usage-redeem]', '[data-usage-auto-reset]']
     .find(selector => document.activeElement?.matches(selector));
@@ -748,7 +746,8 @@ function renderUsage() {
       const active = target.contains(document.activeElement) ? document.activeElement : null;
       const focused = active?.closest('.usage-row')?.getAttribute('aria-label');
       const toggle = active?.dataset.usageWindowToggle;
-      target.innerHTML = providers ? providers.map(providerRowHtml).join('')
+      const rows = providers ? providers.filter(visibleInSidebar) : null;
+      target.innerHTML = rows ? rows.map(providerRowHtml).join('')
         : `<p class="settings-note">${failed ? 'Usage unavailable. Check everything again in Settings.' : 'Checking usage…'}</p>`;
       const row = focused && Array.from(target.querySelectorAll('.usage-row')).find(item => item.getAttribute('aria-label') === focused);
       const control = toggle && Array.from(row?.querySelectorAll('[data-usage-window-toggle]') || []).find(item => item.dataset.usageWindowToggle === toggle);

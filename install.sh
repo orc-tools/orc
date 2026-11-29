@@ -178,7 +178,11 @@ if [ "$VERBOSE" = false ]; then
   INSTALL_LOG="$(mktemp "${TMPDIR:-/tmp}/orc-install-XXXXXXXX")"
   printf 'Orc: %s in progress. Details: %s\n' "$MODE" "$INSTALL_LOG"
   if ORC_INSTALL_AUTOMATIC="$AUTOMATIC_INSTALL" bash "$REPO_DIR/install.sh" --verbose ${INSTALL_ARGS[@]+"${INSTALL_ARGS[@]}"} >"$INSTALL_LOG" 2>&1; then
-    printf 'Orc: %s complete. Plugin choices are available on first launch and in Settings.\n' "$MODE"
+    if [ "$MODE" = "install" ]; then
+      printf 'Orc: %s complete. Plugin choices are available in Settings.\n' "$MODE"
+    else
+      printf 'Orc: %s complete.\n' "$MODE"
+    fi
   else
     status=$?
     printf 'Orc: %s failed (exit %s). Read %s or rerun with --verbose.\n' "$MODE" "$status" "$INSTALL_LOG" >&2
@@ -707,14 +711,14 @@ trap 'on_error $LINENO' ERR
 
 # Skills invoke these helpers through PATH; missing links encourage agents to
 # invent replacements. tests/test_installer_bins.py binds this list to skills/.
-BINS=(orc-app-plugin orc-browser-failures orc-bug-replay orc-ui orc-init orc-snapshot orc-record-model orc-phase-handoff orc-run-project orc-publish-question orc-publish-diagram orc-qa-steps orc-secret orc-push-setup orc-manual-step orc-check orc-verification-guides orc-cloud orc-settings-backup orc-setting orc-merge-main orc-merge-watch orc-sync-main orc-worktree orc-validate-shots orc-mockup-scaffold orc-design-check orc-plan-lint orc-plan-ready orc-plan-start orc-sibling orc-note orc-pr orc-pr-body-lint orc-pr-replies orc-pr-review orc-test-select orc-ticket-evidence orc-local-review orc-bring-to-main orc-hook-policy orc-delivery-authority orc-split-children orc-decision orc-record-delivery orc-ship-hold orc-escalate orc-clarification-done orc-complete-parent orc-evals-report orc-theme orc-agent-browser orc-task orc-orchestrator orc-routes)
+BINS=(orc-app-plugin orc-browser-failures orc-ui orc-init orc-why orc-record-model orc-phase-handoff orc-run-project orc-publish-question orc-publish-diagram orc-qa-steps orc-secret orc-push-setup orc-manual-step orc-check orc-verification-guides orc-cloud orc-settings-backup orc-setting orc-merge-main orc-merge-watch orc-sync-main orc-worktree orc-validate-shots orc-mockup-scaffold orc-design-check orc-plan-lint orc-plan-ready orc-plan-start orc-sibling orc-note orc-pr orc-pr-body-lint orc-pr-replies orc-pr-review orc-test-select orc-ticket-evidence orc-local-review orc-bring-to-main orc-hook-policy orc-delivery-authority orc-split-children orc-decision orc-record-delivery orc-ship-hold orc-escalate orc-clarification-done orc-complete-parent orc-evals-report orc-theme orc-agent-browser orc-task orc-orchestrator orc-routes)
 available_bins=()
 for b in "${BINS[@]}"; do
   [ ! -f "$REPO_DIR/bin/$b" ] || available_bins+=("$b")
 done
 BINS=("${available_bins[@]}")
 # Prune old command links on install and uninstall to avoid dangling entries in ~/.local/bin.
-REMOVED_BINS=(orc-retro orc-feedback orc-migrate-v3 orc-migrate-relationships orc-usage-import orc-merge-parent orc-stats orc-sync-runs orc-sync-r2 orc-config-sync orc-project-context orc-runlog-bridge orc-discord orc-code-graph orc-task-models orc-browser orc-plugin-install orc-project-setup orc-review-evidence orc-memory-sync)
+REMOVED_BINS=(orc-bug-replay orc-snapshot orc-retro orc-feedback orc-migrate-v3 orc-migrate-relationships orc-usage-import orc-merge-parent orc-stats orc-sync-runs orc-sync-r2 orc-config-sync orc-project-context orc-runlog-bridge orc-discord orc-code-graph orc-task-models orc-browser orc-plugin-install orc-project-setup orc-review-evidence orc-memory-sync)
 
 # Keep the installer's version claim bounded to the immutable release it is
 # promoting: its VERSION file, or for older commits the strict release tag
@@ -908,7 +912,7 @@ remove_managed_claude_agents() {
 }
 
 retire_legacy_skill_plugins() {
-  local skills_dst link link_target resolved_target removed_here removed_total=0
+  local skills_dst link link_target target_dir resolved_target candidate removed_here removed_total=0
   if command -v python3 >/dev/null 2>&1; then
     python3 - "${CODEX_HOME:-$HOME/.codex}" "${CLAUDE_HOMES[@]}" <<'PY' | rail_pipe
 import json, os, shutil, subprocess, sys
@@ -979,26 +983,27 @@ PY
     for link in "$skills_dst"/*; do
       [ -L "$link" ] || continue
       link_target="$(readlink "$link")"
-      resolved_target=""
-      if [ -d "$(dirname "$link_target")" ]; then
-        resolved_target="$(cd "$(dirname "$link_target")" 2>/dev/null && pwd -P)/$(basename "$link_target")"
-      fi
       case "$link_target" in
-        "$SKILLS_SRC"/*|"$ORC_HOME/dist/skills"/*|"$(dirname "$REPO_DIR")/$(basename "$REPO_DIR")-worktrees"/*/skills/*|"$ORC_HOME/src-worktrees"/*/skills/*)
-          rm "$link"
-          removed_here=$((removed_here + 1))
-          removed_total=$((removed_total + 1))
-          ;;
-        *)
-          case "$resolved_target" in
-            "$SKILLS_SRC"/*|"$ORC_HOME/dist/skills"/*|"$(dirname "$REPO_DIR")/$(basename "$REPO_DIR")-worktrees"/*/skills/*|"$ORC_HOME/src-worktrees"/*/skills/*)
-              rm "$link"
-              removed_here=$((removed_here + 1))
-              removed_total=$((removed_total + 1))
-              ;;
-          esac
-          ;;
+        /*) ;;
+        *) link_target="$skills_dst/$link_target" ;;
       esac
+      target_dir="$(dirname "$link_target")"
+      resolved_target=""
+      if [ -d "$target_dir" ]; then
+        target_dir="$(cd "$target_dir" && pwd -P)" || continue
+        resolved_target="$target_dir/$(basename "$link_target")"
+      fi
+      for candidate in "$link_target" "$resolved_target"; do
+        case "$candidate" in
+          */../*|*/..) continue ;;
+          "$SKILLS_SRC"/*|"$ORC_HOME/dist/skills"/*|"$(dirname "$REPO_DIR")/$(basename "$REPO_DIR")-worktrees"/*/skills/*|"$ORC_HOME/src-worktrees"/*/skills/*)
+            rm "$link"
+            removed_here=$((removed_here + 1))
+            removed_total=$((removed_total + 1))
+            break
+            ;;
+        esac
+      done
     done
     if [ "$MODE" = uninstall ]; then
       item "$removed_here unlinked <- $skills_dst"
@@ -1355,7 +1360,9 @@ if [ "$MODE" = "uninstall" ]; then
     item "removed $APP_LINK"
   fi
   if [ -d "$RUNTIME_HOME" ]; then
-    chmod -R u+w "$RUNTIME_HOME" 2>/dev/null || true
+    # A sealed file may also belong to a release in the Bin. Only its parent
+    # directory needs write permission to unlink it.
+    find "$RUNTIME_HOME" -type d -exec chmod u+w {} + 2>/dev/null || true
     rm -rf "$RUNTIME_HOME"
     item "removed $RUNTIME_HOME"
   fi
@@ -1458,6 +1465,7 @@ fi
 # release, which is sealed read-only.
 APP_CACHE_DIR="$RUNTIME_HOME/appcache"
 APP_SOURCE_FILES=(app/main.swift app/Info.plist app/build.sh assets/orc-desktop-icon-1024.png)
+app_key=""
 
 app_cache_key() {
   local root="$1" rel manifest key
@@ -1474,12 +1482,133 @@ app_cache_key() {
   printf '%s\n' "$key"
 }
 
-# `cp -Rc` clones on APFS, which makes copying a bundle nearly free; -c does not
-# exist elsewhere, so fall back to a plain recursive copy from a clean slate.
-copy_tree() {
-  cp -Rc "$1" "$2" 2>/dev/null && return 0
-  rm -rf "$2"
-  cp -R "$1" "$2"
+app_cache() {
+  python3 - "$APP_CACHE_DIR" "$@" <<'PY'
+import errno
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+
+cache, action, key, bundle_path = sys.argv[1:]
+cache = Path(cache)
+bundle = Path(bundle_path)
+
+
+def has_app(app):
+    contents = app / "Contents"
+    macos = contents / "MacOS"
+    executable = macos / "Orc"
+    return (all(not part.is_symlink() for part in (app, contents, macos, executable))
+            and executable.is_file() and os.access(executable, os.X_OK))
+
+
+def completed(entry):
+    return (re.fullmatch(r"[0-9a-f]{64}", entry.name) and not entry.is_symlink()
+            and has_app(entry / "Orc.app"))
+
+
+def remove_tree(path):
+    # Copies of sealed bundles can have read-only directories. Unlink files
+    # without changing their modes and leave symlink targets alone.
+    for directory, _, _ in os.walk(path):
+        folder = Path(directory)
+        folder.chmod(stat.S_IMODE(folder.stat().st_mode) | stat.S_IWUSR)
+    shutil.rmtree(path)
+
+
+def copy_bundle(source, destination):
+    # APFS clones keep cache hits cheap. Fall back to a clean recursive copy.
+    if subprocess.run(["cp", "-Rc", source, destination], stderr=subprocess.DEVNULL).returncode:
+        if destination.exists():
+            remove_tree(destination)
+        subprocess.run(["cp", "-R", source, destination], check=True)
+
+
+if (not re.fullmatch(r"[0-9a-f]{64}", key) or cache.is_symlink()
+        or (cache.exists() and not cache.is_dir())):
+    sys.exit(1)
+
+entry = cache / key
+if action == "restore":
+    if not completed(entry):
+        sys.exit(1)
+    copy_bundle(entry / "Orc.app", bundle)
+    sys.exit(0)
+
+if has_app(bundle) and not entry.is_symlink() and (not entry.exists() or entry.is_dir()):
+    entry.mkdir(parents=True, exist_ok=True)
+    cached = entry / "Orc.app"
+    if not os.path.lexists(cached):
+        with tempfile.TemporaryDirectory(prefix=".new-", dir=cache) as temp:
+            staged = Path(temp) / "Orc.app"
+            copy_bundle(bundle, staged)
+            # macOS needs write access to move a directory between parents.
+            staged.chmod(staged.stat().st_mode | stat.S_IWUSR)
+            staged.rename(cached)
+    if has_app(cached):
+        os.utime(entry, follow_symlinks=False)
+
+if cache.is_dir():
+    entries = sorted(
+        (candidate for candidate in cache.iterdir() if completed(candidate)),
+        key=lambda candidate: (candidate == entry, candidate.stat().st_mtime_ns, candidate.name),
+        reverse=True,
+    )
+    for stale in entries[5:]:
+        remove_tree(stale / "Orc.app")
+        try:
+            stale.rmdir()
+        except OSError as exc:
+            if exc.errno != errno.ENOTEMPTY:
+                raise
+PY
+}
+
+reuse_mermaid_bundle() {
+  python3 - "$1" "$CURRENT_LINK" <<'PY'
+import filecmp
+import os
+from pathlib import Path
+import sys
+import tempfile
+
+stage = Path(sys.argv[1]).resolve()
+relative = Path("ui/vendor/orc-mermaid.min.js")
+bundle = stage / relative
+if not bundle.is_file() or bundle.resolve() != bundle:
+    sys.exit(0)
+
+sealed_mode = bundle.stat().st_mode & ~0o222
+releases = stage.parent
+current = Path(os.path.realpath(sys.argv[2]))
+checked = set()
+for release in sorted(releases.iterdir(), key=lambda path: path != current):
+    if release.name.startswith("."):
+        continue
+    candidate = release / relative
+    try:
+        info = candidate.stat()
+        identity = (info.st_dev, info.st_ino)
+        if info.st_mode != sealed_mode or identity in checked or candidate.resolve() != candidate:
+            continue
+        checked.add(identity)
+        if not filecmp.cmp(bundle, candidate, shallow=False):
+            continue
+        # Link beside the staged copy before replacing it. On filesystems
+        # without hard links the staged bytes can still be promoted.
+        with tempfile.TemporaryDirectory(dir=stage) as temp:
+            link = Path(temp) / "bundle"
+            os.link(candidate, link)
+            os.replace(link, bundle)
+        break
+    except (OSError, RuntimeError):
+        continue
+PY
 }
 
 prepare_runtime_release() {
@@ -1498,7 +1627,9 @@ prepare_runtime_release() {
   rm -rf "$stage"
   mkdir -p "$stage"
   if [ "$source_kind" = git ]; then
-    git -C "$REPO_DIR" archive "$release_id" | LC_ALL=C tar -x -C "$stage"
+    # tar can finish at the end marker before Git has written the remaining
+    # padding. Drain it so pipefail still reports genuine archive errors.
+    git -C "$REPO_DIR" archive "$release_id" | { LC_ALL=C tar -x -C "$stage" && cat >/dev/null; }
   else
     cp -R "$REPO_DIR"/. "$stage/"
     rm -rf "$stage/app/build"
@@ -1511,9 +1642,7 @@ prepare_runtime_release() {
 
   if [ "$(uname)" = Darwin ]; then
     app_key="$(app_cache_key "$stage")"
-    cached_app="$APP_CACHE_DIR/$app_key/Orc.app"
-    if [ -x "$cached_app/Contents/MacOS/Orc" ]; then
-      copy_tree "$cached_app" "$stage/Orc.app"
+    if app_cache restore "$app_key" "$stage/Orc.app"; then
       item "reused cached Orc.app build"
     else
       command -v swiftc >/dev/null 2>&1 || {
@@ -1528,15 +1657,10 @@ prepare_runtime_release() {
       echo "ERROR: staged Orc.app failed preflight" >&2
       return 1
     }
-    if [ ! -x "$cached_app/Contents/MacOS/Orc" ]; then
-      mkdir -p "$APP_CACHE_DIR/$app_key"
-      copy_tree "$stage/Orc.app" "$APP_CACHE_DIR/$app_key/.new.$$"
-      mv "$APP_CACHE_DIR/$app_key/.new.$$" "$cached_app" 2>/dev/null \
-        || rm -rf "$APP_CACHE_DIR/$app_key/.new.$$"
-    fi
     rm -rf "$stage/app/build"
   fi
 
+  reuse_mermaid_bundle "$stage"
   if ! mv "$stage" "$release" 2>/dev/null; then
     rm -rf "$stage"
     [ -d "$release" ] || return 1
@@ -1806,6 +1930,16 @@ registry.setup([item for item, (_, data) in registry.catalog().items()
                 or 'theme' in data.get('contributes', {})])
 print('Preserved previously available application plugins; manage them in Settings.')
 PY
+elif [ -z "$AUTOMATIC_INSTALL" ] && [ ! -f "$ORC_HOME/app-plugins.json" ]; then
+  python3 - "$CURRENT_LINK" <<'PY' | rail_pipe
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(sys.argv[1]) / 'ui'))
+from app_plugins import Registry
+registry = Registry()
+registry.setup_defaults()
+print('Installed default application plugins; manage optional plugins in Settings.')
+PY
 fi
 if [ -f "$ORC_HOME/app-plugins.json" ]; then
   python3 - "$CURRENT_LINK" <<'PY' | rail_pipe
@@ -1863,6 +1997,13 @@ fi
 retire_legacy_skill_plugins || warn "could not clean up all legacy skill plugins"
 retire_claude_user_hooks || warn "could not clean up all legacy Claude hooks"
 retire_codex_user_hooks || warn "could not clean up all legacy Codex hooks"
+if [ "$(uname)" = Darwin ]; then
+  # An existing release bypasses staging, but still counts as a use. Its
+  # already-built bundle can refill a missing cache entry without rebuilding.
+  { [ -n "$app_key" ] || app_key="$(app_cache_key "$RUNTIME_RELEASE")"; } \
+    && app_cache record "$app_key" "$RUNTIME_RELEASE/Orc.app" \
+    || warn "could not maintain the Orc.app build cache"
+fi
 # Every install seals a new release and nothing else removes one. Pruning runs
 # only once the promotion has committed, still under the install lock, and
 # never fails the install. macOS only: ~/.Trash is the Bin there.

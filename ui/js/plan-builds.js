@@ -2,7 +2,7 @@
 // plan starts, and the Set up verification card's setup run.
 import { cachedConfigData, fetchConfigData } from './config-data.js';
 import { harnessEffortLevels } from './harnesses.js';
-import { isFastChoice, launchPermissionMode, launchTakesEffort, launchTakesPermissions, ncAgents, ncSupportsUltra, permissionDefaultSkips } from './launch-options.js';
+import { isFastChoice, launchPermissionMode, launchTakesEffort, launchTakesPermissions, ncAgents, ncDefaultAgent, ncSupportsUltra, permissionDefaultSkips } from './launch-options.js';
 import { launchPresets, subscribeLaunchPresets } from './launch-presets.js';
 import { syncModelCatalog } from './model-catalog.js';
 import { createLaunchSelection, effortControlState, launchModelFor, launchModelSelection } from './launch-selection.js';
@@ -28,7 +28,7 @@ export function planRunChoices(meta, accounts = [], { capabilities = {}, presetL
   const lead = meta?.planBuildLead && typeof meta.planBuildLead === 'object' ? meta.planBuildLead : null;
   const recorded = lead ? { harness: lead.agent, launchModel: lead.model, launchEffort: lead.effort,
     launchFast: lead.fast, claudeAccount: lead.claudeAccount } : meta;
-  const agent = ncAgents().includes(recorded?.harness) ? recorded.harness : 'claude';
+  const agent = ncAgents().includes(recorded?.harness) ? recorded.harness : ncDefaultAgent();
   const model = launchModelFor(agent, recorded?.launchModel ?? (recorded?.orchestratorModel || recorded?.model));
   const account = accounts.includes(recorded?.claudeAccount) ? recorded.claudeAccount : null;
   const preset = meta?.orchestrationPreset || meta?.orchestrationProfile;
@@ -124,10 +124,11 @@ export function mountPlanBuilds(host, { meta, labelId, label = 'Builds with', la
       if (JSON.stringify(account.accounts) !== JSON.stringify(state.claudeAccounts)) account.accounts = state.claudeAccounts;
       account.value = state.claudeAccount || state.claudeAccounts[0];
     }
-    const said = state.blocker || state.effortNotice || '';
+    const missingAgent = !selection.value.agent ? 'Connect an agent in Settings to start this build.' : '';
+    const said = state.blocker || missingAgent || state.effortNotice || '';
     note.textContent = said;
     note.hidden = !said;
-    note.classList.toggle('is-error', Boolean(state.blocker));
+    note.classList.toggle('is-error', Boolean(state.blocker || missingAgent));
   }
 
   async function open(config) {
@@ -181,7 +182,10 @@ export function mountPlanBuilds(host, { meta, labelId, label = 'Builds with', la
   });
   // A package switched on or off brings or takes its toggle, and presets
   // that load or change set what a preset's lead builds on.
-  const onPlugins = () => render();
+  const onPlugins = () => {
+    if (selection) selection.refresh(capabilities);
+    render();
+  };
   window.addEventListener('orc-plugins-changed', onPlugins);
   const stopPresets = subscribeLaunchPresets(() => {
     if (!selection) return;
@@ -195,7 +199,7 @@ export function mountPlanBuilds(host, { meta, labelId, label = 'Builds with', la
 
   return {
     get ready() { return Boolean(selection); },
-    get blocker() { return selection?.blocker || ''; },
+    get blocker() { return selection?.blocker || (selection && !selection.value.agent ? 'Connect an agent in Settings to start this build.' : ''); },
     choices: () => (selection
       ? planBuildChoices({ ...selection.snapshot(), ...selection.value }, permissionFor(selection.value.agent))
       : {}),

@@ -62,7 +62,7 @@ mark it pass or fail, and attach a screenshot. Stuck? Ask the orc in the corner.
 <table>
   <tr><td><img src="app-plugins/pull-requests/icon.png" alt="" width="32" height="32"></td><td><b>Pull requests</b></td><td>Your PRs and the reviews waiting on you, in one list.</td></tr>
   <tr><td><img src="app-plugins/vaults/icon.png" alt="" width="32" height="32"></td><td><b>Vaults</b></td><td>Pages for goals, wins or anything else, that can rebuild themselves.</td></tr>
-  <tr><td><img src="app-plugins/calendar/icon.png" alt="" width="32" height="32"></td><td><b>Calendar</b></td><td>Your Google and iCal calendars, beside your runs.</td></tr>
+  <tr><td><img src="app-plugins/calendar/icon.png" alt="" width="32" height="32"></td><td><b>Calendar</b></td><td>Your meetings from iCal addresses, beside your runs.</td></tr>
   <tr><td><img src="app-plugins/skills-manager/icon.png" alt="" width="32" height="32"></td><td><b>Skills</b></td><td>One set of agent skills, kept in sync across your agents.</td></tr>
   <tr><td><img src="app-plugins/mcp-client/icon.png" alt="" width="32" height="32"></td><td><b>MCP client</b></td><td>Connect to any MCP server and try its tools.</td></tr>
   <tr><td><img src="app-plugins/tailscale/icon.png" alt="" width="32" height="32"></td><td><b>Tailscale</b></td><td>Reach Orc from your phone and share plans by link.</td></tr>

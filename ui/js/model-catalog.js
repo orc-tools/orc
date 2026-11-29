@@ -27,6 +27,7 @@ const has = (mark, agent, model) => marks[mark].some(entry => entry.agent === ag
 export const modelIsHidden = (agent, model) => has('hidden', agent, model);
 export const modelIsPinned = (agent, model) => has('pinned', agent, model);
 export const subscribeModelCatalog = listener => { listeners.add(listener); return () => listeners.delete(listener); };
+globalThis.addEventListener?.('orc-plugins-changed', () => { refreshedAt = 0; });
 
 export function syncModelCatalog() {
   if (pending) return pending;

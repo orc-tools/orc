@@ -7,33 +7,57 @@ first, and only invocations where every shard passed count. The header comment
 block, existing shard counts, and files with no records (at their old value)
 are kept; the table is written slowest-first.
 
+With --estimate it reads test paths from stdin and prints
+"<seconds> <path>" for each, the time bin/test should expect it to take in a
+busy pool on this Mac. That is the same median for a recorded Python file,
+else twice its table entry (the table's seconds come from files run alone, and
+a busy pool ran them 1.5 to 1.9 times slower), else 2. A browser spec gets the
+median of its last five runs' share of the browser layer (its seconds over the
+Playwright workers of that run), else the median of the recorded specs, else 0.
+With --shards a sharded Python file prints one line per shard
+(<path>#<n>of<count>) carrying its part of the time.
+With --stable it pins recorded weights for part selection in the worktree's
+Git directory, or beside an explicit records file. Ordinary estimates read
+the latest records and write nothing.
+
 Usage: bin/orc-test-durations [--records PATH] [--durations PATH] [--dry-run]
+       bin/orc-test-durations --estimate [--shards] [--stable] [--records PATH] [--durations PATH]
 """
 
 import argparse
+import hashlib
 import json
 import os
 import re
 import statistics
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SAMPLES = 5
 JOB = re.compile(r"^tests/(test_[^/#]+\.py)(?:#(\d+)of(\d+))?$")
+# The table's seconds come from files run alone; a busy pool ran them 1.5 to
+# 1.9 times slower (26 Nov: 518 s for 275 s on 6 workers, 105 s for 70 s on 12).
+TABLE_FACTOR = 2
+
+
+def git_lines(*args):
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", *args], cwd=ROOT, capture_output=True, text=True,
+        )
+    except OSError:
+        return []
+    return result.stdout.splitlines() if result.returncode == 0 else []
 
 
 def default_records():
     if os.environ.get("ORC_TEST_RECORDS"):
         return Path(os.environ["ORC_TEST_RECORDS"])
-    result = subprocess.run(
-        ["git", "rev-parse", "--git-common-dir"],
-        cwd=ROOT, capture_output=True, text=True,
-    )
-    if result.returncode != 0:
-        return None
-    return (ROOT / result.stdout.strip()).resolve() / "orc/test-records.jsonl"
+    common = git_lines("--git-common-dir")
+    return (ROOT / common[0]).resolve() / "orc/test-records.jsonl" if common else None
 
 
 def read_records(path):
@@ -86,6 +110,90 @@ def samples_by_file(records):
     return samples
 
 
+def browser_samples(records):
+    """Return {spec: [share, ...]}, oldest first: each browser run's seconds
+    for that spec divided by the Playwright workers that run used."""
+    samples = {}
+    for record in records:
+        if record.get("layer") != "browser" or record.get("status") == "reused":
+            continue
+        seconds = record.get("specSeconds")
+        workers = record.get("playwrightWorkers")
+        if not isinstance(seconds, dict) or not isinstance(workers, int) or workers < 1:
+            continue
+        for spec, value in seconds.items():
+            if isinstance(value, (int, float)) and value >= 0:
+                samples.setdefault(spec, []).append(value / workers)
+    return samples
+
+
+def recorded_weights(records):
+    try:
+        rows = list(read_records(records)) if records is not None and records.is_file() else []
+    except OSError:
+        rows = []
+    return {
+        "python": {name: statistics.median(values[-SAMPLES:])
+                   for name, values in samples_by_file(rows).items()},
+        "browser": {spec: statistics.median(values[-SAMPLES:])
+                    for spec, values in browser_samples(rows).items()},
+    }
+
+
+def stable_weights(records, table_text, *, custom_store):
+    checkout = git_lines("--show-toplevel", "--absolute-git-dir", "HEAD")
+    if records is None or len(checkout) != 3 or Path(checkout[0]).resolve() != ROOT:
+        return recorded_weights(None)
+    digest = hashlib.sha256(table_text.encode()).hexdigest()
+    # One snapshot serves every selection and part count at this HEAD and
+    # table. Keep it independent of the records log's append and compaction.
+    _, git_dir, head = checkout
+    directory = (records.with_name(records.name + ".parts") if custom_store
+                 else Path(git_dir) / "orc/test-parts")
+    snapshot = directory / f"v1-{head}-{digest}.json"
+    try:
+        try:
+            return json.loads(snapshot.read_text())
+        except FileNotFoundError:
+            pass
+        directory.mkdir(parents=True, exist_ok=True)
+        weights = recorded_weights(records)
+        with tempfile.NamedTemporaryFile(mode="w", dir=directory) as pending:
+            json.dump(weights, pending, separators=(",", ":"))
+            pending.flush()
+            # Link the complete file without replacing a concurrent winner.
+            try:
+                os.link(pending.name, snapshot)
+            except FileExistsError:
+                return json.loads(snapshot.read_text())
+        return weights
+    except (OSError, ValueError):
+        return recorded_weights(None)
+
+
+def estimate(paths, table, python, browser, shards=False):
+    """Yield "<seconds> <path>" lines for each test path (see --estimate)."""
+    spec_default = statistics.median(browser.values()) if browser else 0.0
+    for path in paths:
+        if path.startswith("tests/e2e/") or path.endswith(".spec.js"):
+            yield f"{browser.get(path, spec_default):.1f} {path}"
+            continue
+        name = path[len("tests/"):] if path.startswith("tests/") else path
+        seconds, count = table.get(name, (None, None))
+        if name in python:
+            seconds = python[name]
+        elif seconds is not None:
+            seconds *= TABLE_FACTOR
+        else:
+            seconds = 1.0 * TABLE_FACTOR
+        count = int(count) if shards and count and int(count) > 1 else 1
+        if count == 1:
+            yield f"{seconds:.1f} {path}"
+            continue
+        for index in range(1, count + 1):
+            yield f"{seconds / count:.1f} {path}#{index}of{count}"
+
+
 def parse_table(text):
     lines = text.splitlines()
     header = []
@@ -136,7 +244,19 @@ def main(argv):
                         help="table to rewrite (default: tests/durations.txt)")
     parser.add_argument("--dry-run", action="store_true",
                         help="print the new table instead of writing it")
+    parser.add_argument("--estimate", action="store_true",
+                        help="print the expected seconds of each test path "
+                             "read from stdin")
+    parser.add_argument("--shards", action="store_true",
+                        help="with --estimate, one line per shard of a "
+                             "sharded Python file")
+    parser.add_argument("--stable", action="store_true",
+                        help="with --estimate, pin the weights for test parts")
     args = parser.parse_args(argv)
+    if args.stable and not args.estimate:
+        parser.error("--stable requires --estimate")
+    if args.estimate:
+        return print_estimate(args)
 
     records = args.records or default_records()
     if records is None or not records.is_file():
@@ -154,6 +274,26 @@ def main(argv):
         sys.stdout.write(output)
     else:
         args.durations.write_text(output)
+    return 0
+
+
+def print_estimate(args):
+    # An estimate never fails a test run: no records or no table only means
+    # less to go on.
+    try:
+        table_text = args.durations.read_text()
+    except OSError:
+        table_text = ""
+    _header, table = parse_table(table_text)
+    records = args.records or default_records()
+    paths = [line.strip() for line in sys.stdin if line.strip()]
+    if args.stable:
+        custom_store = args.records is not None or bool(os.environ.get("ORC_TEST_RECORDS"))
+        weights = stable_weights(records, table_text, custom_store=custom_store)
+    else:
+        weights = recorded_weights(records)
+    for line in estimate(paths, table, weights["python"], weights["browser"], args.shards):
+        print(line)
     return 0
 
 

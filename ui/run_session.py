@@ -402,7 +402,11 @@ class RunSession:
 
     @cached_property
     def _turn(self):
-        return headless_session.turn_state(self.run_dir) if self.headless else None
+        if not self.headless:
+            return None
+        return headless_session.turn_state(
+            self.run_dir, meta=self.meta,
+            pending_question=lambda: bool(claude_question_snapshot(self.run_dir, self.meta)))
 
     @property
     def _headless_activity(self):

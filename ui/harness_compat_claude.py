@@ -523,7 +523,7 @@ def launch_failures(claude):
     (reserved / "inputs" / "start-prompt.txt").write_text(brief + "\n")
     meta = {
         "runId": run_id, "source": "prompt", "title": brief, "mainRepoPath": str(claude.work),
-        "repoPath": str(claude.work), "mode": "gated", "phase": "grilling", "status": "running",
+        "repoPath": str(claude.work), "mode": "gated", "phase": "launching", "status": "running",
         "harness": "claude", "sessionId": session_id, "sessionBackend": "headless",
         "titlePending": True, "launchedBy": "orc-ui"}
     (reserved / "meta.json").write_text(json.dumps(meta))

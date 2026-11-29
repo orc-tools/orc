@@ -26,9 +26,9 @@ template.
 - **Standalone (`/orc-docs`):** adopt the run (`phase=docs,status=running` when
   no arg), write `pr-body.md`, and offer Notion only when invoked bare (`Skip
   (Recommended)` default, printing the run link first).
-- **Notion / Tech doc (`notion|both|techdoc` or chat request):** Notion is
-  strictly opt-in — this is the only way a Notion doc gets made, and a run at a
-  gate must never change its `phase` or `status`. Read
+- **Notion / Tech doc (`notion|both|techdoc` or chat request):** A chat request
+  authorizes a private draft. On a plan's Share menu, the exporter chooses the audience.
+  A run at a gate must never change its `phase` or `status`. Read
   [references/notion-and-techdoc.md](references/notion-and-techdoc.md) (including
   **plan doc** — a completed planning session, never the feature or spike
      shape, plus recorded `docs` worker leases) and follow it.

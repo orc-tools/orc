@@ -423,6 +423,8 @@ def build(items, calls, subagents, billed, price, live=False, now=None, workers=
 
     run_bill, run_spent, agents, helpers = Bill(), dict.fromkeys(ACTIVITIES, 0.0), [], []
     for row in subagents:
+        if row.get("kind") == "orchestrator":
+            continue
         bill = Bill()
         for key, entry in billed.get(row.get("id"), ()):
             # A message a subagent shares with its parent is billed once.

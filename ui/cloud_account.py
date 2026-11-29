@@ -46,7 +46,8 @@ PUSH_DELAY = 3
 MAX_PENDING = 32
 TOP_KEYS = ("branch", "review", "shipAction", "offerOtherShipActions", "offerShipWhenDone", "prPushAction")
 UI_KEYS = ("sounds", "eventSounds", "archiveSettledAssetsDays", "prPoll", "projectOrder",
-           "modelPins", "planRenewalDays", "hiddenServerProjects", "notifications")
+           "modelPins", "planRenewalDays", "hiddenServerProjects",
+           "pinnedServerProjects", "notifications")
 SECTIONS = ("worktree", "ui", "repos")
 # Settings that fit one computer's hardware, agents and accounts are not
 # synced, so each computer keeps its own: Orchestrate's rules and presets

@@ -1,5 +1,6 @@
 /* Basics uses paper, ink and one accent. Factory shows a delegation chart.
-   Send-offs, the radio station and chime use Orc's defaults. */
+   Send-offs are its own (scene.js): type and line, no characters. The radio
+   station and chime use Orc's defaults. */
 :root[data-basics] {
   color-scheme: light;
   --bg: #ffffff; --panel: #f7f7f5; --border: #cdcdc9;
@@ -72,6 +73,7 @@
   --orc-radius-sm: 6px; --orc-radius-md: 10px;
   --run-row-radius: 8px;
   --tab-radius: 8px;
+  --tab-hover-indicator-color: color-mix(in srgb, var(--heading) 8%, transparent);
   --composer-radius: 14px;
   --chat-bubble-radius: 16px;
   --card-radius: 10px;
@@ -106,6 +108,10 @@
   --note-radius: 10px;
   --note-rule: transparent; --note-lean: 0; --note-fold: 0px; --note-tape: none;
   --note-shadow: none; --note-shadow-raised: none;
+}
+
+:root[data-basics] #tabs button:not(.active):hover {
+  color: var(--heading);
 }
 
 :root[data-basics] #run-panel-tabs [role="tab"][aria-selected="true"]:not([aria-disabled="true"]) {

@@ -228,9 +228,10 @@ main:has(#head:not([hidden])) {
 .typing-fx {
   position: fixed; inset: 0; z-index: var(--z-sidebar); width: auto; height: auto;
   margin: 0; padding: 0; border: 0; background: none; overflow: hidden; pointer-events: none;
+  contain: layout style;
 }
 .typing-fx > * { position: absolute; left: var(--x); top: var(--y); line-height: 1; white-space: nowrap; }
-#typing-fx-mirror { position: fixed; top: 0; left: 0; visibility: hidden; pointer-events: none; overflow: hidden; }
+#typing-fx-mirror { position: fixed; top: 0; left: 0; visibility: hidden; pointer-events: none; overflow: hidden; contain: layout style; }
 @media (forced-colors: active), print { .typing-fx { display: none; } }
 /* Same accent offer recipe as #restore-sessions below: the page still works,
    it just runs the scripts from before Orc updated, or a newer public
@@ -315,6 +316,8 @@ main:has(#head:not([hidden])) {
 #links button:not(:disabled):hover:not(:where(.run-group-line *)) { background: var(--button-hover-chip); border-color: var(--accent); color: var(--heading); }
 /* the GitHub mark leads the label here too — same gap rationale as .pr-tag */
 #links a.pr-link, #links .linear-ticket, #links a.slack-review, #links a.harness-thread { display: inline-flex; align-items: center; gap: 4px; }
+#links a.pr-link.is-prior { opacity: .72; }
+#links a.pr-link.is-prior:hover, #links a.pr-link.is-prior:focus-visible { opacity: 1; }
 #links a.harness-thread svg { width: 1em; height: 1em; flex-shrink: 0; }
 #links .worktree-app-chip, #links .qa-chip { display: inline-flex; align-items: center; gap: 4px; }
 #links .worktree-app-chip svg, #links .qa-chip svg { flex-shrink: 0; }
@@ -630,7 +633,7 @@ main:has(#head:not([hidden])) {
    focus-visible outline inside the scroll clip, gutter stays at 22px.
    isolation keeps the pill's negative z-index behind the labels only. */
 #tabs { position: relative; isolation: isolate; display: flex; gap: 2px; min-width: 0; overflow-x: auto; padding: 0 4px; margin: 0 -4px; }
-#tabs > :not(button):not(.tab-indicator) { display: contents; }
+#tabs > :not(button):not(.tab-indicator):not(.tab-hover-indicator) { display: contents; }
 #tabs button {
   border: var(--tab-border-width, 0px) solid transparent; border-radius: var(--tab-radius, 0px);
   background: var(--tab-bg, none); color: var(--muted-strong); cursor: var(--orc-cursor-pointer, pointer);
@@ -652,6 +655,22 @@ main:has(#head:not([hidden])) {
 }
 #tabs .tab-indicator.visible { opacity: 1; }
 #tabs .tab-indicator.instant { transition: none; }
+/* Shared hover pill behind the active indicator (z-index: -2 < -1), so it
+   glides out from behind the active pill and tucks back in. Themes opt in
+   by setting --tab-hover-indicator-color; transparent keeps others unchanged. */
+#tabs .tab-hover-indicator {
+  position: absolute; z-index: -2; top: 5px; bottom: 5px; left: 0; width: var(--tab-hover-width, 0);
+  height: var(--tab-indicator-height, auto); border-radius: var(--tab-radius, 6px);
+  background: var(--tab-hover-indicator-color, transparent); pointer-events: none;
+  box-sizing: border-box;
+  opacity: 0; transform: translate3d(var(--tab-hover-x, 0), 0, 0);
+  transition: transform .2s cubic-bezier(.22, 1, .36, 1), width .2s cubic-bezier(.22, 1, .36, 1), opacity .14s ease-out;
+}
+#tabs .tab-hover-indicator.visible { opacity: 1; }
+#tabs .tab-hover-indicator.instant { transition: none; }
+@media (prefers-reduced-motion: reduce) {
+  #tabs .tab-hover-indicator { transition: none; }
+}
 /* The design system pads the trigger 10px on both sides, which leaves the
    chevron hard against the right edge. */
 orc-select::part(trigger) { padding-inline-end: 14px; }

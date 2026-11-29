@@ -285,6 +285,7 @@
 :root[data-ocean] .run:has(.state-reviewing, .state-done) .name::before { color: var(--purple); box-shadow: var(--ocean-lamp-on); }
 :root[data-ocean] .run:has(.state-ready) .name::before { color: var(--green); box-shadow: var(--ocean-lamp-on); }
 :root[data-ocean] .run:has(.state-started, .state-waiting) .name::before { color: var(--orange); box-shadow: var(--ocean-lamp-on); }
+:root[data-ocean] .run:has(.state-idle) .name::before { color: var(--yellow); box-shadow: var(--ocean-lamp-on); }
 :root[data-ocean] .run:has(.state-cancelled) .name::before { color: var(--red); box-shadow: var(--ocean-lamp-on); }
 :root[data-ocean] .run:has(.state-blocked) .name::before { color: var(--ocean-lure); box-shadow: var(--ocean-lamp-alert); }
 :root[data-ocean] .run[data-unread] .name::before { color: var(--ocean-lure); box-shadow: var(--ocean-lamp-alert); }

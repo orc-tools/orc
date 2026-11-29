@@ -27,7 +27,7 @@ const CHAT_ACTIONS = {
 };
 
 export const shipWhenDoneAbout = action =>
-  `skips planning and ${COMPOSER_ACTIONS[action] || 'takes the project’s Ship action'} as soon as the build finishes`;
+  `builds without a plan, then ${COMPOSER_ACTIONS[action] || 'takes the project’s Ship action'} without stopping at Ship`;
 
 defineLaunchIconToggle('orc-auto-merge-toggle', {
   label: 'Ship when done',

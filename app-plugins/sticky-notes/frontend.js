@@ -5,6 +5,7 @@
 // size and stacking order live in its ticket file, so the board looks the same
 // after a reload and on every client.
 import { $, announce, esc, runs, toast } from '/js/core.js';
+import { hideContextMenu, showContextMenu } from '/js/context-menu.js';
 import { launchAttempts } from '/js/launch-attempts.js';
 import { reducedMotion } from '/js/motion.js';
 import { TICKET_STATUS_LABELS, lookForId, noteLook, ticketKey } from '/js/tickets.js';
@@ -260,6 +261,7 @@ let hooks = { add() {}, removed() {}, updated() {} };
 let tickets = [];
 let loaded = false;
 let loadGeneration = 0;
+let lastListing = null;
 let drafts = [];
 let editingId = null;
 let gesture = null;
@@ -408,6 +410,7 @@ async function postJson(path, body, options = {}) {
     error.status = response.status;
     throw error;
   }
+  if (lastListing) lastListing.applied = false;
   return data;
 }
 
@@ -451,6 +454,8 @@ function unmountStickyNotes() {
   drafts = [];
   pendingEdits.clear();
   loaded = false;
+  lastListing = null;
+  loadGeneration++;
   gesture = null;
   menuTarget = null;
   pendingReveal = null;
@@ -487,13 +492,15 @@ function mountStickyNotes({ view, add, removed, updated }, parentSignal) {
   board = document.createElement('section');
   board.className = 'nc-notes';
   board.setAttribute('aria-label', 'Sticky notes');
-  board.innerHTML = `<p class="nc-notes-broken" role="alert" hidden></p>
+  board.innerHTML = `<span class="nc-note-landing" aria-hidden="true"></span>
+    <p class="nc-notes-broken" role="alert" hidden></p>
     <p id="nc-notes-help" class="sr-only">Enter adds the note to the prompt. Arrow keys move it, Alt with arrow keys resizes it, F2 edits it, paste attaches an image, Delete removes it, and Shift+F10 opens its menu.</p>`;
   scroll.append(tools, board);
   menu = document.createElement('div');
   menu.className = 'note-menu';
   menu.setAttribute('role', 'menu');
   menu.setAttribute('aria-label', 'Note actions');
+  menu.setAttribute('popover', 'manual');
   menu.hidden = true;
   document.body.append(menu);
   bindBoard(signal);
@@ -531,7 +538,7 @@ function mountStickyNotes({ view, add, removed, updated }, parentSignal) {
     if (host && !host.hidden) loadNotes();
   }, { signal });
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && host && !host.hidden) loadNotes();
+    if (document.visibilityState === 'visible' && host && !host.hidden) loadNotes({ background: true });
   }, { signal });
   return {
     show: showNotes,
@@ -551,7 +558,7 @@ export function showNotes() {
   if (loaded && !gesture && !editingId) renderNotes();
   loadNotes();
   clearInterval(refreshTimer);
-  refreshTimer = setInterval(() => { if (!host.hidden && !document.hidden) loadNotes(); }, REFRESH_MS);
+  refreshTimer = setInterval(() => { if (!host.hidden && !document.hidden) loadNotes({ background: true }); }, REFRESH_MS);
 }
 
 export function hideNotes() {
@@ -718,17 +725,25 @@ async function flushDetachedPending(signal) {
   }
 }
 
-async function loadNotes() {
+async function loadNotes({ background = false } = {}) {
+  if (!background && lastListing) lastListing.applied = false;
   const generation = ++loadGeneration;
   await flushPending();
   if (!board || generation !== loadGeneration) return;
-  let data;
+  let listing = lastListing;
   try {
-    const response = await fetch('/api/tickets?full=1', { cache: 'no-store' });
-    if (!response.ok) throw new Error('tickets unavailable');
-    data = await response.json();
+    const response = await fetch('/api/tickets?full=1', {
+      cache: 'no-store',
+      headers: listing?.etag ? { 'If-None-Match': listing.etag } : {},
+    });
+    if (response.status === 304 && listing) {
+      if (background && listing.applied) return;
+    } else {
+      if (!response.ok) throw new Error('tickets unavailable');
+      listing = { data: await response.json(), etag: response.headers.get('ETag') };
+    }
   } catch {
-    if (board && generation === loadGeneration) {
+    if (board && generation === loadGeneration && (!background || !loaded)) {
       renderNotes();
       settlePendingEditRestore(true);
       if (!loaded) {
@@ -740,6 +755,7 @@ async function loadNotes() {
     return;
   }
   if (!board || generation !== loadGeneration) return;
+  const { data } = listing;
   const imageBusyIds = new Set([...noteUploadCounts.keys(), ...noteImageQueues.keys()]);
   const merged = mergeLoadedTickets(data.tickets, tickets, pendingEdits, {
     gestureId: gesture?.id,
@@ -753,6 +769,9 @@ async function loadNotes() {
     persistPending();
   }
   tickets = merged.tickets;
+  lastListing = listing;
+  listing.applied = !gesture && !imageBusyIds.size && ![...pendingEdits.values()].some(
+    edit => edit.note || (!edit.editing && edit.body !== undefined));
   loaded = true;
   // A ticket file that will not parse is still text someone wrote, so the
   // board says so rather than quietly showing fewer notes.
@@ -1095,6 +1114,7 @@ export function nextNotePlacement() {
 
 export function noteFiled(ticket) {
   if (!board || !ticket?.id) return;
+  if (lastListing) lastListing.applied = false;
   clearConsumedId(ticket.id);
   tickets = [...tickets.filter(entry => entry.id !== ticket.id), ticket];
   renderNotes();
@@ -1706,6 +1726,7 @@ function releaseConsume(key, { restoreIds = [], deletedIds = [] } = {}) {
   if (deleted.length) {
     const removed = new Set(deleted);
     loadGeneration++;
+    lastListing = null;
     tickets = tickets.filter(ticket => !removed.has(ticket.id));
     let changedPending = false;
     for (const id of removed) {
@@ -2050,6 +2071,20 @@ function bindHandout(handout, signal) {
   if (!handout) return;
   let peel = null;
   let suppressClick = false;
+  const landing = board.querySelector('.nc-note-landing');
+  function fitLanding() {
+    if (!peel?.ghost) return;
+    // A tall board scrolls past the desktop handout. Limit its painted edge
+    // to the visible drop area while keeping the whole board scrollable.
+    if (getComputedStyle(handout).position === 'absolute') {
+      const rect = board.getBoundingClientRect();
+      landing.style.height = `${Math.max(0, Math.min(rect.height, handout.getBoundingClientRect().top - 16 - rect.top))}px`;
+    } else {
+      landing.style.height = '';
+    }
+  }
+  host.querySelector('.nc-scroll').addEventListener('scroll', fitLanding, { passive: true, signal });
+  window.addEventListener('resize', fitLanding, { signal });
   handout.addEventListener('pointerdown', event => {
     if (event.button !== 0) return;
     peel = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, ghost: null };
@@ -2076,6 +2111,7 @@ function bindHandout(handout, signal) {
     peel.ghost.style.translate = `${left}px ${top}px`;
     peel.last = { left, top };
     scrollerEdge(event);
+    fitLanding();
   });
   const finish = event => {
     if (!peel || event.pointerId !== peel.pointerId) return;
@@ -2130,7 +2166,7 @@ function openMenu(element, x, y) {
     item.disabled ? ' aria-disabled="true"' : ''}${item.danger ? ' class="is-danger"' : ''}>
       <span class="note-menu-label">${esc(item.label)}</span>${item.hint ? `<kbd class="note-menu-hint" aria-hidden="true">${esc(item.hint)}</kbd>` : ''}
     </button>`).join('');
-  menu.hidden = false;
+  showContextMenu(menu);
   const box = menu.getBoundingClientRect();
   const anchor = element.getBoundingClientRect();
   const left = x ?? anchor.left + 18;
@@ -2143,7 +2179,7 @@ function openMenu(element, x, y) {
 
 function closeMenu({ refocus = false } = {}) {
   if (!menu || menu.hidden) return;
-  menu.hidden = true;
+  hideContextMenu(menu);
   const element = menuTarget && noteElement(menuTarget);
   element?.classList.remove('is-menu-open');
   if (refocus) element?.focus();

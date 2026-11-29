@@ -19,23 +19,31 @@ def moves(destinations):
             for state, targets in destinations.items()}
 
 
+SHIP_REVIEW = "ship-review"
+SHIP_GATE_PHASES = ("ship", SHIP_REVIEW)
+
+LAUNCH_PHASES = ("launching", "grilling")  # Older launchers wrote "grilling".
+LAUNCH_DESTINATIONS = "clarification planning plan build local-review qa-hub ship done"
+
+
 PHASE = moves({
-    "unset": "grilling clarification planning plan build local-review qa-hub ship done",
-    "grilling": "clarification planning plan build local-review qa-hub ship done",
+    "unset": " ".join((*LAUNCH_PHASES, LAUNCH_DESTINATIONS)),
+    **dict.fromkeys(LAUNCH_PHASES, LAUNCH_DESTINATIONS),
     "clarification": "plan build ship done",
     "planning": "plan build done",
     "plan": "clarification build verify ship present recap done",
-    "build": "plan review verify mvp qa ship present recap done",
+    "build": "plan review verify mvp qa ship ship-review present recap done",
     "review": "build verify mvp qa ship present recap done",
     "verify": "build ship done",
     "qa": "build review present recap ship done",
     "mvp": "build qa review present recap ship done",
     "recap": "build present ship done",
     "present": "build recap ship done",
-    "ship": "build done",
+    "ship": "build ship-review done",
+    SHIP_REVIEW: "build done",
     "qa-hub": "done",
     "local-review": "done",
-    "done": "grilling plan ship qa-hub",
+    "done": "launching plan ship qa-hub",
 })
 STATUS = moves({
     "unset": "running awaiting-gate escalated complete cancelled merged failed merging",
@@ -49,7 +57,7 @@ STATUS = moves({
     "complete": "running awaiting-gate escalated merging merged cancelled",
     "failed": "running awaiting-gate complete cancelled",
     "cancelled": "",
-    "merged": "",
+    "merged": "running",
     "merged-to-parent": "",
 })
 
@@ -60,7 +68,7 @@ def state(meta):
 
 SETTLED = {"complete", "failed", "cancelled", "merged", "merged-to-parent"}
 REOPEN = {
-    "grilling": {"running"}, "plan": {"running", "escalated"},
+    "launching": {"running"}, "plan": {"running", "escalated"},
     "ship": {"running", "escalated"}, "qa-hub": {"awaiting-gate"},
 }
 
@@ -74,8 +82,12 @@ def validate(before, after, *, owner, caller):
     # Historical delivery helpers could leave a merged run at its final gate.
     if status == next_status == "merged" and next_phase == "done" and phase in ("ship", "recap", "present"):
         return
-    if status in ("cancelled", "merged", "merged-to-parent"):
+    if status in ("cancelled", "merged-to-parent"):
         refuse("run", owner, caller, before, after)
+    if status == "merged":
+        if after != ("launching", "running"):
+            refuse("run", owner, caller, before, after)
+        return
     if phase != next_phase:
         advance(PHASE, phase, next_phase, **context)
         if next_phase == "done" and next_status not in SETTLED:

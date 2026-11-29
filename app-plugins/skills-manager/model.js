@@ -191,8 +191,11 @@ const STATE_WORDS = {
   extra: 'extra copy',
   excluded: 'not linked',
   disabled: 'paused',
+  hidden: 'hidden harness',
+  shared: 'via .agents',
+  duplicate: 'duplicate',
 };
-const STATE_GLYPHS = { synced: '✓', missing: '+', diverged: '≠', broken: '!', extra: '•' };
+const STATE_GLYPHS = { synced: '✓', missing: '+', diverged: '≠', broken: '!', extra: '•', shared: '✓', duplicate: '•' };
 
 export function stateWord(state) {
   return STATE_WORDS[state] || 'not linked';
@@ -205,7 +208,7 @@ export function stateGlyph(state) {
 // A state that needs the user: a link Orc wants and cannot vouch for, or a
 // copy sitting where no link is wanted.
 export function stateNeedsHelp(state) {
-  return state === 'missing' || state === 'diverged' || state === 'broken' || state === 'extra';
+  return state === 'missing' || state === 'diverged' || state === 'broken' || state === 'extra' || state === 'duplicate';
 }
 
 const SIGIL_EDGES = [[0, 1], [0, 3], [0, 4], [1, 3], [1, 4], [3, 4], [3, 6], [3, 7], [4, 6], [4, 7], [6, 7]];
@@ -277,4 +280,139 @@ export function splitFrontMatter(text) {
     fields: fields.map(([key, value]) => [key, value.replace(/^(["'])(.*)\1$/, '$2')]),
     body: source.slice(match[0].length),
   };
+}
+
+// "A", "A and B", "A, B and C"; past three names it counts instead.
+export function listWords(names, noun = 'harness', nouns = `${noun}es`) {
+  const items = (Array.isArray(names) ? names : []).filter(Boolean);
+  if (items.length > 3) return `${items.length} ${nouns}`;
+  if (items.length <= 1) return items[0] || '';
+  return `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`;
+}
+
+function targetName(id, targets) {
+  const target = (targets || []).find(t => t.id === id);
+  return target ? (target.shortLabel || target.label || id) : id;
+}
+
+// The harnesses the user cares about, in their own order. A snapshot from
+// before `cared` existed counts every harness as cared.
+export function caredTargets(targets) {
+  return (Array.isArray(targets) ? targets : []).filter(t => t.cared ?? t.defaultEnabled ?? true);
+}
+
+const TIDY_ORDER = ['keep-newest', 'remove-duplicate', 'link', 'update'];
+const TIDY_BUTTONS = { 'keep-newest': 'Keep newest', 'remove-duplicate': 'Remove duplicate', link: 'Link', update: 'Update' };
+const TIDY_DONE = { 'keep-newest': 'Kept the newest copy of', 'remove-duplicate': 'Removed the duplicate of', link: 'Linked', update: 'Updated' };
+
+export function tidyDoneWord(kind) {
+  return TIDY_DONE[kind] || 'Tidied';
+}
+
+// What a row says about a skill that needs tidying, in words, and the one fix
+// its button makes. Null when the skill needs nothing.
+export function tidyMeta(skill, targets = []) {
+  const tidy = skill?.tidy;
+  if (!tidy || skill.kind === 'orc-plugin') return null;
+  const names = ids => listWords((ids || []).map(id => targetName(id, targets)));
+  const meta = (text, tone, kind = tidy.kind) => ({ text, tone, kind, button: TIDY_BUTTONS[kind] || 'Sync' });
+  if (tidy.kind === 'keep-newest') {
+    const copies = Number(skill.distinctDigests) || 0;
+    if (copies <= 1 && (tidy.brokenTargets || []).length) {
+      return { ...meta(`Broken link in ${names(tidy.brokenTargets)}`, 'bad'), button: 'Link' };
+    }
+    return meta(copies > 2 ? `${copies} different copies` : 'Two different copies', 'bad');
+  }
+  if (tidy.kind === 'remove-duplicate') return meta(`Twice in ${names(tidy.targets)}`, 'warn');
+  if (tidy.kind === 'update') return meta('Update ready', 'new');
+  if ((tidy.missing || []).length) return meta(`Missing in ${names(tidy.missing)}`, 'warn');
+  if ((tidy.brokenTargets || []).length) return meta(`Broken link in ${names(tidy.brokenTargets)}`, 'warn');
+  if ((tidy.extra || []).length) return meta(`Extra copy in ${names(tidy.extra)}`, 'warn');
+  const projects = (skill.projects || []).filter(p => p.state !== 'synced').map(p => p.name);
+  if (projects.length) return meta(`Missing in ${listWords(projects, 'project', 'projects')}`, 'warn');
+  return meta('Out of sync', 'warn');
+}
+
+// Where a skill lives, for the chip beside its name.
+export function whereLabel(skill) {
+  if (!skill || skill.kind === 'orc-plugin') return '';
+  const projects = (skill.projects || []).map(p => p.name);
+  const named = projects.length === 1 ? projects[0] : `${projects.length} projects`;
+  if (skill.scope === 'project') return projects.length ? named : 'No project';
+  return projects.length ? `Global + ${named}` : 'Global';
+}
+
+// What a row says about a skill with nothing to do.
+export function goodWords(skill, targets = []) {
+  if (!skill) return '';
+  if (skill.kind === 'orc-plugin') return `From ${skill.pluginOwner?.name || 'an Orc plugin'}`;
+  if (skill.enabled === false || skill.syncStatus === 'paused') return 'Paused';
+  if (skill.scope === 'project') {
+    const projects = (skill.projects || []).map(p => p.name);
+    return projects.length ? `In ${listWords(projects, 'project', 'projects')}` : 'In no project';
+  }
+  const cared = caredTargets(targets);
+  const linked = (skill.instances || []).filter(i => i.state === 'synced' || i.state === 'shared').map(i => i.targetId);
+  const inCared = cared.filter(t => linked.includes(t.id));
+  if (!inCared.length) return 'Not linked';
+  if (inCared.length === cared.length && cared.length > 1) return `In all ${cared.length}`;
+  return `In ${listWords(inCared.map(t => t.shortLabel || t.label))}`;
+}
+
+// The line beside Sync all: how many skills need tidying and what one press
+// does about them.
+export function tidyLine(summary = {}, { allowNetwork = true } = {}) {
+  const count = Number(summary.tidy) || 0;
+  if (!count) return { lead: '', text: '' };
+  const kinds = summary.tidyKinds || {};
+  const parts = [];
+  if (kinds.link) parts.push('links what is missing');
+  const dupes = Number(summary.duplicates) || Number(kinds['remove-duplicate']) || 0;
+  if (dupes) parts.push(`removes ${dupes} ${plural(dupes, 'duplicate')}`);
+  if (kinds.update && allowNetwork) parts.push(`updates ${kinds.update}`);
+  const newest = summary.newestOf || [];
+  const newestCount = newest.length || Number(kinds['keep-newest']) || 0;
+  if (newestCount) parts.push(newestCount === 1 && newest[0] ? `keeps the newest copy of ${newest[0]}` : `keeps the newest copy of ${newestCount} skills`);
+  return {
+    lead: `${count} ${plural(count, 'skill needs', 'skills need')} tidying.`,
+    text: parts.length ? `Sync all ${parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0]}.` : '',
+  };
+}
+
+// The list's three groups after the filter and search: skills that need
+// tidying, skills with nothing to do, and the ones you ignored.
+export function listSections(skills, { filter = 'all', query = '' } = {}) {
+  const shown = filterSkills(skills, { filter, query });
+  const rank = s => TIDY_ORDER.indexOf(s.tidy.kind);
+  return {
+    // The loudest fix first, as Sync all makes them; the store's order within each.
+    tidy: shown.filter(s => s.tidy && !s.ignored && s.kind !== 'orc-plugin').sort((a, b) => rank(a) - rank(b)),
+    good: shown.filter(s => !s.tidy || s.kind === 'orc-plugin'),
+    ignored: shown.filter(s => s.tidy && s.ignored && s.kind !== 'orc-plugin'),
+  };
+}
+
+// The line at the top: how many skills, linked into how much.
+export function headline(snapshot) {
+  const skills = snapshot?.skills || [];
+  const harnesses = caredTargets(snapshot?.targets).length;
+  const projects = new Set(skills.flatMap(s => (s.projects || []).map(p => p.projectId || p.name))).size;
+  const into = [
+    harnesses ? `${harnesses} ${plural(harnesses, 'harness', 'harnesses')}` : '',
+    projects ? `${projects} ${plural(projects, 'project')}` : '',
+  ].filter(Boolean);
+  return {
+    count: `${skills.length} ${plural(skills.length, 'skill')}`,
+    rest: into.length ? ` linked into ${into.join(' and ')}.` : '.',
+  };
+}
+
+const INTERVAL_WORDS = { '6h': 'every 6 hours', daily: 'every day', weekly: 'every week' };
+
+export function cadenceLine(lastIso, interval, now = Date.now(), relative = null) {
+  const every = INTERVAL_WORDS[interval];
+  const at = lastIso ? new Date(lastIso).getTime() : NaN;
+  if (!Number.isFinite(at)) return every ? `Checks for updates ${every}.` : 'Checks for updates only when you ask.';
+  const ago = relative ? relative(new Date(at)) : `${Math.max(0, Math.round((now - at) / 60000))} minutes ago`;
+  return every ? `Checked for updates ${ago}, and again ${every}.` : `Checked for updates ${ago}.`;
 }

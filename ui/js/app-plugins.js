@@ -1,6 +1,6 @@
-import { availableThemes, defaultTheme, chooseFunMode, paintedFunMode, previewFunMode, savedFunMode } from './fun-modes.js';
+import { availableThemes, defaultTheme, chooseFunMode, paintedFunMode, pendingFunMode, previewFunMode, savedFunMode, setThemeLoader } from './fun-modes.js';
 import { clearThemeComponents, registerThemeComponents, unregisterThemeComponents } from './theme-components.js';
-import { setBuiltinSignedIn } from './harnesses.js';
+import { setBuiltinSignedIn, setClaudeSignedIn, setCodexSignedIn } from './harnesses.js';
 
 const active = new Map();
 const commands = new Map();
@@ -190,6 +190,146 @@ function startOrder(wanted) {
   return order;
 }
 
+// A package's hooks into the shell, which `activate` receives.
+function pluginContext(plugin, running) {
+  const { controller, requires } = running;
+  return {
+    signal: controller.signal, base: plugin.base,
+    requires: Object.fromEntries(requires.map(need => [need, active.get(need)?.module])),
+    commands: read => commands.set(plugin.id, read),
+    accounts: mount => { if (!controller.signal.aborted) accountCards.set(plugin.id, mount); },
+    settings: (mount, { wide = false, paired = false } = {}) => {
+      if (controller.signal.aborted) return;
+      settingsCards.set(plugin.id, mount);
+      if (paired) pairedSettings.add(plugin.id);
+      if (wide) wideSettings.add(plugin.id);
+    },
+    view: value => { if (!controller.signal.aborted) views.set(plugin.id, value); },
+    notes: factory => {
+      if (controller.signal.aborted) return;
+      notesProviders.set(plugin.id, factory);
+      syncNotesMount();
+    },
+    status: value => {
+      if (controller.signal.aborted) return;
+      if (value) statuses.set(plugin.id, value); else statuses.delete(plugin.id);
+      window.dispatchEvent(new Event('orc-plugin-status'));
+    },
+  };
+}
+
+// Everything a package registered goes with it.
+async function stopPlugin(id, running) {
+  running.controller.abort();
+  await running.dispose?.();
+  running.style?.remove();
+  if (running.theme) unregisterThemeComponents(running.theme);
+  commands.delete(id);
+  statuses.delete(id);
+  accountCards.delete(id);
+  settingsCards.delete(id);
+  pairedSettings.delete(id);
+  wideSettings.delete(id);
+  views.delete(id);
+  if (notesProviders.delete(id)) syncNotesMount();
+}
+
+// A theme package is listed from the start, but its stylesheet, components
+// and frontend load only once the theme is needed: painted, saved, picked or
+// previewed. Every theme frontend only paints its own theme. The required
+// theme's sheet holds the base palette every other theme builds on, so it is
+// always needed. Callers share one load; a load the package was stopped
+// during stops quietly, and a failed one is not kept, so the next need tries
+// again.
+const themeRunning = themeId => [...active.values()].find(running => running.theme === themeId) || null;
+
+function loadTheme(running) {
+  if (!running.ready) {
+    const ready = activateTheme(running);
+    running.ready = ready;
+    ready.then(() => { running.loaded = true; }, () => { if (running.ready === ready) running.ready = null; });
+  }
+  return running.ready;
+}
+
+async function activateTheme(running) {
+  const { plugin, controller } = running;
+  const theme = plugin.contributes.theme;
+  const current = () => !controller.signal.aborted && active.get(plugin.id) === running;
+  try {
+    for (const need of running.requires) {
+      const required = active.get(need);
+      if (required?.theme) await loadTheme(required);
+    }
+    if (!current()) return;
+    const frontend = plugin.contributes.frontend ? import(plugin.base + plugin.contributes.frontend) : null;
+    const components = theme.components ? import(plugin.base + theme.components) : null;
+    frontend?.catch(() => {});
+    components?.catch(() => {});
+    // The startup script wrote the painted theme's link, and a page back from
+    // the cache keeps the links it loaded.
+    const existing = document.querySelector(`link[data-app-plugin-style="${CSS.escape(plugin.id)}"]`);
+    const style = existing || document.createElement('link');
+    style.rel = 'stylesheet';
+    if (!existing) style.href = plugin.base + theme.css;
+    style.dataset.appPluginStyle = plugin.id;
+    running.style = style;
+    if (!existing) {
+      const loaded = new Promise((resolve, reject) => {
+        style.onload = resolve;
+        style.onerror = () => reject(new Error(`${plugin.name || plugin.id}: ${theme.css} did not load.`));
+      });
+      document.head.append(style);
+      await loaded;
+    }
+    if (!current()) return;
+    if (components) {
+      try {
+        const compModule = await components;
+        if (!current()) return;
+        registerThemeComponents(theme.id, compModule?.default || compModule);
+      } catch (compError) {
+        console.warn(`[orc-theme] ${theme.id} components: ${compError?.message || compError}`);
+      }
+    }
+    if (frontend) {
+      const module = await frontend;
+      if (!current()) return;
+      running.module = module;
+      const dispose = await module.activate(pluginContext(plugin, running));
+      // Stopped while it activated: the stop found nothing to dispose of.
+      if (controller.signal.aborted) {
+        await dispose?.();
+        return;
+      }
+      running.dispose = dispose;
+    }
+  } catch (error) {
+    if (!current()) return;
+    active.delete(plugin.id);
+    await stopPlugin(plugin.id, running);
+    plugin.error = String(error);
+    plugin.state = 'error';
+    window.dispatchEvent(new Event('orc-plugins-changed'));
+    throw error;
+  }
+}
+
+let startupSettled = false;
+let startupDone;
+const startup = new Promise(resolve => { startupDone = resolve; });
+
+// previewFunMode asks before it paints: null paints at once, a promise once
+// the theme has loaded. A theme asked for before the plugins first start
+// waits for them.
+function themeLoader(themeId) {
+  const running = themeRunning(themeId);
+  if (!running && !startupSettled) return startup.then(() => themeLoader(themeId));
+  if (!running || running.loaded) return null;
+  return loadTheme(running);
+}
+setThemeLoader(themeLoader);
+
 export function applyAppPlugins(state) {
   applying = applying.catch(() => {}).then(async () => {
     const paintedAtStart = document.documentElement.dataset.funMode;
@@ -210,114 +350,63 @@ export function applyAppPlugins(state) {
     }
     for (const [id, running] of [...active].reverse()) {
       if (!stopping.has(id)) continue;
-      running.controller.abort();
-      await running.dispose?.();
-      running.style?.remove();
-      if (running.theme) {
-        unregisterThemeComponents(running.theme);
-        document.documentElement.removeAttribute('data-' + running.theme);
-      }
-      commands.delete(id);
-      statuses.delete(id);
-      accountCards.delete(id);
-      settingsCards.delete(id);
-      pairedSettings.delete(id);
-      wideSettings.delete(id);
-      views.delete(id);
-      if (notesProviders.delete(id)) syncNotesMount();
+      // A theme that never loaded has nothing registered and no stylesheet.
       active.delete(id);
+      await stopPlugin(id, running);
+      if (running.theme) document.documentElement.removeAttribute('data-' + running.theme);
     }
     const starting = startOrder(wanted).filter(plugin => !active.has(plugin.id));
-    // Every frontend and theme component module downloads at once; activation still goes in order.
-    const modules = new Map(starting.filter(plugin => plugin.contributes?.frontend)
+    // Every frontend and theme component module downloads at once; activation
+    // still goes in order. A theme's own files wait until it is needed.
+    const modules = new Map(starting.filter(plugin => plugin.contributes?.frontend && !plugin.contributes?.theme)
       .map(plugin => [plugin.id, import(plugin.base + plugin.contributes.frontend)]));
     for (const loading of modules.values()) loading.catch(() => {});
-    const componentModules = new Map(starting.filter(plugin => plugin.contributes?.theme?.components)
-      .map(plugin => [plugin.id, import(plugin.base + plugin.contributes.theme.components)]));
-    for (const loading of componentModules.values()) loading.catch(() => {});
     for (const plugin of starting) {
       const controller = new AbortController();
       const requires = plugin.requires || [];
-      const running = { controller, digest: plugin.digest, requires };
+      const running = { controller, digest: plugin.digest, requires, plugin };
       try {
         const missing = requires.find(need => !active.has(need));
         if (missing) throw new Error(plugin.name + ' needs the ' + (state.plugins.find(other => other.id === missing)?.name || missing) + ' plugin.');
         const theme = plugin.contributes?.theme;
         if (theme) {
           running.theme = theme.id;
-          const existing = document.querySelector(`link[data-app-plugin-style="${plugin.id}"]`);
-          const style = existing || document.createElement('link');
-          style.rel = 'stylesheet';
-          style.href = plugin.base + theme.css;
-          style.dataset.appPluginStyle = plugin.id;
-          running.style = style;
-          if (!existing) {
-            const loaded = new Promise((resolve, reject) => { style.onload = resolve; style.onerror = reject; });
-            document.head.append(style);
-            await loaded;
-          }
-          if (theme.components) {
-            try {
-              const compModule = await componentModules.get(plugin.id);
-              registerThemeComponents(theme.id, compModule?.default || compModule);
-            } catch (compError) {
-              console.warn(`[orc-theme] ${theme.id} components: ${compError?.message || compError}`);
-            }
-          }
+          active.set(plugin.id, running);
+          continue;
         }
+        for (const need of requires) if (active.get(need).theme) await loadTheme(active.get(need));
         if (plugin.contributes?.frontend) {
           const module = await modules.get(plugin.id);
           running.module = module;
-          running.dispose = await module.activate({
-            signal: controller.signal, base: plugin.base,
-            requires: Object.fromEntries(requires.map(need => [need, active.get(need).module])),
-            commands: read => commands.set(plugin.id, read),
-            accounts: mount => { if (!controller.signal.aborted) accountCards.set(plugin.id, mount); },
-            settings: (mount, { wide = false, paired = false } = {}) => {
-              if (controller.signal.aborted) return;
-              settingsCards.set(plugin.id, mount);
-              if (paired) pairedSettings.add(plugin.id);
-              if (wide) wideSettings.add(plugin.id);
-            },
-            view: value => { if (!controller.signal.aborted) views.set(plugin.id, value); },
-            notes: factory => {
-              if (controller.signal.aborted) return;
-              notesProviders.set(plugin.id, factory);
-              syncNotesMount();
-            },
-            status: value => {
-              if (controller.signal.aborted) return;
-              if (value) statuses.set(plugin.id, value); else statuses.delete(plugin.id);
-              window.dispatchEvent(new Event('orc-plugin-status'));
-            },
-          });
+          running.dispose = await module.activate(pluginContext(plugin, running));
         }
         active.set(plugin.id, running);
       } catch (error) {
-        controller.abort();
-        await running.dispose?.();
-        running.style?.remove();
-        if (running.theme) unregisterThemeComponents(running.theme);
-        commands.delete(plugin.id);
-        statuses.delete(plugin.id);
-        accountCards.delete(plugin.id);
-        settingsCards.delete(plugin.id);
-        pairedSettings.delete(plugin.id);
-        wideSettings.delete(plugin.id);
-        views.delete(plugin.id);
-        if (notesProviders.delete(plugin.id)) syncNotesMount();
+        await stopPlugin(plugin.id, running);
         plugin.error = String(error);
         plugin.state = 'error';
       }
     }
-    const themes = availableThemes();
     let wantedSaved = saved;
     try { wantedSaved = localStorage.getItem('orcFunMode') || saved; } catch {}
-    const wantedPainted = document.documentElement.dataset.funMode !== paintedAtStart
+    // A pick still loading is what the page is about to paint.
+    const wantedPainted = pendingFunMode() || (document.documentElement.dataset.funMode !== paintedAtStart
       ? document.documentElement.dataset.funMode
-      : before;
-    if (!themes.some(theme => theme.id === wantedSaved)) chooseFunMode(defaultTheme(), wantedSaved);
-    previewFunMode(themes.some(theme => theme.id === wantedPainted) ? wantedPainted : defaultTheme());
+      : before);
+    const listed = id => availableThemes().some(theme => theme.id === id);
+    // The base, the saved and the painted theme load before anything paints;
+    // a theme that fails to load leaves the list, so ask again until none do.
+    for (let failed = true; failed;) {
+      failed = false;
+      const needed = new Set(availableThemes().filter(theme => theme.required).map(theme => theme.id));
+      for (const id of [wantedSaved, wantedPainted]) needed.add(listed(id) ? id : defaultTheme());
+      await Promise.all([...needed].map(id => {
+        const running = themeRunning(id);
+        return running && loadTheme(running).catch(() => { failed = true; });
+      }));
+    }
+    if (!listed(wantedSaved)) chooseFunMode(defaultTheme(), wantedSaved);
+    previewFunMode(listed(wantedPainted) ? wantedPainted : defaultTheme());
     syncAccountSlots();
     mountPluginSettingsCards(document.getElementById('settings-body'));
     window.dispatchEvent(new Event('orc-plugin-status'));
@@ -325,6 +414,11 @@ export function applyAppPlugins(state) {
     if (pluginSkills(state) !== skillsBefore) window.dispatchEvent(new Event('orc-skills-changed'));
   });
   return applying;
+}
+
+// Loads a listed theme's files without painting it.
+export function loadAppTheme(themeId) {
+  return themeLoader(themeId) || Promise.resolve();
 }
 
 // Opening Settings asks from several cards at once. Callers that ask while a
@@ -339,8 +433,10 @@ export function refreshAppPlugins() {
   entry.promise = (async () => {
     const response = await fetch('/api/app-plugins', { cache: 'no-store' });
     if (!response.ok) throw new Error('Could not read application plugins');
-    const { builtinHarnesses = [], ...state } = await response.json();
+    const { builtinHarnesses = [], claudeSignedIn: claudeReady, codexSignedIn: codexReady, ...state } = await response.json();
     for (const harness of builtinHarnesses) setBuiltinSignedIn(harness.id, harness.signedIn);
+    if (typeof claudeReady === 'boolean') setClaudeSignedIn(claudeReady);
+    if (typeof codexReady === 'boolean') setCodexSignedIn(codexReady);
     if (JSON.stringify(state) !== JSON.stringify(window.ORC_APP_PLUGINS)) await applyAppPlugins(state);
     else await applying;
     return state;
@@ -349,12 +445,10 @@ export function refreshAppPlugins() {
   return entry.promise;
 }
 
-let startupSettled = false;
-
 export const appPluginsSettled = () => startupSettled;
 
 export async function startAppPlugins() {
-  await applyAppPlugins(window.ORC_APP_PLUGINS).finally(() => { startupSettled = true; });
+  await applyAppPlugins(window.ORC_APP_PLUGINS).finally(() => { startupSettled = true; startupDone(); });
   window.addEventListener('focus', () => refreshAppPlugins().catch(() => {}));
   const poll = () => setInterval(() => refreshAppPlugins().catch(() => {}), 5000);
   let timer = poll();

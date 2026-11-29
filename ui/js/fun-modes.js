@@ -140,9 +140,17 @@ export function paintedFunMode() {
   return normalize(document.documentElement.dataset.funMode);
 }
 
-// Preview must not publish a host or cross-window preference.
-export function previewFunMode(name) {
-  name = normalize(name);
+// A theme's files load when it is first needed (ui/js/app-plugins.js). The
+// loader answers null when the theme can paint at once, or a promise that
+// settles once its stylesheet and frontend are in.
+let themeLoader = null;
+let previewTicket = 0;
+let pendingName = null;
+export function setThemeLoader(loader) { themeLoader = loader; }
+// The theme a preview is waiting to paint, so a repaint does not undo it.
+export const pendingFunMode = () => pendingName;
+
+function paintFunMode(name) {
   for (const [funModeName, funModeHooks] of funModeRegistry) {
     if (funModeName !== name) funModeHooks.paint(false);
   }
@@ -154,14 +162,35 @@ export function previewFunMode(name) {
   window.dispatchEvent(new Event('orc-theme-painted'));
 }
 
+// Preview must not publish a host or cross-window preference. A theme still
+// loading keeps the current one painted until it is ready, and only the
+// latest preview paints.
+export function previewFunMode(name) {
+  name = normalize(name);
+  const ticket = ++previewTicket;
+  let loading = null;
+  try { loading = themeLoader?.(name) || null; } catch {}
+  if (!loading) {
+    pendingName = null;
+    paintFunMode(name);
+    return Promise.resolve();
+  }
+  pendingName = name;
+  return loading.then(() => {
+    if (ticket !== previewTicket) return;
+    pendingName = null;
+    paintFunMode(normalize(name));
+    notifySyncArtifacts();
+  }, () => {
+    if (ticket === previewTicket) pendingName = null;
+  });
+}
+
 // Commits a picked theme over whatever the preview painted.
 export function chooseFunMode(name, startName) {
   name = normalize(name);
-  if (name === startName) {
-    previewFunMode(startName);
-    return;
-  }
-  previewFunMode(name);
+  if (name === startName) return previewFunMode(startName);
+  const painted = previewFunMode(name);
   try { localStorage.setItem('orcFunMode', name); } catch {}
   funModeSaved();
   const chosenAnnounce = funModeRegistry.get(name)?.announce
@@ -175,6 +204,7 @@ export function chooseFunMode(name, startName) {
       notifyAnnounce(previousAnnounce.off);
     }
   }
+  return painted;
 }
 
 export function defineFunMode({
@@ -507,7 +537,7 @@ export function funModeSaved() { funModeSavedListener(); }
 export function followFunMode(name) {
   const wanted = normalize(name);
   try { localStorage.setItem('orcFunMode', wanted); } catch {}
-  previewFunMode(wanted);
+  return previewFunMode(wanted);
 }
 
 window.addEventListener('storage', event => {

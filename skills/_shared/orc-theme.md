@@ -12,7 +12,7 @@ are the only exceptions.
 
 `app-plugins/swamp/tokens.json` is the machine-readable source for these declarations,
 `serve.py`'s gate-page template and fallbacks, `orc-ui`'s shell,
-first-party SVG assets, the deck, and DESIGN.md's register. Run
+first-party SVG assets, and DESIGN.md's register. Run
 `bin/orc-theme --write` after changing it; `bin/orc-theme` checks for drift.
 Only a hand-authored bespoke page (rare — see `render-page.md`'s escape hatch)
 still pastes this block into its inline CSS:
@@ -65,7 +65,7 @@ still pastes this block into its inline CSS:
   `--orange` = gate/needs attention; `--purple` = merged lineage; `--cyan` =
   syntax or informational data, never an interaction substitute.
 - Every state also names itself in text. Color is never the only signal.
-- Orc marks and deck illustrations may compose palette hues as
+- Orc marks may compose palette hues as
   first-party art. Those uses do not assign workflow meaning and must remain
   visually separate from labeled status UI.
 

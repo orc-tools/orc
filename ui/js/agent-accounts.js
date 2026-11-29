@@ -5,8 +5,11 @@
 // from the same parts and the same click handling.
 import { $, announce, esc, focusTemporarily } from './core.js';
 import { githubAccountHtml, mountGithubAccount, syncText } from './cloud-account.js';
+import { GITHUB_CLI_GUIDE, githubCliInstallCommand, githubCliSnapshot, githubCliState, loadGithubCli, postGithubCliAction } from './github-cli.js';
 import { harnessMark } from './agent-marks.js';
-import { builtinHarnesses, setBuiltinSignedIn } from './harnesses.js';
+import { fetchConfigData } from './config-data.js';
+import { builtinHarnesses, setBuiltinSignedIn, setClaudeSignedIn, setCodexSignedIn } from './harnesses.js';
+import { GITHUB_MARK_SVG } from './pr-badge.js';
 
 const POLL_MS = 3000;
 const WELCOME_DONE_KEY = 'orc.welcome.done';
@@ -109,19 +112,36 @@ function accountParts(row) {
   };
 }
 
+// A missing CLI's install command, with Copy and the vendor's guide. Only the
+// host can install, so a paired browser shows the sentence alone.
+const accountInstall = row => (row.state === 'missing' && !window.ORC_INSTANCE?.remote && row.install?.command ? row.install : null);
+// What a row says about itself, with the step its install command asks for.
+function accountDetailText(row) {
+  return accountInstall(row) ? `${row.detail || ''} Run this in a terminal, then check again.`.trim() : row.detail;
+}
+function accountInstallHtml(row) {
+  const install = accountInstall(row);
+  if (!install) return '';
+  const guide = /^https:\/\//.test(install.guide || '')
+    ? `<a href="${esc(install.guide)}" target="_blank" rel="noopener">Install guide</a>` : '';
+  return `<div class="agent-account-install"><code translate="no">${esc(install.command)}</code><orc-copy-button variant="ghost" size="compact" value="${esc(install.command)}" aria-label="${esc(`Copy the ${row.provider === 'codex' ? 'Codex' : 'Claude Code'} install command`)}">Copy</orc-copy-button>${guide}</div>`;
+}
+
 function accountHtml(row) {
   if (row.builtin) return builtinAccountHtml(row);
   const parts = accountParts(row);
   const who = [row.email ? `<span translate="no">${esc(row.email)}</span>` : '',
     row.plan ? `<span class="agent-account-plan" translate="no">${esc(row.plan)}</span>` : ''].join('');
-  const detail = row.detail && row.state !== 'ready' ? `<p class="settings-hint">${esc(row.detail)}</p>` : '';
-  const keep = `${parts.signIn}${parts.rename}${parts.reconnect}`;
+  const detail = row.detail && row.state !== 'ready' ? `<p class="settings-hint">${esc(accountDetailText(row))}</p>` : '';
+  // A CLI that is not installed has nothing to name yet: its row offers the install.
+  const keep = `${parts.signIn}${row.state === 'missing' ? '' : parts.rename}${parts.reconnect}`;
   const leave = `${parts.disconnect}${parts.remove}`;
   return `<li class="agent-account" data-provider="${esc(row.provider)}" data-account="${esc(row.account)}" data-settings-anchor="${esc(parts.key)}" data-account-row aria-labelledby="agent-account-${esc(row.provider)}-${esc(row.account)}">
     ${accountHeadHtml(row, parts.tone, parts.text, parts.pulse)}
     ${who ? `<p class="agent-account-who">${who}</p>` : ''}
     ${detail}
-    ${accountFactsHtml(row)}
+    ${accountInstallHtml(row)}
+    ${row.state === 'missing' ? '' : accountFactsHtml(row)}
     ${parts.renameForm}
     ${keep || leave ? `<div class="agent-account-actions">
       ${keep ? `<div class="lan-actions">${keep}</div>` : ''}
@@ -167,7 +187,7 @@ export const agentAccounts = () => accountsSnapshot;
 export function cancelAccountRename(key) {
   if (renaming === key) renaming = null;
 }
-export { accountFactsHtml, accountFolderHtml, accountParts, accountStateHtml, addClaudeButtonHtml, removedAccountsHtml };
+export { accountDetailText, accountFactsHtml, accountFolderHtml, accountInstallHtml, accountParts, accountStateHtml, addClaudeButtonHtml, removedAccountsHtml };
 
 const FOCUS_ATTRS = ['data-account-rename-input', 'data-account-rename-save',
   'data-account-rename-cancel', 'data-account-rename', 'data-account-restore', 'data-account-sign-in', 'data-account-row'];
@@ -214,10 +234,16 @@ function paintAccounts() {
       else next?.focus();
     }
   }
-  // Check again may find agy signed in or out since the page was served.
+  // Check again may find agy, Claude or Codex signed in or out since the page was served.
   for (const harness of accountsSnapshot ? builtinHarnesses() : []) {
     setBuiltinSignedIn(harness.id, accountsSnapshot.accounts.some(row => row.provider === harness.id && row.state === 'ready'));
   }
+  const claudeRows = (accountsSnapshot?.accounts || []).filter(row => row.provider === 'claude');
+  if (claudeRows.some(row => row.state === 'ready')) setClaudeSignedIn(true);
+  else if (claudeRows.length && claudeRows.every(row => row.state === 'signin' || row.state === 'missing')) setClaudeSignedIn(false);
+  const codexRow = accountsSnapshot?.accounts?.find(row => row.provider === 'codex');
+  if (codexRow?.state === 'ready') setCodexSignedIn(true);
+  else if (codexRow && (codexRow.state === 'signin' || codexRow.state === 'missing')) setCodexSignedIn(false);
   document.dispatchEvent(new CustomEvent('orc:agent-accounts', { detail: accountsSnapshot }));
   const waiting = new Set((accountsSnapshot?.accounts || []).filter(row => row.signingIn).map(row => `${row.provider}:${row.account}`));
   const finished = [...signingIn].some(key => !waiting.has(key));
@@ -420,22 +446,221 @@ export function mountAgentAccounts(host) {
 }
 
 // ---------- #welcome: the first-run landing ----------
+// Three steps to a first run: an agent to do the work, a project to do it
+// in, and GitHub CLI for Open PR. A finished step folds to one line. Settings
+// sync from another computer waits behind a link in step 2.
+
+const PROVIDER_NAMES = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini' };
+const CHEVRON = '<svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 2.5 8 6l-3.5 3.5"/></svg>';
+const REFRESH_ICON = '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9"/><path d="M13.5 2.5v3h-3"/></svg>';
+// null while unknown; agents: whether one is signed in, projects: the
+// configured project keys, github: GitHub CLI status from /api/integrations.
+const welcome = { agents: null, accounts: [], projects: null, changingAgents: false, github: null, githubError: null };
+let welcomeGithubTimer = null;
+
+const listText = names => names.length < 3 ? names.join(' and ') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
+const projectCount = data => Object.keys(data?.config?.repos || {}).length;
+
+function welcomeGithubRowHtml(github, errorText = null) {
+  const remote = !!window.ORC_INSTANCE?.remote;
+  const state = errorText ? 'error' : githubCliState(github);
+  if (state === 'checking') {
+    return '<li class="settings-note">Checking GitHub CLI…</li>';
+  }
+  const [tone, text] = state === 'signingIn'
+    ? ['yellow', 'Waiting for sign-in…']
+    : STATE_TEXT[state] || STATE_TEXT.error;
+  const pulse = state === 'signingIn';
+  const head = `<span class="agent-account-mark" aria-hidden="true">${GITHUB_MARK_SVG}</span>
+    <div class="agent-account-head">
+      <h4 id="welcome-github-cli-title" class="agent-account-title">GitHub CLI</h4>
+      ${accountStateHtml(tone, text, pulse)}
+    </div>`;
+  let detail = '';
+  let commandRow = '';
+  let actions = '';
+  if (state === 'error') {
+    detail = `<p class="settings-hint">${esc(errorText)}</p>`;
+  } else if (state === 'missing') {
+    if (remote) {
+      detail = `<p class="settings-hint">The GitHub CLI is not on this computer. Install it on the host machine from <a href="${GITHUB_CLI_GUIDE}" target="_blank" rel="noopener noreferrer">cli.github.com</a>.</p>`;
+    } else {
+      const cmd = githubCliInstallCommand(github);
+      detail = '<p class="settings-hint">The GitHub CLI is not on this computer. Install it in a terminal, then check again.</p>';
+      commandRow = `<div class="agent-account-install"><code translate="no">${esc(cmd)}</code><orc-copy-button variant="ghost" size="compact" value="${esc(cmd)}" aria-label="Copy the GitHub CLI install command">Copy</orc-copy-button><a href="${GITHUB_CLI_GUIDE}" target="_blank" rel="noopener noreferrer">cli.github.com</a></div>`;
+    }
+  } else if (state === 'signingIn') {
+    detail = '<p class="settings-hint">Finish signing in in the Terminal window that opened. This updates on its own.</p>';
+  } else if (state === 'ready') {
+    detail = `<p class="settings-hint">Signed in as <b translate="no">${esc(github.login)}</b>.</p>`;
+  } else {
+    detail = '<p class="settings-hint">Sign in to open pull requests and check their status from Orc.</p>';
+    if (remote) {
+      detail += '<p class="settings-hint">Manage on the host machine.</p>';
+    } else {
+      commandRow = '<div class="agent-account-install"><code translate="no">gh auth login</code><orc-copy-button variant="ghost" size="compact" value="gh auth login" aria-label="Copy the GitHub CLI sign-in command">Copy</orc-copy-button></div>';
+      actions = '<div class="agent-account-actions"><div class="lan-actions"><button type="button" class="settings-btn-inline agent-account-primary" data-gh-action="sign-in" aria-label="Sign in to GitHub CLI">Sign in</button></div></div>';
+    }
+  }
+  return `<li class="agent-account" data-github-cli-row aria-labelledby="welcome-github-cli-title">
+    ${head}${detail}${commandRow}${actions}
+  </li>`;
+}
 
 function welcomeSteps() {
-  return `<li class="welcome-step" id="welcome-step-github">
-      <h3>Sign in with GitHub</h3>
-      <p class="settings-hint">Your settings live in your own Cloudflare Worker under your GitHub account, and your phone signs in with GitHub instead of a code. Skip this if you haven’t set up the Worker.</p>
-      ${githubAccountHtml('welcome-github')}
+  return `<li class="welcome-step" id="welcome-step-agents">
+      <div class="welcome-done" data-welcome-done hidden>
+        <h3>Connect your agents</h3>
+        <p class="settings-hint" id="welcome-agents-summary"></p>
+        <button type="button" class="settings-btn-inline" id="welcome-agents-change" aria-describedby="welcome-agents-summary">Change</button>
+      </div>
+      <div class="welcome-step-body" data-welcome-body>
+        <h3 id="welcome-agents-title">Connect your agents</h3>
+        <p class="settings-hint">Orc runs your work through an agent’s command-line tool. Sign in to Claude Code, Codex or both.</p>
+        ${agentAccountsHtml('welcome-accounts')}
+      </div>
     </li>
-    <li class="welcome-step" id="welcome-step-restore">
-      <h3>Restore your settings</h3>
-      <p class="settings-hint" id="welcome-restore" role="status">Signing in brings back the projects, sounds and power mode you saved from another computer.</p>
+    <li class="welcome-step" id="welcome-step-project">
+      <div class="welcome-done" data-welcome-done hidden>
+        <h3>Add your first project</h3>
+        <p class="settings-hint" id="welcome-project-summary"></p>
+      </div>
+      <div class="welcome-step-body" data-welcome-body>
+        <h3>Add your first project</h3>
+        <p class="settings-hint">Orc plans and builds inside a folder on this computer, usually a Git checkout. Pick the one you want to work in first.</p>
+        <div class="welcome-project"><button type="button" class="settings-btn-inline welcome-primary" id="welcome-add-project">Add a project</button></div>
+      </div>
+      <button type="button" class="welcome-restore" id="welcome-restore-toggle" aria-expanded="false" aria-controls="welcome-restore-panel">${CHEVRON}Used Orc on another computer? Restore your projects and settings</button>
+      <div class="welcome-restore-panel" id="welcome-restore-panel" hidden>
+        <p class="settings-hint">Your settings live in your own Cloudflare Worker under your GitHub account, and your phone signs in with GitHub instead of a code. Skip this if you haven’t set up the Worker.</p>
+        ${githubAccountHtml('welcome-github')}
+        <p class="settings-hint" id="welcome-restore" role="status">Signing in brings back the projects, sounds and power mode you saved from another computer.</p>
+      </div>
     </li>
-    <li class="welcome-step" id="welcome-step-agents">
-      <h3 id="welcome-agents-title">Connect your agents</h3>
-      <p class="settings-hint">Sign in to Claude Code, Codex or both. Add a row for each extra Claude subscription.</p>
-      ${agentAccountsHtml('welcome-accounts')}
+    <li class="welcome-step" id="welcome-step-github">
+      <div class="welcome-done" data-welcome-done hidden>
+        <h3>Connect GitHub</h3>
+        <p class="settings-hint" id="welcome-github-summary"></p>
+      </div>
+      <div class="welcome-step-body" data-welcome-body>
+        <h3>Connect GitHub</h3>
+        <p class="settings-hint">Orc opens pull requests through the GitHub CLI (gh) by default. Sign in to open PRs from Ship, or change the default Ship action in <a href="#settings/projects/ship-action">Settings</a>.</p>
+        <div class="agent-accounts" data-github-cli>
+          <ul class="agent-account-list" id="welcome-github-cli-list" aria-busy="true">${welcomeGithubRowHtml(null)}</ul>
+          <div class="agent-accounts-foot">
+            <button type="button" class="settings-btn-inline agent-accounts-refresh" data-gh-action="check">${REFRESH_ICON}Check again</button>
+          </div>
+          <p class="settings-note" data-gh-status role="status" aria-live="polite"></p>
+        </div>
+      </div>
     </li>`;
+}
+
+// Folds a finished step to its one line. Focus inside a step that folds moves
+// on to the next thing to do.
+function foldWelcomeStep(step, done) {
+  const body = step.querySelector('[data-welcome-body]');
+  if (body.hidden === done) return false;
+  const held = done && body.contains(document.activeElement);
+  body.hidden = done;
+  step.querySelector('[data-welcome-done]').hidden = !done;
+  step.classList.toggle('welcome-step-done', done);
+  return held;
+}
+
+function scheduleWelcomeGithubPoll() {
+  clearTimeout(welcomeGithubTimer);
+  const view = $('welcome-view');
+  if (welcome.github?.signingIn && view && !view.hidden) {
+    welcomeGithubTimer = setTimeout(() => {
+      loadGithubCli().catch(() => {});
+    }, POLL_MS);
+  }
+}
+
+function mountWelcomeGithubCli(host) {
+  if (!host || host.dataset.mounted) return;
+  host.dataset.mounted = '1';
+  const status = host.querySelector('[data-gh-status]');
+  const say = (text, tone = '') => {
+    if (!status) return;
+    status.className = `settings-note${tone ? ' ' + tone : ''}`;
+    status.textContent = text;
+  };
+  host.addEventListener('click', async event => {
+    const button = event.target.closest('[data-gh-action]');
+    if (!button || button.disabled) return;
+    const action = button.dataset.ghAction;
+    const held = document.activeElement === button;
+    button.disabled = true;
+    try {
+      if (action === 'sign-in') {
+        await postGithubCliAction('sign-in');
+        say('Finish signing in in the Terminal window that opened. This updates on its own.');
+      } else {
+        say('Checking…');
+        await postGithubCliAction('check');
+        say('');
+        announce('GitHub CLI checked');
+      }
+    } catch (error) {
+      say(error.message, 'error');
+    } finally {
+      if (button.isConnected) {
+        button.disabled = false;
+        if (held && (!document.activeElement || document.activeElement === document.body)) button.focus();
+      }
+    }
+  });
+}
+
+function paintWelcomeGithub() {
+  const list = $('welcome-github-cli-list');
+  const step = $('welcome-step-github');
+  if (!list || !step) return;
+  const active = list.contains(document.activeElement) ? document.activeElement : null;
+  const action = active?.dataset?.ghAction;
+  list.innerHTML = welcomeGithubRowHtml(welcome.github, welcome.githubError);
+  list.setAttribute('aria-busy', String(welcome.github === null && !welcome.githubError));
+  if (action) list.querySelector(`[data-gh-action="${CSS.escape(action)}"]`)?.focus();
+}
+
+function paintWelcome() {
+  if (!$('welcome-step-agents')) return;
+  const ready = welcome.agents === true;
+  const projects = welcome.projects || [];
+  const names = [...new Set(welcome.accounts.filter(row => row.state === 'ready').map(row => PROVIDER_NAMES[row.provider] || row.label))];
+  $('welcome-agents-summary').textContent = names.length ? `${listText(names)} ${names.length > 1 ? 'are' : 'is'} signed in.` : '';
+  $('welcome-project-summary').textContent = projects.length === 1
+    ? `${projects[0].replace(/\/+$/, '').split('/').pop()} is added.` : `${projects.length} projects are added.`;
+  const ghReady = Boolean(welcome.github?.installed && welcome.github?.login);
+  $('welcome-github-summary').textContent = ghReady ? `Signed in as ${welcome.github.login} through the GitHub CLI.` : '';
+  paintWelcomeGithub();
+  const heldAgents = foldWelcomeStep($('welcome-step-agents'), ready && !welcome.changingAgents);
+  const heldProject = foldWelcomeStep($('welcome-step-project'), projects.length > 0);
+  const heldGithub = foldWelcomeStep($('welcome-step-github'), ghReady);
+  if (heldAgents) (projects.length ? $('welcome-continue') : $('welcome-add-project')).focus();
+  if (heldProject || heldGithub) $('welcome-continue').focus();
+  if (welcome.agents === null || welcome.projects === null) return;
+  const left = [!ready && 'connect an agent', !projects.length && 'add a project'].filter(Boolean);
+  const githubNeeded = welcome.github !== null && !ghReady;
+  if (!left.length && githubNeeded) {
+    $('welcome-lede').textContent = 'You’re ready for your first run. Connect GitHub to open pull requests, or change this later in Settings.';
+    $('welcome-ready').textContent = 'Ready to start. Connect GitHub to open pull requests at Ship, or skip for now.';
+  } else {
+    $('welcome-lede').textContent = `${['You’re ready for your first run.', 'One step left before your first run.', 'Two steps to your first run.'][left.length]} You can change all of it later in Settings.`;
+    $('welcome-ready').textContent = left.length ? `Left to do: ${left.join(' and ')}. You can still look around.` : 'You’re ready to start.';
+  }
+}
+
+async function loadWelcomeProjects() {
+  try {
+    const data = await fetchConfigData({ fresh: true });
+    welcome.projects = Object.keys(data?.config?.repos || {});
+  } catch {
+    welcome.projects ??= [];
+  }
+  paintWelcome();
 }
 
 export function showWelcome() {
@@ -448,7 +673,7 @@ export function showWelcome() {
     view.innerHTML = `<div class="welcome-wrap">
       <header class="welcome-head">
         <h2 id="welcome-title" tabindex="-1">Welcome to Orc</h2>
-        <p>Set up this computer in a few steps. You can change all of it later in Settings.</p>
+        <p id="welcome-lede">Two steps to your first run. You can change all of it later in Settings.</p>
       </header>
       <ol class="welcome-steps" data-welcome-steps>${welcomeSteps()}</ol>
       <div class="welcome-foot">
@@ -460,43 +685,74 @@ export function showWelcome() {
       try { localStorage.setItem(WELCOME_DONE_KEY, '1'); } catch {}
       location.hash = 'new';
     });
+    $('welcome-agents-change').addEventListener('click', () => {
+      welcome.changingAgents = true;
+      paintWelcome();
+      $('welcome-step-agents').querySelector('[data-welcome-body] button:not([disabled])')?.focus();
+    });
+    $('welcome-add-project').addEventListener('click', () => window.orcOpenAddProject?.());
+    $('welcome-restore-toggle').addEventListener('click', event => {
+      const panel = $('welcome-restore-panel');
+      panel.hidden = !panel.hidden;
+      event.currentTarget.setAttribute('aria-expanded', String(!panel.hidden));
+    });
     document.addEventListener('orc:cloud-account', event => {
       const note = $('welcome-restore');
       const status = event.detail;
       if (note && status?.signedIn) note.textContent = syncText(status);
+      // A restore can bring projects back.
+      if (status?.signedIn && !$('welcome-view').hidden) loadWelcomeProjects();
     });
     document.addEventListener('orc:agent-accounts', event => {
-      const note = $('welcome-ready');
-      if (!note || !event.detail) return;
-      note.textContent = event.detail.anyReady ? 'An agent is signed in. You’re ready to start.' : 'No agent is signed in yet. You can still look around.';
+      if (!event.detail) return;
+      welcome.agents = Boolean(event.detail.anyReady);
+      welcome.accounts = event.detail.accounts || [];
+      paintWelcome();
     });
+    document.addEventListener('orc:github-cli', event => {
+      welcome.github = event.detail || null;
+      welcome.githubError = null;
+      paintWelcome();
+      scheduleWelcomeGithubPoll();
+    });
+    document.addEventListener('orc:project-added', event => {
+      const key = event.detail?.key;
+      if (key && welcome.projects && !welcome.projects.includes(key)) welcome.projects = [...welcome.projects, key];
+      paintWelcome();
+    });
+  }
+  if (accountsSnapshot) {
+    welcome.agents = Boolean(accountsSnapshot.anyReady);
+    welcome.accounts = accountsSnapshot.accounts || [];
+  }
+  if (githubCliSnapshot()) {
+    welcome.github = githubCliSnapshot();
   }
   view.querySelectorAll('[data-agent-accounts]').forEach(mountAgentAccounts);
   view.querySelectorAll('[data-github-account]').forEach(mountGithubAccount);
+  view.querySelectorAll('[data-github-cli]').forEach(mountWelcomeGithubCli);
+  loadWelcomeProjects();
+  loadGithubCli().catch(error => {
+    welcome.githubError = error.message || 'Could not check GitHub CLI.';
+    paintWelcome();
+  });
   document.dispatchEvent(new CustomEvent('orc:welcome-shown'));
   $('welcome-title').focus();
 }
 
 export function hideWelcome() {
+  clearTimeout(welcomeGithubTimer);
   const view = $('welcome-view');
   if (view) view.hidden = true;
 }
 
-// Opens #welcome on a host whose CLIs report no ready account, on every
-// launch until the user chooses Start using Orc. Rows still being checked are
-// polled until they settle.
+// Opens #welcome on a host with no runs and no projects, on every launch
+// until the user chooses Start using Orc. It opens whether or not an agent is
+// signed in: one that is folds to a line, and the project step still leads.
 export async function maybeOpenWelcome({ hasRuns }) {
   if (window.ORC_INSTANCE?.remote || hasRuns) return false;
   try { if (localStorage.getItem(WELCOME_DONE_KEY)) return false; } catch {}
-  for (let attempt = 0; attempt < 10; attempt += 1) {
-    let snapshot;
-    try { snapshot = await loadAgentAccounts(); } catch { return false; }
-    if (snapshot.anyReady) return false;
-    if (!snapshot.accounts.some(row => row.state === 'checking')) {
-      if (location.hash === '#new' || !location.hash) location.hash = 'welcome';
-      return true;
-    }
-    await new Promise(resolve => setTimeout(resolve, POLL_MS));
-  }
-  return false;
+  try { if (projectCount(await fetchConfigData())) return false; } catch { return false; }
+  if (location.hash === '#new' || !location.hash) location.hash = 'welcome';
+  return true;
 }

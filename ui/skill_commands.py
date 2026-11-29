@@ -1,4 +1,4 @@
-"""Orc's skill commands and legacy entry aliases."""
+"""Orc's skill commands."""
 
 from pathlib import Path
 import re
@@ -6,7 +6,6 @@ import re
 SKILLS = Path(__file__).resolve().parents[1] / 'skills'
 
 ENTRY_SKILLS = ('orc', 'orc-plan', 'orc-plan-session', 'orc-review', 'orc-challenge')
-LEGACY_ENTRY_SKILLS = ('orc-fork', 'orc-ostack')
 
 
 def invocation(agent, skill):
@@ -25,12 +24,16 @@ def normalize_entry(prompt):
     return match.group(1) + match.group(2) + canonical + prompt[match.end():]
 
 
-ENTRY_COMMANDS = {
-    command
-    for agent in ('claude', 'codex')
-    for skill in (*ENTRY_SKILLS, *LEGACY_ENTRY_SKILLS)
-    for command in (invocation(agent, skill), ('$' if agent == 'codex' else '/') + skill)
-}
+def entry_commands(skills):
+    return {
+        command
+        for agent in ('claude', 'codex')
+        for skill in skills
+        for command in (invocation(agent, skill), ('$' if agent == 'codex' else '/') + skill)
+    }
+
+
+ENTRY_COMMANDS = entry_commands(ENTRY_SKILLS)
 
 
 def orc_skill_path(text):

@@ -3,8 +3,10 @@
 
 gather   writes evals/facts.json, the deterministic facts per candidate under
          a blind letter, and evals/blind.json, which letter is which child.
-publish  checks a written report, saves it as evals-report.md and settles the
-         parent while its Chat stays open for follow-up questions.
+publish  checks a written report and the judge's verdict, saves the report as
+         evals-report.md, records the verdict in meta.json's evals.verdict
+         and settles the parent while its Chat stays open for follow-up
+         questions.
 
 Both print one JSON object; exit 0 on success, 1 with {"error": ...}.
 """
@@ -27,9 +29,14 @@ from run_lifecycle import Snapshot, write_meta
 
 
 SETTLED = {"escalated", "complete", "merged", "merged-to-parent", "cancelled", "failed"}
-OPEN_GATE_PHASES = {"grilling", "clarification", "plan", "planning"}
+OPEN_GATE_PHASES = {"clarification", "plan", "planning"}
 SCOREBOARD = ("candidate", "outcome", "checks", "diff size", "time", "tokens", "cost", "score")
 REPORT_LIMIT = 256 * 1024
+# The rubric in skills/_shared/evals.md, in the order the report page shows
+# it. UI evidence applies only when the prompt changes UI.
+DIMENSIONS = ("asked", "correctness", "scope", "quality", "ui")
+REQUIRED_DIMENSIONS = DIMENSIONS[:-1]
+LINE_LIMIT = 300
 
 
 def now() -> str:
@@ -232,11 +239,79 @@ def validate_report(text: str, children: list[dict]) -> None:
                if child.get("childRunId") and child["childRunId"] not in text]
     if unnamed:
         raise ValueError("the report does not link child runs: %s" % ", ".join(unnamed))
+    # Repeat trials share a label, so only a run link tells their rows apart.
+    labels = [child.get("label") for child in children]
+    if len(set(labels)) < len(labels):
+        rows = [line for line in text.splitlines() if line.strip().startswith("|")]
+        unlinked = [child["childRunId"] for child in children if child.get("childRunId")
+                    and not any("(#%s)" % child["childRunId"] in row for row in rows)]
+        if unlinked:
+            raise ValueError("with repeat trials, each scoreboard row links its run as "
+                             "[label](#<childRunId>); missing: %s" % ", ".join(unlinked))
     if not re.search(r"(?m)^\s*(?:\*\*)?Next:", text):
         raise ValueError("the report needs a `Next:` line")
 
 
-def publish(run_dir: Path, report: Path) -> dict:
+def one_line(value, what: str) -> str:
+    if not isinstance(value, str) or not value.strip() or "\n" in value.strip():
+        raise ValueError("%s must be one line of text" % what)
+    if len(value.strip()) > LINE_LIMIT:
+        raise ValueError("%s is longer than %d characters" % (what, LINE_LIMIT))
+    return value.strip()
+
+
+def read_verdict(run_dir: Path, path: Path) -> dict:
+    """The judge's verdict, written under blind letters, as the record the
+    report page draws: the winner's candidate index (or null for no clear
+    winner), the one reason, and each judged candidate's rubric scores."""
+    try:
+        verdict = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        raise ValueError("cannot read the verdict: %s" % exc) from exc
+    if not isinstance(verdict, dict) or set(verdict) != {"winner", "reason", "scores"}:
+        raise ValueError("the verdict must be an object with exactly winner, reason and scores")
+    blind = read_json(run_dir / "evals" / "blind.json")
+    letters = (blind or {}).get("letters") if isinstance(blind, dict) else None
+    if not isinstance(letters, dict) or not letters:
+        raise ValueError("run `orc-evals-report gather` before publishing")
+    scores = verdict["scores"]
+    if not isinstance(scores, dict) or not scores:
+        raise ValueError("the verdict scores no candidate")
+    judged = []
+    for letter in sorted(scores):
+        if letter not in letters or not isinstance(letters[letter], dict) \
+                or not isinstance(letters[letter].get("index"), int):
+            raise ValueError("the verdict scores %r, which is not a blind letter" % letter)
+        dims = scores[letter]
+        if not isinstance(dims, dict):
+            raise ValueError("Candidate %s's scores must be an object" % letter)
+        unknown = sorted(set(dims) - set(DIMENSIONS))
+        if unknown:
+            raise ValueError("Candidate %s has unknown dimensions: %s (use %s)"
+                             % (letter, ", ".join(unknown), ", ".join(DIMENSIONS)))
+        missing = [name for name in REQUIRED_DIMENSIONS if name not in dims]
+        if missing:
+            raise ValueError("Candidate %s is missing dimensions: %s" % (letter, ", ".join(missing)))
+        recorded = {}
+        for name in DIMENSIONS:
+            if name not in dims:
+                continue
+            entry = dims[name]
+            score = entry.get("score") if isinstance(entry, dict) else None
+            if not (score == "unknown" or (type(score) is int and 1 <= score <= 5)):
+                raise ValueError("Candidate %s's %s score must be 1 to 5 or \"unknown\"" % (letter, name))
+            recorded[name] = {"score": score, "evidence": one_line(
+                entry.get("evidence"), "Candidate %s's %s evidence" % (letter, name))}
+        judged.append({"index": letters[letter]["index"], "scores": recorded})
+    winner = verdict["winner"]
+    if winner is not None and (not isinstance(winner, str) or winner not in scores):
+        raise ValueError("the winner must be a scored letter, or null for no clear winner")
+    return {"winner": None if winner is None else letters[winner]["index"],
+            "reason": one_line(verdict["reason"], "the verdict's reason"),
+            "candidates": judged}
+
+
+def publish(run_dir: Path, report: Path, verdict_path: Path) -> dict:
     meta = parent_meta(run_dir)
     if not (run_dir / "evals" / "facts.json").is_file():
         raise ValueError("run `orc-evals-report gather` before publishing")
@@ -246,8 +321,10 @@ def publish(run_dir: Path, report: Path) -> dict:
         raise ValueError("cannot read the report: %s" % exc) from exc
     meta = Snapshot(meta)
     validate_report(text, meta["evals"].get("children") or [])
+    verdict = read_verdict(run_dir, verdict_path)
     write_atomic(run_dir / "evals-report.md", text if text.endswith("\n") else text + "\n")
     meta["evals"]["reportPublishedAt"] = now()
+    meta["evals"]["verdict"] = verdict
     meta.update(phase="done", status="complete", outcome="evals")
     meta.pop("titlePending", None)
     write_meta(run_dir / "meta.json", meta, caller="orc-evals-report")
@@ -262,10 +339,12 @@ def main(argv=None) -> int:
     publish_parser = commands.add_parser("publish")
     publish_parser.add_argument("--run-dir", required=True, type=Path)
     publish_parser.add_argument("--report", required=True, type=Path)
+    publish_parser.add_argument("--verdict", required=True, type=Path,
+                                help="the judge's winner, reason and rubric scores, by blind letter")
     args = parser.parse_args(argv)
     try:
         result = gather(args.run_dir.resolve()) if args.command == "gather" \
-            else publish(args.run_dir.resolve(), args.report)
+            else publish(args.run_dir.resolve(), args.report, args.verdict)
     except (OSError, ValueError) as exc:
         print(json.dumps({"error": str(exc)}))
         return 1

@@ -339,6 +339,21 @@
   background: var(--cp-well);
 }
 .cp-rail::-webkit-scrollbar { display: none; }
+orc-settings-rail.cp-rail { overflow: hidden; }
+#settings-tabs {
+  display: flex; gap: inherit; min-width: 0; overflow-x: auto; scrollbar-width: none;
+}
+#settings-tabs::-webkit-scrollbar { display: none; }
+.settings-tab-arrow {
+  flex: 0 0 36px; display: grid; place-items: center; padding: 0; cursor: var(--orc-cursor-pointer, pointer);
+  border: 1px solid var(--cp-edge); border-radius: var(--cp-key-radius);
+  background: var(--cp-plate); color: var(--heading);
+}
+.settings-tab-arrow[hidden] { display: none; }
+.settings-tab-arrow svg { width: 18px; height: 18px; }
+.settings-tab-arrow[data-direction="left"] svg { transform: rotate(180deg); }
+.settings-tab-arrow:hover { color: var(--accent-text); }
+@media (pointer: coarse) { .settings-tab-arrow { flex-basis: 44px; } }
 .cp-key {
   position: relative; flex: none; display: inline-flex; align-items: center; gap: 7px;
   padding: 6px 13px 8px 11px; border: 1px solid transparent; border-radius: var(--cp-key-radius);
@@ -359,7 +374,7 @@
 .cp-key:is([aria-selected="true"], [aria-current="location"])::after {
   background: var(--cp-signal); box-shadow: 0 0 8px color-mix(in srgb, var(--cp-signal) 70%, transparent);
 }
-.cp-key:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.settings-tab-arrow:focus-visible, .cp-key:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 @media (pointer: coarse) { .cp-key { min-height: 44px; box-sizing: border-box; } }
 .settings-panel[hidden] { display: none; }
 .settings-panel-single { max-width: 760px; }
@@ -963,6 +978,10 @@
 .path-suggestions li[aria-selected="true"] { background: var(--accent-soft); color: var(--heading); outline: 1px solid var(--focus); outline-offset: -1px; }
 .path-suggestion-detail { display: block; color: var(--muted-strong); font: 12px/1.4 "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
 #add-project-dialog .path-suggestions { margin: -12px 0 16px; }
+#add-project-field { display: flex; align-items: center; gap: 8px; margin: 4px 0 16px; }
+#add-project-field #add-project-input { flex: 1 1 auto; width: auto; min-width: 0; margin: 0; }
+#add-project-field #add-project-browse { flex: none; }
+#add-project-field #add-project-browse[hidden] { display: none; }
 #add-project-clone { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: -8px 0 16px; overflow-wrap: anywhere; }
 #add-project-clone[hidden], #add-project-dir-row[hidden] { display: none; }
 #add-project-dir { --orc-font-sans: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
@@ -1045,7 +1064,7 @@
 .agent-account-folder { font: 11.5px/1.4 "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--muted-strong); }
 .agent-account-state { margin: 0; display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); }
 .agent-account-name { display: inline-flex; align-items: center; gap: 8px; min-width: 0; color: var(--heading); }
-.agent-account-mark { display: inline-flex; flex-shrink: 0; }
+.agent-account-mark { display: inline-flex; flex-shrink: 0; color: var(--heading); }
 .agent-account-mark svg { width: 15px; height: 15px; }
 
 /* The Agents card (Settings → Account and #welcome): one bordered list, a
@@ -1079,6 +1098,14 @@
 .agent-account-facts dd { margin: 0; color: var(--text); overflow-wrap: anywhere; }
 .agent-account-facts .agent-account-folder { color: inherit; }
 .agent-account-note { margin: 0; }
+/* A missing CLI's install command, its Copy and the vendor's guide. */
+.agent-account-install { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.agent-account-install code {
+  flex: 1 1 16em; min-width: 0; padding: 5px 9px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--code); color: var(--heading); font: 11.5px/1.5 var(--orc-font-mono); overflow-wrap: anywhere;
+}
+.agent-account-install a { flex: none; font-size: 12px; color: var(--accent-text); text-decoration: none; }
+.agent-account-install a:hover { text-decoration: underline; text-underline-offset: .2em; }
 .agent-account-actions { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 8px; padding-top: 2px; }
 .agent-account-actions .lan-actions { gap: 6px; }
 .agent-account-actions .settings-btn-inline { padding: 4px 10px; }
@@ -1108,7 +1135,8 @@
   background: var(--bg); color: var(--text); font: inherit; font-size: 12.5px;
 }
 .agent-account-rename input:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
-.agent-accounts [data-accounts-status]:empty { display: none; }
+.agent-accounts [data-accounts-status]:empty,
+.agent-accounts [data-gh-status]:empty { display: none; }
 :is(.agent-accounts, .account-logins) .settings-btn-inline:focus-visible, .welcome-continue:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 @media (pointer: coarse) { :is(.agent-accounts, .account-logins) .settings-btn-inline, .agent-account-rename input { min-height: 44px; } }
 
@@ -2227,21 +2255,21 @@
 .app-plugin-row[data-settings-spotlight],
 .theme-card[data-settings-spotlight],
 #theme-btn[data-settings-spotlight],
-:is(.proj-dev-server, .proj-wt-wrap)[data-settings-spotlight]::after {
+:is(.proj-dev-server, .proj-deploy-command, .proj-wt-wrap)[data-settings-spotlight]::after {
   --cp-corner: 20px;
   --cp-bracket: var(--cp-on, var(--green));
   box-shadow:
     0 0 0 2px color-mix(in srgb, var(--cp-on, var(--green)) 72%, transparent),
     0 0 22px color-mix(in srgb, var(--cp-on, var(--green)) 30%, transparent);
 }
-/* The part of a project's Runs & workspace card that Servers' Set up opens
+/* The part of a project's Delivery or Runs & workspace card that a link opens
    has no box of its own, so the ring is drawn just outside it. */
-:is(.proj-dev-server, .proj-wt-wrap)[data-settings-spotlight] { position: relative; scroll-margin-block: 24px; }
-:is(.proj-dev-server, .proj-wt-wrap)[data-settings-spotlight]::after {
+:is(.proj-dev-server, .proj-deploy-command, .proj-wt-wrap)[data-settings-spotlight] { position: relative; scroll-margin-block: 24px; }
+:is(.proj-dev-server, .proj-deploy-command, .proj-wt-wrap)[data-settings-spotlight]::after {
   content: ""; position: absolute; inset: -6px; border-radius: 8px; pointer-events: none;
 }
 /* Below the block's divider and its 12px of padding. */
-.proj-dev-server[data-settings-spotlight]::after { top: 6px; }
+:is(.proj-dev-server, .proj-deploy-command)[data-settings-spotlight]::after { top: 6px; }
 .shortcut-row[data-settings-spotlight] {
   border-radius: 8px;
   padding-inline: 8px;
@@ -2298,7 +2326,7 @@
   .app-plugin-row[data-settings-spotlight],
   .theme-card[data-settings-spotlight],
   #theme-btn[data-settings-spotlight],
-  :is(.proj-dev-server, .proj-wt-wrap)[data-settings-spotlight]::after {
+  :is(.proj-dev-server, .proj-deploy-command, .proj-wt-wrap)[data-settings-spotlight]::after {
     outline: 3px solid Highlight;
     outline-offset: 2px;
   }
@@ -2451,6 +2479,7 @@
 .integration-body a { color: var(--accent-text); text-underline-offset: 2px; }
 .integration-heading { font-size: 13px; font-weight: 600; color: var(--heading); }
 .integration-body code { padding: 1px 5px; border-radius: 4px; background: var(--code); color: var(--heading); font: 12px/1.4 var(--orc-font-mono); overflow-wrap: anywhere; }
+.integration-body .agent-account-install code { padding: 5px 9px; border-radius: 8px; }
 .integration-steps { padding: 0; list-style: none; counter-reset: integration-step; }
 .integration-steps li {
   counter-increment: integration-step; display: grid; grid-template-columns: 22px minmax(0, 1fr) auto;

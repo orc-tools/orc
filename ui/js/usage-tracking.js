@@ -112,6 +112,7 @@ const QUEUE_MAX = 500;
 // keepalive requests share a 64 KB in-flight budget, so a long queue goes out in slices.
 const SEND_MAX = 40;
 
+const collectionEnabled = window.ORC_COLLECT_USAGE === true;
 const queue = [];
 let flushTimer = null;
 let client = null;
@@ -120,7 +121,8 @@ function currentView() {
   return viewName(location.hash, LABELS);
 }
 
-export function trackUsage(event, feature, props = {}) {
+export function trackUsage(event, feature, props) {
+  if (!collectionEnabled) return;
   try {
     client ??= clientKind({
       userAgent: navigator.userAgent,
@@ -249,7 +251,7 @@ const AREAS = {
   'head': 'Run header', 'tabbar': 'Run tabs', 'version-banner': 'Version banner', 'pending-q': 'Agent questions',
   'content-find': 'Find', 'run-terminal': 'Terminal',
   'run-panel-head': 'Side panel', 'run-panel-diff': 'Diff', 'run-panel-files': 'Files',
-  'answer-mode': 'Answer mode', 'answer-card': 'Answer mode', 'run-panel-answer': 'Answer', 'run-panel-diagram': 'Diagram', 'run-panel-techdoc': 'Tech doc', 'run-panel-evals': 'Evals', 'run-panel-review': 'Review',
+  'answer-mode': 'Answer mode', 'answer-card': 'Answer mode', 'run-panel-answer': 'Answer', 'run-panel-diagram': 'Diagram', 'run-panel-techdoc': 'Tech doc', 'run-panel-review': 'Review',
   'run-panel-pr': 'Pull request', 'run-diff': 'Side panel', 'stats-view': 'Activity', 'settings-view': 'Settings',
   'changelog-view': 'Changelog', 'new-view': 'New conversation',
   'servers-view': 'Servers', 'calendar-view': 'Calendar', 'pr-manager-view': 'Pull requests', 'gallery-view': 'Gallery',
@@ -440,7 +442,7 @@ function attachFrame(iframe) {
 
 let lastViewHash = null;
 function trackView() {
-  if (location.hash === lastViewHash) return;
+  if (!collectionEnabled || location.hash === lastViewHash) return;
   lastViewHash = location.hash;
   trackUsage('ui.view', currentView());
 }
@@ -451,6 +453,7 @@ export function startUsageTracking() {
   started = true;
   window.orcTrack = trackUsage;
   window.orcTrackView = trackView;
+  if (!collectionEnabled) return;
   listen(document, null);
   // route() can replace the hash with the tab it resolved, and a view
   // transition runs route() in its update callback a frame later.

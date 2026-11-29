@@ -30,6 +30,28 @@ export function setBuiltinSignedIn(id, signedIn) {
   globalThis.dispatchEvent?.(new Event('orc-plugins-changed'));
 }
 
+// Claude Code and Codex are core agents, offered only while signed in.
+// Served in window.ORC_CLAUDE_SIGNED_IN / window.ORC_CODEX_SIGNED_IN and
+// refreshed by /api/app-plugins and /api/agent-accounts; undefined defaults to
+// offered for isolated test contexts.
+export const claudeSignedIn = () => globalThis.ORC_CLAUDE_SIGNED_IN !== false;
+
+export function setClaudeSignedIn(signedIn) {
+  if (typeof signedIn !== 'boolean') return;
+  const was = claudeSignedIn();
+  globalThis.ORC_CLAUDE_SIGNED_IN = signedIn;
+  if (was !== signedIn) globalThis.dispatchEvent?.(new Event('orc-plugins-changed'));
+}
+
+export const codexSignedIn = () => globalThis.ORC_CODEX_SIGNED_IN !== false;
+
+export function setCodexSignedIn(signedIn) {
+  if (typeof signedIn !== 'boolean') return;
+  const was = codexSignedIn();
+  globalThis.ORC_CODEX_SIGNED_IN = signedIn;
+  if (was !== signedIn) globalThis.dispatchEvent?.(new Event('orc-plugins-changed'));
+}
+
 export const harnessFor = agent => enabledHarnesses().find(harness => harness.id === agent) || null;
 export const knownHarness = agent => knownHarnesses().find(harness => harness.id === agent) || null;
 // The harness that runs Claude's and Codex's models in its own cloud, behind
@@ -37,6 +59,7 @@ export const knownHarness = agent => knownHarnesses().find(harness => harness.id
 export const cloudHarness = () => enabledHarnesses().find(harness => harness.cloud) || null;
 // Every harness mode picks its own effort except the ones it names.
 export const harnessTakesEffort = (agent, model) => {
+  if (!agent) return false;
   const harness = knownHarness(agent);
   const discovered = (globalThis.ORC_DISCOVERED_MODELS || {})[agent]?.find(row => row.id === model);
   if (discovered && Array.isArray(discovered.effortLevels)) return discovered.effortLevels.length > 0;
@@ -72,7 +95,8 @@ export const harnessFixedEffort = (agent, model) => {
 // turn came back without it (window.ORC_CLAUDE_FAST_UNAVAILABLE) hides it too.
 export const claudeFastUnavailable = (account = '.claude') =>
   (globalThis.ORC_CLAUDE_FAST_UNAVAILABLE || []).includes(account || '.claude');
-export const harnessTakesFast = (agent, account) => globalThis.ORC_OFFER_FAST_MODE !== false
+export const harnessTakesFast = (agent, account) => Boolean(agent)
+  && globalThis.ORC_OFFER_FAST_MODE !== false
   && knownHarness(agent)?.fast !== false && !(agent === 'claude' && claudeFastUnavailable(account));
 
 const canonicalHarnessPath = value => {

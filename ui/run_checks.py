@@ -50,7 +50,7 @@ PICTURES_MAX = 50
 FIX_RUNS_MAX = 3
 PICTURE_RE = re.compile(r"\.(?:png|jpe?g|gif|webp|avif|svg)$", re.I)
 
-_RUN_ID_RE = re.compile(r"\b[a-z0-9][a-z0-9-]*-\d{8}-\d{4}\b", re.I)
+_RUN_ID_RE = re.compile(r"\b[a-z0-9][a-z0-9-]*-\d{8}-\d{4}(?:-\d+)?\b", re.I)
 _FIX_BRANCH_RE = re.compile(r"^(?:fix|bugfix|hotfix)/", re.I)
 _FIX_INTENT_RE = re.compile(
     r"\b(?:fix(?:es|ed|ing)?|repair(?:s|ed|ing)?|unbreak(?:s|ing)?|broken|"

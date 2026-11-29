@@ -125,16 +125,14 @@ function holders(server) {
 }
 
 // Opens the form on `dialog`. `server` is the row to edit, or null to add
-// one, with `url` already pasted. `projects` offers a choice of project,
-// for a server added from the Projects page. `done(reply, verb, project)`
-// gets the project's new view once Orc has changed the agents.
-export function openAgentEditor(dialog, { project, projects = null, agents, server = null, url = '', taken = [], done }) {
+// one, with `url` already pasted. `done(reply, verb, project)` gets the
+// project's new view once Orc has changed the agents.
+export function openAgentEditor(dialog, { project, agents, server = null, url = '', taken = [], done }) {
   const command = server?.transport === 'command';
   const state = { kind: command ? 'command' : 'url', named: Boolean(server), project };
   const targets = server ? holders(server) : agents;
   dialog.innerHTML = `<form method="dialog" class="mcpc-editor" novalidate>
-    <h2 id="mcpc-agent-editor-title">${server ? `Edit ${esc(server.name)}` : (projects ? 'Add a server' : `Add a server to ${esc(project.name)}`)}</h2>
-    ${projects ? `<orc-select name="project" label="Project">${projects.map(item => `<option value="${esc(item.key)}"${item.key === project.key ? ' selected' : ''}>${esc(item.name)}</option>`).join('')}</orc-select>` : ''}
+    <h2 id="mcpc-agent-editor-title">${server ? `Edit ${esc(server.name)}` : `Add a server to ${esc(project.name)}`}</h2>
     ${server ? '' : `<orc-segmented class="mcpc-agent-kind" label="How the server runs" value="url"><button type="button" value="url">URL</button><button type="button" value="command">Command</button></orc-segmented>`}
     <label class="mcpc-field" data-kind="url"><span>URL</span>
       <input type="url" name="url" value="${esc(command ? '' : (server?.url || url))}" placeholder="https://example.com/mcp" autocomplete="off" spellcheck="false"></label>
@@ -199,9 +197,6 @@ export function openAgentEditor(dialog, { project, projects = null, agents, serv
       state.kind = event.detail?.value === 'command' ? 'command' : 'url';
       paint();
       field(state.kind).focus();
-    } else if (event.target.matches('orc-select[name="project"]')) {
-      state.project = projects.find(item => item.key === event.target.value) || state.project;
-      paint();
     }
   };
   // The name follows the address until someone types their own.

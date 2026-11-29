@@ -35,7 +35,7 @@ def correct_project(run_dir, repo):
         if (meta.get('mainRepoPath') == str(target)
                 and meta.get('repoPath') == str(target)):
             return {'runId': run_dir.name, 'mainRepoPath': str(target), 'changed': False}
-        if meta.get('phase') not in {'grilling', 'clarification', 'plan'}:
+        if meta.get('phase') not in {*run_lifecycle.LAUNCH_PHASES, 'clarification', 'plan'}:
             raise ValueError('project correction must happen before Build; start a context child in the target project')
         if any(meta.get(key) for key in (
                 'branch', 'worktree', 'buildBaseCommit', 'repositories',

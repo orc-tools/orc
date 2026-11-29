@@ -31,6 +31,7 @@ import shlex
 import signal
 import subprocess
 import sys
+from collections import deque
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
@@ -202,8 +203,8 @@ def execute(argv, cwd):
         message = "%s: %s" % (argv[0], error.strerror or error)
         print(message, file=sys.stderr)
         return 127, [message], message + "\n"
-    lines = []
-    chunks = []
+    lines = deque(maxlen=CAPTURE_LINES_MAX)
+    chunks = deque()
     total_bytes = 0
     keep_limit = LOG_MAX_BYTES * 2
     out = sys.stdout.buffer
@@ -214,13 +215,11 @@ def execute(argv, cwd):
             decoded = raw.decode("utf-8", "replace")
             cleaned = clean_line(decoded)
             lines.append(cleaned)
-            if len(lines) > CAPTURE_LINES_MAX:
-                del lines[:-CAPTURE_LINES_MAX]
             piece = cleaned + "\n"
             chunks.append(piece)
             total_bytes += len(piece.encode("utf-8", "replace"))
             while total_bytes > keep_limit and len(chunks) > 1:
-                dropped = chunks.pop(0)
+                dropped = chunks.popleft()
                 total_bytes -= len(dropped.encode("utf-8", "replace"))
         code = process.wait()
     except BaseException:
@@ -230,7 +229,7 @@ def execute(argv, cwd):
         except subprocess.TimeoutExpired:
             process.kill()
         raise
-    return code, lines, "".join(chunks)
+    return code, list(lines), "".join(chunks)
 
 
 def run(args, argv):

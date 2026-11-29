@@ -118,6 +118,10 @@ button.chat-system-badge:focus-visible { outline: 2px solid var(--badge-color); 
   background: transparent; border: 1px dashed var(--control-border);
 }
 .chat-row-user.is-outbox .chat-bubble { opacity: .72; }
+/* A note from another run keeps its full-width card while it waits, where the
+   delivered card will sit; the Queued line above already says it waits. */
+.chat-row-user.is-note .chat-note { align-self: stretch; }
+.chat-row-user.is-outbox.is-note .chat-note { opacity: .72; }
 .chat-bubble.is-shell {
   border: 1px solid color-mix(in srgb, var(--accent-text) 24%, var(--border));
   background: color-mix(in srgb, var(--accent-text) 7%, var(--panel));
@@ -240,16 +244,21 @@ button.chat-system-badge:focus-visible { outline: 2px solid var(--badge-color); 
   background: none; color: var(--accent-text); font: inherit; font-size: 12px; font-weight: 600;
   line-height: 18px; cursor: var(--orc-cursor-pointer, pointer);
 }
-.chat-md .chat-run-arrow { margin-left: 3px; }
+.chat-md .chat-run-arrow { margin-left: 3px; vertical-align: -1px; }
+/* On a code block Terminal sits 4px left of Copy and takes Copy's height,
+   corners and border, so the two read as one pair; its label stays blue. */
 .chat-md .chat-code .chat-run-command {
-  position: absolute; top: 10px; right: 42px; margin: 0; background: var(--code);
-  box-shadow: -10px 0 8px var(--code);
+  position: absolute; top: 6px; right: 40px; margin: 0;
+  display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 9px;
+  border-color: var(--control-border); border-radius: 8px; line-height: 1;
+  background: var(--code); box-shadow: -10px 0 8px var(--code);
 }
+.chat-md .chat-code .chat-run-arrow { margin: 0; vertical-align: 0; }
 .chat-md .chat-run-command:hover,
 .chat-md .chat-code .chat-run-command:hover {
   background: color-mix(in srgb, var(--accent-text) 12%, var(--code));
 }
-.chat-md .chat-code:has(.chat-run-command) pre { padding-right: 100px; }
+.chat-md .chat-code:has(.chat-run-command) pre { padding-right: 136px; }
 .chat-md pre {
   padding: 10px 12px; overflow-x: auto; border-radius: 8px; background: var(--code);
   border: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
@@ -446,11 +455,6 @@ button.chat-work-line:has(> .chat-work-label > .chat-live):hover { background: c
 .chat-files-play:hover, .chat-files-bar .chat-files-summary:hover, .chat-files-assets:hover { background: color-mix(in srgb, var(--chip) 45%, var(--panel)); }
 .chat .chat-files-play:focus-visible, .chat .chat-files-bar .chat-files-summary:focus-visible,
 .chat .chat-files-assets:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
-.chat-files-clip-status {
-  margin: 0; padding: 6px 12px; overflow: hidden; border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
-  color: var(--muted-strong); font-size: 12px; text-overflow: ellipsis; white-space: nowrap;
-}
-.chat-files-clip-status.is-error { color: var(--red-text); }
 .chat-files-list { margin: 0; padding: 4px 0; list-style: none; }
 .chat-files-list li { display: flex; align-items: center; gap: 10px; padding: 3px 12px; font-size: 12px; }
 .chat-files-path {
@@ -587,19 +591,30 @@ a.chat-pr-update:hover { background: color-mix(in srgb, var(--accent) 14%, trans
 .chat-held-icon { flex: none; display: flex; color: var(--muted-strong); }
 .chat-held-icon svg { width: 14px; height: 14px; }
 .chat-row-held-error { margin: 4px 0 14px; }
+.chat-row-files:has(+ .chat-row-background),
+.chat-row-assistant.is-terminal:has(+ .chat-row-background) { margin-bottom: 0; }
 .chat-row-background {
-  display: flex; align-items: center; gap: 10px; margin: 4px 0 14px; padding: 8px 10px;
-  border: 1px solid color-mix(in srgb, var(--accent-text) 40%, var(--border));
-  border-radius: 8px; background: color-mix(in srgb, var(--accent-text) 8%, transparent);
-  font-size: 13px; color: var(--text);
+  display: flex; align-items: center; gap: 8px; margin: 12px 0 14px; padding: 4px 0;
+  font-size: 13px; line-height: 1.45; color: var(--muted-strong);
 }
+.chat-row-background:last-child { margin-bottom: 0; }
 .chat-row-background p { flex: 1; margin: 0; min-width: 0; overflow-wrap: anywhere; }
-.chat-row-background .chat-action { flex: none; }
-.chat-background-dot {
-  flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--accent-text);
-  animation: chat-pulse 1.6s ease-in-out infinite;
+.chat-row-background code {
+  padding: 1px 5px; border: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+  border-radius: 4px; background: var(--code); color: var(--text);
+  font-family: var(--orc-font-mono); font-size: 12px;
 }
-@media (prefers-reduced-motion: reduce) { .chat-background-dot { animation: none; } }
+.chat-row-background .chat-action {
+  flex: none; min-height: 26px; padding: 2px 9px; border-color: var(--border);
+  color: var(--text); font-size: 12px;
+}
+.chat-row-background .chat-action:hover {
+  color: var(--heading); background: color-mix(in srgb, var(--chip) 45%, transparent);
+}
+.chat-background-dot {
+  flex: none; width: 7px; height: 7px; margin: 0 2px; border-radius: 50%;
+  background: var(--muted-strong);
+}
 .chat-row-launch p { margin: 0 0 8px; }
 /* Deploy after merge (ui/deploys.py): one card after the conversation. It
    sits under the last message by that message's own spacing, and 8px under
@@ -609,10 +624,10 @@ a.chat-pr-update:hover { background: color-mix(in srgb, var(--accent) 14%, trans
   border-radius: var(--card-radius, 10px); background: var(--panel); font-size: 13px; color: var(--text);
 }
 .chat-row-files:has(+ .chat-row-deploy) { margin-bottom: 8px; }
-/* As the last thing in Chat it keeps the same 8px off the cards under it:
-   the scroll's 4px plus the chat box's own 4px top padding. */
-.chat-row-deploy:last-child { margin-bottom: 0; }
-.chat-scroll:has(> .chat-rows > .chat-row-deploy:last-child) { padding-bottom: calc(4px + var(--chat-float, 0px)); }
+/* Either card, as the last thing in Chat, keeps the same 8px off the cards
+   under it: the scroll's 4px plus the chat box's own 4px top padding. */
+:is(.chat-row-deploy, .chat-row-files):last-child { margin-bottom: 0; }
+.chat-scroll:has(> .chat-rows > :is(.chat-row-deploy, .chat-row-files):last-child) { padding-bottom: calc(4px + var(--chat-float, 0px)); }
 .chat-deploy-head { display: flex; align-items: center; gap: 10px; }
 .chat-deploy-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--accent-text); }
 .chat-row-deploy.is-queued .chat-deploy-dot { background: var(--muted); }
@@ -908,13 +923,7 @@ a.chat-pr-update:hover { background: color-mix(in srgb, var(--accent) 14%, trans
 .chat-delivery iframe { display: block; width: 100%; height: 44px; border: 0; }
 #content .chat-delivery iframe { background: transparent; }
 
-.chat-catch-up { margin: 0 0 8px; }
-.chat-catch-up[hidden] { display: none; }
-.chat-catch-up orc-callout { display: block; }
-.chat-catch-up orc-callout p { margin: 0 0 6px; font-size: 13px; line-height: 1.5; }
-.chat-catch-up-head { display: flex; align-items: baseline; gap: 8px; }
-.chat-catch-up-offer orc-button { flex: none; }
-.chat-plan-bar, .chat-done, .chat-catch-up-offer {
+.chat-plan-bar, .chat-done {
   display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 8px;
   padding: 8px 8px 8px 14px; border: 1px solid var(--border); border-radius: 8px;
   background: var(--bg); color: var(--text); font-size: 13px; font-weight: 600; line-height: 1.4;
@@ -943,7 +952,7 @@ a.chat-pr-update:hover { background: color-mix(in srgb, var(--accent) 14%, trans
 .chat-plan-note:empty { display: none; }
 .chat-done-copy { min-width: 0; }
 .chat-done-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
-.chat-done-text { min-width: 0; margin: 0; color: var(--heading); }
+.chat-done-say { min-width: 0; margin: 0; color: var(--heading); }
 .chat-done-sep { color: var(--muted-strong); font-size: 12px; font-weight: 400; }
 .chat-done-stages {
   display: inline-flex; align-items: center; gap: 5px;
@@ -951,27 +960,25 @@ a.chat-pr-update:hover { background: color-mix(in srgb, var(--accent) 14%, trans
 }
 .chat-stage-done { color: var(--green-text); font-weight: 400; }
 .chat-stage-current { color: var(--heading); font-weight: 600; }
+.chat-stage-current.is-merged { color: var(--purple-text); }
 .chat-done-note { margin: 2px 0 0; color: var(--muted-strong); font-size: 12px; font-weight: 400; line-height: 1.4; }
-.chat-done-idle { color: var(--muted-strong); font-weight: 400; }
-.chat-done-idle[hidden], .chat-done-catch-up[hidden], .chat-done-sep[hidden], .chat-done-stages[hidden], .chat-done-note[hidden] { display: none; }
+.chat-done-sep[hidden], .chat-done-stages[hidden], .chat-done-note[hidden] { display: none; }
 .chat-done-actions { display: flex; flex: none; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 /* On a phone the buttons sit beside the title, so the steps and the note under
    them get the card's full width. The steps take their own line, so the dot
    that separates them from the title on one line goes: wrapped, it hung alone
-   at the end of the first line. A quiet run's "Nothing has happened" line
-   follows the steps. */
+   at the end of the first line. */
 @media (max-width: 640px) {
   .chat-done {
     display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0 12px;
     padding: 8px 8px 10px 12px;
   }
-  .chat-done-copy, .chat-done-head, .chat-done-text { display: contents; }
+  .chat-done-copy, .chat-done-head { display: contents; }
   .chat-done-say { grid-area: 1 / 1; }
   .chat-done-actions { grid-area: 1 / 2; }
   .chat-done-sep { display: none; }
   .chat-done-stages { grid-area: 2 / 1 / auto / -1; margin: 2px 0 0; }
-  .chat-done-idle { grid-area: 3 / 1 / auto / -1; margin: 2px 0 0; font-size: 12px; }
-  .chat-done-note { grid-area: 4 / 1 / auto / -1; margin: 4px 0 0; }
+  .chat-done-note { grid-area: 3 / 1 / auto / -1; margin: 4px 0 0; }
 }
 
 .chat-ship-missing {
@@ -1063,10 +1070,6 @@ a.chat-pr-update:hover { background: color-mix(in srgb, var(--accent) 14%, trans
 /* The run's clips and assets, as a pill the height of a folded card. */
 .chat-ship-media .chat-files-run { display: flex; align-items: stretch; min-height: 34px; box-sizing: border-box; border-radius: 10px; }
 .chat-ship-media .chat-files-assets { margin: 0 8px; }
-.chat-ship-media .chat-files-clip-status {
-  align-self: center; max-width: 240px; padding: 0 12px; border-top: 0;
-  border-left: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
-}
 /* The link to the run's files, shown while the side panel that carries it is shut. */
 .chat-ship-files {
   display: inline-flex; align-items: center; gap: 8px; min-height: 34px; box-sizing: border-box; padding: 3px 12px;
@@ -1242,11 +1245,21 @@ a.chat-pr-update:hover { background: color-mix(in srgb, var(--accent) 14%, trans
 .run-check-related-fix[data-state="merged"] { color: var(--green-text); }
 .run-check code { font-family: var(--orc-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 12px; }
 .run-check-open { color: var(--accent-text); text-decoration: underline; text-underline-offset: 2px; }
+/* Chat's card ends each row with a quiet hide button. */
+.chat-checks-card .run-check { grid-template-columns: 16px minmax(0, 1fr) 24px; }
+.run-check-hide {
+  display: grid; place-items: center; grid-column: 3; grid-row: 1 / span 2; width: 24px; height: 24px; padding: 0;
+  border: 0; border-radius: 6px; background: none; color: var(--muted-strong); cursor: var(--orc-cursor-pointer, pointer);
+}
+.run-check-hide:hover { color: var(--accent-text); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.run-check-hide:focus-visible { outline: 2px solid var(--focus, var(--green)); outline-offset: 1px; }
 @keyframes run-check-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .run-check:is([data-status="running"], [data-status="fixing"]) .run-check-mark svg { animation: none; } }
 /* Chat has room to put a check on one line. */
 @container (min-width: 620px) {
-  .chat-checks-card .run-check { grid-template-columns: 16px 170px minmax(0, 1fr); column-gap: 12px; min-height: 34px; padding: 0; }
+  .chat-checks-card .run-check { grid-template-columns: 16px 170px minmax(0, 1fr) 24px; column-gap: 12px; min-height: 34px; padding: 0; }
+  .chat-checks-card .run-check-hide { grid-column: 4; grid-row: auto; }
+  .chat-checks-card .run-check[data-open] .run-check-hide { margin-top: -3px; }
   .chat-checks-card .run-check-mark { grid-row: auto; }
   .chat-checks-card :is(.run-check-label, .run-check-detail) { grid-column: auto; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .chat-checks-card .run-check:not([data-open]) .run-check-detail:has(> .run-check-open) {

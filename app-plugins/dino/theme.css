@@ -324,6 +324,7 @@
 :root[data-dino] .run:has(.state-reviewing, .state-done) .name::before { color: var(--purple); box-shadow: var(--dino-lamp-on); }
 :root[data-dino] .run:has(.state-ready) .name::before { color: var(--green); box-shadow: var(--dino-lamp-on); }
 :root[data-dino] .run:has(.state-started, .state-waiting) .name::before { color: var(--orange); box-shadow: var(--dino-lamp-on); }
+:root[data-dino] .run:has(.state-idle) .name::before { color: var(--yellow); box-shadow: var(--dino-lamp-on); }
 :root[data-dino] .run:has(.state-cancelled) .name::before { color: var(--red); box-shadow: var(--dino-lamp-on); }
 :root[data-dino] .run:has(.state-blocked) .name::before { color: var(--dino-flare); box-shadow: var(--dino-lamp-alert); }
 :root[data-dino] .run[data-unread] .name::before { color: var(--dino-flare); box-shadow: var(--dino-lamp-alert); }
@@ -467,12 +468,12 @@
   translate: 0 1.5px;
 }
 
-/* Pushed and live beside a run's title would take the slab face from the h1
+/* Pushed, Merged and live beside a run's title would take the slab face from the h1
    and print as a faint tint with no edge on the open sky. Here they are chips
    like the ticket chip under the title: the body face, an edge and a solid
-   fill, pushed in the accent and live in the ready green. A linked one thuds
-   down like a button. */
-:root[data-dino] #head :is(.pushed-tag, .live-tag) {
+   fill, pushed in the accent, Merged in purple and live in the ready green.
+   A linked one thuds down like a button. */
+:root[data-dino] #head :is(.pushed-tag, .live-tag, .merged-tag) {
   --dino-tag: var(--accent);
   padding: 2px 9px;
   border: 1px solid color-mix(in srgb, var(--dino-tag) 45%, var(--dino-edge));
@@ -483,6 +484,7 @@
   letter-spacing: .02em;
 }
 :root[data-dino] #head .live-tag { --dino-tag: var(--ready-text); }
+:root[data-dino] #head .merged-tag { --dino-tag: var(--purple); }
 :root[data-dino] #head a:is(.pushed-tag, .live-tag) {
   transition: background-color .15s, border-color .15s, translate .12s cubic-bezier(.3, 1.6, .6, 1);
 }

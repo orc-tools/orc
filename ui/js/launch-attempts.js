@@ -125,6 +125,12 @@ export function createLaunchAttempts({ fetch: send = (...args) => globalThis.fet
         return view(attempt);
       }
       attempt.response = copy(data);
+      if (data.state === 'repeat') {
+        cancel(attempt.deadline);
+        attempts.delete(attempt.id);
+        attempt.state = 'repeat';
+        return view(attempt);
+      }
       attempt.runId = data.runId || null;
       attempt.launchId = data.launchId || null;
       const observed = byRun.get(attempt.runId);
@@ -152,7 +158,7 @@ export function createLaunchAttempts({ fetch: send = (...args) => globalThis.fet
       return withPendingRuns(rows);
     },
     recover(id, draft = {}) {
-      if (draft.text?.trim() || draft.attachments?.length || draft.tickets?.length) return null;
+      if (draft.text?.trim() || draft.attachments?.length || draft.tickets?.length || draft.meeting || draft.planContext || draft.themeGuidance) return null;
       const attempt = attempts.get(id) || byRun.get(id);
       if (!attempt || attempt.state !== 'failed') return null;
       const material = attempt.recovery || attempt.startPrompt;

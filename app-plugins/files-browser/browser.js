@@ -20,7 +20,7 @@ function filePreviewLinesHtml(text, escape, target = null) {
 
 const filePreviewMarkdownHtml = text => outsideMarkdownHtml(stripFrontMatter(text));
 
-export function mountBrowser({ signal, actions, execute }) {
+export function mountBrowser({ signal, actions, execute, stylesReady }) {
   const view = $('run-panel-files');
   const body = $('run-files-body');
   const search = $('run-files-search');
@@ -190,7 +190,11 @@ export function mountBrowser({ signal, actions, execute }) {
       window.orcMountCodeCopy?.(body);
     }
     body.scrollTop = 0;
-    body.querySelector('.file-line-target')?.scrollIntoView({ block: 'center' });
+    const target = body.querySelector('.file-line-target');
+    if (target) {
+      await stylesReady;
+      if (seq === paintSeq) target.scrollIntoView({ block: 'center' });
+    }
   }
 
   function markdownPreviewOn() {
