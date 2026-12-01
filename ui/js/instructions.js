@@ -2,7 +2,7 @@
 // ~/.orc/instructions/AGENTS.md, synced into each account's CLAUDE.md,
 // AGENTS.md or GEMINI.md.
 
-import { $, esc, announce, relativeStamp } from './core.js';
+import { $, esc, announce, focusControl, relativeStamp } from './core.js';
 import { harnessMark } from './agent-marks.js';
 import { readSessionDraft, saveSessionDraft } from './session-draft.js';
 
@@ -390,11 +390,6 @@ function focusSelector(el) {
   return `${el.localName}[data-target="${CSS.escape(el.dataset.target)}"]${action}`;
 }
 
-// <orc-button> keeps its real <button> in a shadow root and the host takes no
-// focus of its own, so focus goes to the control inside.
-function focusEl(el) {
-  (el?.shadowRoot?.querySelector('button') || el)?.focus();
-}
 
 function focusedSelector() {
   const panel = panelEl();
@@ -409,7 +404,7 @@ function restoreFocus(selector) {
   if (!panel) return;
   const el = panel.querySelector(selector);
   if (el && !el.hasAttribute('disabled')) {
-    focusEl(el);
+    focusControl(el);
     if (panel.contains(document.activeElement) && document.activeElement !== document.body) return;
   }
   const inMain = selector === '#ins-editor' || selector.startsWith('#ins-save') || selector.startsWith('#ins-revert');
@@ -428,7 +423,7 @@ function renderAccounts() {
   if (!slot) return;
   const focused = slot.contains(document.activeElement) ? focusSelector(document.activeElement) : null;
   slot.innerHTML = accountsHtml();
-  if (focused) focusEl(slot.querySelector(focused));
+  if (focused) focusControl(slot.querySelector(focused));
 }
 
 // The editor is drawn once per main copy so typing never loses the caret;
@@ -617,7 +612,7 @@ function cancelConfirm() {
   if (confirming?.kind === 'replace-all') status.accounts = null;
   confirming = null;
   renderBody();
-  if (back) focusEl(panelEl()?.querySelector(back));
+  if (back) focusControl(panelEl()?.querySelector(back));
 }
 
 function onClick(event) {
@@ -640,7 +635,7 @@ function onClick(event) {
       confirming = { kind: 'replace-all' };
       status.accounts = { variant: 'muted', text: `Their files are backed up to ${snapshot.backupsDir} first.` };
       renderBody();
-      focusEl($('ins-replace-confirm'));
+      focusControl($('ins-replace-confirm'));
       return;
     case 'ins-replace-confirm':
       act('replace', '/sync', { targets: ownTextTargets().map(target => target.id), overwrite: true, expect: expectOf(ownTextTargets()) }, afterSync);
@@ -653,7 +648,7 @@ function onClick(event) {
       if (confirming?.kind === 'replace-all') status.accounts = null;
       confirming = { kind: 'replace', target: id };
       renderBody();
-      focusEl(panelEl()?.querySelector(`orc-button[data-action="confirm"][data-target="${CSS.escape(id)}"]`));
+      focusControl(panelEl()?.querySelector(`orc-button[data-action="confirm"][data-target="${CSS.escape(id)}"]`));
       return;
     case 'adopt':
       if (confirming?.kind === 'replace-all') status.accounts = null;
@@ -661,7 +656,7 @@ function onClick(event) {
       if (!snapshot.main.exists && draft === null) runConfirm(id);
       else {
         renderBody();
-        focusEl(panelEl()?.querySelector(`orc-button[data-action="confirm"][data-target="${CSS.escape(id)}"]`));
+        focusControl(panelEl()?.querySelector(`orc-button[data-action="confirm"][data-target="${CSS.escape(id)}"]`));
       }
       return;
     case 'confirm': runConfirm(id); return;

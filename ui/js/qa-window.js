@@ -897,6 +897,7 @@ pageView.innerHTML = `<div class="qa-toolbar">
     <label class="qa-url mono"><span class="qa-host"></span><input class="qa-path" aria-label="Address" spellcheck="false" autocomplete="off" autocapitalize="off"></label>
     <span class="qa-plugin-buttons"></span>
     <span class="qa-capture"><button type="button" class="qa-btn qa-glyph" data-act="screenshot" aria-label="Capture screenshot" title="Capture screenshot"><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3 6.5h4l1.7-2.8h6.6L17 6.5h4v13H3z"/><circle cx="12" cy="13" r="3.7"/></svg></button><span class="qa-capture-notice" role="status" data-qa-cutout hidden></span></span>
+    <button type="button" class="qa-btn qa-glyph" data-act="devtools" aria-label="Open developer tools" title="Developer tools: console, network and elements, in their own window" hidden><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="15" rx="2"/><path d="M7 10l3 2.5L7 15M12.5 15h4"/></svg></button>
     <button type="button" class="qa-btn quiet" data-act="open-external" aria-label="Open in browser" title="Open in browser"><span class="qa-wide-label">Open in browser</span><span aria-hidden="true">↗</span></button>
   </div>
   <div class="qa-page-error qa-error" hidden></div>
@@ -1056,6 +1057,11 @@ function updatePageToolbar() {
   const shot = pageView.querySelector('[data-act="screenshot"]');
   shot.disabled = empty;
   pageView.querySelector('[data-act="open-external"]').disabled = !shown;
+  // Only the app's own browser has Web Inspector; a plain browser tab
+  // already has its own developer tools.
+  const devtools = pageView.querySelector('[data-act="devtools"]');
+  devtools.hidden = !native;
+  devtools.disabled = empty || !shown;
   updatePluginButtons(native && !empty && shown ? buttonsFor(qaPlugins, shown) : []);
   pageView.querySelector('.qa-url').setAttribute('aria-busy', String(Boolean(native && state.nativeState?.loading)));
 }
@@ -1157,6 +1163,7 @@ pageView.addEventListener('click', event => {
     else if (frame && step.url) frame.src = stepTarget(step);
   } else if (what === 'step-page') goToStepPage(step);
   else if (what === 'screenshot') capturePage();
+  else if (what === 'devtools') post({ action: 'devtools' });
   else if (what === 'plugin-button') pressPluginButton(control);
   else if (what === 'open-external') openExternal(shownPage(step));
   else if (what === 'start-app') act({ action: 'app', target: 'pr', do: 'start' }, 'app:pr');

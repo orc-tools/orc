@@ -182,6 +182,9 @@
   color: var(--heading); font: inherit; font-size: 13.5px; font-weight: 600; line-height: 1.4;
   text-align: left; overflow-wrap: anywhere; cursor: var(--orc-cursor-pointer, pointer);
 }
+/* Beside a repository label the name gives way first, wrapping, down to room
+   for a word or two a line; only then does the label shorten. */
+.plan-step-head .plan-step-name { flex: 1 1000 auto; min-width: min(7em, 50%); }
 .plan-step-name:hover { color: var(--accent-text); }
 .plan-step-name:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .plan-step[data-state="todo"] .plan-step-name { color: var(--text); font-weight: 500; }
@@ -212,11 +215,14 @@
 /* A plan that opened one run per repository: each step names its repository
    on its name's line, a waiting step says what it waits on, and the latest
    note between the runs sits under the step's run. */
+/* A long repository name shortens with an ellipsis once the step's name is
+   down to its least width (.plan-step-head .plan-step-name), never before. */
 .plan-step-repo {
-  flex: none; display: inline-flex; align-items: center; gap: 6px;
+  flex: 0 1 auto; display: inline-flex; align-items: center; gap: 6px; min-width: 0;
   color: var(--muted-strong); font-size: 12px; line-height: 1.6;
 }
-.plan-step-repo .project-icon { width: 16px; height: 16px; font-size: 11px; }
+.plan-step-repo .project-icon { flex: none; width: 16px; height: 16px; font-size: 11px; }
+.plan-step-repo-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .plan-step-waiting .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--orange); }
 .plan-step-waiting .plan-step-run-state { color: var(--orange-text); }
 .plan-step-talk {
@@ -449,9 +455,12 @@ button.plan-notes-quote:hover { color: var(--accent-text); }
   scroll-margin-bottom: calc(var(--plan-chat-h, 0px) + 12px);
   border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border)); border-radius: 10px; background: var(--panel);
 }
+/* The field paints the box's fill so a run pill (.chat-skill-mark) shows
+   through the transparent textarea above it. */
+.plan-note-field { position: relative; z-index: 1; isolation: isolate; border-radius: 8px; background: var(--bg); }
 .plan-note-form textarea {
   width: 100%; min-height: 58px; padding: 8px 10px; resize: vertical; box-sizing: border-box;
-  border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text);
+  border: 1px solid var(--border); border-radius: 8px; background: transparent; color: var(--text);
   font: inherit; font-size: 14px; line-height: 1.5;
 }
 .plan-note-form textarea:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }

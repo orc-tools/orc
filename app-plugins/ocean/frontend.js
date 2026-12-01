@@ -121,6 +121,7 @@ const OCEAN_STEP = 1 / 120;
 // by OCEAN_STRETCH of its size at twice it.
 const OCEAN_LEAN_SPEED = 260;
 const OCEAN_STRETCH = .2;
+const OCEAN_PANEL_HIDE = '#run-sidebar, .chat-body, .chat-composer, .newconv-prompt, #run-diff, dialog';
 // The orc at a brass porthole, the surface rolling behind him.
 const OCEAN_FAVICON = 'data:image/svg+xml,' + encodeURIComponent(
   "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'>"
@@ -237,8 +238,8 @@ function oceanScenery(on, _announce, helpers) {
 
 function oceanPointerAt(event) {
   if (!oceanCreatures.length) return;
-  // Reduce animations stills the sea, so nothing in it is pushed about.
-  if (animationsOff()) {
+  // Reduce animations stills the sea, and hidden tabs or opaque UI panels let creatures settle.
+  if (animationsOff() || document.hidden || event.target?.closest?.(OCEAN_PANEL_HIDE)) {
     oceanPointerGone();
     return;
   }
@@ -252,6 +253,20 @@ function oceanPointerGone() {
   oceanPointerWas = null;
 }
 
+function oceanActiveMode() {
+  const explicit = document.documentElement.getAttribute('data-theme');
+  if (explicit === 'dark' || explicit === 'light') return explicit;
+  return typeof getComputedStyle === 'function'
+    ? (window.matchMedia?.('(prefers-color-scheme: dark)')?.matches ? 'dark' : 'light')
+    : null;
+}
+
+function oceanHostOffMode(host, mode) {
+  if (!mode) return false;
+  return (mode === 'dark' && host.classList.contains('ocean-day'))
+    || (mode === 'light' && host.classList.contains('ocean-night'));
+}
+
 // Where the pointer is and how fast it got there since the last frame, in px
 // a second. Timed by frames, not events, so a still pointer has no speed.
 function oceanHand(dt) {
@@ -262,15 +277,24 @@ function oceanHand(dt) {
 }
 
 // One frame of every creature. The scenery lies under the page and takes no
-// pointer events, so each creature's box is read here, all of them before
-// anything is written. The frames stop once nothing is pushed or out of place
-// and start again with the pointer's next move.
+// pointer events, so each visible creature's box is read here, all of them
+// before anything is written. The frames stop once nothing is pushed or out of
+// place and start again with the pointer's next move.
 function oceanSwim(now) {
+  if (document.hidden) {
+    oceanPointerGone();
+    oceanFrame = 0;
+    oceanFrameAt = 0;
+    return;
+  }
   const dt = oceanFrameAt ? Math.min(OCEAN_LONGEST_FRAME, (now - oceanFrameAt) / 1000) : OCEAN_FRAME;
   const hand = oceanHand(dt);
   const boxes = new Map();
   if (hand) {
-    for (const { host } of oceanCreatures) if (!boxes.has(host)) boxes.set(host, host.getBoundingClientRect());
+    const mode = oceanActiveMode();
+    for (const { host } of oceanCreatures) {
+      if (!boxes.has(host) && !oceanHostOffMode(host, mode)) boxes.set(host, host.getBoundingClientRect());
+    }
   }
   const steps = Math.ceil(dt / OCEAN_STEP);
   let moving = false;
@@ -299,7 +323,7 @@ function oceanPush(creature, hand, box, dt) {
   let nx = 0;
   let ny = 0;
   // A creature that is not drawn has no box to push on.
-  if (hand && box.width > 0) {
+  if (hand && box && box.width > 0) {
     const shy = way.shy ?? OCEAN_HAND;
     const rx = box.width * creature.fw / 2 + shy;
     const ry = box.height * creature.fh / 2 + shy;
@@ -370,9 +394,12 @@ function oceanDraw(creature) {
   set('--push-x', creature.x * (creature.heading || 1), 'px', .1);
   set('--push-y', creature.y, 'px', .1);
   if (way.soft) {
+    const glow = Math.min(1, Math.hypot(creature.x, creature.y) / way.reach);
     set('--push-turn', way.turn * Math.max(-1, Math.min(1, creature.vx / OCEAN_LEAN_SPEED)), 'deg', .1);
     set('--push-stretch', OCEAN_STRETCH * Math.min(1, Math.hypot(creature.vx, creature.vy) / (OCEAN_LEAN_SPEED * 2)), '', .01);
-    set('--push-glow', Math.min(1, Math.hypot(creature.x, creature.y) / way.reach), '', .01);
+    set('--push-glow', glow, '', .01);
+    if (glow > 0.005) creature.host.classList.add('ocean-pushed');
+    else creature.host.classList.remove('ocean-pushed');
   } else if (way.turn) {
     set('--push-turn', way.turn * creature.y / way.reach, 'deg', .1);
   }
@@ -453,6 +480,16 @@ export const toggleOcean = oceanMode.toggle;
 export const leaveOcean = oceanMode.leave;
 export function activate(ctx) {
   document.addEventListener('pointermove', oceanPointerAt, { passive: true, signal: ctx?.signal });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      oceanPointerGone();
+      if (oceanFrame) {
+        cancelAnimationFrame(oceanFrame);
+        oceanFrame = 0;
+        oceanFrameAt = 0;
+      }
+    }
+  }, { signal: ctx?.signal });
   // The window's edge, a lifted finger, or a press the browser took over.
   for (const gone of ['pointerleave', 'pointercancel']) {
     document.documentElement.addEventListener(gone, oceanPointerGone, { signal: ctx?.signal });

@@ -137,6 +137,9 @@
     var(--hotel-floor-still-b) 0 0 / 384px 192px fixed,
     var(--hotel-floor) 0 0 / 48px 24px fixed,
     var(--hotel-floor-base);
+  --hotel-shell-base:
+    var(--hotel-floor) 0 0 / 48px 24px fixed,
+    var(--hotel-floor-base);
   accent-color: var(--accent);
 }
 @media (prefers-color-scheme: dark) {
@@ -208,68 +211,50 @@
 :root[data-hotel] :is(:hover, :focus-within)::-webkit-scrollbar-thumb { background-color: var(--border); }
 
 /* The scenery moves, and moves the way a sprite does: every animation below
-   jumps from one whole picture to the next and holds it. Each one steps
-   background-position or background-size itself. Steering the layers by a
-   custom property instead made Chromium repaint the scenery on every frame,
-   where these repaint it only when a picture changes. Every beat is 0.625s
-   or a multiple of it, so animations on one element change together. The
-   clouds are the exception: they slide by a transform, which repaints
-   nothing, so they can move many times a second. With animations off the
-   scenery rests as it is declared.
+   jumps from one frame to the next on the beat (0.625s or a multiple of it)
+   via compositor transform and opacity alone, over static floor and skyline
+   bases, so nothing repaints while idling. With animations off the scenery
+   rests at its first frame.
 
    The floor's two sets of lit tiles take turns, one moving every four beats
-   (2.5s), so the dance floor drifts rather than flashes.
-   Every move is a whole number of tiles, so a lit tile is always a tile, and
-   the places are chosen so that no two lit tiles ever touch
-   (tests/test_hotel_mode.py). The four places are the layers of
-   --hotel-shell. */
-@keyframes hotel-floor {
-  0% { background-position: 0 0, 0 0, 0 0, 0 0; }
-  12.5% { background-position: 0 0, 192px 96px, 0 0, 0 0; }
-  25% { background-position: 216px 156px, 192px 96px, 0 0, 0 0; }
-  37.5% { background-position: 216px 156px, 0 96px, 0 0, 0 0; }
-  50% { background-position: 24px 156px, 0 96px, 0 0, 0 0; }
-  62.5% { background-position: 24px 156px, 144px 0, 0 0, 0 0; }
-  75% { background-position: 240px 168px, 144px 0, 0 0, 0 0; }
-  87.5% { background-position: 240px 168px, 0 0, 0 0, 0 0; }
+   (2.5s), so the dance floor drifts rather than flashes. Every move is a whole
+   number of tiles, so a lit tile is always a tile, and the places are chosen
+   so that no two lit tiles ever touch (tests/test_hotel_mode.py). */
+@keyframes hotel-floor-a {
+  0% { transform: translate(0, 0); }
+  25% { transform: translate(216px, 156px); }
+  50% { transform: translate(24px, 156px); }
+  75% { transform: translate(240px, 168px); }
 }
-/* The same floor under the room a conversation is in, where the guests and
-   the furniture are painted over it and keep their places. */
-@keyframes hotel-floor-room {
-  0% { background-position: var(--hotel-room-places), 0 0, 0 0, 0 0, 0 0; }
-  12.5% { background-position: var(--hotel-room-places), 0 0, 192px 96px, 0 0, 0 0; }
-  25% { background-position: var(--hotel-room-places), 216px 156px, 192px 96px, 0 0, 0 0; }
-  37.5% { background-position: var(--hotel-room-places), 216px 156px, 0 96px, 0 0, 0 0; }
-  50% { background-position: var(--hotel-room-places), 24px 156px, 0 96px, 0 0, 0 0; }
-  62.5% { background-position: var(--hotel-room-places), 24px 156px, 144px 0, 0 0, 0 0; }
-  75% { background-position: var(--hotel-room-places), 240px 168px, 144px 0, 0 0, 0 0; }
-  87.5% { background-position: var(--hotel-room-places), 240px 168px, 0 0, 0 0, 0 0; }
+@keyframes hotel-floor-b {
+  0% { transform: translate(0, 0); }
+  12.5% { transform: translate(192px, 96px); }
+  37.5% { transform: translate(0, 96px); }
+  62.5% { transform: translate(144px, 0); }
+  87.5% { transform: translate(0, 0); }
 }
-/* A group of guests or furniture is two pictures in one place, the second
-   of no size until its turn: the lounge, the guests round the bellhop, the
-   palm and the guest by the lamp, each as it rests and then as it moves. The
-   guests change on every beat and the lounge and the palm on every other
-   one. Whatever the element paints behind the groups keeps its sizes. */
-@keyframes hotel-idle {
-  25% { background-size: 128px 80px, 0 0, 0 0, 132px 86px, 48px 80px, 0 0, 0 0, 54px 68px, var(--hotel-behind-sizes); }
-  50% { background-size: 0 0, 128px 80px, 132px 86px, 0 0, 0 0, 48px 80px, 54px 68px, 0 0, var(--hotel-behind-sizes); }
-  75% { background-size: 0 0, 128px 80px, 0 0, 132px 86px, 0 0, 48px 80px, 0 0, 54px 68px, var(--hotel-behind-sizes); }
+/* Each animated sprite holds its resting frame on ::before and its second
+   frame on ::after, swapping opacity synchronously on the beat. */
+@keyframes hotel-frame-a {
+  0% { opacity: 1; }
+  50% { opacity: 0; }
+}
+@keyframes hotel-frame-b {
+  0% { opacity: 0; }
+  50% { opacity: 1; }
 }
 @keyframes hotel-wave {
-  50% { background-size: 0 0, 92px 86px; }
+  50% { opacity: 1; }
 }
-/* The town's two sets of changed windows, each dropped below the view until
-   its turn, behind the groups standing along its foot and over the skyline
-   and the sky. */
-@keyframes hotel-town {
-  12.5% { background-position-y: var(--hotel-people-down), 100%, 9999px, 100%, 0%; }
-  25% { background-position-y: var(--hotel-people-down), 100%, 100%, 100%, 0%; }
-  37.5% { background-position-y: var(--hotel-people-down), 9999px, 100%, 100%, 0%; }
-  50% { background-position-y: var(--hotel-people-down), 9999px, 9999px, 100%, 0%; }
-  56.25% { background-position-y: var(--hotel-people-down), 9999px, 100%, 100%, 0%; }
-  62.5% { background-position-y: var(--hotel-people-down), 100%, 100%, 100%, 0%; }
-  81.25% { background-position-y: var(--hotel-people-down), 9999px, 100%, 100%, 0%; }
-  93.75% { background-position-y: var(--hotel-people-down), 9999px, 9999px, 100%, 0%; }
+/* The town's two sets of changed windows toggle on and off over the skyline on
+   independent opacity layers. */
+@keyframes hotel-town-a {
+  0%, 37.5%, 81.25% { opacity: 0; }
+  12.5%, 62.5% { opacity: 1; }
+}
+@keyframes hotel-town-b {
+  0%, 50%, 93.75% { opacity: 0; }
+  25%, 56.25% { opacity: 1; }
 }
 /* A strip of clouds slides the width of one of its pictures, so it ends
    where it began. */
@@ -277,13 +262,24 @@
   to { translate: 480px 0; }
 }
 
-/* The floor is the page that has the sidebar. The sidebar paints the same
-   floor itself, with its lit tiles held still and fainter, so the run list
-   stands on a quiet patch of it. It does at every width, which also covers
-   the phone, where the sidebar is a sheet over the page. */
+/* The floor is the page that has the sidebar. Its two glow tile sets slide
+   on fixed compositor pseudo-elements above the static checker canvas and
+   behind the sidebar and main window. The sidebar paints the same floor
+   itself, with its lit tiles held still and fainter. */
 :root[data-hotel] body:has(> #run-sidebar) {
-  background: var(--hotel-shell);
-  animation: hotel-floor 20s steps(1) infinite;
+  background: var(--hotel-shell-base);
+}
+:root[data-hotel] body:has(> #run-sidebar)::before,
+:root[data-hotel] body:has(> #run-sidebar)::after {
+  content: ""; position: fixed; inset: -192px 0 0 -384px; z-index: -1; pointer-events: none;
+}
+:root[data-hotel] body:has(> #run-sidebar)::before {
+  background: var(--hotel-floor-glow) 0 0 / 384px 192px repeat;
+  animation: hotel-floor-a 20s steps(1) infinite;
+}
+:root[data-hotel] body:has(> #run-sidebar)::after {
+  background: var(--hotel-floor-glow-b) 0 0 / 384px 192px repeat;
+  animation: hotel-floor-b 20s steps(1) infinite;
 }
 :root[data-hotel] {
   --sidebar-bg: transparent;
@@ -464,45 +460,20 @@
 }
 :root[data-hotel] #run-panel-tabs button { font: var(--hotel-label-bold); letter-spacing: 0; }
 
-/* A run's conversation happens in a room. The floor runs behind it, with
-   the lounge in one corner, guests round the bellhop in the other and a palm
-   and a lamp further back, and the transcript and its composer share one
-   opaque window between them. Nobody in the room stands still: the guests
-   step and wave while the palms stir, and the floor is the shell's, lit
-   tiles and all. A group shows whole or not at all: its offset
-   holds until the room is too narrow for the window and the group beside it,
-   then throws it clear of the room, so the window never cuts one in half.
-   Each sum is the 986px window with its outline, twice the group's inset and
-   width, less the group's width, which is what 100% leaves out here.
-   982px is the 832px lane plus the room the shell keeps for message times,
-   so the lane stays centred in the window. The window is drawn on the
-   transcript and the composer themselves, each one end of it: a layer behind
-   them would need .chat to be a stacking context, and that would trap the
-   composer under the effects layer. */
+/* A run's conversation happens in a room. The floor runs behind it inside
+   .hotel-room (mounted by frontend.js), with the lounge, the guests round the
+   bellhop, the palm and the corner guest as compositor-toggled sprite layers,
+   and the transcript and its composer share one opaque window between them.
+   .hotel-room stays clipped to .chat without turning .chat into a stacking
+   context so the composer stays over #hotel-fx. On narrow rooms each group hides
+   whole via @container so the 986px window never cuts one in half. */
 :root[data-hotel] .chat {
-  --hotel-at-lounge: left calc(6px + min(0px, 100% - 1126px) * 9999) bottom 12px;
-  --hotel-at-party: right calc(5px + min(0px, 100% - 1128px) * 9999) bottom 12px;
-  --hotel-at-plant: left calc(44px + min(0px, 100% - 1122px) * 9999) top 30px;
-  --hotel-at-corner: right calc(40px + min(0px, 100% - 1120px) * 9999) top 44px;
-  --hotel-room-places:
-    var(--hotel-at-lounge), var(--hotel-at-lounge), var(--hotel-at-party), var(--hotel-at-party),
-    var(--hotel-at-plant), var(--hotel-at-plant), var(--hotel-at-corner), var(--hotel-at-corner);
-  --hotel-behind-sizes: 384px 192px, 384px 192px, 48px 24px, auto;
-  background:
-    var(--hotel-lounge) var(--hotel-at-lounge) / 128px 80px no-repeat,
-    var(--hotel-lounge-b) var(--hotel-at-lounge) / 0 0 no-repeat,
-    var(--hotel-party) var(--hotel-at-party) / 132px 86px no-repeat,
-    var(--hotel-party-b) var(--hotel-at-party) / 0 0 no-repeat,
-    var(--hotel-plant) var(--hotel-at-plant) / 48px 80px no-repeat,
-    var(--hotel-plant-b) var(--hotel-at-plant) / 0 0 no-repeat,
-    var(--hotel-corner) var(--hotel-at-corner) / 54px 68px no-repeat,
-    var(--hotel-corner-b) var(--hotel-at-corner) / 0 0 no-repeat,
-    var(--hotel-shell);
-  animation: hotel-floor-room 20s steps(1) infinite, hotel-idle 2.5s steps(1) infinite;
+  background: var(--hotel-floor) 0 0 / 48px 24px fixed, var(--hotel-floor-base);
 }
 @media not all and (max-width: 700px) {
   :root[data-hotel] .chat { --chat-pane: min(100cqw - 30px, 982px); }
   :root[data-hotel] .chat > :is(.chat-body, .chat-reviews, .chat-composer) {
+    position: relative;
     border-inline: 2px solid var(--hotel-ink);
     background: var(--bg);
   }
@@ -517,8 +488,66 @@
   }
 }
 @media (max-width: 700px) {
-  :root[data-hotel] .chat { background: var(--bg); animation: none; }
+  :root[data-hotel] .chat { background: var(--bg); }
+  :root[data-hotel] .hotel-room { display: none; }
 }
+:root[data-hotel] .hotel-room {
+  position: absolute; inset: 0; clip-path: inset(0); pointer-events: none;
+}
+:root[data-hotel] .hotel-room-glow {
+  position: fixed; inset: -192px 0 0 -384px; pointer-events: none;
+}
+:root[data-hotel] .hotel-room-glow-a {
+  background: var(--hotel-floor-glow) 0 0 / 384px 192px repeat;
+  animation: hotel-floor-a 20s steps(1) infinite;
+}
+:root[data-hotel] .hotel-room-glow-b {
+  background: var(--hotel-floor-glow-b) 0 0 / 384px 192px repeat;
+  animation: hotel-floor-b 20s steps(1) infinite;
+}
+:root[data-hotel] .hotel-sprite { position: absolute; pointer-events: none; }
+:root[data-hotel] .hotel-sprite::before,
+:root[data-hotel] .hotel-sprite::after {
+  content: ""; position: absolute; inset: 0; background-repeat: no-repeat; background-size: 100% 100%;
+}
+:root[data-hotel] .hotel-sprite::before { opacity: 1; }
+:root[data-hotel] .hotel-sprite::after { opacity: 0; }
+:root[data-hotel] .hotel-sprite-lounge { width: 128px; height: 80px; }
+:root[data-hotel] .hotel-sprite-lounge::before {
+  background-image: var(--hotel-lounge); animation: hotel-frame-a 2.5s steps(1) infinite;
+}
+:root[data-hotel] .hotel-sprite-lounge::after {
+  background-image: var(--hotel-lounge-b); animation: hotel-frame-b 2.5s steps(1) infinite;
+}
+:root[data-hotel] .hotel-sprite-party { width: 132px; height: 86px; }
+:root[data-hotel] .hotel-sprite-party::before {
+  background-image: var(--hotel-party); animation: hotel-frame-a 1.25s steps(1) infinite;
+}
+:root[data-hotel] .hotel-sprite-party::after {
+  background-image: var(--hotel-party-b); animation: hotel-frame-b 1.25s steps(1) infinite;
+}
+:root[data-hotel] .hotel-sprite-plant { width: 48px; height: 80px; }
+:root[data-hotel] .hotel-sprite-plant::before {
+  background-image: var(--hotel-plant); animation: hotel-frame-a 2.5s steps(1) infinite;
+}
+:root[data-hotel] .hotel-sprite-plant::after {
+  background-image: var(--hotel-plant-b); animation: hotel-frame-b 2.5s steps(1) infinite;
+}
+:root[data-hotel] .hotel-sprite-corner { width: 54px; height: 68px; }
+:root[data-hotel] .hotel-sprite-corner::before {
+  background-image: var(--hotel-corner); animation: hotel-frame-a 1.25s steps(1) infinite;
+}
+:root[data-hotel] .hotel-sprite-corner::after {
+  background-image: var(--hotel-corner-b); animation: hotel-frame-b 1.25s steps(1) infinite;
+}
+:root[data-hotel] .hotel-room .hotel-sprite-lounge { left: 6px; bottom: 12px; }
+:root[data-hotel] .hotel-room .hotel-sprite-party { right: 5px; bottom: 12px; }
+:root[data-hotel] .hotel-room .hotel-sprite-plant { left: 44px; top: 30px; }
+:root[data-hotel] .hotel-room .hotel-sprite-corner { right: 40px; top: 44px; }
+@container (max-width: 1253px) { :root[data-hotel] .hotel-room .hotel-sprite-lounge { display: none; } }
+@container (max-width: 1259px) { :root[data-hotel] .hotel-room .hotel-sprite-party { display: none; } }
+@container (max-width: 1169px) { :root[data-hotel] .hotel-room .hotel-sprite-plant { display: none; } }
+@container (max-width: 1173px) { :root[data-hotel] .hotel-room .hotel-sprite-corner { display: none; } }
 /* What you sent is a speech bubble: white inside an outline, with the guest
    who said it at its head and a tail under its right-hand end. A queued
    message keeps its dashed outline and a shell command the shell's own
@@ -562,7 +591,7 @@
    green. Every button is a key: a dark outline, a lit top edge and a lip
    under it that the key sinks onto while pressed. The outline and the lip
    are shadows, so no button changes size. */
-:root[data-hotel] orc-button:is(:not([variant]), [variant="primary"]) {
+:root[data-hotel] :is(orc-button:is(:not([variant]), [variant="primary"]), orc-split-button) {
   --orc-green: var(--hotel-go);
   --orc-button-text: #ffffff;
 }
@@ -590,10 +619,13 @@
    drop the second. */
 /* The bellhop waits on the empty page with the luggage, and waves. */
 :root[data-hotel] #empty {
-  padding-top: 104px;
-  background:
-    var(--hotel-porter) center top / 92px 86px no-repeat,
-    var(--hotel-porter-b) center top / 0 0 no-repeat;
+  position: relative; padding-top: 104px;
+  background: var(--hotel-porter) center top / 92px 86px no-repeat;
+}
+:root[data-hotel] #empty::after {
+  content: ""; position: absolute; left: 50%; top: 0; width: 92px; height: 86px;
+  transform: translateX(-50%); pointer-events: none; opacity: 0;
+  background: var(--hotel-porter-b) center top / 92px 86px no-repeat var(--bg);
   animation: hotel-wave 2.5s steps(1) infinite;
 }
 :root[data-hotel] #empty::before {
@@ -631,23 +663,28 @@
    its size. */
 :root[data-hotel] .nc-title { font: 400 32px/40px var(--hotel-pixel); letter-spacing: 0; }
 :root[data-hotel] #new-view {
-  --hotel-people-down: 100%, 100%, 100%, 100%, 100%, 100%, 100%, 100%;
-  --hotel-behind-sizes: 480px 120px, 480px 120px, 480px 120px, auto;
   background:
-    var(--hotel-lounge) left 190px bottom 0 / 128px 80px no-repeat,
-    var(--hotel-lounge-b) left 190px bottom 0 / 0 0 no-repeat,
-    var(--hotel-party) right 36px bottom 0 / 132px 86px no-repeat,
-    var(--hotel-party-b) right 36px bottom 0 / 0 0 no-repeat,
-    var(--hotel-plant) right 196px bottom 0 / 48px 80px no-repeat,
-    var(--hotel-plant-b) right 196px bottom 0 / 0 0 no-repeat,
-    var(--hotel-corner) left 350px bottom 0 / 54px 68px no-repeat,
-    var(--hotel-corner-b) left 350px bottom 0 / 0 0 no-repeat,
-    var(--hotel-windows) 0 9999px / 480px 120px repeat-x,
-    var(--hotel-windows-b) 0 9999px / 480px 120px repeat-x,
     var(--hotel-skyline) left bottom / 480px 120px repeat-x,
     linear-gradient(180deg, var(--bg) 0 46%, var(--hotel-sky-1) 46% 62%, var(--hotel-sky-2) 62% 78%, var(--hotel-sky-3) 78%);
-  animation: hotel-idle 2.5s steps(1) infinite, hotel-town 20s steps(1) infinite;
 }
+#hotel-home {
+  position: absolute; inset: 0; z-index: -1; overflow: hidden; pointer-events: none;
+}
+:root[data-hotel] .hotel-town-windows {
+  position: absolute; inset: auto 0 0; height: 120px; opacity: 0; pointer-events: none;
+}
+:root[data-hotel] .hotel-town-windows-a {
+  background: var(--hotel-windows) left bottom / 480px 120px repeat-x;
+  animation: hotel-town-a 20s steps(1) infinite;
+}
+:root[data-hotel] .hotel-town-windows-b {
+  background: var(--hotel-windows-b) left bottom / 480px 120px repeat-x;
+  animation: hotel-town-b 20s steps(1) infinite;
+}
+:root[data-hotel] #hotel-home .hotel-sprite-lounge { left: 190px; bottom: 0; }
+:root[data-hotel] #hotel-home .hotel-sprite-party { right: 36px; bottom: 0; }
+:root[data-hotel] #hotel-home .hotel-sprite-plant { right: 196px; bottom: 0; }
+:root[data-hotel] #hotel-home .hotel-sprite-corner { left: 350px; bottom: 0; }
 :root[data-hotel] #new-view::before, :root[data-hotel] #new-view::after {
   content: ""; position: absolute; inset: 46% 0 120px -480px; z-index: -1; pointer-events: none;
 }
@@ -728,7 +765,7 @@
   100% { translate: -50% -50%; opacity: 0; }
 }
 @media (forced-colors: active), print {
-  #hotel-fx { display: none; }
+  #hotel-fx, #hotel-home, .hotel-room { display: none; }
 }
 
 /* Typing effects, drawn by frontend.js's hotelTyping into the shell's typing

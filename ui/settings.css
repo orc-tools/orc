@@ -713,6 +713,9 @@ orc-settings-rail.cp-rail { overflow: hidden; }
 :where(#settings-view) orc-switch[checked]::part(track) {
   box-shadow: 0 0 10px color-mix(in srgb, var(--cp-on) 60%, transparent);
 }
+/* Automute during meetings sits under the volume, set apart by a hairline. */
+.settings-automute { display: grid; gap: 6px; margin-top: 4px; padding-top: 14px; border-top: 1px solid var(--border); }
+.settings-automute .settings-hint, .settings-automute .settings-note { margin: 0; }
 .settings-volume {
   display: grid; grid-template-columns: auto minmax(0, 1fr) 5ch; align-items: center; gap: 10px;
   max-width: 420px; font-size: 13px; color: var(--text);

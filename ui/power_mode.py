@@ -157,7 +157,7 @@ def read_focus(config_dir=None):
         return {}
     state = {
         key: [item for item in data[key] if isinstance(item, str)]
-        for key in ("order", "beside", "queue", "paused", "active", "exempt")
+        for key in ("order", "beside", "queue", "paused", "active", "exempt", "waiting")
         if isinstance(data.get(key), list)
     }
     if isinstance(data.get("focused"), str):

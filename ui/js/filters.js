@@ -2,7 +2,7 @@
 
 import { refresh, chatComposerReady, focusChatComposer, updateChatRun, orcRegisterOverlayCloser } from './panel-navigation.js';
 import { prBadgeHtml } from './pr-badge.js';
-import { $, CHAT_KEY, GEAR_ICON, PLANNING_PAGE, absoluteStamp, deliveryTagHtml, focusTagHtml, serversTaskTagHtml, announce, canonicalPhase, captureFocus, collapsedGroups, esc, focusRunDestination, highlightSearchMatch, isOpenConversation, isSidebarDone, isMergeQueued, mergeWrappingUpUntil, needsAttention, isQuestionRun, labelMenuTrigger, lastActiveRunId, lastSearchSignature, nativeInput, powerMode, restoreFocus, reviewParent, reviewsForRun, runCreated, runStarted, runs, runsLoaded, runStateTagHtml, setFocusRunDestination, setLastActiveRunId, setLastSearchSignature, setSidebarGroupByState, setSidebarOpen, showToast, sidebarGroupBy, sidebarProjectOrder, sessionStatus, sessionStatusHtml, CONTROL_KEY } from './core.js';
+import { $, CHAT_KEY, EDIT_ICON, GEAR_ICON, focusControl, PLANNING_PAGE, absoluteStamp, deliveryTagHtml, focusTagHtml, serversTaskTagHtml, announce, canonicalPhase, captureFocus, collapsedGroups, esc, focusRunDestination, highlightSearchMatch, isOpenConversation, isSidebarDone, isMergeQueued, mergeWrappingUpUntil, needsAttention, isQuestionRun, labelMenuTrigger, lastActiveRunId, lastSearchSignature, nativeInput, powerMode, restoreFocus, reviewParent, reviewsForRun, runCreated, runStarted, runs, runsLoaded, runStateTagHtml, setFocusRunDestination, setLastActiveRunId, setLastSearchSignature, setSidebarGroupByState, setSidebarOpen, showToast, sidebarGroupBy, sidebarProjectOrder, sessionStatus, sessionStatusHtml, CONTROL_KEY } from './core.js';
 import { harnessMark } from './agent-marks.js';
 import { cachedConfigData, normPath } from './config-data.js';
 import { effortLabel } from './launch-options.js';
@@ -1173,7 +1173,7 @@ export function releaseOpenRunRow(openingId) {
   const leavingRun = !runs.some(run => run.id === openingId);
   const clearedWarnings = leavingRun && clearTransientRunWarnings();
   if (leavingRun) {
-    followedRunId = revealPending = null;
+    followedRunId = revealPending = revealPendingInsets = null;
     cancelRevealAlign();
   }
   if ((listFollowsOpenRun && leavingRun) || clearedWarnings) renderList();
@@ -1262,20 +1262,32 @@ function invalidateRowDomCache(id) {
 // has to: on load the run opens before the list has drawn its row.
 let followedRunId = null;
 let revealPending = null;
+let revealPendingInsets = null;
 let glidingRunId = null;
 let revealAlignFrame = 0;
 let glidingScroller = null;
+// The row the list last scrolled to, and the scroller it sits in. Until the
+// reader moves the list, a redraw keeps this row where it landed.
+let keptRow = null;
 function cancelRevealAlign() {
   if (revealAlignFrame) cancelAnimationFrame(revealAlignFrame);
   revealAlignFrame = 0;
   glidingRunId = null;
   if (glidingScroller) {
-    glidingScroller.removeEventListener('wheel', cancelRevealAlign);
+    glidingScroller.removeEventListener('wheel', yieldRevealToReader);
     glidingScroller = null;
   }
 }
+// The reader's own scroll, press or key wins over the list's. A Mac trackpad
+// sends wheel events that move nothing, as a gesture ends or a finger lands,
+// and those leave the glide running.
+function yieldRevealToReader(event) {
+  if (event.type === 'wheel' && !event.deltaX && !event.deltaY) return;
+  keptRow = null;
+  cancelRevealAlign();
+}
 for (const moved of ['wheel', 'touchmove', 'pointerdown', 'keydown']) {
-  $('list')?.addEventListener?.(moved, cancelRevealAlign, { capture: true, passive: true });
+  $('list')?.addEventListener?.(moved, yieldRevealToReader, { capture: true, passive: true });
 }
 // Opening another run scrolls the list just far enough to show its whole row.
 // The same run opening again, on another tab or after a refresh moved its row,
@@ -1283,34 +1295,76 @@ for (const moved of ['wheel', 'touchmove', 'pointerdown', 'keydown']) {
 export function followOpenRun(id) {
   if (id === followedRunId) return;
   followedRunId = revealPending = id;
+  revealPendingInsets = null;
   cancelRevealAlign();
   revealOpenRunRow();
 }
-function rowRevealEdge(row, scroller) {
+// Scrolls a run's row into view without opening it, as the run list's edge
+// cue asks (sidebar-edge-cue.js). The open run stays the one the list follows.
+export function revealSidebarRow(id, insets = null) {
+  revealPending = id;
+  revealPendingInsets = insets;
+  cancelRevealAlign();
+  revealOpenRunRow(id, insets);
+}
+function rowRevealEdge(row, scroller, insets = null) {
   // A pinned group header covers the top of the scroller, so a row under it
   // is hidden. The header's own height and offset say how much it covers.
   const head = row.closest('.run-group')?.querySelector(':scope > .run-group-head');
   const pin = head && getComputedStyle(head);
   const covered = pin?.position === 'sticky' ? head.offsetHeight + (parseFloat(pin.top) || 0) : 0;
-  const top = scroller.getBoundingClientRect().top + scroller.clientTop + covered;
-  const bottom = top - covered + scroller.clientHeight;
-  return { top, bottom, box: row.getBoundingClientRect() };
+  const scrollerTop = scroller.getBoundingClientRect().top + scroller.clientTop;
+  const scrollerBottom = scrollerTop + scroller.clientHeight;
+  const box = row.getBoundingClientRect();
+  const topInset = Math.max(0, insets?.topInset || 0);
+  const bottomInset = Math.max(0, insets?.bottomInset || 0);
+  const maxTop = Math.max(covered, scroller.clientHeight - box.height);
+  const top = scrollerTop + Math.min(Math.max(covered, topInset), maxTop);
+  const maxBottom = Math.max(0, scrollerBottom - top - box.height);
+  const bottom = scrollerBottom - Math.min(bottomInset, maxBottom);
+  return { top, bottom, box };
 }
-function scheduleRevealAlign(id, row, scroller, fromTop, duration) {
+function revealTargetScrollTop(row, scroller, fromTop, insets = null) {
+  const { top, bottom, box } = rowRevealEdge(row, scroller, insets);
+  const error = fromTop ? box.top - top : box.bottom - bottom;
+  const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+  // Floor when revealing the top edge and ceil when revealing the bottom edge
+  // so WebKit integer scroll rounding never clips a card's border or foot.
+  const raw = scroller.scrollTop + error;
+  const target = fromTop ? Math.floor(raw + 0.05) : Math.ceil(raw - 0.05);
+  return { target: Math.max(0, Math.min(maxScroll, target)), error, top, bottom, box };
+}
+// How long a revealed row is held in place once it lands: as long as the
+// arrival flash (.edge-cue-arrived in run-sidebar.css). A run that has just
+// changed state often re-sorts or resizes the rows around it, and WebKit has
+// no scroll anchoring, so a row above shrinking would slide it under the edge.
+const REVEAL_HOLD_MS = 1400;
+function scheduleRevealAlign(id, row, scroller, fromTop, duration, insets = null) {
   if (typeof requestAnimationFrame !== 'function') return;
   glidingRunId = id;
-  const end = performance.now() + duration;
-  let remaining = duration;
-  if (duration) {
-    // During a glide the wheel must reach the page before the compositor scrolls.
-    // Otherwise an alignment frame can move the list after the reader's wheel.
-    glidingScroller = scroller;
-    scroller.addEventListener('wheel', cancelRevealAlign, { passive: false });
-  }
+  // The wheel must reach the page before the compositor scrolls. Otherwise
+  // an alignment frame can move the list after the reader's wheel.
+  glidingScroller = scroller;
+  scroller.addEventListener('wheel', yieldRevealToReader, { passive: false });
   let targetRow = row;
+  const startTop = scroller.scrollTop;
+  let targetTop = revealTargetScrollTop(row, scroller, fromTop, insets).target;
+  let startTime = null;
+  let holdEnd = null;
+  let lastWrittenTop = null;
+  // While held, a scroll the list did not make (a script, a scrollbar drag)
+  // lets the row go. Rows moving around it never change scrollTop here.
+  // WebKit can lag on committing scrollTop after a write, so wait two frames
+  // after the final snap before locking settledTop.
+  let settledTop = null;
+  let verifyFrames = 0;
   const step = now => {
     revealAlignFrame = 0;
     if (glidingRunId !== id) return cancelRevealAlign();
+    if (startTime === null) {
+      startTime = now;
+      holdEnd = now + duration + REVEAL_HOLD_MS;
+    }
     if (!targetRow.isConnected) {
       targetRow = [...($('list')?.querySelectorAll('.run') || [])]
         .find(el => el.dataset.id === id && el.getClientRects().length);
@@ -1318,18 +1372,41 @@ function scheduleRevealAlign(id, row, scroller, fromTop, duration) {
     } else if (!targetRow.getClientRects().length) {
       return cancelRevealAlign();
     }
-    const { top, bottom, box } = rowRevealEdge(targetRow, scroller);
-    const error = fromTop ? box.top - top : box.bottom - bottom;
-    const next = Math.max(0, Math.min(remaining, end - now));
-    const fraction = remaining ? 1 - (next / remaining) ** 3 : 1;
-    if (Math.abs(error) > 0.5) scroller.scrollBy({ top: error * fraction, behavior: 'instant' });
-    remaining = next;
-    if (remaining > 0) revealAlignFrame = requestAnimationFrame(step);
+    const elapsed = now - startTime;
+    if (duration > 0 && elapsed < duration) {
+      if (lastWrittenTop === null || Math.abs(scroller.scrollTop - lastWrittenTop) <= 1) {
+        const latest = revealTargetScrollTop(targetRow, scroller, fromTop, insets).target;
+        if (Math.abs(latest - targetTop) > 1) targetTop = latest;
+      }
+      const progress = Math.min(1, elapsed / duration);
+      const eased = 1 - (1 - progress) ** 3;
+      const rawTop = startTop + (targetTop - startTop) * eased;
+      const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+      const wanted = Math.max(0, Math.min(maxScroll, fromTop ? Math.floor(rawTop) : Math.ceil(rawTop)));
+      if (Math.abs(scroller.scrollTop - wanted) >= 0.5) scroller.scrollTop = wanted;
+      lastWrittenTop = wanted;
+      settledTop = null;
+    } else {
+      if (settledTop !== null && Math.abs(scroller.scrollTop - settledTop) > 1) return cancelRevealAlign();
+      const { target } = revealTargetScrollTop(targetRow, scroller, fromTop, insets);
+      if (Math.abs(scroller.scrollTop - target) >= 1) {
+        scroller.scrollTop = target;
+        lastWrittenTop = target;
+        settledTop = null;
+        verifyFrames = 2;
+      } else if (verifyFrames > 0) {
+        verifyFrames--;
+        settledTop = verifyFrames === 0 ? scroller.scrollTop : null;
+      } else {
+        settledTop = scroller.scrollTop;
+      }
+    }
+    if (now < holdEnd) revealAlignFrame = requestAnimationFrame(step);
     else cancelRevealAlign();
   };
   revealAlignFrame = requestAnimationFrame(step);
 }
-function revealOpenRunRow(id = revealPending) {
+function revealOpenRunRow(id = revealPending, insets = revealPendingInsets) {
   const list = $('list');
   // A collapsed sidebar lays out no list. The row is shown once it opens.
   if (!id || !list?.getClientRects?.().length) return;
@@ -1339,7 +1416,7 @@ function revealOpenRunRow(id = revealPending) {
     // and opening that later must not move the list. A run the list has not
     // heard of yet keeps waiting for its row.
     if (runs.some(run => run.id === id)) {
-      revealPending = null;
+      revealPending = revealPendingInsets = null;
       cancelRevealAlign();
     }
     return;
@@ -1347,37 +1424,50 @@ function revealOpenRunRow(id = revealPending) {
   const scroller = row.closest('#settled-body') || list;
   // A list still taking its place has no height to measure the row against.
   if (!scroller.clientHeight) return;
-  revealPending = null;
+  revealPending = revealPendingInsets = null;
   cancelRevealAlign();
-  const { top, bottom, box } = rowRevealEdge(row, scroller);
+  const { top, bottom, box } = rowRevealEdge(row, scroller, insets);
   // A pixel of slack, so a row that fits by a fraction counts as in view.
   const above = box.top < top - 1;
   const below = box.bottom > bottom + 1;
   if (!above && !below) return;
   // The shortest way there, and a row taller than the list shows from its top.
   const fromTop = above || box.height > bottom - top;
+  keptRow = { id, scroller };
   const initialDelta = fromTop ? box.top - top : box.bottom - bottom;
   const smooth = !reducedMotion() && typeof requestAnimationFrame === 'function';
-  if (!smooth) {
-    scroller.scrollBy({ top: initialDelta, behavior: 'instant' });
-    return;
-  }
-  const duration = Math.min(550, Math.max(150, 12 * Math.sqrt(Math.abs(initialDelta))));
-  scheduleRevealAlign(id, row, scroller, fromTop, duration);
+  if (!smooth) scroller.scrollTop = revealTargetScrollTop(row, scroller, fromTop, insets).target;
+  const duration = smooth ? Math.min(550, Math.max(150, 12 * Math.sqrt(Math.abs(initialDelta)))) : 0;
+  scheduleRevealAlign(id, row, scroller, fromTop, duration, insets);
 }
 let lastListGroupBy = null;
 let lastListSortBy = null;
+// The row a redraw holds in place, as WebKit has no scroll anchoring: the row
+// the list last scrolled to while it is in view, else the first row whose top
+// shows, else the first row with any part showing. A row cut off at the top
+// would hold its hidden top still, and the rows under it would move.
 function captureScrollAnchor(scroller) {
   if (!scroller || scroller.scrollTop <= 0 || !scroller.isConnected || !scroller.clientHeight) return null;
   const isDrawer = scroller.id === 'settled-body';
   const topEdge = scroller.getBoundingClientRect().top + scroller.clientTop;
+  const bottomEdge = topEdge + scroller.clientHeight;
+  const kept = keptRow?.scroller === scroller ? keptRow.id : null;
+  let partial = null;
+  let whole = null;
   for (const el of scroller.querySelectorAll('.run')) {
-    if (Boolean(el.closest('#settled-body')) !== isDrawer) continue;
+    if (!el.dataset.id || Boolean(el.closest('#settled-body')) !== isDrawer) continue;
     const rect = el.getBoundingClientRect();
     if (!rect.height || rect.bottom <= topEdge) continue;
-    if (el.dataset.id) return { id: el.dataset.id, top: rect.top };
+    if (rect.top >= bottomEdge) break;
+    const anchor = { id: el.dataset.id, top: rect.top };
+    if (el.dataset.id === kept) return anchor;
+    partial ||= anchor;
+    if (!whole && rect.top >= topEdge - 1) {
+      whole = anchor;
+      if (!kept) break;
+    }
   }
-  return null;
+  return whole || partial;
 }
 function restoreScrollAnchor(scroller, anchor) {
   if (!scroller || !anchor || scroller.scrollTop <= 0 || !scroller.isConnected) return;
@@ -2922,7 +3012,6 @@ export function viewQueryText(groups) {
     .join(' OR ');
 }
 // END TESTABLE: saved-view query text.
-const VIEW_EDIT_ICON = '<svg width="13" height="13" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M227.31,73.37,182.63,28.68a16,16,0,0,0-22.63,0L36.69,152A15.86,15.86,0,0,0,32,163.31V208a16,16,0,0,0,16,16H92.69a15.86,15.86,0,0,0,11.31-4.69L227.31,96A16,16,0,0,0,227.31,73.37ZM92.69,208H48V163.31l88-88L180.69,120ZM192,108.68,147.31,64l24-24L216,84.68Z"/></svg>';
 export const VIEW_DELETE_ICON = '<svg width="13" height="13" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M205.66,194.34a8,8,0,0,1-11.32,11.32L128,139.31,61.66,205.66a8,8,0,0,1-11.32-11.32L116.69,128,50.34,61.66A8,8,0,0,1,61.66,50.34L128,116.69l66.34-66.35a8,8,0,0,1,11.32,11.32L139.31,128Z"/></svg>';
 
 const filterMenu = $('filter-menu');
@@ -2981,7 +3070,7 @@ function renderFilterMenu() {
   const rows = filterViews.map(v => `<div class="view-row">
       <button type="button" role="menuitemradio" aria-checked="${v.id === activeViewId}" data-view="${esc(v.id)}">${esc(v.name)}</button>
       <span class="view-actions">
-        <button type="button" role="menuitem" data-edit-view="${esc(v.id)}" aria-label="Edit view ${esc(v.name)}">${VIEW_EDIT_ICON}</button>
+        <button type="button" role="menuitem" data-edit-view="${esc(v.id)}" aria-label="Edit view ${esc(v.name)}">${EDIT_ICON}</button>
       </span>
     </div>`).join('');
   $('filter-menu-items').innerHTML =
@@ -3101,13 +3190,7 @@ filterMenu.addEventListener('click', e => {
 });
 updateFilterBtn();
 
-// <orc-button> keeps its real <button> in a shadow root, and the host has
-// neither tabindex nor delegatesFocus — so `autofocus` is skipped by the
-// dialog's focusing steps and a plain host.focus() does nothing. Focus the
-// inner control instead.
-export function focusControl(el) {
-  (el?.shadowRoot?.querySelector('button') || el)?.focus();
-}
+export { focusControl };
 // One observer rather than a call at each of the dozen open sites: <orc-dialog>
 // reflects `open` on the host, so every dialog announces itself here.
 new MutationObserver(records => {

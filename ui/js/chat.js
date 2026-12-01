@@ -29,7 +29,7 @@ import { knownHarness } from './harnesses.js';
 import { createLaunchSelection, launchModelFor, projectCloudAvailability } from './launch-selection.js';
 import { failedFirstLaunch, isSettledSession, rescueExpectedOwner, switchBlocker } from './run-rescue.js';
 import { launchAttempts } from './launch-attempts.js';
-import { chatChecksReady, conflictResolutionWaitingText, modelLabel, deployHoldsRun, isConflictResolutionPending, isDraftingPlan, isMerged, isPlanReady, isPlanRevealPending, isPlanningComplete, isSidebarDone, manualStepsDue, openManualSteps, pairedPlanOf, hasOpenPullRequest, prBodyPending, prHasUnpushedCommits, prNeedsAttention, prPushButton, prPushPending, prPushRequest, prRepliesPending, shipGateMissing, showsWaitingOnYou, tasksRunning, tasksWaitingText, waitingOnBackgroundTasks } from './run-presentation.js';
+import { chatChecksReady, conflictResolutionWaitingText, modelLabel, deployHoldsRun, isConflictResolutionPending, isDraftingPlan, isMerged, isPlanReady, isPlanRevealPending, isPlanningComplete, isSidebarDone, manualStepsDue, openManualSteps, pairedPlanOf, hasOpenPullRequest, prBodyPending, prHasUnpushedCommits, prAddressBlocker, prAddressRequest, prNeedsAttention, prPushButton, prPushPending, prPushRequest, prRepliesPending, shipGateMissing, showsWaitingOnYou, tasksRunning, tasksWaitingText, waitingOnBackgroundTasks } from './run-presentation.js';
 import { planUnseen, revealPlan, revealedMeta } from './plan-reveal.js';
 import { feedbackBatchModel, feedbackBatchPreview, openNoteImages, planNotesCount, planNotesTurn, sentNotesHtml } from './plan-notes.js';
 import { clearRunWarning, isSettledByHand, settleWithScene, stepsWarningShown } from './filters.js';
@@ -358,7 +358,28 @@ async function loadPublishedAnswer(session, run) {
   if (chatMounted(run.id)) renderChat();
 }
 
+// A queued message Orc sent on its own (Start now, the end of a turn) leaves
+// the queue before the transcript records it. It moves to the outbox as it
+// leaves, as Send now does, so its bubble stays put and turns solid instead of
+// vanishing. A message removed from the queue is not handed off, and one the
+// transcript never shows goes after the outbox's usual wait.
+function handOffSentQueue(session, data) {
+  if (!session.loaded || data.reset || !Array.isArray(data.queued)) return;
+  const still = new Set(data.queued.map(entry => entry.id));
+  const now = Date.now();
+  for (const item of session.data.queued || []) {
+    if (still.has(item.id) || session.unqueued?.has(item.id) || item.id === session.sendingNow) continue;
+    if (!item.text && item.resumed) continue;
+    if (session.outbox.some(entry => entry.queueId === item.id
+      || (item.chatSubmission && entry.chatSubmission === item.chatSubmission))) continue;
+    session.outbox.push({ id: ++outboxSeq, queueId: item.id, text: item.text || '', note: item.note, resumed: item.resumed,
+      gateAnswers: item.gateAnswers, chatSubmission: item.chatSubmission, state: 'sending', handoff: true,
+      at: now, seen: promptCount(session, item.text || '', item.resumed) });
+  }
+}
+
 function applyPayload(session, data) {
+  handOffSentQueue(session, data);
   if (data.reset || data.items?.length) session.orderedItems = null;
   if (data.reset) {
     session.items.clear();
@@ -392,9 +413,9 @@ function applyPayload(session, data) {
   for (const change of session.data.autoMergeChanges) session.pressedAutoMerge?.delete(change.id);
   const now = Date.now();
   const recorded = new Set((data.items || []).map(item => item.chatSubmission).filter(Boolean));
-  session.outbox = session.outbox.filter(entry => entry.chatSubmission
+  session.outbox = session.outbox.filter(entry => !(entry.handoff && now - entry.at >= OUTBOX_TTL_MS) && (entry.chatSubmission
     ? !recorded.has(entry.chatSubmission)
-    : promptCount(session, entry.text, entry.resumed) <= entry.seen && (entry.state === 'sending' || now - entry.at < OUTBOX_TTL_MS));
+    : promptCount(session, entry.text, entry.resumed) <= entry.seen && (entry.state === 'sending' || now - entry.at < OUTBOX_TTL_MS)));
 }
 
 // 32 hex characters. crypto.randomUUID is missing over plain http, such as a phone on LAN.
@@ -508,6 +529,12 @@ function timeHtml(at) {
   if (Number.isNaN(date.getTime())) return '';
   const today = date.toDateString() === new Date().toDateString();
   return `<time class="chat-time" datetime="${esc(date.toISOString())}" title="${esc(FULL_TIME.format(date))}">${esc((today ? TIME : DAY_TIME).format(date))}</time>`;
+}
+
+// A row's time in the left gutter, shown on hover or focus as a reply's is.
+function gutterTimeHtml(at) {
+  const time = timeHtml(at);
+  return time ? `<div class="chat-gutter-time">${time}</div>` : '';
 }
 
 // Model-authored HTML stays escaped; remote images stay opt-in links.
@@ -1116,12 +1143,11 @@ function questionCardHtml(questions) {
 function assistantRowHtml(row) {
   const item = row.item;
   const questions = Array.isArray(item.questions) && item.questions.length ? item.questions : null;
-  const time = row.timeOnFold ? '' : timeHtml(item.at);
   // The time follows the content so a phone, which has no gutter, can set
   // the final reply's time below its text.
   return `<div class="chat-row chat-row-assistant${questions ? ' chat-row-question' : ''}${row.terminal ? ' is-terminal' : ''}" data-part="transcript-message">
     ${questions ? questionCardHtml(questions) : `<div class="chat-md">${markdownHtml(item.text || '', { followups: true })}</div>`}
-    ${time ? `<div class="chat-gutter-time">${time}</div>` : ''}
+    ${row.timeOnFold ? '' : gutterTimeHtml(item.at)}
   </div>`;
 }
 
@@ -1367,16 +1393,24 @@ function rowHtml(row, context) {
       const notes = (parked || []).map(note => `<p>${esc(note)}</p>`).join('');
       return `<div class="chat-row chat-row-assistant chat-merge-confirmation">
         <div class="chat-md"><p>Orc merged <code>${esc(branch)}</code> into <code>${esc(target)}</code> at <code>${esc(commit)}</code>.</p>${notes}</div>
-        <div class="chat-gutter-time">${timeHtml(at)}</div></div>`;
+        ${gutterTimeHtml(at)}</div>`;
     }
     case 'pr-update': {
       const item = row.item;
       const where = [item.number ? `PR #${item.number}` : 'Pull request', item.source === 'slack' ? 'Slack' : 'GitHub'].join(' · ');
       const body = `<span class="chat-pr-update-mark" aria-hidden="true">${PR_UPDATE_MARKS[item.kind] || '🔔'}</span>`
         + `<span class="chat-pr-update-body"><span class="chat-pr-update-text">${esc(item.text || '')}</span><span class="chat-pr-update-where">${esc(where)}</span></span>`;
-      return `<div class="chat-row chat-row-pr-update" data-kind="${esc(item.kind || '')}">${/^https:\/\//.test(item.url || '')
-        ? `<a class="chat-pr-update" href="${esc(item.url)}" target="_blank" rel="noopener" data-focus-key="${esc(row.id)}">${body}</a>`
-        : `<div class="chat-pr-update">${body}</div>`}${timeHtml(item.at)}</div>`;
+      const linked = /^https:\/\//.test(item.url || '');
+      const link = cls => `<a class="${cls}" href="${esc(item.url)}" target="_blank" rel="noopener" data-focus-key="${esc(row.id)}">${body}</a>`;
+      // A review's card also starts the round that addresses it; the link
+      // and the button sit side by side, since a button cannot go in a link.
+      const blocker = context.addressBlocker;
+      const address = item.address && item.who && context.canSwitch
+        ? `<button type="button" class="chat-pr-update-address" data-chat-action="address-feedback" data-card="${esc(item.id)}" data-focus-key="${esc(row.id)}:address"${blocker ? ` aria-disabled="true" title="${esc(blocker)}"` : ''}>Address feedback${blocker ? `<span class="sr-only">: ${esc(blocker)}</span>` : ''}</button>` : '';
+      const card = address
+        ? `<div class="chat-pr-update has-action">${linked ? link('chat-pr-update-link') : `<span class="chat-pr-update-link">${body}</span>`}${address}</div>`
+        : linked ? link('chat-pr-update') : `<div class="chat-pr-update">${body}</div>`;
+      return `<div class="chat-row chat-row-pr-update" data-kind="${esc(item.kind || '')}">${card}${gutterTimeHtml(item.at)}</div>`;
     }
     case 'setting-change': return settingChangeRowHtml(row);
     case 'auto-merge': {
@@ -2104,11 +2138,31 @@ function settingChangeRowHtml(row) {
     + `<span class="chat-setting-change-text">${esc(item.line || '')}</span>`
     + `<span class="chat-setting-actions">${edit}${undo}</span>`
     + (detail ? `<span class="chat-setting-detail">${detail}</span>` : '')
-    + `</div>${timeHtml(item.at)}</div>`;
+    + `</div>${gutterTimeHtml(item.at)}</div>`;
 }
 
 // Returns whether the agent is working, which also paces the poll.
 // A setting this run changed goes back to what it was; the line says Undone.
+// A review's card starts the run's review round for that reviewer, as asking
+// in Chat would. Once sent, the card drops its button.
+async function addressFeedback(run, session, button) {
+  const item = session.data.prUpdates?.find(entry => entry.id === button.dataset.card);
+  if (!item?.address) return;
+  const blocker = prAddressBlocker(run.meta || {}, session.sending);
+  if (blocker) { showToast(blocker); return; }
+  trackUsage('chat.address-feedback', 'Chat › Address feedback', { kind: item.kind });
+  session.sending = true;
+  syncComposer();
+  if (!await postChat(run.id, session, prAddressRequest(item))) return;
+  item.address = false;
+  if (chatMounted(run.id)) renderChat();
+  // The host forgets the button too; if that fails, the next round's card
+  // still offers it, and nothing more.
+  fetch(`/runs/${encodeURIComponent(run.id)}/pr-update-addressed`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: item.id }),
+  }).catch(() => {});
+}
+
 async function undoChatSetting(runId, button) {
   button.disabled = true;
   const session = sessions.get(runId);
@@ -2425,7 +2479,8 @@ function renderChat(options) {
       session.expanded.delete(earlierToggleKey(row.id));
     }
   }
-  const context = { expanded: session.expanded, agent, runId, planning, queueHeld: session.data.queueHeld, runPause: session.data.runPause, focusPaused: session.data.focusPaused, queueError: session.data.queueError, canSwitch: mounted.view.mode !== 'readonly' };
+  const context = { expanded: session.expanded, agent, runId, planning, queueHeld: session.data.queueHeld, runPause: session.data.runPause, focusPaused: session.data.focusPaused, queueError: session.data.queueError, canSwitch: mounted.view.mode !== 'readonly',
+    addressBlocker: prAddressBlocker(meta, session.sending) };
   const shipDiff = ready ? rows.findIndex(row => row.kind === 'files' && row.fromDiff && row.hasDiff) : -1;
   mounted.cardClips.clear();
   const shipFiles = shipDiff === -1 ? { media: '', diff: '' }
@@ -3186,6 +3241,7 @@ async function postChat(runId, session, text, displayText, { failed, sentQuestio
     renderChat();
     schedulePoll(250);
   }
+  return !!response?.ok;
 }
 
 // The answer goes through the same route as the question card's picks, which
@@ -3299,10 +3355,16 @@ async function unqueue(itemId, recompose = false) {
   if (!mounted) return;
   const { runId, session } = mounted;
   const entry = (session.data.queued || []).find(item => item.id === itemId);
+  // A poll already on its way may still list it; the next one must not read
+  // its absence as a send.
+  (session.unqueued ??= new Set()).add(itemId);
   try {
     const response = await fetch(`/runs/${encodeURIComponent(runId)}/follow-ups/${encodeURIComponent(itemId)}`, { method: 'DELETE' });
     const body = await response.json().catch(() => ({}));
-    if (!response.ok) return setStatus(session, body.error || 'Could not remove that message', 'error');
+    if (!response.ok) {
+      session.unqueued.delete(itemId);
+      return setStatus(session, body.error || 'Could not remove that message', 'error');
+    }
     session.data.queued = Array.isArray(body.items) ? body.items : [];
     if (entry?.chatSubmission) {
       session.outbox = session.outbox.filter(other => other.chatSubmission !== entry.chatSubmission);
@@ -3316,6 +3378,7 @@ async function unqueue(itemId, recompose = false) {
     }
     announce(recompose ? 'Moved to the composer' : 'Removed from the queue');
   } catch (error) {
+    session.unqueued.delete(itemId);
     setStatus(session, 'Could not remove that message', 'error');
   }
   if (chatMounted(runId)) renderChat();
@@ -3345,7 +3408,7 @@ async function sendNow(itemId) {
   if (!item) return;
   const text = item.text || '';
   const existing = item.chatSubmission && session.outbox.find(entry => entry.chatSubmission === item.chatSubmission);
-  const entry = existing || { id: ++outboxSeq, text, note: item.note, resumed: item.resumed, gateAnswers: item.gateAnswers, chatSubmission: item.chatSubmission,
+  const entry = existing || { id: ++outboxSeq, queueId: itemId, text, note: item.note, resumed: item.resumed, gateAnswers: item.gateAnswers, chatSubmission: item.chatSubmission,
     at: Date.now(), seen: promptCount(session, text, item.resumed) };
   entry.state = 'sending';
   if (!existing) session.outbox.push(entry);
@@ -3447,6 +3510,7 @@ async function chatAction(action, button) {
   if (action in DEPLOY_ACTIONS) { deployAction(runId, action, button); return; }
   if (action === 'switch-model') { openChatSwitcher({ focusPicker: true }); return; }
   if (action === 'undo-setting') { undoChatSetting(runId, button); return; }
+  if (action === 'address-feedback') { addressFeedback(run, session, button); return; }
   // The link itself opens the project's page; this rings its setting block.
   if (action === 'edit-dev-server') { requestDevServerSetup(button.dataset.project); return; }
   if (action === 'edit-deploy-command') { requestDeployCommandEdit(button.dataset.project); return; }

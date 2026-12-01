@@ -25,6 +25,63 @@ const HOTEL_FAVICON = 'data:image/svg+xml,' + encodeURIComponent(
 );
 let hotelStepTurn = 0;
 
+const HOTEL_SPRITES = ['lounge', 'party', 'plant', 'corner'];
+const HOTEL_HOME_ID = 'hotel-home';
+let hotelRoomObserver = null;
+const hotelRooms = new Set();
+
+function hotelSprites(piece) {
+  return HOTEL_SPRITES.map(name => piece('hotel-sprite hotel-sprite-' + name));
+}
+
+// Project home's town windows and foreground sprites sit behind its composer
+// and notes so each frame toggles via compositor opacity instead of repainting
+// the background.
+function hotelHomeLayer({ piece }) {
+  const home = document.createElement('div');
+  home.id = HOTEL_HOME_ID;
+  home.className = 'hotel-home';
+  home.setAttribute('aria-hidden', 'true');
+  home.append(
+    piece('hotel-town-windows hotel-town-windows-a'),
+    piece('hotel-town-windows hotel-town-windows-b'),
+    ...hotelSprites(piece),
+  );
+  return home;
+}
+
+function mountHotelRoom(piece) {
+  const chat = document.querySelector?.('.chat');
+  if (!chat || chat.querySelector?.('.hotel-room')) return;
+  const room = document.createElement('div');
+  room.className = 'hotel-room';
+  room.setAttribute('aria-hidden', 'true');
+  room.append(
+    piece('hotel-room-glow hotel-room-glow-a'),
+    piece('hotel-room-glow hotel-room-glow-b'),
+    ...hotelSprites(piece),
+  );
+  chat.prepend(room);
+  hotelRooms.add(room);
+}
+
+function hotelRoomLayers(active, _boot, { piece }) {
+  if (!active) {
+    hotelRoomObserver?.disconnect();
+    hotelRoomObserver = null;
+    for (const room of hotelRooms) room.remove();
+    hotelRooms.clear();
+    document.querySelectorAll?.('.hotel-room').forEach(node => node.remove());
+    return;
+  }
+  mountHotelRoom(piece);
+  const content = document.getElementById('content');
+  if (!hotelRoomObserver && content && typeof MutationObserver === 'function') {
+    hotelRoomObserver = new MutationObserver(() => mountHotelRoom(piece));
+    hotelRoomObserver.observe(content, { childList: true });
+  }
+}
+
 // The floor is theme.css's, painted behind the chrome. This layer starts
 // empty and holds only what a press throws.
 function hotelFxLayer() {
@@ -100,6 +157,9 @@ const hotelMode = defineFunMode({
   zapSelector: '.hotel-spark',
   zapCap: HOTEL_SPARK_CAP,
   buildLayer: hotelFxLayer,
+  homeLayerId: HOTEL_HOME_ID,
+  buildHomeLayer: hotelHomeLayer,
+  onPaint: hotelRoomLayers,
   burst: hotelWalk,
   trail: hotelStep,
   typing: hotelTyping,

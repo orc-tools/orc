@@ -22,6 +22,8 @@ ITEMS_MAX = 50
 REVIEW_RANK = {"waiting": 0, "picked-up": 1, "approved": 2}
 # A run that takes no more work on its PR; its saved review state no longer applies.
 CLOSED_STATUSES = ("cancelled", "merged", "merged-to-parent")
+# The cards that bring review comments a round can address.
+FEEDBACK_KINDS = ("comment", "changes")
 
 
 def _now():
@@ -219,11 +221,50 @@ def text(card):
     }.get(card.get("kind"), "The pull request changed")
 
 
-def view(run_dir):
+def _addressable(cards, meta):
+    """The ids of the cards that offer Address feedback: each reviewer's
+    newest card on each PR, when it brings comments and no round has started
+    from it. A reviewer who approved since has nothing left to address, and a
+    closed or merged PR offers none."""
+    meta = meta or {}
+    if meta.get("status") in CLOSED_STATUSES or meta.get("prState") in ("closed", "merged"):
+        return set()
+    newest = {}
+    for card in cards:
+        if card.get("who") and not str(card.get("kind")).startswith("slack-"):
+            newest[(card.get("number"), card.get("who"))] = card
+    return {card.get("id") for card in newest.values()
+            if card.get("kind") in FEEDBACK_KINDS and not card.get("addressedAt")}
+
+
+def view(run_dir, meta=None):
     """The run's cards as Chat shows them, oldest first."""
     if not os.path.exists(os.path.join(run_dir, UPDATES_FILE)):
         return []
-    return [{"id": card.get("id"), "kind": card.get("kind"), "at": card.get("at"),
-             "text": text(card), "url": card.get("url"), "number": card.get("number"),
-             "source": "slack" if str(card.get("kind")).startswith("slack-") else "github"}
-            for card in _read(run_dir).get("items") or [] if isinstance(card, dict)]
+    cards = [card for card in _read(run_dir).get("items") or [] if isinstance(card, dict)]
+    addressable = _addressable(cards, meta)
+    result = []
+    for card in cards:
+        item = {"id": card.get("id"), "kind": card.get("kind"), "at": card.get("at"),
+                "text": text(card), "url": card.get("url"), "number": card.get("number"),
+                "source": "slack" if str(card.get("kind")).startswith("slack-") else "github"}
+        if card.get("id") in addressable:
+            item.update(address=True, who=_name(card))
+        result.append(item)
+    return result
+
+
+def mark_addressed(run_dir, card_id, now=None):
+    """A round was started from this card, so it stops offering Address
+    feedback. Returns whether the card was found."""
+    if not os.path.exists(os.path.join(run_dir, UPDATES_FILE)):
+        return False
+    with _locked(run_dir, LOCK_FILE):
+        data = _read(run_dir)
+        items = data.get("items") or []
+        card = next((item for item in items if isinstance(item, dict) and item.get("id") == card_id), None)
+        if card is None or card.get("kind") not in FEEDBACK_KINDS:
+            return False
+        card["addressedAt"] = now or _now()
+        _write_json(os.path.join(run_dir, UPDATES_FILE), data)
+        return True

@@ -278,6 +278,10 @@ a.am-btn { text-decoration: none; }
 .am-keys span { display: inline-flex; align-items: center; gap: 5px; }
 
 .chat #answer-card { width: 100%; max-width: 832px; margin: 4px auto 18px; box-sizing: border-box; }
+/* The pushed line is one of the cards above the chat box, so it keeps their 8px
+   gap: 8px under the changed-files card, and the scroll's 4px plus the chat
+   box's 4px under it. */
+.chat #answer-card:has(> .prr.is-pushed) { margin: 8px auto 0; }
 #answer-card[hidden] { display: none; }
 .am-invite {
   overflow: hidden;
@@ -426,7 +430,7 @@ a.am-btn { text-decoration: none; }
 /* A PR feedback round's finish in Chat (pr-round-card.js): a count per
    outcome and the round's one push, then one line once it went. */
 #answer-card .prr {
-  border: 1px solid color-mix(in srgb, var(--green) 45%, var(--border)); border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--green) 45%, var(--border)); border-radius: 8px;
   background: var(--panel); overflow: hidden;
 }
 .prr-top {
@@ -439,16 +443,12 @@ a.am-btn { text-decoration: none; }
 .prr-dot { width: 10px; height: 10px; flex: none; border-radius: 50%; background: var(--green); }
 .prr-list { margin: 0; padding: 0; list-style: none; }
 .prr-thread { padding: 12px 16px; border-bottom: 1px solid var(--border); }
-.prr-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 0 0 6px; font-size: 14px; color: var(--muted-strong); }
-.prr-head strong { color: var(--heading); }
-.prr-head code { font: 12.5px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text); overflow-wrap: anywhere; }
 .prr-chip {
   padding: 1px 8px; border: 1px solid var(--border); border-radius: 6px; font-size: 12px; font-weight: 600;
   color: var(--muted-strong); background: var(--code);
 }
 .prr-chip[data-tone="ok"] { color: var(--green-text, var(--green)); border-color: color-mix(in srgb, var(--green) 50%, transparent); }
 .prr-chip[data-tone="warn"] { color: var(--orange-text, var(--orange)); border-color: color-mix(in srgb, var(--orange) 50%, transparent); }
-.prr-verdict { margin: 0 0 10px; font-size: 14px; line-height: 1.5; color: var(--text); }
 .prr-reply {
   display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 8px 12px;
   border: 1px solid var(--border); border-radius: 8px; background: var(--bg); font-size: 14px;
@@ -475,18 +475,21 @@ a.am-btn { text-decoration: none; }
   color: var(--accent-text, var(--accent)); cursor: var(--orc-cursor-pointer, pointer);
 }
 .prr-posted { font-size: 13px; color: var(--green-text, var(--green)); }
-.prr-line, .prr-sep { color: var(--muted-strong); }
+.prr-sep { color: var(--muted-strong); }
 .prr-note { margin: 0; padding: 12px 16px; font-size: 14px; color: var(--muted-strong); }
 .prr-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 12px 16px; font-size: 13px; color: var(--muted-strong); }
 .prr-foot code { font: 12.5px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text); }
 .prr-top .prr-who, .prr-foot .prr-threads { margin-left: auto; }
 .prr-top .prr-who { font-size: 13px; color: var(--muted-strong); }
+/* Pushed, it is the same card as the changed-files card above it and the done
+   card under it: full width, 8px corners, 14px in from the side, the link at
+   the right where Open diff sits. */
 #answer-card .prr.is-pushed {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; width: fit-content; max-width: 100%;
-  padding: 8px 14px; border-color: var(--border); border-radius: 999px; font-size: 13px; color: var(--muted-strong);
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px;
+  padding: 7px 14px; border-color: var(--border); font-size: 13px; color: var(--muted-strong);
 }
+.prr.is-pushed .prr-threads { margin-left: auto; }
 .prr.is-pushed strong { font-weight: 600; color: var(--heading); }
-.prr.is-pushed code { font: 12.5px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text); }
 .prr.is-pushed .prr-done { padding: 0; border: 0; }
 
 /* Your review of someone else's PR (pr-review-card.js): the note, each drafted
@@ -494,16 +497,95 @@ a.am-btn { text-decoration: none; }
 #answer-card .prr.is-review { border-color: color-mix(in srgb, var(--orange) 45%, var(--border)); }
 .is-review .prr-top { background: color-mix(in srgb, var(--orange) 10%, var(--panel)); }
 .prr-dot.is-ready { background: var(--orange); }
-.prr-overall { padding: 12px 16px; border-bottom: 1px solid var(--border); }
-.prr-title { margin: 0 0 8px; font-size: 15px; color: var(--heading); }
+/* The card is short: one line for the note and one per comment, cut with an
+   ellipsis, and Open review to the tab where they are edited. */
+.prr-rows { margin: 0; padding: 6px 16px; list-style: none; border-bottom: 1px solid var(--border); }
+.prr-row { display: flex; align-items: baseline; gap: 10px; min-width: 0; padding: 5px 0; font-size: 14px; }
+.prr-row-what { flex: none; width: 5.5rem; font-size: 13px; color: var(--muted-strong); }
+.prr-row-text { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text); }
+.prr-row-text strong { font-weight: 600; color: var(--heading); }
+.prr-row.is-dropped .prr-row-text { color: var(--muted-strong); }
+.prr-row-edit { flex: none; align-self: center; margin: -4px 0 -4px auto; }
+.prr-row.is-editing { display: block; padding: 8px 0; }
+.prr-at { flex: none; font: 12.5px var(--orc-font-mono, ui-monospace, monospace); color: var(--text); }
+.prr-foot .prr-open { margin-left: auto; }
+.prr.is-compact .prr-detail { flex-basis: 100%; }
+@media (max-width: 600px) {
+  .prr-row { flex-wrap: wrap; gap: 0 10px; }
+  .prr-row-what { width: auto; }
+  .prr-row-text { flex-basis: 100%; order: 3; }
+}
+
+/* The Your review tab (pr-review-tab.js): each comment under its file and the
+   diff lines it is on, in the box GitHub will show it in, with the post
+   buttons held at the foot of the view. */
+#content:has(> .prt) { padding-bottom: 0; }
+.prt { display: flex; flex-direction: column; min-height: 100%; max-width: 920px; margin: 0 auto; }
+.prt-page { flex: 1 0 auto; padding-bottom: 24px; }
+.prt-title { margin: 0; font-size: 20px; line-height: 1.3; color: var(--heading); text-wrap: balance; }
+.prt-sub { margin: 4px 0 20px; font-size: 13px; color: var(--muted-strong); }
+.prt-overall { margin: 0 0 20px; }
+.prt-box { border: 1px solid var(--border); border-radius: 8px; background: var(--panel); overflow: hidden; }
+.prt-box.is-editing { border: 0; background: none; overflow: visible; }
+.prt-box-head {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 7px 12px;
+  border-bottom: 1px solid var(--border); background: var(--code); font-size: 13px; color: var(--muted-strong);
+}
+.prt-box-head strong { color: var(--heading); }
+.prt-what { min-width: 0; overflow-wrap: anywhere; }
+.prt-pending {
+  padding: 0 8px; border: 1px solid color-mix(in srgb, var(--yellow) 55%, transparent); border-radius: 999px;
+  font-size: 12px; font-weight: 600; color: var(--yellow-text, var(--yellow));
+}
+.prt-acts { display: flex; gap: 14px; margin-left: auto; }
+.prt-box-body { display: grid; gap: 8px; padding: 10px 12px; font-size: 14px; line-height: 1.55; color: var(--text); }
+.prt-box-body p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.prt-file { margin: 0 0 20px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); overflow: hidden; }
+.prt-file-head {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 8px 12px;
+  border-bottom: 1px solid var(--border); background: var(--code); font-size: 13px;
+}
+.prt-file-head code { min-width: 0; font: 12.5px var(--orc-font-mono, ui-monospace, monospace); color: var(--text); overflow-wrap: anywhere; }
+.prt-line { margin-left: auto; color: var(--muted-strong); }
+/* A diff line's colour runs the box's full width, as on GitHub. */
+.prt-hunk {
+  padding: 4px 0; overflow-x: auto; border-bottom: 1px solid var(--border); background: var(--bg);
+  font: 12.5px/1.6 var(--orc-font-mono, ui-monospace, monospace); color: var(--text);
+}
+.prt-hunk-row { display: flex; min-width: max-content; white-space: pre; }
+.prt-num { flex: none; width: 48px; padding-right: 10px; text-align: right; color: var(--muted-strong); font-variant-numeric: tabular-nums; }
+.prt-sign { flex: none; width: 16px; color: var(--muted-strong); }
+.prt-code { padding-right: 14px; }
+.prt-hunk-row.is-add { background: color-mix(in srgb, var(--green) 16%, transparent); }
+.prt-hunk-row.is-del { background: color-mix(in srgb, var(--red) 16%, transparent); }
+.prt-hunk-row.is-meta { color: var(--muted-strong); }
+.prt-hunk-row.is-on { background: color-mix(in srgb, var(--yellow) 22%, transparent); }
+.prt-thread { padding: 12px; }
+.prt-found { margin: 10px 2px 0; font-size: 13px; line-height: 1.5; color: var(--muted-strong); }
+.prt-dropped-list { display: grid; gap: 8px; margin: 0 0 20px; padding: 0; list-style: none; }
+.prt-dropped {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 9px 12px;
+  border: 1px dashed var(--border); border-radius: 8px; font-size: 13px; color: var(--muted-strong);
+}
+.prt-dropped-title { min-width: 0; overflow-wrap: anywhere; }
+.prt-dropped .prr-link { margin-left: auto; }
+.prt-bar {
+  position: sticky; bottom: 0; z-index: 1; margin: 0 -22px; border-top: 1px solid var(--border); background: var(--panel);
+}
+.prt-bar .prr-foot { padding: 12px 22px; }
+.prt-bar .prr-post-error { padding: 10px 22px 0; }
+@media (max-width: 700px) {
+  /* Three wrapped buttons would hold a fifth of a phone screen, so the bar
+     ends the page there instead of staying in view. */
+  .prt-bar { position: static; margin: 0 -16px; }
+  .prt-bar .prr-foot { padding: 12px 16px max(12px, env(safe-area-inset-bottom)); }
+}
 .prr-empty { color: var(--muted-strong); }
 .prr-suggest {
   display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin: 6px 0 0; padding: 0 12px;
   font-size: 13px; color: var(--muted-strong);
 }
 .prr-suggest q { color: var(--text); overflow-wrap: anywhere; }
-.prr-drop { margin: 6px 0 0; }
-.prr-thread.is-dropped .prr-verdict { margin-bottom: 0; color: var(--muted-strong); }
 .prr-post-error { margin: 0; padding: 10px 16px 0; font-size: 13px; color: var(--red-text, var(--red)); }
 .prr-foot orc-button { flex: none; }
 .prr-foot orc-button .status-spinner { display: inline-block; margin-right: 6px; vertical-align: -1px; border-color: currentColor; border-right-color: transparent; }

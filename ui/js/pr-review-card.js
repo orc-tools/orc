@@ -1,25 +1,30 @@
 import { refresh, reflectRunChange } from './panel-navigation.js';
-import { announce, esc, runs, setRuns } from './core.js';
+import { EDIT_ICON, esc, focusControl, runs, setRuns } from './core.js';
 import { ATTACH_ICON } from './prompt-composer.js';
 import { emojiReady, emojifyHtml, loadGithubEmoji, wireEmojiSuggest } from './github-emoji.js';
 
 // Your review of a colleague's PR, in Chat (ui/pr_review_draft.py). Once Answer
-// mode has walked the drafted comments, this card holds the note and each kept
-// comment (editable), dropped ones (Put back) and the review's one GitHub write:
-// Request changes, Comment or Approve. It shares the chat's #answer-card slot
-// with Answer mode's invitation, which shows while the draft is still drafting.
+// mode has walked the drafted comments, this card holds one line for the note
+// (its pencil writes the note in place) and one for each comment, the review's one GitHub write (its three post
+// buttons) and Open review, which goes to the run's Your review tab
+// (pr-review-tab.js), where each comment sits under its code to edit. The card
+// shares the chat's #answer-card slot with Answer mode's invitation, which
+// shows while the draft is still drafting. The tab and the card share one
+// model per run, so a post from either shows on both.
 
 const DRAFT_FILE = 'pr-review-draft.json';
 const EVENTS = [['REQUEST_CHANGES', 'Request changes'], ['COMMENT', 'Comment'], ['APPROVE', 'Approve']];
+// With words to send, Request changes and Approve also post them, and say so.
+const WITH_WORDS = { REQUEST_CHANGES: 'Comment & request changes', COMMENT: 'Comment', APPROVE: 'Comment & approve' };
+export const REVIEW_KEY = '__review__';
 const POSTED = { REQUEST_CHANGES: 'Changes requested', COMMENT: 'Commented', APPROVE: 'Approved' };
 // GitHub's upload endpoint takes these (GITHUB_IMAGE_TYPES in ui/pr_review_draft.py).
 const IMAGE_ACCEPT = 'image/png,image/jpeg,image/gif,image/webp';
-const MAX_IMAGES = 10;
+export const MAX_IMAGES = 10;
 
 const cards = new Map();
 export const roundCards = new Map();
 const RECENT_CARDS = 12;
-let nextReviewEdit = 0;
 
 // Keep recent models for a return visit. A draft being edited or sent still
 // belongs to its caller even when several other reviews have since opened.
@@ -98,6 +103,10 @@ export function prReviewCardPending(run) {
   return prDraftFile(run) && ['ready', 'posted'].includes(prReviewState(run));
 }
 
+// The run's Your review tab shows beside Chat whenever the card does.
+export const reviewTabAvailable = run => prReviewCardPending(run);
+export const reviewTabHref = runId => `#${encodeURIComponent(runId)}/${REVIEW_KEY}`;
+
 async function fetchModel(runId) {
   const response = await fetch(`/api/runs/${encodeURIComponent(runId)}/pr-review`, { cache: 'no-store' });
   const body = await response.json().catch(() => ({}));
@@ -108,18 +117,23 @@ async function fetchModel(runId) {
 // A review on GitHub stays there, so a model read before the post landed
 // (the run list noticed the draft change first) never takes the card back to
 // ready to post.
+// The Your review tab shows once the model says the review is ready, so a
+// change of state tells the run view to draw its tabs again.
 function load(entry, runId) {
+  const before = entry.model?.state || 'none';
   return fetchModel(runId).then(model => {
     if (entry.model?.state === 'posted' && model.state !== 'posted') return;
     entry.model = model;
     entry.error = '';
-  }, error => { if (!entry.model) entry.error = error.message; });
+  }, error => { if (!entry.model) entry.error = error.message; })
+    .then(() => { if ((entry.model?.state || 'none') !== before) reflectRunChange(runId); });
 }
 
-function entryFor(runId) {
+export function entryFor(runId) {
   let entry = cards.get(runId);
   if (!entry) {
-    entry = { runId, key: null, model: null, error: '', editing: null, editImages: [], saving: false, saveError: '', posting: null, postError: '', isCurrent: null };
+    // `editing` is the tab's open box; `cardEditing` is the card's note box.
+    entry = { runId, key: null, loading: null, model: null, error: '', editing: null, editImages: [], saving: false, saveError: '', cardEditing: false, cardSaveError: '', posting: null, postError: '' };
   }
   rememberReviewCard(cards, runId, entry);
   return entry;
@@ -132,34 +146,31 @@ export function reloadPrReview(runId) {
 
 // Makes sure the model for this version of the draft is loading or loaded. The
 // entry lives on across versions, so an edit or a post under way survives the
-// file changing under it.
+// file changing under it. Chat's card and the side panel's Review tab both
+// read it, so everyone who asks while it loads hears when it arrives.
 export function loadPrReview(run, onLoad) {
   const key = fileKey(run);
   const entry = entryFor(run.id);
   if (entry.key !== key) {
     entry.key = key;
-    load(entry, run.id).then(onLoad);
+    const loading = load(entry, run.id).finally(() => { if (entry.loading === loading) entry.loading = null; });
+    entry.loading = loading;
   }
+  entry.loading?.then(onLoad);
   return entry;
 }
 
 export function syncPrReviewCard(host, run, isCurrent) {
   const entry = loadPrReview(run, () => {});
-  entry.isCurrent = isCurrent;
+  entry.isCardCurrent = isCurrent;
   paint(host, run, entry);
-}
-
-function where(comment) {
-  return comment.path
-    ? `<code>${esc(comment.path)}</code>${comment.line ? ` <span class="prr-line">line ${comment.line}</span>` : ''}`
-    : '<span class="prr-line">review comment</span>';
 }
 
 const imageUrl = (runId, image) =>
   `/runs/${encodeURIComponent(runId)}/attachments/${encodeURIComponent(image.slice('attachments/'.length))}`;
 
 // A note's or comment's saved images. In the editor each has Remove.
-function imagesHtml(runId, images, removable) {
+export function imagesHtml(runId, images, removable) {
   if (!images?.length) return '';
   return `<ul class="prr-images" aria-label="Images">${images.map((image, index) => `<li>
       <a href="${esc(imageUrl(runId, image))}" target="_blank" rel="noopener"><img src="${esc(imageUrl(runId, image))}" alt="Image ${index + 1}" loading="lazy"></a>
@@ -204,176 +215,188 @@ export function repaintWithEmoji(paint) {
   if (!emojiReady()) loadGithubEmoji(paint);
 }
 
-function rowHtml(entry, target, label, text, images, empty, canEdit, aria) {
-  if (entry.editing === target) return replyEditorHtml(target, label, text, entry, 'Save', entry.editImages);
-  const filled = text || images.length;
-  const edit = canEdit
-    ? `<button type="button" class="prr-link" data-prr-edit="${esc(target)}">${filled ? 'Edit' : 'Add'}<span class="sr-only"> ${esc(aria)}</span></button>` : '';
-  const words = text ? `<p>${emojifyHtml(text)}</p>` : images.length ? '' : `<p class="prr-empty">${esc(empty)}</p>`;
-  return `<div class="prr-reply"><span class="prr-reply-label">${label}</span>${words}${edit}${imagesHtml(entry.runId, images, false)}</div>`;
+// What a review with words to send calls each post button.
+export function postLabel(event, model) {
+  const plain = EVENTS.find(([key]) => key === event)?.[1] || event;
+  return reviewHasWords(model) ? WITH_WORDS[event] || plain : plain;
 }
 
-// Orc's drafted note waits under an empty note as a suggestion: the review
-// posts with no note unless you add one or take this.
-function suggestionHtml(model, entry, open) {
-  if (!open || model.note || !model.suggestedNote || entry.editing === 'note') return '';
-  return `<p class="prr-suggest"><span>Suggested: <q>${emojifyHtml(model.suggestedNote)}</q></span><button type="button" class="prr-link" data-prr-use-note${entry.saving ? ' disabled' : ''}>${entry.saving ? 'Saving…' : 'Use it'}<span class="sr-only"> as your note</span></button></p>
-    ${entry.saveError ? `<p class="prr-save-error prr-suggest" role="alert">${esc(entry.saveError)}</p>` : ''}`;
+// GitHub takes a Comment or Request changes review only with words in it
+// (post_payload in ui/pr_review_draft.py); Approve can go bare.
+export const canPost = (event, model) => event === 'APPROVE' || reviewHasWords(model);
+
+const keptWithWords = model => (model.comments || []).filter(comment => comment.kept && (comment.body || comment.images?.length));
+export const reviewHasWords = model => !!(model.note || model.noteImages?.length || keptWithWords(model).length);
+
+// A file named by its last part and the line, as on the card's rows.
+export function shortWhere(comment) {
+  if (!comment.path) return '';
+  const name = comment.path.split('/').pop();
+  return `<code class="prr-at" title="${esc(comment.path)}">${esc(name)}${comment.line ? `:${comment.line}` : ''}</code>`;
 }
 
-function commentHtml(comment, entry, open) {
-  const title = `<strong>${esc(comment.header)}</strong><span class="prr-sep" aria-hidden="true">·</span>${where(comment)}`;
-  if (!comment.kept) {
-    return `<li class="prr-thread is-dropped" data-comment="${esc(comment.id)}">
-      <p class="prr-head"><span class="prr-chip">Dropped</span>${title}</p>
-      <p class="prr-verdict">Kept out of the review, as you chose.${open ? ` <button type="button" class="prr-link" data-prr-keep="${esc(comment.id)}" data-kept="true">Put back<span class="sr-only"> ${esc(comment.header)}</span></button>` : ''}</p>
-    </li>`;
+export const imagesWord = count => count === 1 ? '1 image' : `${count} images`;
+
+function noteRowHtml(model, entry) {
+  if (entry.cardEditing) {
+    const box = { runId: entry.runId, saving: entry.saving, saveError: entry.cardSaveError };
+    return `<li class="prr-row is-editing" data-comment="note">${replyEditorHtml('note', 'Your note', model.note || '', box, 'Save')}</li>`;
   }
-  return `<li class="prr-thread" data-comment="${esc(comment.id)}">
-    <p class="prr-head"><span class="prr-chip" data-tone="ok">Comment</span>${title}</p>
-    ${comment.finding ? `<p class="prr-verdict">${esc(comment.finding)}</p>` : ''}
-    ${rowHtml(entry, comment.id, 'Your comment', comment.body, comment.images || [], '', open, `your comment on ${comment.header}`)}
-    ${open ? `<p class="prr-drop"><button type="button" class="prr-link" data-prr-keep="${esc(comment.id)}" data-kept="false">Drop<span class="sr-only"> ${esc(comment.header)}</span></button></p>` : ''}
-  </li>`;
+  const noteImages = model.noteImages?.length || 0;
+  const note = model.note
+    ? `<span class="prr-row-text">${emojifyHtml(model.note)}</span>`
+    : noteImages ? `<span class="prr-row-text">${imagesWord(noteImages)}</span>`
+    : '<span class="prr-row-text prr-empty">None. The review posts without a note.</span>';
+  const filled = model.note || noteImages;
+  const pencil = model.state === 'posted' || entry.posting ? ''
+    : `<orc-icon-button class="prr-row-edit" label="${filled ? 'Edit' : 'Add'} your note" size="compact" data-prr-card-edit>${EDIT_ICON}</orc-icon-button>`;
+  return `<li class="prr-row" data-comment="note"><span class="prr-row-what">Your note</span>${note}${pencil}</li>`;
 }
 
-function footHtml(model, entry) {
+function rowsHtml(model, entry) {
+  const rows = [noteRowHtml(model, entry)];
+  const sep = '<span class="prr-sep" aria-hidden="true"> · </span>';
+  for (const comment of model.comments || []) {
+    const images = comment.images?.length || 0;
+    const words = comment.body ? `${sep}${emojifyHtml(comment.body)}` : images ? `${sep}${imagesWord(images)}` : '';
+    rows.push(comment.kept
+      ? `<li class="prr-row" data-comment="${esc(comment.id)}"><span class="prr-row-what">Comment</span><span class="prr-row-text"><strong>${esc(comment.header)}</strong>${words}</span>${shortWhere(comment)}</li>`
+      : `<li class="prr-row is-dropped" data-comment="${esc(comment.id)}"><span class="prr-row-what">Dropped</span><span class="prr-row-text">${esc(comment.header)}</span>${shortWhere(comment)}</li>`);
+  }
+  return `<ul class="prr-rows" aria-label="What the review holds">${rows.join('')}</ul>`;
+}
+
+// The review's three post buttons and what they post, or where it went once
+// posted. `extra` goes after the buttons (the card's Open review).
+export function footHtml(model, entry, extra = '') {
   if (model.state === 'posted') {
     const posted = model.posted || {};
     const label = POSTED[posted.event] || 'Posted';
-    return `<div class="prr-foot"><span class="prr-posted">Your review is on GitHub: ${posted.url ? `<a class="prr-link" href="${esc(posted.url)}" target="_blank" rel="noopener">${label}</a>` : label}</span></div>`;
+    return `<div class="prr-foot"><span class="prr-posted">Your review is on GitHub: ${posted.url ? `<a class="prr-link" href="${esc(posted.url)}" target="_blank" rel="noopener">${label}</a>` : label}</span>${extra}</div>`;
   }
-  const kept = model.comments.filter(comment => comment.kept && (comment.body || comment.images?.length));
+  const kept = keptWithWords(model);
   const lines = kept.length;
   const images = (model.noteImages?.length || 0) + kept.reduce((sum, comment) => sum + (comment.images?.length || 0), 0);
   const posting = !!entry.posting;
-  const buttons = EVENTS.map(([event, label]) => {
+  const words = reviewHasWords(model);
+  const buttons = EVENTS.map(([event]) => {
     const primary = event === model.recommended;
-    return `<orc-button variant="${primary ? 'primary' : 'secondary'}" size="compact" data-prr-post="${event}"${posting ? ' disabled' : ''}>${entry.posting === event ? 'Posting…' : label}</orc-button>`;
+    const off = posting || !canPost(event, model);
+    return `<orc-button variant="${primary ? 'primary' : 'secondary'}" size="compact" data-prr-post="${event}"${off ? ' disabled' : ''}>${entry.posting === event ? 'Posting…' : esc(postLabel(event, model))}</orc-button>`;
   }).join('');
   const error = entry.postError || model.lastError?.message || '';
   const parts = [lines === 1 ? '1 line comment' : `${lines} line comments`];
   if (model.note || model.noteImages?.length) parts.push('your note');
-  if (images) parts.push(images === 1 ? '1 image' : `${images} images`);
-  const detail = `Posts ${parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0]} as one GitHub review, as you`;
+  if (images) parts.push(imagesWord(images));
+  const detail = words
+    ? `Posts ${parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0]} as one GitHub review, as you`
+    : 'Approve posts as one GitHub review, as you. Add a note to comment or request changes.';
   return `${error ? `<p class="prr-post-error" role="alert">${esc(error)}</p>` : ''}
-    <div class="prr-foot">${buttons}<span>${detail}</span></div>`;
+    <div class="prr-foot">${buttons}${extra}<span class="prr-detail">${detail}</span></div>`;
 }
 
-function cardHtml(model, entry) {
+function cardHtml(model, entry, runId) {
   const posted = model.state === 'posted';
-  const open = !posted && !entry.posting;
   const who = model.authorName || model.author;
-  const comments = model.comments || [];
-  return `<div class="prr is-review" role="region" aria-label="Your review of PR #${model.number}">
+  const open = `<orc-button variant="secondary" size="compact" class="prr-open" data-prr-open="${esc(reviewTabHref(runId))}">Open review</orc-button>`;
+  return `<div class="prr is-review is-compact" role="region" aria-label="Your review of PR #${model.number}">
     <div class="prr-top"><span class="prr-dot${posted ? '' : ' is-ready'}" aria-hidden="true"></span><strong>Your review of PR #${model.number}${posted ? '' : ', ready to post'}</strong>${who ? `<span>to ${esc(who)}</span>` : ''}</div>
-    <div class="prr-overall"><h4 class="prr-title">Overall</h4>${rowHtml(entry, 'note', 'Your note', model.note, model.noteImages || [], 'None. The review posts without a note.', open, 'your note')}${suggestionHtml(model, entry, open)}</div>
-    ${comments.length ? `<ol class="prr-list">${comments.map(comment => commentHtml(comment, entry, open)).join('')}</ol>` : ''}
-    ${footHtml(model, entry)}
+    ${rowsHtml(model, entry)}
+    ${footHtml(model, entry, open)}
   </div>`;
 }
 
 function paint(host, run, entry) {
   const model = entry.model;
-  const signature = JSON.stringify([!entry.editing && emojiReady(), model, entry.error, entry.editing, entry.editImages, entry.saving, entry.saveError, entry.posting, entry.postError]);
+  const signature = JSON.stringify([!entry.cardEditing && emojiReady(), model, entry.error, entry.posting, entry.postError,
+    entry.cardEditing, entry.saving, entry.cardSaveError]);
   if (host.dataset.signature === signature && !host.hidden) return;
-  const oldEditor = host.querySelector('#prr-edit');
-  const draft = oldEditor?.value;
-  const draftTarget = host.querySelector('[data-prr-save]')?.dataset.prrSave;
-  // Images pasted but not saved yet belong to the box, which this repaint
-  // replaces; the new box takes them back.
-  const pasted = oldEditor?.dataset.prrImages != null ? window.orcTextareaAttachments?.(oldEditor) || [] : [];
   host.dataset.signature = signature;
-  repaintWithEmoji(() => { if (cards.get(run.id) === entry && entry.isCurrent?.()) paint(host, run, entry); });
+  const draft = host.querySelector('.prr-row.is-editing textarea')?.value;
+  // The saved note comes back as a new draft and paints the card again; the
+  // pencil keeps focus through it.
+  const pencilFocused = !!document.activeElement?.closest?.('[data-prr-card-edit]') && host.contains(document.activeElement);
+  const repaint = () => { if (cards.get(run.id) === entry && entry.isCardCurrent?.()) paint(host, run, entry); };
+  repaintWithEmoji(repaint);
   const scroller = host.closest('.chat-scroll');
   const following = scroller && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
   host.hidden = !model;
-  host.innerHTML = model ? cardHtml(model, entry) : '';
+  host.innerHTML = model ? cardHtml(model, entry, run.id) : '';
   if (following) scroller.scrollTop = scroller.scrollHeight;
-  const editor = host.querySelector('#prr-edit');
-  if (editor) {
-    if (editor.dataset.prrImages != null) {
-      // One tray per run and target, so no other box reads these images.
-      editor.dataset.orcAttachmentKey = `prr:${run.id}:${entry.editing}:${entry.editGeneration}`;
-      if (pasted.length && draftTarget === entry.editing) window.orcRestoreAttachments?.(editor, pasted);
-      wireImages(host, run, entry, editor);
+  wirePostButtons(host, run, entry, repaint);
+  wireCardNote(host, run, entry, repaint, draft);
+  if (pencilFocused) focusControl(host.querySelector('[data-prr-card-edit]'));
+  const open = host.querySelector('[data-prr-open]');
+  if (open) open.onclick = () => { location.hash = open.dataset.prrOpen.slice(1); };
+}
+
+// The note row's pencil opens a box for the note in the card; Save writes it
+// to the draft as the tab's Edit does, and Cancel puts the line back.
+function wireCardNote(host, run, entry, repaint, draft) {
+  const pencil = host.querySelector('[data-prr-card-edit]');
+  if (pencil) {
+    pencil.onclick = () => {
+      entry.cardEditing = true;
+      entry.cardSaveError = '';
+      repaint();
+    };
+  }
+  const editor = host.querySelector('.prr-row.is-editing textarea');
+  if (!editor) return;
+  if (draft != null) editor.value = draft;
+  editor.focus({ preventScroll: true });
+  const close = () => {
+    entry.cardEditing = false;
+    entry.cardSaveError = '';
+    repaint();
+    focusControl(host.querySelector('[data-prr-card-edit]'));
+  };
+  host.querySelector('[data-prr-cancel]').onclick = close;
+  wireReplyEditor(host, async form => {
+    if (entry.saving) return;
+    entry.saving = true;
+    entry.cardSaveError = '';
+    repaint();
+    try {
+      await saveReviewBody(run, entry, 'note', form.querySelector('textarea').value);
+      entry.saving = false;
+      close();
+    } catch (error) {
+      entry.saving = false;
+      entry.cardSaveError = error.message;
+      repaint();
     }
-    if (draft != null && draftTarget === entry.editing) editor.value = draft;
-    editor.focus({ preventScroll: true });
-  }
-  host.querySelectorAll('[data-prr-edit]').forEach(button => {
-    button.onclick = () => {
-      const target = button.dataset.prrEdit;
-      entry.editing = target;
-      entry.editGeneration = ++nextReviewEdit;
-      entry.editImages = [...savedImages(entry.model, target)];
-      entry.saveError = '';
-      paint(host, run, entry);
-    };
   });
-  const cancel = host.querySelector('[data-prr-cancel]');
-  if (cancel) {
-    cancel.onclick = () => {
-      const target = entry.editing;
-      discardPasted(editor);
-      entry.editing = null;
-      entry.saveError = '';
-      paint(host, run, entry);
-      host.querySelector(`[data-prr-edit="${CSS.escape(target)}"]`)?.focus();
-    };
+}
+
+// Saves the note or one comment's words, and its images when given, then
+// puts them on the model both the card and the tab draw.
+export async function saveReviewBody(run, entry, target, body, images = null) {
+  const result = await sendReviewChange(run, entry, images ? { target, body, images } : { target, body });
+  const saved = Array.isArray(result.images) ? result.images : images;
+  // The server drops the last failed post's error with any change.
+  entry.model.lastError = null;
+  if (target === 'note') {
+    entry.model.note = body.trim();
+    if (saved) entry.model.noteImages = saved;
+    return;
   }
-  wireReplyEditor(host, form => saveBody(host, run, entry, form.dataset.prrSave, form.querySelector('textarea').value,
-    form.querySelector('textarea')));
-  const useNote = host.querySelector('[data-prr-use-note]');
-  if (useNote) useNote.onclick = () => saveBody(host, run, entry, 'note', entry.model.suggestedNote);
-  host.querySelectorAll('[data-prr-keep]').forEach(button => {
-    button.onclick = () => setKept(host, run, entry, button.dataset.prrKeep, button.dataset.kept === 'true');
-  });
+  const comment = entry.model.comments.find(item => item.id === target);
+  if (comment) {
+    comment.body = body.trim();
+    if (saved) comment.images = saved;
+  }
+}
+
+// The three post buttons, on the card or the tab; `repaint` draws the place
+// they were pressed in again.
+export function wirePostButtons(host, run, entry, repaint) {
   host.querySelectorAll('[data-prr-post]').forEach(button => {
-    button.addEventListener('click', () => postReview(host, run, entry, button.dataset.prrPost));
+    button.addEventListener('click', () => postReview(run, entry, button.dataset.prrPost, repaint));
   });
 }
 
-function savedImages(model, target) {
-  if (target === 'note') return model.noteImages || [];
-  return model.comments.find(item => item.id === target)?.images || [];
-}
-
-// The images pasted into a box that is being put away unsaved are thrown away.
-function discardPasted(editor) {
-  if (!editor || editor.dataset.prrImages == null) return;
-  (window.orcTextareaAttachments?.(editor) || []).forEach(reference => {
-    const name = reference.split('/').pop();
-    fetch(`/api/attachments/${encodeURIComponent(name)}`, { method: 'DELETE' }).catch(() => {});
-  });
-  window.orcClearAttachments?.(editor);
-}
-
-// The editor's paperclip and the saved images' Remove buttons.
-function wireImages(host, run, entry, editor) {
-  const picker = host.querySelector('[data-prr-file]');
-  host.querySelector('[data-prr-attach]')?.addEventListener('click', () => picker?.click());
-  picker?.addEventListener('change', () => {
-    const room = MAX_IMAGES - entry.editImages.length - (window.orcTextareaAttachments?.(editor) || []).length;
-    const files = [...(picker.files || [])];
-    picker.value = '';
-    if (files.length > room) announce(`A comment holds at most ${MAX_IMAGES} images`);
-    if (room > 0 && files.length) window.orcAttachFiles?.(editor, files.slice(0, room));
-    editor.focus({ preventScroll: true });
-  });
-  host.querySelectorAll('[data-prr-remove-image]').forEach(button => {
-    button.onclick = () => {
-      entry.editImages = entry.editImages.filter(image => image !== button.dataset.prrRemoveImage);
-      paint(host, run, entry);
-    };
-  });
-}
-
-function repaint(host, run, entry) {
-  if (cards.get(run.id) === entry && entry.isCurrent?.()) paint(host, run, entry);
-}
-
-async function send(run, entry, payload) {
+export async function sendReviewChange(run, entry, payload) {
   const response = await fetch(`/runs/${encodeURIComponent(run.id)}/pr-review`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ...payload, digest: entry.model.digest }),
@@ -384,72 +407,12 @@ async function send(run, entry, payload) {
   return result;
 }
 
-// Saves the note or one comment, from its Edit box or from Use it. From the
-// Edit box it also saves the box's images: the saved ones still listed and
-// any pasted in.
-async function saveBody(host, run, entry, target, body, editor = null) {
-  if (entry.saving) return;
-  const withImages = editor?.dataset.prrImages != null;
-  if (withImages && window.orcTextareaUploading?.(editor)) {
-    entry.saveError = 'Wait for the image to finish adding.';
-    paint(host, run, entry);
-    return;
-  }
-  const pasted = withImages ? window.orcTextareaAttachments?.(editor) || [] : [];
-  const images = withImages ? [...entry.editImages, ...pasted] : null;
-  if (images && images.length > MAX_IMAGES) {
-    entry.saveError = `A comment holds at most ${MAX_IMAGES} images.`;
-    paint(host, run, entry);
-    return;
-  }
-  entry.saving = true;
-  entry.saveError = '';
-  paint(host, run, entry);
-  try {
-    const result = await send(run, entry, images ? { target, body, images } : { target, body });
-    const saved = Array.isArray(result.images) ? result.images : images;
-    if (target === 'note') {
-      entry.model.note = body.trim();
-      if (saved) entry.model.noteImages = saved;
-    } else {
-      const comment = entry.model.comments.find(item => item.id === target);
-      if (comment) {
-        comment.body = body.trim();
-        if (saved) comment.images = saved;
-      }
-    }
-    // The run keeps its own copies now; the box lets go of the uploads.
-    const box = host.querySelector('#prr-edit');
-    if (withImages && box) window.orcClearAttachments?.(box);
-    entry.editing = null;
-    entry.editImages = [];
-  } catch (error) {
-    entry.saveError = error.message;
-  } finally {
-    entry.saving = false;
-    repaint(host, run, entry);
-    if (!entry.editing) host.querySelector(`[data-prr-edit="${CSS.escape(target)}"]`)?.focus();
-  }
-}
-
-async function setKept(host, run, entry, id, kept) {
-  try {
-    await send(run, entry, { target: id, kept });
-    const comment = entry.model.comments.find(item => item.id === id);
-    if (comment) comment.kept = kept;
-    entry.postError = '';
-  } catch (error) {
-    entry.postError = error.message;
-  }
-  repaint(host, run, entry);
-}
-
-async function postReview(host, run, entry, event) {
+async function postReview(run, entry, event, repaint) {
   if (entry.posting) return;
   entry.posting = event;
   entry.postError = '';
   entry.editing = null;
-  paint(host, run, entry);
+  repaint();
   try {
     const response = await fetch(`/runs/${encodeURIComponent(run.id)}/pr-review-post`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -465,6 +428,6 @@ async function postReview(host, run, entry, event) {
     entry.postError = error.message;
   } finally {
     entry.posting = null;
-    repaint(host, run, entry);
+    repaint();
   }
 }

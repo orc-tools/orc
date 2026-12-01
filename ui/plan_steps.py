@@ -107,25 +107,27 @@ def _items(text):
     return items
 
 
-# The repository a step builds in: a code span in brackets on the item's first
-# line, as `**Export worker** (`serverless`).` Steps that wait on another say
-# so in the item, as `Waits on step 1.` or `Waits on steps 1 and 2.`
-_REPO = re.compile(r"\s*\(\s*`([^`\n]+)`\s*\)")
+# The repository a step builds in: a code span in brackets straight after the
+# item's bold name, as `**Export worker** (`serverless`).` Brackets later in
+# the sentence, such as another run's id, are ordinary text. Steps that wait
+# on another say so in the item, as `Waits on step 1.` or `Waits on steps 1
+# and 2.` The plan page reads the same (ui/js/plan-page.js).
+_REPO = re.compile(r"^(\s*\*\*.+?\*\*)\s*\(\s*`([^`\n]+)`\s*\)")
 _WAITS = re.compile(r"\bwaits?\s+(?:on|for)\s+steps?\s+(\d{1,3}(?:(?:\s*,\s*|\s*,?\s+and\s+)\d{1,3})*)",
                     re.I)
 
 
 def _step(lines):
     first = lines[0]
-    repo = _REPO.search(first)
+    repo = _REPO.match(first)
     if repo:
-        first = first[:repo.start()] + first[repo.end():]
+        first = repo.group(1) + first[repo.end():]
     waits = []
     for match in _WAITS.finditer(_plain(" ".join(lines))):
         for number in re.findall(r"\d+", match.group(1)):
             if int(number) not in waits:
                 waits.append(int(number))
-    return {"title": _title(first), "repo": repo.group(1).strip() if repo else "",
+    return {"title": _title(first), "repo": repo.group(2).strip() if repo else "",
             "waitsOn": waits}
 
 

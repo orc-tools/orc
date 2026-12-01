@@ -8,10 +8,12 @@
 // as artifact feedback on the planning page, so they survive a reload and
 // reach the run's session as one batch.
 import { CARD_FOLD_TIMING } from './chat-card.js';
+import { bindChatSkills } from './chat-skills.js';
 import { CHAT_KEY, announce, esc, startWorkLabel, submitChord } from './core.js';
 import { sessionModelBadge, sessionModelBadgeHtml } from './launch-options.js';
 import { reducedMotion } from './motion.js';
 import { ATTACH_ICON, IMAGE_ACCEPT, composerText, limitTrayImages, promptComposerHtml, trayImages } from './prompt-composer.js';
+import { runRefsHtml } from './run-refs.js';
 import { readSessionDraft, saveSessionDraft } from './session-draft.js';
 
 const NOTES_ARTIFACT = 'planning/planning.html';
@@ -272,8 +274,9 @@ function imagesHtml(runId, id, images) {
     <span>${planNoteImagesCount(images.length)}</span></button>`;
 }
 
-// What a note says: its words, when it has any, and its pictures.
-const noteBodyHtml = (runId, note) => `${note.body ? `<p class="plan-notes-body">${esc(note.body)}</p>` : ''}${imagesHtml(runId, note.id, noteImages(note))}`;
+// What a note says: its words, when it has any, and its pictures. A run id
+// in it reads as the run's badge, as in Chat.
+const noteBodyHtml = (runId, note) => `${note.body ? `<p class="plan-notes-body">${runRefsHtml(esc(note.body))}</p>` : ''}${imagesHtml(runId, note.id, noteImages(note))}`;
 
 const stateHtml = (status, label) =>
   `<span class="plan-notes-state" data-state="${esc(status)}">${esc(label)}</span>`;
@@ -333,7 +336,7 @@ export function sentNotesHtml(runId, items, { pages = false } = {}) {
     return `<li>
       <p class="plan-notes-asked">${esc(page + asked)}</p>
       ${noteBodyHtml(runId, item)}
-      ${answered ? `<p class="plan-notes-reply">${stateHtml(item.status, ANSWER_LABELS[item.status] || 'Answered')} ${esc(item.reply)}</p>` : ''}
+      ${answered ? `<p class="plan-notes-reply">${stateHtml(item.status, ANSWER_LABELS[item.status] || 'Answered')} ${runRefsHtml(esc(item.reply))}</p>` : ''}
     </li>`;
   }).join('')}</ol>`;
 }
@@ -442,8 +445,9 @@ function trayHtml(notes) {
 
 // The box takes images the way the chat box does (ATTACHMENTS_JS in
 // ui/serve.py lists #plan-note-text): paste, drop, or the paperclip.
+// The field holds the box's run pills, which sit under its transparent text.
 const FORM_HTML = `<label class="sr-only" for="plan-note-text"></label>
-  <textarea id="plan-note-text" rows="2" placeholder="What should change here?"></textarea>
+  <div class="plan-note-field"><textarea id="plan-note-text" rows="2" placeholder="What should change here?"></textarea></div>
   <div class="plan-note-form-actions">
     <orc-button variant="primary" size="compact" data-plan-note-add>Add note</orc-button>
     <orc-button variant="ghost" size="compact" data-plan-note-cancel>Cancel</orc-button>
@@ -563,6 +567,10 @@ export function mountPlanNotes({ root, dock, runId, meta, source, changed }) {
   form.className = 'plan-note-form';
   form.innerHTML = FORM_HTML;
   const field = form.querySelector('textarea');
+  // Both boxes find runs after `@` and mark a run id as its badge, as Chat's
+  // box does, and send each as the run's id. Bound before their own keys, so
+  // Enter and Esc go to an open run list first.
+  const fieldRuns = bindChatSkills(field, null, { skills: false, ownRun: runId, surface: form.querySelector('.plan-note-field') });
   const formImages = noteImageBox(form, field, form.querySelector('[data-plan-note-file]'), () => sending);
   dock.className = 'plan-chat';
   dock.setAttribute('role', 'region');
@@ -577,6 +585,7 @@ export function mountPlanNotes({ root, dock, runId, meta, source, changed }) {
   const sendButton = composer.querySelector('[data-plan-chat-send]');
   const modelBadge = composer.querySelector('[data-plan-chat-model]');
   const messageImages = noteImageBox(composer, message, composer.querySelector('[data-plan-note-file]'), () => sending);
+  const messageRuns = bindChatSkills(message, null, { skills: false, ownRun: runId });
   submitChord(message, () => sendButton, true);
 
   // Unsent words come back after a reload (planDraft above). The chat box
@@ -959,7 +968,7 @@ export function mountPlanNotes({ root, dock, runId, meta, source, changed }) {
   planPictureNotes.set(root, viewer);
 
   async function add() {
-    const body = field.value.trim();
+    const body = fieldRuns.mentions(field.value).trim();
     const images = formImages.attached();
     if ((!body && !images.length) || !pending || notes.busy || !formImages.ready()) return;
     if (!await keep(pending.anchor, body, form, images, field)) return;
@@ -991,7 +1000,7 @@ export function mountPlanNotes({ root, dock, runId, meta, source, changed }) {
     if (!canCompose() || notes.busy) return;
     const wasRevising = notes.model.sent?.stage === 'revising';
     const refocus = document.activeElement === message;
-    const body = composerText(message.value).trim();
+    const body = messageRuns.mentions(composerText(message.value)).trim();
     const images = messageImages.attached();
     let createdId = null;
     if (body || images.length) {
@@ -1138,6 +1147,8 @@ export function mountPlanNotes({ root, dock, runId, meta, source, changed }) {
       closeForm();
       window.orcClearAttachments?.(message);
       stopFold();
+      fieldRuns.dispose();
+      messageRuns.dispose();
       alive = false;
       clearInterval(timer);
       root.removeEventListener('click', onClick);

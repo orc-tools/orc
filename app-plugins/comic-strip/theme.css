@@ -118,7 +118,7 @@
   background: var(--chip); border-color: var(--comic-strip-rule); border-radius: 0 0 3px 3px;
 }
 :root[data-comic-strip] .nc-beam { display: none; }
-:root[data-comic-strip] orc-button:is(:not([variant]), [variant="primary"]) {
+:root[data-comic-strip] :is(orc-button:is(:not([variant]), [variant="primary"]), orc-split-button) {
   --orc-green: var(--comic-strip-gold); --orc-button-text: var(--comic-strip-ink);
 }
 :root[data-comic-strip] orc-button:is(:not([variant]), [variant="primary"])::part(button) {
@@ -484,13 +484,19 @@
 .comic-strip-trail-line { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
 .comic-strip-trail-line path {
   fill: none; stroke: var(--comic-strip-line); stroke-width: 2.6; stroke-linecap: round;
-  stroke-dasharray: 13 10; opacity: .82; animation: comic-strip-march 1.1s linear infinite;
+  stroke-dasharray: 13 10; opacity: .82;
 }
+.comic-strip-trail-phase {
+  opacity: 0;
+  animation: comic-strip-march-phase 1.1s steps(1) calc(-1.1s * var(--phase, 0) / 6) infinite;
+}
+.comic-strip-trail[data-comic-strip-static] .comic-strip-trail-phase { opacity: 0; animation: none !important; }
+.comic-strip-trail[data-comic-strip-static] .comic-strip-trail-phase:first-child { opacity: 1; }
 .comic-strip-glider {
   position: absolute; left: 0; top: 0; width: 0; height: 0;
   offset-rotate: auto; offset-distance: 80%;
-  animation: comic-strip-glide 13s linear -3.4s infinite;
 }
+.comic-strip-glider.comic-strip-gliding { offset-distance: 0%; offset-rotate: 0deg; }
 /* A WebKit older than Safari 16 has no offset-path and would leave the plane
    in the path's corner, under the courier. */
 @supports not (offset-path: path("M 0 0")) { .comic-strip-glider { display: none; } }
@@ -502,9 +508,9 @@
 
 #new-view[data-comic-strip-page] .comic-strip-courier { animation: comic-strip-land .5s cubic-bezier(.2, 1.3, .4, 1) both; }
 @keyframes comic-strip-land { from { opacity: 0; transform: translateY(16px) scale(.96); } 60% { opacity: 1; } }
-@keyframes comic-strip-march { to { stroke-dashoffset: -23px; } }
-@keyframes comic-strip-glide {
-  from { offset-distance: 0%; opacity: 0; } 4% { opacity: 1; } 95% { opacity: 1; } to { offset-distance: 100%; opacity: 0; }
+@keyframes comic-strip-march-phase {
+  0% { opacity: 1; }
+  16.6667% { opacity: 0; }
 }
 @keyframes comic-strip-throw {
   from { offset-distance: 0%; } 95% { opacity: 1; } to { offset-distance: 100%; opacity: 0; }
@@ -519,6 +525,7 @@
   .comic-strip-burst-face { transition: none; }
   :is(.comic-strip-foot, .comic-strip-courier, .comic-strip-glider) :is(*, *::before),
   .comic-strip-foot, .comic-strip-courier, .comic-strip-glider { animation: none !important; }
+  .comic-strip-trail-phase:first-child { opacity: 1; }
 }
 
 /* Under about 900px the courier and her balloon fold into a strip above

@@ -23,9 +23,11 @@ the drafted comment in a box the user can edit, and Keep it / Drop it. Those
 answers land here directly (`apply_answers`), with no agent turn, and the
 draft becomes "ready". A clean review skips straight to "ready".
 
-Chat then shows the Your review card from `card_model`: the note and each kept
-comment with Edit, dropped ones with Put back, and Request changes, Comment
-and Approve. Nothing reaches GitHub until one of those is pressed, which runs
+Chat then shows the Your review card from `card_model`: one line for the note
+and one for each comment, and the review's three post buttons. Its Open review
+goes to the run's Your review tab, which shows each comment under the diff
+lines it is on, as GitHub will: the note and each kept comment with Edit,
+dropped ones with Put back, and the same post buttons. Nothing reaches GitHub until one of those is pressed, which runs
 `bin/orc-pr-review post` (`post`): one review, as the user, from `gh`. A
 failed post leaves the draft as it was.
 
@@ -60,6 +62,7 @@ import urllib.request
 from typing import Any, Callable
 
 import integrations
+import local_review
 import run_lifecycle
 import staged_images
 
@@ -464,7 +467,7 @@ def card_model(run_dir, meta):
         "suggestedNote": draft["suggestedNote"], "state": draft["state"], "posted": draft["posted"],
         "lastError": draft["lastError"],
         "comments": [{key: comment[key] for key in
-                      ("id", "header", "finding", "path", "line", "url", "body", "images", "kept")}
+                      ("id", "header", "finding", "path", "line", "diffHunk", "url", "body", "images", "kept")}
                      for comment in draft["comments"]],
     }
 
@@ -670,4 +673,9 @@ def post(run_dir, meta_path, event, digest, run: Callable[..., str] = gh,
             meta = run_lifecycle.Snapshot(json.load(handle))
         meta.setdefault("review", {})["posted"] = {key: record[key] for key in ("event", "url", "at")}
         run_lifecycle.write_meta(meta_path, meta, caller="post PR review")
-        return record
+    # Posting is the end of a review of someone else's PR, so it closes the
+    # review record as Finish review did. A record already closed stays as it is.
+    if local_review.is_review(meta) and meta.get("status") == "awaiting-gate":
+        with contextlib.suppress(local_review.ReviewError):
+            local_review.close(run_dir)
+    return record

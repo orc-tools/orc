@@ -455,7 +455,7 @@
 /* Design-system primary buttons fill with --orc-green; here they take the
    accent: fern by day, lava by night. Scoped to the button host so status
    chips keep their green. */
-:root[data-dino] orc-button:is(:not([variant]), [variant="primary"]) {
+:root[data-dino] :is(orc-button:is(:not([variant]), [variant="primary"]), orc-split-button) {
   --orc-green: var(--accent);
   --orc-button-text: var(--dino-on-accent);
 }
@@ -926,6 +926,9 @@
   :root[data-dino] .settled-heading::before, :root[data-dino] .settled-heading::after,
   :root[data-dino] main:has(> #new-view):not(:has(> #tabbar))::before,
   :root[data-dino] main:has(> #new-view):not(:has(> #tabbar))::after { display: none; }
+}
+:root[data-dino]:has(> body > main:not(:has(> :is(#head, #new-view, #empty):not([hidden])))) #dino-jungle :is(*, *::before, *::after) {
+  animation-play-state: paused !important;
 }
 
 /* Typing effects, drawn by frontend.js's dinoTyping into the shell's typing

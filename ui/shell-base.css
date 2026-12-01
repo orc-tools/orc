@@ -64,6 +64,10 @@
 }
 :root[data-animations-off]::view-transition-group(*), :root[data-animations-off]::view-transition-old(*),
 :root[data-animations-off]::view-transition-new(*) { animation: none !important; }
+:root[data-page-hidden] *, :root[data-page-hidden] *::before, :root[data-page-hidden] *::after,
+#new-view[hidden] *, #new-view[hidden] *::before, #new-view[hidden] *::after {
+  animation-play-state: paused !important;
+}
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 :is(input:not([type="checkbox"]):not([type="radio"]), textarea, select) {
   border-color: var(--control-border);

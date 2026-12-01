@@ -163,11 +163,11 @@
    key with a raised edge that sinks while pressed, and the default action
    wears the extra dark frame a dialog's default button had. The fill is the
    button's own child, so the bevel sits outside it. */
-:root[data-ninetyseven] orc-button {
+:root[data-ninetyseven] :is(orc-button, orc-split-button) {
   --orc-green: var(--panel);
   --orc-button-text: var(--heading);
-  box-shadow: var(--ninetyseven-raised-out);
 }
+:root[data-ninetyseven] orc-button { box-shadow: var(--ninetyseven-raised-out); }
 :root[data-ninetyseven] orc-button:is(:not([variant]), [variant="primary"]) {
   box-shadow: var(--ninetyseven-raised-out), 0 0 0 3px var(--ninetyseven-dark);
 }

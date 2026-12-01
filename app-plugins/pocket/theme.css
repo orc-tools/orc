@@ -368,7 +368,7 @@
 /* Design-system primary buttons fill with --orc-green; here they are the
    handheld's purple. Scoped to the button host so status chips keep their
    own green. */
-:root[data-pocket] orc-button:is(:not([variant]), [variant="primary"]) {
+:root[data-pocket] :is(orc-button:is(:not([variant]), [variant="primary"]), orc-split-button) {
   --orc-green: var(--pocket-btn-2);
   --orc-button-text: #ffffff;
 }

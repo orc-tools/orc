@@ -7,6 +7,24 @@ Each release is a `## v<version>` section, newest first, written and reviewed
 by the publisher before it goes out. A release bundles every change since the
 one before.
 
+## v3.243.0 (2026-12-01)
+
+- Review a pull request from its card in Chat: write your note there and post it, with posting turned off where GitHub would refuse it. A short Your review card and a GitHub-style Your review tab show what you wrote, and the recap now opens in the side panel.
+- New Address feedback button on pull request review cards in Chat.
+- Orc now shows which way a run that needs you is in the run list, with a cue at the edge of the list. Jumping to a run lands on the whole row and keeps it in view.
+- Mute sound and Unmute sound are now in the command palette, and a new Automute during meetings setting mutes Orc for you, with a dozing orc logo to tap to unmute.
+- Open this page in your browser from the command palette (⌘K).
+- A finished run can now start new work from its chat, and a done run that a follow-up reopens works beside the queue.
+- Add run badges and @ run search to the message boxes on the plan page.
+- Starting a plan's build keeps it in the same run after question rounds, and a plan built in its own run keeps its plan date in the run list.
+- Developer tools now open Web Inspector in its own window in the QA window.
+- Queue numbers now appear only on runs that are in line for a turn, and a queued message's bubble stays in place when Orc sends it.
+- Plan step names keep their full label when short, and long repository labels shorten first. Setting and pull request cards show their times in the left gutter.
+- Gary stays in his corner when left unanswered instead of walking to the middle.
+- Smoother drawing and idle performance across the bundled themes, and a split button's arrow now uses the theme's primary colour.
+- Small fixes: right-clicking a run no longer selects its title, right-click menus lose the empty gap before labels, and the chat can be shrunk by clicking its header in vaults.
+- The pushed review card drops the commit hash and matches the padding and corners of the cards around it.
+
 ## v3.231.0 (2026-12-01)
 
 - Start runs with "No project" for one-off chores. It's also offered last in Switch project, and Evals and Ship when done are hidden for these runs.

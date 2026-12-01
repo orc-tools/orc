@@ -162,15 +162,17 @@ export function planWork(body) {
   };
 }
 
-// The repository a step builds in, a code span in brackets on its first line
-// as `**Export worker** (`serverless`).`, and the earlier steps it waits on,
-// as `Waits on step 1.` The server reads the same (ui/plan_steps.py).
-const PLAN_STEP_REPO = /\s*\(\s*`([^`\n]+)`\s*\)/;
+// The repository a step builds in, a code span in brackets straight after its
+// bold name, as `**Export worker** (`serverless`).`, and the earlier steps it
+// waits on, as `Waits on step 1.` Brackets later in the sentence, such as
+// another run's id, are ordinary text. The server reads the same
+// (ui/plan_steps.py).
+const PLAN_STEP_REPO = /^(\s*\*\*.+?\*\*)\s*\(\s*`([^`\n]+)`\s*\)/;
 const PLAN_STEP_WAITS = /\bwaits?\s+(?:on|for)\s+steps?\s+(\d{1,3}(?:(?:\s*,\s*|\s*,?\s+and\s+)\d{1,3})*)/gi;
 
 export function planStepPlace(text, number) {
   const first = String(text || '').split('\n')[0];
-  const repo = PLAN_STEP_REPO.exec(first)?.[1].trim() || '';
+  const repo = PLAN_STEP_REPO.exec(first)?.[2].trim() || '';
   const waitsOn = [];
   for (const match of planPlain(String(text || '').replace(/\n/g, ' ')).matchAll(PLAN_STEP_WAITS)) {
     for (const digits of match[1].match(/\d+/g)) {
@@ -183,7 +185,7 @@ export function planStepPlace(text, number) {
 
 // A step is named by its leading bold run, or by its first sentence.
 export function planStepTitle(text) {
-  const first = String(text || '').split('\n')[0].replace(PLAN_STEP_REPO, '');
+  const first = String(text || '').split('\n')[0].replace(PLAN_STEP_REPO, '$1');
   const bold = /^\*\*(.+?)\*\*/.exec(first);
   if (bold) return planPlain(bold[1]).replace(/[.:,;]+$/, '');
   const plain = planPlain(first);
@@ -395,7 +397,7 @@ function planStepHtml(step, view, { count, whole, wholeStarting, steps, split, o
     : split ? (open || wholeStarting ? planStepStartHtml(step, name, busy || opening || wholeStarting) : '')
     : startable && !step.next ? planStepStartHtml(step, name, busy) : '';
   const head = step.implied ? ''
-    : `<div class="plan-step-head"><button type="button" class="plan-step-name" data-plan-jump="${view.prefix}-step-${step.number}">${esc(name)}</button>${step.repo ? `<span class="plan-step-repo">${projectMonogramHtml(step.repo)}<span class="sr-only">in </span>${esc(step.repo)}</span>` : ''}${split ? planStepPrHtml(step) : ''}${aside}</div>`;
+    : `<div class="plan-step-head"><button type="button" class="plan-step-name" data-plan-jump="${view.prefix}-step-${step.number}">${esc(name)}</button>${step.repo ? `<span class="plan-step-repo" title="${esc(step.repo)}">${projectMonogramHtml(step.repo)}<span class="plan-step-repo-name"><span class="sr-only">in </span>${esc(step.repo)}</span></span>` : ''}${split ? planStepPrHtml(step) : ''}${aside}</div>`;
   // A step that waits starts by itself once the run it waits on reaches Ship.
   const waiting = step.state === 'waiting'
     ? `<p class="plan-step-run plan-step-waiting"><span class="dot" data-state="waiting" aria-hidden="true"></span><span class="plan-step-run-state">${esc(groupWaitLabel(step, { steps: true }))}</span><span class="plan-step-run-title">starts by itself</span></p>` : '';

@@ -41,7 +41,7 @@ function renderRunMenu() {
   const focus = meta.focusQueue;
   if (focus) {
     items.push({ separator: true },
-      { key: 'prioritise', label: 'Prioritise', sub: focus.position === 1 ? 'Already number 1' : `Number ${focus.position} → 1`, disabled: focus.position === 1 });
+      { key: 'prioritise', label: 'Prioritise', sub: focus.position === 1 ? 'Already number 1' : focus.position ? `Number ${focus.position} → 1` : 'Move to the front', disabled: focus.position === 1 });
     if (focus.paused && !meta.runPause) items.push({ key: 'start', label: 'Start', sub: focus.scope === 'project' ? 'Run now, beside the project’s active runs' : 'Run now, beside the active run' });
   }
   if (pauseActions.length) items.push({ separator: true }, ...pauseActions);
@@ -96,6 +96,9 @@ $('list').addEventListener('contextmenu', event => {
   const row = event.target.closest('.run:not(.run-waiting-step)');
   if (!row) return;
   event.preventDefault();
+  // WebKit selects the word under a right-click before this event fires
+  const selection = getSelection();
+  if (selection?.containsNode(row, true)) selection.removeAllRanges();
   openRunMenu(row, event.clientX, event.clientY);
 });
 

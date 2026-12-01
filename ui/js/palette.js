@@ -21,6 +21,7 @@ import { hasUnsavedInstructions, syncInstructionsFromCommand } from './instructi
 import { TICKET_STATUS_LABELS } from './tickets.js';
 import { planPictureNotes } from './plan-notes.js';
 import { setCustomSounds, setEventSounds } from './sound.js';
+import { currentMuteSoundRow, saveSoundsEnabled } from './sound-mute.js';
 import { trackUsage } from './usage-tracking.js';
 import { setShortcutOverrides, shortcutMatches } from './shortcuts.js';
 import { configurablePlugins, pluginCommands } from './app-plugins.js';
@@ -30,6 +31,22 @@ import {
   basicsAccents, chooseFunMode, defaultTheme, isCustomAccent, paintedFunMode, pendingFunMode, pickableFunModes, previewBasicsAccent, previewFunMode, savedBasicsAccent,
   savedCustomAccent, savedFunMode, setBasicsAccent,
 } from './fun-modes.js';
+// The query flag on a URL Orc.app hands to the browser: that tab keeps the
+// page instead of handing it back to the app (the handoff below).
+const STAY_IN_BROWSER_PARAM = 'stay';
+
+// Orc.app's bridge that opens a URL in the person's browser. A plain browser
+// tab has none, and needs none: it is already in the browser. The command is
+// for Orc's owner only (the server sets the flag while gh is signed in as them).
+const appBrowserBridge = () => window.webkit?.messageHandlers?.orcQa || null;
+const offersOpenPageInBrowser = () => window.ORC_SHOW_OPEN_PAGE_IN_BROWSER === true && Boolean(appBrowserBridge());
+
+function openCurrentPageInBrowser() {
+  const url = new URL(location.href);
+  url.searchParams.set(STAY_IN_BROWSER_PARAM, '1');
+  appBrowserBridge()?.postMessage({ action: 'open-external', url: url.href });
+}
+
 // ---- command palette (Cmd/Ctrl+K) ----
 // Tiers: 'root' (commands) -> searchable sub-tiers, including Search runs.
 // <orc-combobox> owns the input, the listbox, filtering display and the
@@ -283,6 +300,15 @@ import {
         track: 'Open installer preview', action: () => { closePalette(); chooseInstallerExport(true); },
       }],
     };
+  }
+
+  async function muteSoundCommand(mute) {
+    try {
+      await saveSoundsEnabled(!mute);
+      toast(mute ? 'Sound muted' : 'Sound on', { tone: 'success' });
+    } catch (error) {
+      toast(mute ? 'Could not mute sound' : 'Could not turn sound on', { tone: 'error', description: error.message });
+    }
   }
 
   async function choosePowerMode(mode) {
@@ -790,6 +816,13 @@ import {
       track: 'Toggle animations',
       action: () => { closePalette(); setAnimationsOff(!animationsAreOff); },
     });
+    const muteRow = currentMuteSoundRow();
+    cmds.push({
+      ...muteRow,
+      keywords: ['sound', 'sounds', 'audio', 'quiet', 'silence', 'unmute', 'sound effects'],
+      track: 'Mute sound',
+      action: () => { closePalette(); muteSoundCommand(muteRow.label === 'Mute sound'); },
+    });
     const installed = pickableFunModes();
     if (installed.length) cmds.push({ label: 'Toggle theme…', sub: 'Preview each fun mode as you move', action: openFunThemeTier });
     cmds.push({ label: 'Browse themes', sub: 'Install and manage themes in Settings', action: () => { location.hash = 'settings/visuals'; closePalette(); } });
@@ -805,6 +838,11 @@ import {
     cmds.push({ label: 'Week in review', sub: 'This week in Orc as shareable cards and a GIF', action: () => { closePalette(); openYearInReview('week'); } });
     cmds.push({ label: 'Month in review', sub: 'This month in Orc as shareable cards and a GIF', action: () => { closePalette(); openYearInReview('month'); } });
     cmds.push({ label: 'Open servers', sub: 'Dev servers for each project', action: () => { location.hash = 'servers'; closePalette(); } });
+    if (offersOpenPageInBrowser()) cmds.push({
+      label: 'Open this page in your browser', sub: 'Pick up right where you are, in a browser tab',
+      keywords: ['open in browser', 'browser tab', 'external'],
+      action: () => { closePalette(); openCurrentPageInBrowser(); },
+    });
     cmds.push({ label: 'Show pairing code', sub: 'Pair a phone with Orc', action: showPairingCode });
     cmds.push({ label: 'Settings', action: () => { location.hash = 'settings'; closePalette(); } });
     cmds.push({
@@ -1929,6 +1967,15 @@ if (window.ORC_INSTANCE?.browserOnly && !window.ORC_INSTANCE.remote) {
 // leaving the browser behaving as before). The app webview tags its UA with
 // "OrcApp" so it never hands off to itself.
 (function () {
+  // ⌘K's "Open this page in your browser" marks its URL so the tab it opens
+  // stays put instead of handing straight back to the app it came from.
+  const search = new URLSearchParams(location.search);
+  if (search.has(STAY_IN_BROWSER_PARAM)) {
+    search.delete(STAY_IN_BROWSER_PARAM);
+    sessionStorage.setItem('orc-stay', '1');
+    const rest = search.toString();
+    history.replaceState(history.state, '', location.pathname + (rest ? `?${rest}` : '') + location.hash);
+  }
   if (window.ORC_INSTANCE?.browserOnly) return;
   const frag = location.hash.slice(1);
   // Settings tabs stay in the browser; a project's settings page still hands off.

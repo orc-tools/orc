@@ -37,6 +37,7 @@ import { startShipWhenDone } from './ship-when-done.js';
 import { startStorageWarning } from './storage-usage.js';
 import { arriveFromLaptop } from './laptop-switch.js';
 import { startImageMenu } from './image-menu.js';
+import { startMeetingMute } from './meeting-mute.js';
 import { installTextStageLinks } from './text-stage.js';
 
 // Ship and PR actions run in iframes; expose the host scene runner before
@@ -50,6 +51,7 @@ window.orcSceneHost = hostScenes;
 bindSettingsSearch();
 startUsageTracking();
 startImageMenu();
+startMeetingMute();
 installTextStageLinks();
 startTypingFx();
 // Orchestrate's presets load beside the plugins; a model picker opened

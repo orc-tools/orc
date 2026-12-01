@@ -4,6 +4,8 @@ import { mountPlanPage, planPageShows, unmountPlanPage } from './plan-page.js';
 import { EVALS_REPORT, mountEvalsPage } from './evals-panel.js';
 import { onEvalsAction } from './dialogs.js';
 import { MCP_KEY, mountMcp, unmountMcp } from './mcp-tab.js';
+import { REVIEW_KEY } from './pr-review-card.js';
+import { mountReviewTab, unmountReviewTab } from './pr-review-tab.js';
 import { FACTORY_KEY, loadFactory, unmountFactory } from './secondary-screens.js';
 import { CHAT_KEY, mountChat } from './chat.js';
 import { renderControlCenter } from './control.js';
@@ -49,6 +51,7 @@ export async function loadFile(run, key, load) {
   c.removeAttribute('aria-busy');
   if (key !== FACTORY_KEY) unmountFactory();
   if (key !== MCP_KEY) unmountMcp();
+  if (key !== REVIEW_KEY) unmountReviewTab();
   if (!planPageShows(run, key)) unmountPlanPage();
   if (key === FACTORY_KEY) {
     try {
@@ -69,6 +72,11 @@ export async function loadFile(run, key, load) {
   if (key === MCP_KEY) {
     if (!commitArtifactRender(load)) return;
     mountMcp(run, c);
+    return;
+  }
+  if (key === REVIEW_KEY) {
+    if (!commitArtifactRender(load)) return;
+    mountReviewTab(run, c);
     return;
   }
   if (key === CONTROL_KEY) {

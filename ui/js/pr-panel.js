@@ -14,7 +14,9 @@ import { LINEAR_MARK_SVG } from './agent-marks.js';
 import { $, artifactUrl, esc, externalizeLinks, fileUrl, mediaSignature, prPushPending, resolveRelativeUrls, PR_BODY_RE, prBodySlug } from './core.js';
 import { openRunFile, fileReferenceLines, fileReferencePath } from './files-panel.js';
 import { checksSectionHtml } from './run-checks.js';
-import { agentWorking } from './run-presentation.js';
+import { agentWorking, isLocalReviewRun } from './run-presentation.js';
+import { loadReviewRecap, openYourReview, reviewRecapParts } from './review-recap-panel.js';
+import { loadPrReview, prDraftFile } from './pr-review-card.js';
 
 let prPanelShow = () => {};
 export function showPrPanel(run) { return prPanelShow(run); }
@@ -39,6 +41,8 @@ export function prBodyPaths(run) {
 }
 
 export function prPanelAvailable(run) {
+  // A review's published recap is its result, with or without a PR.
+  if (isLocalReviewRun(run?.meta) && run.meta.review?.resultDigest) return true;
   return prBodyPaths(run).length > 0 || resolvePrUrls(run?.meta).urls.length > 0
     || (Array.isArray(run?.meta?.deliveryHistory) && run.meta.deliveryHistory.length > 0);
 }
@@ -668,7 +672,7 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
     const badge = stateLabel
       ? `<span class="pr-state pr-tone-${esc(pr.state)}">${PR_ICON}<span class="pr-state-label">${esc(stateLabel)}</span></span>` : '';
     const crumb = prNumber + ticketCrumb + badge;
-    const metaLine = pr ? ''
+    const metaLine = pr || isLocalReviewRun(meta) ? ''
       : `<div class="pr-meta"><span>${editable ? 'The PR opens with this body. Edits save to the run as you type.' : 'This body is read-only now.'}</span></div>`;
     const stat = pr ? { files: pr.changedFiles, additions: pr.additions, deletions: pr.deletions } : state.stat;
     const head = pr ? pr.headBranch : meta.branch || '';
@@ -682,7 +686,7 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
       : '';
     return `<header class="pr-head">
         ${crumb ? `<div class="pr-crumb">${crumb}</div>` : ''}
-        <h2 class="pr-title">${esc(pr?.title || meta.title || run.id)}</h2>
+        <h2 class="pr-title">${esc(pr?.title || meta.review?.prTitle || meta.title || run.id)}</h2>
         ${metaLine}
         ${branches || statHtml ? `<div class="pr-branches"><span class="pr-branch-names">${branches}</span>${statHtml}</div>` : ''}
       </header>`;
@@ -785,49 +789,81 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
     return sectionHtml(state, 'delivery-history', 'Earlier deliveries', `<ul class="pr-history-list">${items}</ul>`);
   }
 
+  // A review of a PR: its recap leads, and what GitHub says about the PR
+  // (reviewers, labels, CI) waits in one collapsed section under it. The PR's
+  // own description is on GitHub, a click away from its number.
+  function reviewSummaryHtml(run, state) {
+    const recap = state.recap;
+    let out = '';
+    if (recap?.model) {
+      const draft = prDraftFile(run) ? state.draft?.model ?? null : null;
+      const { card, sections } = reviewRecapParts(run.id, recap.model, { draft, status: run.meta?.status });
+      out += card + sections.map(part => sectionHtml(state, part.id, part.title, part.html)).join('');
+    } else if (recap?.error) {
+      out += `<p class="pr-error" role="status">Couldn't load the review: ${esc(recap.error)}</p>`;
+    } else if (!recap?.loading) {
+      out += '<p class="pr-none rr-pending" role="status">The review will appear here when it is published.</p>';
+    }
+    const pr = state.detail;
+    if (pr) {
+      const checks = pr.checks.length ? `<dt>CI</dt><dd><ul class="pr-checks">${pr.checks.map(checkItemHtml).join('')}</ul></dd>` : '';
+      out += sectionHtml(state, 'github', 'On GitHub', `<dl class="pr-meta-rows rr-github">${githubRowsHtml(run, state, pr)}${checks}</dl>`);
+    } else if (state.error) {
+      out += prErrorHtml(state.error);
+    }
+    return out;
+  }
+
+  function githubRowsHtml(run, state, pr) {
+    const reviewers = pr.reviewers.length
+      ? pr.reviewers.map(reviewerChip).join('')
+      : '<span class="pr-none">None</span>';
+    const post = (run.meta?.slackReviewPosts || []).find(item => item.prUrl === state.url);
+    const slack = post ? `<dt>Slack</dt><dd>${slackHtml(post)}</dd>` : '';
+    const labels = pr.labels.length
+      ? pr.labels.map(label => `<span class="pr-chip">${esc(label)}</span>`).join('')
+      : '<span class="pr-none">None</span>';
+    const zerohandsChip = pr.zerohands ? zerohandsHtml(pr.zerohands) : '';
+    const zerohands = zerohandsChip ? `<dt>Zerohands</dt><dd>${zerohandsChip}</dd>` : '';
+    return `<dt>Reviewers</dt><dd>${reviewers}</dd>${zerohands}${slack}<dt>Labels</dt><dd>${labels}</dd>`;
+  }
+
+  function checkItemHtml(check) {
+    const href = safeWebUrl(check.url);
+    return `<li class="pr-check pr-check-${esc(check.outcome)}">` +
+      `<span class="pr-check-outcome">${esc(check.outcome)}</span>` +
+      (href ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(check.name)}</a>` : `<span>${esc(check.name)}</span>`) +
+      '</li>';
+  }
+
+  function prErrorHtml(error) {
+    const errorHtml = esc(error).replace(
+      'Settings → Integrations',
+      '<a href="#settings/integrations/github">Settings → Integrations</a>',
+    );
+    const period = /[.!?]$/.test(error.trim()) ? '' : '.';
+    return `<p class="pr-error" role="status">Couldn't read the pull request: ${errorHtml}${period} <button type="button" data-pr-retry>Try again</button></p>`;
+  }
+
   function summaryHtml(run, state, paths, editable) {
+    if (isLocalReviewRun(run.meta)) return reviewSummaryHtml(run, state);
     const pr = state.detail;
     let out = '';
     const verification = `<div class="pr-verification-host">${verificationHtml(run, state)}</div>`;
     if (pr) {
-      const reviewers = pr.reviewers.length
-        ? pr.reviewers.map(reviewerChip).join('')
-        : '<span class="pr-none">None</span>';
-      const post = (run.meta?.slackReviewPosts || []).find(item => item.prUrl === state.url);
-      const slack = post
-        ? `<dt>Slack</dt><dd>${slackHtml(post)}</dd>`
-        : '';
-      const labels = pr.labels.length
-        ? pr.labels.map(label => `<span class="pr-chip">${esc(label)}</span>`).join('')
-        : '<span class="pr-none">None</span>';
-      const zerohandsChip = pr.zerohands ? zerohandsHtml(pr.zerohands) : '';
-      const zerohands = zerohandsChip ? `<dt>Zerohands</dt><dd>${zerohandsChip}</dd>` : '';
-      out += `<dl class="pr-meta-rows"><dt>Reviewers</dt><dd>${reviewers}</dd>${zerohands}${slack}<dt>Labels</dt><dd>${labels}</dd></dl>`;
+      out += `<dl class="pr-meta-rows">${githubRowsHtml(run, state, pr)}</dl>`;
       out += verification;
       out += `<section class="pr-description" aria-label="Description">
         <div class="pr-body-host">${bodyBarHtml('Description', pr.body)}
         <div class="md">${renderPrMarkdown(pr.body.trim() ? pr.body : '_No description provided._', { runId: run.id, prUrl: state.url })}</div></div></section>`;
       const checks = pr.checks.length
-        ? `<ul class="pr-checks">${pr.checks.map(check => {
-            const href = safeWebUrl(check.url);
-            return `<li class="pr-check pr-check-${esc(check.outcome)}">` +
-              `<span class="pr-check-outcome">${esc(check.outcome)}</span>` +
-              (href ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(check.name)}</a>` : `<span>${esc(check.name)}</span>`) +
-              '</li>';
-          }).join('')}</ul>`
+        ? `<ul class="pr-checks">${pr.checks.map(checkItemHtml).join('')}</ul>`
         : '<p class="pr-none">No checks reported.</p>';
       out += sectionHtml(state, 'checks', 'Checks', checks);
       out += deliveryHistoryHtml(run, state);
       return out;
     }
-    if (state.error) {
-      const errorHtml = esc(state.error).replace(
-        'Settings → Integrations',
-        '<a href="#settings/integrations/github">Settings → Integrations</a>',
-      );
-      const period = /[.!?]$/.test(state.error.trim()) ? '' : '.';
-      out += `<p class="pr-error" role="status">Couldn't read the pull request: ${errorHtml}${period} <button type="button" data-pr-retry>Try again</button></p>`;
-    }
+    if (state.error) out += prErrorHtml(state.error);
     out += verification;
     for (const path of paths) {
       const slug = path === 'pr-body.md' ? null : prBodySlug(path);
@@ -911,7 +947,7 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
     const content = summaryHtml(run, state, paths, editable);
     const ready = run.meta?.lifecycleVersion === 4 && run.meta.phase === 'ship'
       && run.meta.status === 'awaiting-gate' && paths.length > 0;
-    if (!paths.length && !resolvePrUrls(run.meta).urls.length) {
+    if (!paths.length && !resolvePrUrls(run.meta).urls.length && !isLocalReviewRun(run.meta)) {
       const note = ['complete', ...PR_BODY_LOCKED_STATUSES].includes(run.meta?.status)
         ? 'No pull request. This run finished without one.'
         : 'No pull request yet. The draft will appear here when it is ready, followed by pull request details once published.';
@@ -967,12 +1003,29 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
 
   prPanelShow = async run => {
     prPanelRetire(run.id);
-    const state = shownState ??= { loads: new AbortController(), closed: new Set(['checks']), url: null,
+    const state = shownState ??= { loads: new AbortController(), closed: new Set(['checks', 'github']), url: null,
       detail: null, detailAt: 0, error: null, stat: null, statKey: null, editors: new Map(),
       verification: null, verificationOpen: null, verificationHtml: '', verificationLoading: false };
     const paths = prBodyPaths(run);
     const urls = resolvePrUrls(run.meta).urls;
     const editable = prBodyEditable(run);
+    // A review's recap and your drafted review load on their own; each
+    // arrival repaints the panel if this run is still the one shown.
+    let recapKey = '';
+    if (isLocalReviewRun(run.meta)) {
+      const repaint = () => {
+        if (shownRun?.id !== run.id) return;
+        paintedSignature = null;
+        prPanelShow(shownRun);
+      };
+      state.recap = loadReviewRecap(run, repaint);
+      state.draft = prDraftFile(run) ? loadPrReview(run, repaint) : null;
+      const draft = state.draft?.model;
+      recapKey = JSON.stringify([state.recap.key, state.recap.loading, Boolean(state.recap.model), state.recap.error,
+        draft?.state, draft?.posted?.event, (draft?.comments || []).filter(comment => comment.kept).length]);
+    } else {
+      state.recap = state.draft = null;
+    }
     // A review or a Slack reaction the host noticed is news the cached PR read lacks.
     const reviewKey = JSON.stringify([run.meta?.prReview?.state, (run.meta?.slackReviewPosts || []).map(post => post.state)]);
     if (state.reviewKey !== undefined && state.reviewKey !== reviewKey) state.detailAt = 0;
@@ -991,7 +1044,7 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
     const slackBy = (run.meta?.slackReviewPosts || []).map(post => post.by || []);
     const url = urls.length ? prUrlFor(run, urls) : null;
     const historyKey = (run.meta?.deliveryHistory || []).map(item => `${item?.round || ''}:${item?.mergeCommit || ''}:${item?.prUrl || ''}`);
-    const signature = JSON.stringify([run.id, paths, urls, url, editable, run.meta?.phase, run.meta?.status, reviewKey, slackBy, historyKey]);
+    const signature = JSON.stringify([run.id, paths, urls, url, editable, run.meta?.phase, run.meta?.status, reviewKey, slackBy, historyKey, recapKey]);
     const fresh = signature !== paintedSignature;
     shownRun = run;
     paintedSignature = signature;
@@ -1045,6 +1098,10 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
         verificationHtml(shownRun, state);
       } else if (open) state.closed.delete(id);
       else state.closed.add(id);
+      return;
+    }
+    if (event.target.closest('[data-open-your-review]')) {
+      openYourReview(shownRun);
       return;
     }
     if (event.target.closest('[data-pr-retry]')) {

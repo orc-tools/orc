@@ -165,6 +165,44 @@ function flightPath(start, startPull, endPull, end) {
   return 'M ' + out.join(' L ');
 }
 
+// Dotted trail dash period (stroke-dasharray: 13 10) stepped across 6 static
+// SVG layers so compositor opacity drives the march with zero path repaints.
+const TRAIL_PHASES = 6;
+const TRAIL_CYCLE = 23;
+const GLIDE_SAMPLES = 40;
+const GLIDE_DURATION_MS = 13000;
+const GLIDE_DELAY_MS = -3400;
+
+function sampleGlideKeyframes(pathEl) {
+  if (typeof pathEl.getTotalLength !== 'function') return null;
+  const total = pathEl.getTotalLength();
+  if (!total) return null;
+  const p0 = pathEl.getPointAtLength(0);
+  const eps = Math.max(0.5, total / 400);
+  const stops = new Set([0, 0.04, 0.95, 1]);
+  for (let i = 0; i <= GLIDE_SAMPLES; i++) stops.add(i / GLIDE_SAMPLES);
+  const sorted = [...stops].sort((a, b) => a - b);
+  let prevDeg = null;
+  return sorted.map(t => {
+    const dist = total * t;
+    const pt = pathEl.getPointAtLength(dist);
+    const a = pathEl.getPointAtLength(Math.max(0, dist - eps));
+    const b = pathEl.getPointAtLength(Math.min(total, dist + eps));
+    let deg = Math.atan2(b.y - a.y, b.x - a.x) * (180 / Math.PI);
+    if (prevDeg !== null) {
+      while (deg - prevDeg > 180) deg -= 360;
+      while (deg - prevDeg < -180) deg += 360;
+    }
+    prevDeg = deg;
+    const opacity = t === 0 || t === 1 ? 0 : t < 0.04 ? t / 0.04 : t > 0.95 ? (1 - t) / 0.05 : 1;
+    return {
+      offset: t,
+      transform: `translate(${(pt.x - p0.x).toFixed(2)}px, ${(pt.y - p0.y).toFixed(2)}px) rotate(${deg.toFixed(2)}deg)`,
+      opacity: Number(opacity.toFixed(3)),
+    };
+  });
+}
+
 function comicPage(view) {
   const startbar = view.querySelector('.nc-startbar');
   const scroll = view.querySelector('.nc-scroll');
@@ -227,12 +265,18 @@ function comicPage(view) {
   foot.setAttribute('aria-hidden', 'true');
   const trail = document.createElement('div');
   trail.className = 'comic-strip-trail';
-  const line = svg('comic-strip-trail-line', null, '<path/>');
-  line.setAttribute('preserveAspectRatio', 'none');
+  const lines = Array.from({ length: TRAIL_PHASES }, (_, i) => {
+    const offset = (-TRAIL_CYCLE * i / TRAIL_PHASES).toFixed(2);
+    const layer = svg('comic-strip-trail-line comic-strip-trail-phase', null, `<path stroke-dashoffset="${offset}"/>`);
+    layer.setAttribute('preserveAspectRatio', 'none');
+    layer.style.setProperty('--phase', String(i));
+    return layer;
+  });
+  const line = lines[0];
   const glider = document.createElement('span');
   glider.className = 'comic-strip-glider';
   glider.append(svg('comic-strip-plane', '-30 -22 60 44', `<g transform="scale(26)">${PLANE}</g>`));
-  trail.append(line, glider);
+  trail.append(...lines, glider);
   const tier = svg('comic-strip-tier', null, '');
   foot.append(trail, tier);
   scroll.append(foot);
@@ -294,10 +338,35 @@ function comicPage(view) {
     const tall = drop + lift;
     const path = flightPath([right - 34, lift], [right - 8, tall], [w * .243, lift + 74], [w * .119, tall]);
     trail.style.setProperty('--comic-strip-trail-h', tall + 'px');
-    line.setAttribute('viewBox', `0 0 ${w} ${tall}`);
-    line.firstElementChild.setAttribute('d', path);
+    for (const layer of lines) {
+      layer.setAttribute('viewBox', `0 0 ${w} ${tall}`);
+      layer.firstElementChild.setAttribute('d', path);
+    }
     glider.style.offsetPath = `path("${path}")`;
+    syncIdleFlight();
   }
+  let idleFlight = null;
+  let activeFlight = null;
+  function stopIdleFlight() {
+    if (idleFlight) {
+      idleFlight.cancel();
+      idleFlight = null;
+    }
+    glider.classList.remove('comic-strip-gliding');
+  }
+  function syncIdleFlight() {
+    stopIdleFlight();
+    trail.toggleAttribute('data-comic-strip-static', reducedMotion());
+    if (activeFlight || !view.hasAttribute('data-comic-strip-flight') || reducedMotion() || document.hidden) return;
+    if (typeof glider.animate !== 'function') return;
+    const frames = sampleGlideKeyframes(line.firstElementChild);
+    if (!frames) return;
+    glider.classList.add('comic-strip-gliding');
+    idleFlight = glider.animate(frames, { duration: GLIDE_DURATION_MS, delay: GLIDE_DELAY_MS, iterations: Infinity });
+  }
+  document.addEventListener('visibilitychange', syncIdleFlight, { signal: controller.signal });
+  const motionWatched = new MutationObserver(syncIdleFlight);
+  motionWatched.observe(document.documentElement, { attributes: true, attributeFilter: ['data-animations-off'] });
   const schedule = () => { if (!frame) frame = requestAnimationFrame(layout); };
   const resized = new ResizeObserver(schedule);
   for (const node of [view, startbar, composer, foot]) resized.observe(node);
@@ -308,15 +377,16 @@ function comicPage(view) {
   changed.observe(view, { attributes: true, attributeFilter: ['data-evals'] });
   layout();
 
-  let activeFlight;
   window.addEventListener('orc-newconv-launch', event => {
     if (!view.hasAttribute('data-comic-strip-flight') || reducedMotion()) return;
+    stopIdleFlight();
     glider.classList.remove('comic-strip-thrown');
     void glider.offsetWidth;
     glider.classList.add('comic-strip-thrown');
     const flight = glider.getAnimations().find(animation => animation.animationName === 'comic-strip-throw');
     if (!flight) {
       glider.classList.remove('comic-strip-thrown');
+      syncIdleFlight();
       return;
     }
     activeFlight = flight;
@@ -324,6 +394,7 @@ function comicPage(view) {
       if (activeFlight !== flight) return;
       activeFlight = null;
       glider.classList.remove('comic-strip-thrown');
+      syncIdleFlight();
     };
     flight.finished.then(clearFlight, clearFlight);
     event.detail?.waitUntil?.(flight.finished);
@@ -333,6 +404,8 @@ function comicPage(view) {
     view,
     dispose() {
       controller.abort();
+      stopIdleFlight();
+      motionWatched.disconnect();
       resized.disconnect();
       changed.disconnect();
       relabelled.disconnect();

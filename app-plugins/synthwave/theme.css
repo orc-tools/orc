@@ -476,7 +476,7 @@
 /* Design-system primary buttons fill with --orc-green; inside synthwave mode
    they turn neon cyan instead. Scoped to the button host so status chips
    keep their green. */
-:root[data-synthwave] orc-button:is(:not([variant]), [variant="primary"]) {
+:root[data-synthwave] :is(orc-button:is(:not([variant]), [variant="primary"]), orc-split-button) {
   --orc-green: var(--accent);
   --orc-button-text: var(--synthwave-on-accent);
 }

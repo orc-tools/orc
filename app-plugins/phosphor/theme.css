@@ -157,7 +157,7 @@
 /* Design-system primary buttons fill with --orc-green; inside phosphor mode
    they fill with the ink, lettered in the tube's black like a reverse-video
    menu bar. Scoped to the button host so status chips keep their lime. */
-:root[data-phosphor] orc-button:is(:not([variant]), [variant="primary"]) {
+:root[data-phosphor] :is(orc-button:is(:not([variant]), [variant="primary"]), orc-split-button) {
   --orc-green: var(--accent);
   --orc-button-text: var(--phosphor-on-accent);
   text-shadow: none;

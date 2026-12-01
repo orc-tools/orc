@@ -49,9 +49,10 @@ import { parentAgent } from './control.js';
 import { mountStorageUsage, storageLimitOptionsHtml, storageUsageHtml, writeStorageLimit } from './storage-usage.js';
 import { $, CHAT_KEY, POWER_MODES, RUN_MODE_LABEL, announce, esc, focusRunDestination, gateNoun, isOrcApp, isQuestionRun, mergeWrappingUpUntil, powerModeOf, queueBuildsOnlyOf, runningLabel, reviewsForRun, runs, sessionActivity, setFocusRunDestination, setPowerMode, setQueueBuildsOnly, setRuns, setSidebarProjectOrder, showsMergedTerminalLabel, carrySoundState, soundKindForStates, soundStateOf, statusActivity, toast, CONTROL_KEY } from './core.js';
 import { activateSidebarRun, focusControl, projectIconHtml, releaseOpenRunRow, renderList, syncPriorityRuns, syncSettledRuns } from './filters.js';
+import { noteSidebarEvent, pruneSidebarEvents } from './sidebar-edge-cue.js';
 import { QA_CHAT_DEFAULT, QA_CHAT_EFFORTS, ncAgents, ncLaunchBackend, ncLaunchUnavailableReason, offersPermissionSwitch, permissionPreference, qaChatChoice } from './launch-options.js';
 import { hideGallery, showGallery } from './scenes.js';
-import { quietNow } from './quiet.js';
+import { automuteDuringMeetings, meetingCalendarConnected, quietNow, setAutomuteDuringMeetings } from './quiet.js';
 import { ADD_SOUND, NO_SOUND, SOUND_EVENTS, allSounds, eventSound, eventSoundsToSave, playChoice, playSound, setCustomSounds, setEventSounds, setSoundVolume, soundVolume } from './sound.js';
 import { holdSentAnswers } from './answer-mode.js';
 import { holdPostedReviews } from './pr-review-card.js';
@@ -1701,6 +1702,8 @@ function renderProjectSettingsForm(projectKey) {
 // palette.js) and refreshed on every successful save below.
 let soundsEnabled = true;
 export const setSoundsEnabled = value => { soundsEnabled = value; };
+// The Sound effects switch itself, whatever a meeting is keeping quiet.
+export const soundsSwitchOn = () => soundsEnabled;
 // What a saved config changes on an open page: a Settings save here, or a
 // setting a chat changed (chat-settings.js).
 export function applyUiConfig(cfg) {
@@ -1730,6 +1733,7 @@ export const soundsAreEnabled = () => soundsEnabled && !quietNow();
 function maybePlaySoundForStates(prevState, nextState) {
   const kind = soundKindForStates(prevState, nextState);
   if (kind && soundsAreEnabled()) playSound(kind);
+  return kind;
 }
 function maybePlayTransitionSound(prevMeta, nextMeta) {
   if (!prevMeta || !nextMeta) return;
@@ -1787,12 +1791,14 @@ export function playTransitionSounds() {
     const meta = r.meta || {};
     const prev = soundStates.get(r.id);
     const state = carrySoundState(prev, soundStateOf({ meta, files: r.files }));
-    maybePlaySoundForStates(prev, state);
+    // The run list's edge cue follows the event, sound or none.
+    noteSidebarEvent(r.id, maybePlaySoundForStates(prev, state));
     next.set(r.id, state);
     const until = mergeWrappingUpUntil(meta);
     if (until !== null && until > now && until < wake) wake = until;
   });
   soundStates = next;
+  pruneSidebarEvents(id => next.get(id));
   saveSoundBaseline();
   clearTimeout(soundSettleTimer);
   soundSettleTimer = wake === Infinity ? null
@@ -1914,25 +1920,31 @@ function customSoundsHtml() {
       <p class="settings-hint" id="hint-sound-add">MP3, WAV, M4A, OGG, FLAC or AIFF, up to 5 MB. Orc keeps a copy in ~/.orc/sounds on the Mac it runs on, and every event above can play it.</p>`;
 }
 
-// A Play button plays during a meeting and a fanfare does not, which would
-// read as a fault with Sound effects ticked and nothing saying why.
+const AUTOMUTE_HINT = 'No sound while a meeting on your calendar is on. The orc in the top left dozes until it ends; point at it or click it to unmute.';
+
+// Automute during meetings, and why a fanfare is not playing: a Play button
+// plays during a meeting and a fanfare does not, which would read as a fault
+// with Sound effects ticked and nothing saying why.
 function renderSoundQuietNote() {
   const note = $('sound-quiet-note');
-  const calendarNote = $('sound-calendar-note');
   const quiet = quietNow();
   const inMeeting = quiet?.reason === 'meeting';
   if (note) {
     note.hidden = !inMeeting;
-    if (inMeeting) {
-      const ends = new Date(quiet.until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-      note.innerHTML = `Quiet until ${esc(ends)} while a meeting is on. <a href="#settings/plugin/calendar">Calendar settings</a> has the switch.`;
-    }
+    if (inMeeting) note.textContent = `Muted until ${new Date(quiet.until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} for your meeting.`;
   }
-  if (calendarNote) {
-    const calendar = globalThis.ORC_APP_PLUGINS?.plugins?.find(plugin => plugin.id === 'calendar');
-    const calendarOn = Boolean(calendar && calendar.installed && calendar.enabled && calendar.state === 'enabled');
-    calendarNote.hidden = !calendarOn || inMeeting;
-  }
+  const automute = $('set-automute');
+  const hint = $('hint-automute');
+  if (!automute || !hint) return;
+  const calendar = globalThis.ORC_APP_PLUGINS?.plugins?.find(plugin => plugin.id === 'calendar');
+  const calendarOn = Boolean(calendar && calendar.installed && calendar.enabled && calendar.state === 'enabled');
+  const connected = calendarOn && meetingCalendarConnected();
+  // With nothing to read meetings from, it shows off and keeps your choice for later.
+  automute.toggleAttribute('disabled', !connected);
+  automute.checked = connected && automuteDuringMeetings();
+  automute.closest('.settings-automute')?.classList.toggle('is-unavailable', !connected);
+  if (connected) hint.textContent = AUTOMUTE_HINT;
+  else hint.innerHTML = `<a href="${calendarOn ? '#settings/plugin/calendar' : '#settings/plugins/plugin-calendar'}">Connect a calendar</a> so Orc knows when you're in a meeting.`;
 }
 globalThis.document?.addEventListener?.('orc:quiet', renderSoundQuietNote);
 globalThis.window?.addEventListener?.('orc-plugins-changed', renderSoundQuietNote);
@@ -2077,8 +2089,11 @@ export function renderSettingsForm({ focusPlugin = null } = {}) {
         <output id="sound-volume-value" for="sound-volume">${volume}%</output>
       </div>
       <p class="settings-hint" id="hint-sound-volume">Saved in this browser only. Other browsers and the desktop app keep their own volume.</p>
-      <p class="settings-note" id="sound-quiet-note" hidden></p>
-      <p class="settings-hint" id="sound-calendar-note" hidden>Quiet during meetings is configured in <a href="#settings/plugin/calendar">Calendar settings</a>.</p>
+      <div class="settings-automute">
+        <orc-switch class="settings-check" id="set-automute" label="Automute during meetings" aria-describedby="hint-automute"></orc-switch>
+        <p class="settings-hint" id="hint-automute"></p>
+        <p class="settings-note" id="sound-quiet-note" hidden></p>
+      </div>
     </fieldset>
     </div>
     <div class="settings-card" data-settings-anchor="event-sounds">
@@ -2411,6 +2426,7 @@ function wireSettingsEvents() {
   $('set-sounds').addEventListener('change', event => {
     if (event.currentTarget.checked) return playTestSound(() => playSound('soundsOn'))();
   });
+  $('set-automute')?.addEventListener('change', event => setAutomuteDuringMeetings(event.currentTarget.checked));
 }
 
 let projectDeleteState = null;

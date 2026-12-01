@@ -6,11 +6,13 @@ iCloud calendar, or any other calendar that publishes one. Orc reads them and
 never changes them, so events are created, edited and answered in the calendar
 they belong to.
 
-## Quiet during meetings
+## Automute during meetings
 
-While a meeting is on, Orc makes no sound. **Quiet during meetings** in
-Calendar settings turns this off; it is on by default and kept in each
-browser. Settings → Sounds says when it is in force.
+While a meeting is on, Orc makes no sound, and the orc in the top left of the
+sidebar dozes until it ends. Point at it, click it or tab to it for **Unmute
+until then**, which brings sounds back for the rest of that meeting. The
+switch is **Automute during meetings** in Settings → Sounds; it is on by
+default, kept in each browser, and greyed out until a calendar is connected.
 
 A meeting is an event with a start and an end time that lasts less than a
 day, on a calendar you show. All-day events, events you declined and events

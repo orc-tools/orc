@@ -312,6 +312,50 @@ orc-chip[hidden] { display: none; }
 @media (prefers-reduced-motion: reduce) {
   .settled-drawer, .settled-scrim, .settled-drawer * { animation: none !important; }
 }
+/* A run that needs you out of sight above or below: the list's edge fades
+   into its state colour, and a chip on the edge scrolls to it
+   (sidebar-edge-cue.js). Its containing block is #list-frame, and the script
+   sets top or bottom to the list's own edge, so the lower cue clears the
+   Settled shelf. Only the chip takes the pointer. */
+.edge-cue {
+  --edge-cue-color: var(--orange);
+  position: absolute; left: 0; right: 0; height: 72px; z-index: var(--z-sticky);
+  display: flex; justify-content: center; pointer-events: none;
+  animation: edge-cue-in 220ms ease-out both;
+}
+.edge-cue[data-edge="bottom"] {
+  align-items: flex-end; padding-bottom: 10px;
+  background: linear-gradient(to top, color-mix(in srgb, var(--edge-cue-color) 26%, var(--panel)), color-mix(in srgb, var(--edge-cue-color) 10%, transparent) 45%, transparent);
+}
+.edge-cue[data-edge="top"] {
+  align-items: flex-start; padding-top: 10px;
+  background: linear-gradient(to bottom, color-mix(in srgb, var(--edge-cue-color) 26%, var(--panel)), color-mix(in srgb, var(--edge-cue-color) 10%, transparent) 45%, transparent);
+}
+.edge-cue-chip {
+  position: relative; display: inline-flex; align-items: center; gap: 6px; max-width: calc(100% - 32px);
+  padding: 4px 10px 4px 8px; border: 1px solid var(--border); border-radius: 999px;
+  background: var(--chip); pointer-events: auto; cursor: var(--orc-cursor-pointer, pointer); white-space: nowrap;
+  color: color-mix(in srgb, var(--edge-cue-color) 75%, var(--heading)); font: 500 12px/1.2 "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+/* WebKit can square a blurred shadow on a rounded box, so it sits on a layer behind. */
+.edge-cue-chip::before { content: ''; position: absolute; inset: 0; z-index: -1; border-radius: inherit; box-shadow: var(--float-shadow); pointer-events: none; }
+.edge-cue-chip:hover { background: var(--button-hover-chip); }
+/* Stepped aside from the row a jump just reached: the fade stays, the chip
+   neither shows nor takes the pointer. */
+.edge-cue[data-yield] > .edge-cue-chip { visibility: hidden; }
+.edge-cue-chip:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.edge-cue-chip svg { flex: none; width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.edge-cue-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted-strong); font-weight: 400; }
+.edge-cue-more { flex: none; color: var(--muted-strong); font-variant-numeric: tabular-nums; }
+.edge-cue-more:empty { display: none; }
+@keyframes edge-cue-in { from { opacity: 0; } }
+/* The row a cue scrolled to lights up in its state colour and fades back. */
+.run.edge-cue-arrived::after {
+  content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+  background: color-mix(in srgb, var(--edge-cue-color, var(--orange)) 18%, transparent);
+  animation: edge-cue-arrived 1400ms ease-out both;
+}
+@keyframes edge-cue-arrived { to { opacity: 0; } }
 /* empty list: filters or a search match nothing, or every run is settled */
 #filter-empty {
   flex: 1 0 auto; display: flex; flex-direction: column; align-items: center;
@@ -367,6 +411,8 @@ orc-chip[hidden] { display: none; }
   background: var(--run-row-bg, transparent); box-shadow: var(--run-row-shadow, none);
   cursor: var(--orc-cursor-pointer, pointer);
   position: relative;
+  /* a row is a button, not text: a Mac right-click would select its title */
+  -webkit-user-select: none; user-select: none;
 }
 .run:hover { background: var(--run-row-hover-bg, color-mix(in srgb, var(--heading) 6%, transparent)); }
 .run.active {
@@ -567,13 +613,15 @@ orc-chip[hidden] { display: none; }
 #image-menu { z-index: 1010; }
 :is(#run-menu, #chat-link-menu, #image-menu, #cmdk-menu, .orc-menu) button {
   display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%;
-  padding: 7px 10px 7px 26px; border: 0; border-radius: 6px; background: none;
+  padding: 7px 10px; border: 0; border-radius: 6px; background: none;
   color: var(--heading); font: inherit; font-size: 13px; text-align: left; cursor: var(--orc-cursor-pointer, pointer); position: relative;
 }
 :is(#run-menu, #chat-link-menu, #image-menu, #cmdk-menu, .orc-menu) button:hover, :is(#run-menu, #chat-link-menu, #image-menu, #cmdk-menu, .orc-menu) button:focus-visible { background: var(--chip); }
 :is(#run-menu, #chat-link-menu, #image-menu, #cmdk-menu, .orc-menu) button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 :is(#run-menu, #chat-link-menu, #image-menu, #cmdk-menu, .orc-menu) button[aria-disabled="true"] { color: var(--muted-strong); cursor: default; }
 :is(#run-menu, .orc-menu) button.is-danger:not([aria-disabled="true"]) { color: var(--red-text); }
+/* Labels start 10px in; only a menu with a tick item makes room for the ✓. */
+:is(#run-menu, #chat-link-menu, #image-menu, #cmdk-menu, .orc-menu):has([aria-checked]) button { padding-left: 26px; }
 :is(#run-menu, #chat-link-menu, #image-menu, #cmdk-menu, .orc-menu) button[aria-checked="true"]::before { content: '✓'; position: absolute; left: 9px; top: 7px; color: var(--accent-text); }
 #run-rename-form, #asset-rename-form { display: grid; gap: 8px; }
 #run-rename-title, #asset-rename-name { width: 100%; min-height: 36px; box-sizing: border-box; padding: 6px 10px; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 8px; font: inherit; }

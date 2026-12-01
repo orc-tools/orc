@@ -1,13 +1,13 @@
-// Quiet during meetings: gives Orc the times of the meetings on the calendars
-// shown in this browser, so it keeps quiet through each one (/js/quiet.js).
-// It runs whether or not the Calendar screen is open, and in a hidden page
-// too, since a page plays its sounds from the background.
+// Automute during meetings: gives Orc the times of the meetings on the
+// calendars shown in this browser, so it keeps quiet through each one
+// (/js/quiet.js, which also holds the switch in Settings → Sounds). It runs
+// whether or not the Calendar screen is open, and in a hidden page too, since
+// a page plays its sounds from the background.
 
-import { setQuietTimes } from '/js/quiet.js';
+import { setMeetingCalendarConnected, setQuietTimes } from '/js/quiet.js';
 
 const POLL_MS = 5 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 20000;
-const SWITCH_KEY = 'orc.calendar.quiet';
 
 // TESTABLE: meeting quiet
 // What /api/calendar/meetings sent, as quiet times, less the calendars hidden here.
@@ -18,29 +18,13 @@ export function meetingTimes(meetings, hidden = new Set()) {
 }
 // END TESTABLE: meeting quiet
 
-const watch = { meetings: [], loaded: false, polledAt: 0, timer: 0, request: null, signal: null, hidden: () => new Set(), on: true };
-
-function savedOn() {
-  try { return localStorage.getItem(SWITCH_KEY) !== 'off'; } catch { return true; }
-}
-
-export const quietDuringMeetings = () => watch.on;
-
-export function setQuietDuringMeetings(on) {
-  watch.on = Boolean(on);
-  try {
-    if (watch.on) localStorage.removeItem(SWITCH_KEY);
-    else localStorage.setItem(SWITCH_KEY, 'off');
-  } catch { /* private mode: keep it for this page only */ }
-  publish();
-}
+const watch = { meetings: [], loaded: false, polledAt: 0, timer: 0, request: null, signal: null, hidden: () => new Set() };
 
 function publish() {
   if (!watch.signal || watch.signal.aborted) return;
-  if (!watch.on) setQuietTimes([]);
   // Until the first answer, the times Orc kept across a reload are all that
   // is known of today's meetings, so they stand.
-  else if (watch.loaded) setQuietTimes(meetingTimes(watch.meetings, watch.hidden()));
+  if (watch.loaded) setQuietTimes(meetingTimes(watch.meetings, watch.hidden()));
 }
 
 async function load() {
@@ -53,7 +37,11 @@ async function load() {
     const response = await fetch('/api/calendar/meetings', { signal: controller.signal, cache: 'no-store' });
     // A poll that fails keeps the meetings it knew, so Orc restarting during
     // a meeting does not let a fanfare through.
-    if (response.ok) Object.assign(watch, { meetings: (await response.json()).meetings, loaded: true });
+    if (response.ok) {
+      const data = await response.json();
+      Object.assign(watch, { meetings: data.meetings, loaded: true });
+      setMeetingCalendarConnected(data.connected === true);
+    }
   } catch {
     // The next poll retries.
   } finally {
@@ -85,18 +73,14 @@ export function meetingsChanged({ reload = false } = {}) {
 
 // `hidden` reads the calendars hidden in this browser, each time it is asked.
 export function watchMeetings({ signal, hidden }) {
-  Object.assign(watch, { meetings: [], loaded: false, polledAt: 0, signal, hidden, on: savedOn() });
-  window.addEventListener('storage', event => {
-    if (event.key !== SWITCH_KEY) return;
-    watch.on = savedOn();
-    publish();
-  }, { signal });
+  Object.assign(watch, { meetings: [], loaded: false, polledAt: 0, signal, hidden });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) catchUp(); }, { signal });
   document.addEventListener('orc:runs', catchUp, { signal });
   signal.addEventListener('abort', () => {
     clearTimeout(watch.timer);
     watch.request?.abort();
     setQuietTimes([]);
+    setMeetingCalendarConnected(false);
   }, { once: true });
   poll();
 }

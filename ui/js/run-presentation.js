@@ -624,6 +624,19 @@ export const prRoundHasReplies = meta => meta.prFeedback?.repliesFile === 'pr-re
   && !meta.prFeedback?.repliesPostedAt;
 // A pushed round whose replies did not all post waits for the Push comments click.
 export const prRepliesPending = meta => meta.prFeedback?.state === 'pushed' && prRoundHasReplies(meta);
+// Why a PR card's Address feedback is off right now, or '' when it can start
+// a review round: one round at a time, and never over a turn in progress.
+export function prAddressBlocker(meta, sending = false) {
+  if (sending || agentWorking(meta)) return 'Orc is working on this run. Try again when it stops.';
+  if (meta.prFeedback?.state === 'awaiting-answers') return 'A review round is waiting for your answers.';
+  if (prPushPending(meta)) return 'The last review round is waiting for you to push it.';
+  if (prRepliesPending(meta)) return 'The last review round’s replies are waiting to be posted.';
+  return '';
+}
+// The message Address feedback sends: the same review round as asking in
+// Chat, taking only the card's reviewer.
+export const prAddressRequest = item => `Address the review feedback from ${item.who} on PR #${item.number}`
+  + `${/^https:\/\//.test(item.url || '') ? ` (${item.url})` : ''}. Take only ${item.who}’s comments.`;
 // Settings > Projects > Ship action > Push to a PR (serve.py pr_push_action):
 // one click pushes the commits and answers the review comments, or pushes the
 // commits alone and leaves the replies for Push comments. The setting is the

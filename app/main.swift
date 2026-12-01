@@ -2378,6 +2378,8 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
             snapshot(requestId: requestId)
         case "copy-screenshot":
             copyScreenshot()
+        case "devtools":
+            pane?.toggleWebInspectorWindow()
         case "page-scripts":
             guard let scripts = qaPageScripts(body), scripts != pageScripts else { return }
             pageScripts = scripts
@@ -2877,6 +2879,51 @@ extension WKWebView {
     /// Safari's Develop menu. macOS 13.3 hides both unless the app opts in.
     func allowWebInspector() {
         if #available(macOS 13.3, *) { isInspectable = true }
+    }
+
+    /// Opens Web Inspector in a window of its own on the Console, or closes
+    /// it when it is already showing. WebKit has no public call for this, so
+    /// it goes through the private inspector object Safari's Develop menu
+    /// uses, and does nothing on a WebKit without it: Inspect Element on the
+    /// right-click menu still works there. The inspector stays hidden unless
+    /// developer extras are on, and it can only detach once it has shown,
+    /// which takes a turn or two of the run loop.
+    func toggleWebInspectorWindow() {
+        configuration.preferences.setValue(true, forKey: "developerExtrasEnabled")
+        let getter = NSSelectorFromString("_inspector")
+        guard responds(to: getter),
+              let inspector = perform(getter)?.takeUnretainedValue() as? NSObject else { return }
+        let isVisible = NSSelectorFromString("isVisible")
+        if inspector.responds(to: isVisible), inspector.value(forKey: "visible") as? Bool == true {
+            inspector.callIfPresent("close")
+            return
+        }
+        let windowsBefore = Self.inspectorWindowCount()
+        inspector.callIfPresent("show")
+        Self.detach(inspector, windowsBefore: windowsBefore, triesLeft: 20)
+    }
+
+    private static func inspectorWindowCount() -> Int {
+        NSApp.windows.filter { $0.isVisible && $0.className.contains("Inspector") }.count
+    }
+
+    private static func detach(_ inspector: NSObject, windowsBefore: Int, triesLeft: Int) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+            inspector.callIfPresent("detach")
+            if inspectorWindowCount() > windowsBefore || triesLeft <= 1 {
+                inspector.callIfPresent("showConsole")
+            } else {
+                detach(inspector, windowsBefore: windowsBefore, triesLeft: triesLeft - 1)
+            }
+        }
+    }
+}
+
+private extension NSObject {
+    /// Calls a no-argument method by name when the object has it.
+    func callIfPresent(_ name: String) {
+        let selector = NSSelectorFromString(name)
+        if responds(to: selector) { _ = perform(selector) }
     }
 }
 

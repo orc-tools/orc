@@ -135,6 +135,50 @@ main:has(#head:not([hidden])) {
 #logo-warning:not([data-dismissed]):hover #dev-servers,
 #logo-warning:not([data-dismissed]):focus-within #dev-servers { visibility: visible; }
 #logo-warning:has(#orc-version-warning[aria-expanded="true"]) #dev-servers { visibility: hidden; }
+/* Automute during meetings (js/meeting-mute.js): the face dozes under rising
+   z's, as a hushed assistant does, and its card says until when, with Unmute.
+   It stands in for the dev-server warning until the meeting ends. */
+#logo-warning[data-meeting] #dev-servers, #logo-warning[data-meeting] #dev-servers-badge { display: none; }
+#logo-warning[data-meeting] #logo-icon { filter: grayscale(.85) brightness(.82); }
+#logo-snooze { position: absolute; top: -4px; left: 17px; }
+#logo-meeting {
+  position: absolute; inset: -2px; padding: 0; border: 0; border-radius: 4px;
+  background: none; cursor: var(--orc-cursor-pointer, pointer);
+}
+#logo-meeting[hidden] { display: none; }
+#logo-meeting:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+#meeting-mute {
+  position: absolute; top: 100%; left: 0; z-index: var(--z-tooltip);
+  display: grid; justify-items: start; gap: 10px;
+  width: min(300px, calc(100vw - 32px)); margin-top: 6px; padding: 12px;
+  border: 1px solid var(--border); background: var(--panel); border-radius: 8px;
+  font-size: 12.5px; font-weight: 400; line-height: 1.55; color: var(--text);
+  visibility: hidden;
+}
+/* The gap above the card stays part of the hover, so the pointer can reach it. */
+#meeting-mute::before { content: ""; position: absolute; inset: -8px 0 100% 0; }
+#meeting-mute[hidden] { display: none; }
+#meeting-mute strong { color: var(--heading); }
+#meeting-mute .settings-btn-inline { min-height: 30px; }
+#logo-warning:not([data-dismissed]):hover #meeting-mute,
+#logo-warning:not([data-dismissed]):focus-within #meeting-mute,
+#logo-warning:has(#logo-meeting[aria-expanded="true"]) #meeting-mute { visibility: visible; }
+#logo-warning:has(#orc-version-warning[aria-expanded="true"]) #meeting-mute { visibility: hidden; }
+/* Rising z's over a dozing face, here and on the hushed assistant. */
+.orc-snooze {
+  display: flex; align-items: flex-end; gap: 1px; pointer-events: none;
+  color: var(--heading); font: italic 800 10px/1 system-ui, sans-serif;
+  -webkit-text-stroke: 3px var(--bg); paint-order: stroke fill;
+}
+.orc-snooze[hidden] { display: none; }
+.orc-snooze i:nth-child(2) { font-size: 1.2em; translate: 0 -4px; }
+.orc-snooze i:nth-child(3) { font-size: 1.4em; translate: 0 -9px; }
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-animations-off]) .orc-snooze i { animation: orc-snooze 2.7s ease-in-out infinite; }
+  :root:not([data-animations-off]) .orc-snooze i:nth-child(2) { animation-delay: .45s; }
+  :root:not([data-animations-off]) .orc-snooze i:nth-child(3) { animation-delay: .9s; }
+}
+@keyframes orc-snooze { 0%, 100% { opacity: .25; transform: translateY(2px); } 45% { opacity: 1; transform: translateY(-2px); } }
 /* Notifications: compact cards stacked in the bottom-right corner (see
    js/toast.js). Collapsed, older toasts tuck behind the newest one; hovering
    or focusing the stack fans it out. Tone only tints the icon, so every

@@ -391,7 +391,7 @@
   background: url("./gary.png") left center / 32px 32px no-repeat;
 }
 :root[data-grand-theft-orc] .newconv-prompt orc-effort-slider::part(face) { visibility: hidden; }
-:root[data-grand-theft-orc] :is(#nc-send, #chat-send) { --orc-green: var(--accent); }
+:root[data-grand-theft-orc] :is(#nc-send, #chat-send, #nc-start) { --orc-green: var(--accent); }
 @media (forced-colors: none) {
   :root[data-grand-theft-orc] .newconv-prompt { border-color: var(--accent); }
   :root[data-grand-theft-orc] .newconv-prompt::before {

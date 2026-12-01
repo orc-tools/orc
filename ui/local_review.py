@@ -506,43 +506,71 @@ def _finding_line(item):
     return "%s (`%s:%s`). %s%s" % (item["title"], item["file"], item["line"], detail, fix)
 
 
-def render_recap(run_dir, meta, result):
+RECAP_GROUPS = (
+    ("blocking", "Blocks shipping", "\U0001F534"),
+    ("notes", "Notes, not blocking", "\U0001F7E1"),
+    ("dismissed", "Checked and ruled out", "\U0001F7E2"),
+)
+
+
+def recap_model(meta, result):
+    """What a published review says, shared by the recap page and the side
+    panel's Review view so the two never word the verdict differently."""
     ship = result["verdict"]["ship"]
     found = [f for f in result["findings"] if f["status"] == "open"]
-    blocking = [f for f in found if f.get("blocking")]
-    notes = [f for f in found if not f.get("blocking")]
-    dismissed = [f for f in result["findings"] if f["status"] == "dismissed"]
+    groups = {
+        "blocking": [f for f in found if f.get("blocking")],
+        "notes": [f for f in found if not f.get("blocking")],
+        "dismissed": [f for f in result["findings"] if f["status"] == "dismissed"],
+    }
     if not ship:
         guidance = "Pass the blocking findings to the PR author, then re-run after new commits."
-    elif notes:
+    elif groups["notes"]:
         guidance = "Nothing here should stop the merge. The notes are optional."
     else:
         guidance = "Nothing here should stop the merge."
-    pr_url = meta["review"].get("prUrl")
-    pr_line = ""
-    if isinstance(pr_url, str):
-        match = review_context.PR_URL.fullmatch(pr_url)
+    pr_number = pr_url = None
+    url = (meta.get("review") or {}).get("prUrl")
+    if isinstance(url, str):
+        match = review_context.PR_URL.fullmatch(url)
         if match:
-            pr_line = "Reviewing [PR #%s](%s) read-only." % (match[2], match[0])
+            pr_number, pr_url = int(match[2]), match[0]
+    return {
+        "verdict": "ship" if ship else "hold",
+        "verdictLabel": "Safe to ship" if ship else "Not safe to ship yet",
+        "summary": result["verdict"]["summary"].strip(),
+        "guidance": guidance,
+        "prNumber": pr_number, "prUrl": pr_url,
+        "groups": [{"id": key, "heading": heading, "items": [{
+            key: f.get(key) for key in ("title", "file", "line", "evidence", "decision", "fix")}
+            for f in groups[key]]} for key, heading, _mark in RECAP_GROUPS if groups[key]],
+        "checks": [{key: check.get(key) for key in ("status", "required", "command", "result")}
+                   for check in result["checks"]],
+        "checksNotApplicable": result.get("checksNotApplicable") or None,
+        "evidence": [{"label": "Review result", "path": RESULT},
+                     {"label": "Reviewed scope", "path": "review/scope.json"}],
+    }
+
+
+def render_recap(run_dir, meta, result):
+    model = recap_model(meta, result)
     lines = ["# " + meta["title"], "",
-             "> **Verdict: %s**" % ("Safe to ship" if ship else "Not safe to ship yet"), "",
-             result["verdict"]["summary"].strip(), "", guidance]
-    if pr_line:
-        lines += ["", pr_line]
-    for heading, mark, items in (
-            ("Blocks shipping", "🔴", blocking),
-            ("Notes, not blocking", "🟡", notes),
-            ("Checked and ruled out", "🟢", dismissed)):
-        if items:
-            lines += ["", "## " + heading, ""] + ["- %s %s" % (mark, _finding_line(f)) for f in items]
-    if result["checks"] or result.get("checksNotApplicable"):
+             "> **Verdict: %s**" % model["verdictLabel"], "",
+             model["summary"], "", model["guidance"]]
+    if model["prUrl"]:
+        lines += ["", "Reviewing [PR #%s](%s) read-only." % (model["prNumber"], model["prUrl"])]
+    marks = {key: mark for key, _heading, mark in RECAP_GROUPS}
+    for group in model["groups"]:
+        lines += ["", "## " + group["heading"], ""] + [
+            "- %s %s" % (marks[group["id"]], _finding_line(f)) for f in group["items"]]
+    if model["checks"] or model["checksNotApplicable"]:
         lines += ["", "## Checks", ""]
-        for check in result["checks"]:
+        for check in model["checks"]:
             lines.append("- %s %s. %s" % (
-                "🟢" if check["status"] == "pass" else "🔴" if check["required"] else "🟡",
+                "\U0001F7E2" if check["status"] == "pass" else "\U0001F534" if check["required"] else "\U0001F7E1",
                 check["command"], check["result"]))
-        if not result["checks"]:
-            lines.append("- Checks not applicable. " + result["checksNotApplicable"])
+        if not model["checks"]:
+            lines.append("- Checks not applicable. " + model["checksNotApplicable"])
     lines += ["", "## Evidence", "", "[Review result](result.json). [Reviewed scope](scope.json).", ""]
     write(run_dir, SOURCE, "\n".join(lines).encode())
 
@@ -581,29 +609,58 @@ def publish(run_dir, candidate):
         return result
 
 
-def recap_view(run_dir):
-    content = path_at(run_dir, SOURCE).read_bytes()
-    try:
-        meta = read(run_dir, "meta.json")
-    except ReviewError:
-        return content
+def head_changed(run_dir, meta, result):
+    """Whether the reviewed branch moved after an open review was published."""
     if meta.get("status") in TERMINAL:
-        return content
+        return False
     try:
-        result = read(run_dir, RESULT)
         expected = result.get("finalScopeDigest") or result.get("scopeDigest")
         base_ref = (meta.get("review") or {}).get("baseRef")
         repo_path = meta.get("repoPath")
         if not expected or not base_ref or not repo_path:
-            return content
+            return False
         current, _patches, _new = scope(repo_path, base_ref)
-        if current["digest"] == expected:
-            return content
-    except (ReviewError, KeyError, TypeError):
+        return current["digest"] != expected
+    except (ReviewError, KeyError, TypeError, AttributeError):
+        return False
+
+
+HEAD_CHANGED = "Head changed. Re-run the review against the new commits to refresh this verdict."
+
+
+def recap_view(run_dir):
+    content = path_at(run_dir, SOURCE).read_bytes()
+    try:
+        meta = read(run_dir, "meta.json")
+        result = read(run_dir, RESULT)
+    except ReviewError:
         return content
+    if not head_changed(run_dir, meta, result):
+        return content
+    head, rest = HEAD_CHANGED.split(". ", 1)
     lines = content.decode(errors="replace").splitlines()
-    lines.insert(2, "> **Head changed.** Re-run the review against the new commits to refresh this verdict.\n")
+    lines.insert(2, "> **%s.** %s\n" % (head, rest))
     return "\n".join(lines).encode()
+
+
+def panel_model(run_dir):
+    """The published review for the side panel's Review view, or None before
+    the review publishes."""
+    try:
+        meta = read(run_dir, "meta.json")
+        result = read(run_dir, RESULT)
+    except ReviewError:
+        return None
+    if not is_review(meta):
+        return None
+    try:
+        model = recap_model(meta, result)
+    except (KeyError, TypeError, AttributeError):
+        # An old multi-round record has no verdict; its recap page still reads.
+        return None
+    model["headChanged"] = HEAD_CHANGED if head_changed(run_dir, meta, result) else None
+    model["resultDigest"] = (meta.get("review") or {}).get("resultDigest")
+    return model
 
 
 def close(run_dir, result_digest=None):

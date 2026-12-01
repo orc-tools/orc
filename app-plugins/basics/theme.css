@@ -127,7 +127,7 @@
 }
 
 /* Primary controls use the accent locally so the status palette still applies. */
-:root[data-basics] :is(orc-button:is(:not([variant]), [variant="primary"]), button.primary, button#nc-send) {
+:root[data-basics] :is(orc-button:is(:not([variant]), [variant="primary"]), button.primary, button#nc-send, orc-split-button) {
   --orc-green: var(--accent);
   --orc-button-text: var(--bg);
 }

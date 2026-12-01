@@ -1,5 +1,4 @@
 import { esc } from '/js/core.js';
-import { quietDuringMeetings, setQuietDuringMeetings } from './meeting-quiet.js';
 
 export const CALENDAR_GLYPH = '<rect x="3.5" y="5" width="17" height="15.5" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4M8 14h.01M12 14h.01M16 14h.01M8 17.5h.01M12 17.5h.01"/>';
 const FEED_MARK = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${CALENDAR_GLYPH}</svg>`;
@@ -88,11 +87,6 @@ export function mountConnections(card, pluginSignal, changed) {
     <p class="settings-note" data-calendar-remote hidden>Add the calendar address in Orc on the Mac that runs it. Network viewers can read meetings but cannot manage connections.</p>
     <a href="#calendar" class="cal-settings-link">Open Calendar</a>
     <orc-accordion class="cal-provider-help" label="Find your iCal address · Google, Outlook, iCloud or another calendar"><div class="cal-help-body">${connectSteps({ prefix: 'calendar-settings-help' })}</div></orc-accordion>
-  </fieldset>
-  <fieldset class="settings-fieldset cal-account" data-calendar-quiet hidden>
-    <legend class="settings-label">Meetings</legend>
-    <orc-checkbox class="settings-check" label="Quiet during meetings" aria-describedby="calendar-quiet-hint"${quietDuringMeetings() ? ' checked' : ''}></orc-checkbox>
-    <p class="settings-hint" id="calendar-quiet-hint">Orc makes no sound while a meeting is on. A meeting is an event with a start and an end time that lasts less than a day, on a calendar you show. Events you declined and events set to show as free do not count. This choice is kept in this browser.</p>
   </fieldset>`;
   const feeds = card.querySelector('[data-calendar-feeds]');
   const find = selector => feeds.querySelector(selector);
@@ -121,7 +115,6 @@ export function mountConnections(card, pluginSignal, changed) {
       </div>`).join('');
       find('[data-calendar-form]').hidden = !local;
       find('[data-calendar-remote]').hidden = local;
-      card.querySelector('[data-calendar-quiet]').hidden = data.connected !== true;
     } catch (failure) {
       if (!signal.aborted) status.textContent = failure.message;
     }
@@ -134,9 +127,6 @@ export function mountConnections(card, pluginSignal, changed) {
     if (!response.ok) throw new Error(data.error || 'Could not update calendars. Try again.');
     if (!signal.aborted) changed();
   };
-  card.querySelector('[data-calendar-quiet] orc-checkbox').addEventListener('change', event => {
-    setQuietDuringMeetings(event.detail?.checked ?? event.target.checked);
-  }, { signal });
   // Settings already owns a form. Keep Enter local and never submit its secret field.
   input.addEventListener('keydown', event => {
     if (event.key !== 'Enter') return;

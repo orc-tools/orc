@@ -102,10 +102,11 @@ function phosphorBoot(piece) {
 const CLEAR_GLASS_MEDIA = 'img, video';
 const CLEAR_GLASS_MIN = 48;
 const CLEAR_GLASS_CAP = 30;
-const CLEAR_GLASS_SETTLE = 12;
+const CLEAR_GLASS_SETTLE = 2;
 const CLEAR_GLASS_OWN = '#phosphor-scene, #phosphor-crt, [id^="typing-fx"]';
 const CLEAR_GLASS_SHEET = 'linear-gradient(#000 0 0)';
 const CLEAR_GLASS_EVENTS = ['scroll', 'load', 'transitionend'];
+const CLEAR_GLASS_ATTRS = ['class', 'style', 'hidden', 'open', 'src', 'width', 'height', 'data-theme', 'data-phosphor'];
 let clearGlass = null;
 
 function intersectBox(a, b) {
@@ -139,17 +140,19 @@ function clearGlassOnScreen(el, view, frameBox, cuts) {
   return box;
 }
 
-function clearGlassCollect(doc, dx, dy, frameBox, boxes) {
+function clearGlassCollect(doc, dx, dy, frameBox, boxes, state) {
   const view = doc.defaultView;
   if (!view) return;
   hookClearGlassDocument(doc);
   const cuts = new Map();
   for (const el of doc.querySelectorAll(CLEAR_GLASS_MEDIA)) {
     if (el.closest(CLEAR_GLASS_OWN)) continue;
+    state.hasMedia = true;
     const box = clearGlassOnScreen(el, view, frameBox, cuts);
     if (box) boxes.push(shiftBox(box, dx, dy));
   }
   for (const frame of doc.querySelectorAll('iframe')) {
+    state.hasMedia = true;
     let inner = null;
     try { inner = frame.contentDocument; } catch {}
     if (!inner?.documentElement) continue;
@@ -159,7 +162,7 @@ function clearGlassCollect(doc, dx, dy, frameBox, boxes) {
     const left = rect.left + frame.clientLeft;
     const top = rect.top + frame.clientTop;
     const content = intersectBox(outer, { left, top, right: left + frame.clientWidth, bottom: top + frame.clientHeight });
-    if (content) clearGlassCollect(inner, dx + left, dy + top, shiftBox(content, -left, -top), boxes);
+    if (content) clearGlassCollect(inner, dx + left, dy + top, shiftBox(content, -left, -top), boxes, state);
   }
 }
 
@@ -189,10 +192,15 @@ function paintClearGlass() {
     if (!doc.defaultView) unhookClearGlassDocument(doc);
   }
   const boxes = [];
-  // By day the glass paints nothing, so it needs no holes.
-  if (getComputedStyle(crt).backgroundImage !== 'none') {
-    clearGlassCollect(document, 0, 0, { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight }, boxes);
+  if (clearGlass.glassOn === null) {
+    clearGlass.glassOn = getComputedStyle(crt).backgroundImage !== 'none';
   }
+  // By day the glass paints nothing, so it needs no holes.
+  const state = { hasMedia: false };
+  if (clearGlass.glassOn) {
+    clearGlassCollect(document, 0, 0, { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight }, boxes, state);
+  }
+  clearGlass.hasMedia = state.hasMedia || boxes.length > 0;
   const area = b => (b.right - b.left) * (b.bottom - b.top);
   const holes = boxes
     .map(b => ({ left: Math.floor(b.left), top: Math.floor(b.top), right: Math.ceil(b.right), bottom: Math.ceil(b.bottom) }))
@@ -207,30 +215,70 @@ function paintClearGlass() {
 }
 
 function clearGlassFrame() {
-  if (!clearGlass) return;
+  if (!clearGlass || document.hidden) {
+    if (clearGlass) clearGlass.frame = 0;
+    return;
+  }
   clearGlass.frame = 0;
   const before = clearGlass.key;
   if (paintClearGlass() === before) clearGlass.still++;
   else clearGlass.still = 0;
-  if (clearGlass?.still < CLEAR_GLASS_SETTLE) clearGlass.frame = requestAnimationFrame(clearGlassFrame);
+  if (clearGlass?.still < CLEAR_GLASS_SETTLE && (clearGlass.hasMedia || clearGlass.key)) {
+    clearGlass.frame = requestAnimationFrame(clearGlassFrame);
+  }
 }
 
-function scheduleClearGlass() {
-  if (!clearGlass) return;
+function scheduleClearGlass(event) {
+  if (!clearGlass || document.hidden) return;
+  if (event?.type === 'scroll' && clearGlass.glassOn !== null && !clearGlass.hasMedia) return;
   clearGlass.still = 0;
   if (!clearGlass.frame) clearGlass.frame = requestAnimationFrame(clearGlassFrame);
 }
 
+function invalidateClearGlass() {
+  if (!clearGlass) return;
+  clearGlass.glassOn = null;
+  scheduleClearGlass();
+}
+
+function clearGlassNodeHasMedia(node) {
+  return Boolean(node?.matches?.('img, video, iframe') || node?.querySelector?.('img, video, iframe'));
+}
+
+function clearGlassMutationNeedsScan(record) {
+  if (record.type === 'childList') {
+    for (const list of [record.addedNodes, record.removedNodes]) {
+      for (const node of list || []) if (clearGlassNodeHasMedia(node)) return true;
+    }
+    return false;
+  }
+  return Boolean(record.target?.matches?.('img, video, iframe'));
+}
+
 // The glass's own layers and the typing effects change all the time and
-// never move a picture, so their changes are ignored.
+// never move a picture, so their changes are ignored; on media-free views
+// unrelated DOM mutations skip clear-glass scans altogether.
 function clearGlassMutated(records) {
+  if (!clearGlass) return;
+  const root = document.documentElement;
+  let dirtyGlass = false;
+  let relevant = false;
   for (const record of records) {
     const target = record.target.nodeType === 1 ? record.target : record.target.parentElement;
-    if (!target?.closest(CLEAR_GLASS_OWN)) {
-      scheduleClearGlass();
-      return;
+    if (target === root) {
+      dirtyGlass = true;
+      relevant = true;
+      break;
+    }
+    if (target?.closest?.(CLEAR_GLASS_OWN)) continue;
+    if (clearGlass.glassOn === false) continue;
+    if (clearGlass.hasMedia || clearGlassMutationNeedsScan(record)) {
+      relevant = true;
+      break;
     }
   }
+  if (dirtyGlass) clearGlass.glassOn = null;
+  if (relevant) scheduleClearGlass();
 }
 
 function hookClearGlassDocument(doc) {
@@ -238,7 +286,7 @@ function hookClearGlassDocument(doc) {
   for (const type of CLEAR_GLASS_EVENTS) doc.addEventListener(type, scheduleClearGlass, { capture: true, passive: true });
   const Observer = doc.defaultView?.MutationObserver;
   const observer = Observer ? new Observer(clearGlassMutated) : null;
-  observer?.observe(doc.documentElement, { subtree: true, childList: true, attributes: true });
+  observer?.observe(doc.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: CLEAR_GLASS_ATTRS });
   clearGlass.documents.set(doc, observer);
 }
 
@@ -250,12 +298,17 @@ function unhookClearGlassDocument(doc) {
 
 const darkScheme = () => window.matchMedia?.('(prefers-color-scheme: dark)');
 
+function clearGlassVisibility() {
+  if (!document.hidden) scheduleClearGlass();
+}
+
 function startClearGlass() {
   if (clearGlass || typeof getComputedStyle !== 'function') return;
   const prefixed = !globalThis.CSS?.supports?.('mask-composite', 'subtract');
-  clearGlass = { frame: 0, still: 0, key: '', prefixed, documents: new Map() };
-  window.addEventListener('resize', scheduleClearGlass);
-  darkScheme()?.addEventListener?.('change', scheduleClearGlass);
+  clearGlass = { frame: 0, still: 0, key: '', prefixed, documents: new Map(), glassOn: null, hasMedia: false };
+  window.addEventListener('resize', invalidateClearGlass);
+  darkScheme()?.addEventListener?.('change', invalidateClearGlass);
+  document.addEventListener('visibilitychange', clearGlassVisibility);
   hookClearGlassDocument(document);
   scheduleClearGlass();
 }
@@ -263,8 +316,9 @@ function startClearGlass() {
 function stopClearGlass() {
   if (!clearGlass) return;
   cancelAnimationFrame(clearGlass.frame);
-  window.removeEventListener('resize', scheduleClearGlass);
-  darkScheme()?.removeEventListener?.('change', scheduleClearGlass);
+  window.removeEventListener('resize', invalidateClearGlass);
+  darkScheme()?.removeEventListener?.('change', invalidateClearGlass);
+  document.removeEventListener('visibilitychange', clearGlassVisibility);
   for (const doc of [...clearGlass.documents.keys()]) unhookClearGlassDocument(doc);
   clearGlass = null;
 }

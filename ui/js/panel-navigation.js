@@ -36,6 +36,11 @@ let openSidePanel = () => {};
 export function bindSidePanelNavigation(handler) {
   openSidePanel = handler;
 }
+// On a phone the panel is a sheet over Chat; this shuts it so Chat shows.
+export let closeSidePanelSheet = () => {};
+export function bindSidePanelSheetClose(handler) {
+  closeSidePanelSheet = handler;
+}
 // Opens on a tab without moving focus: an old #<run>/diff.patch or
 // #<run>/pr-body.md link lands here.
 export function revealDiffPanel(view = 'diff', options) {

@@ -6644,16 +6644,6 @@ START_WORK_NO_PROJECT = (
     "request, and settle at Done.")
 
 
-def plan_writes_one_run(meta):
-    """A plan run (/orc:plan) drafts its plan with no question round, so its
-    whole build is one run with it: carried on in place by Start work
-    (build_plan_in_run), or shown together with it (plan_build_partner) when
-    it opened a run of its own. A question-round session (/orc:plan-session)
-    ends on round 1 or later and keeps its runs apart."""
-    rounds = planning_state(meta).get("round")
-    return rounds is None or (type(rounds) is int and rounds == 0)
-
-
 def plan_build_settings(meta, choices=None, cwd=None, plan_start=True):
     """What a build started from a plan runs on: `(settings, error)`.
     `choices` are the plan page's Builds with settings: each one the
@@ -6901,8 +6891,10 @@ def open_child_runs(opener_id, items, kind="plan", project=None, plan=None, buil
     opener = run_meta(opener_id)
     if not opener:
         return None, (404, "run not found")
-    if opener.get("status") in TERMINAL_RUN_STATUSES:
-        return None, (409, "a finished run cannot open runs")
+    # A merged or answered run's chat still takes requests, so it can open
+    # runs; it just takes no notes about them (`notify_run_openers`).
+    if opener.get("status") == "cancelled":
+        return None, (409, "a cancelled run cannot open runs")
     if opener.get("route") == "orchestration-worker":
         return None, (409, "a worker task cannot open runs; its coordinator can")
     if kind not in OPENED_RUN_MODES:
@@ -7414,10 +7406,10 @@ def build_plan_in_run(run_id, meta, text, choices, auto_merge=False, now=False):
     and Chat, with the plan still in its Plan tab. Builds with's model,
     effort, Fast, permission mode and Orchestrate apply to this run's next
     turns. Returns `(payload, error)`, or None when the build opens a run of
-    its own as before: a question-round session keeps its runs apart, a
-    build on another agent or Claude account cannot resume this
-    conversation, and a run without one has none to carry on."""
-    if (not plan_writes_one_run(meta) or not headless_session.is_headless(meta)
+    its own: a build on another agent or Claude account cannot resume this
+    conversation, a No project plan works in its own folder, and a run without
+    a conversation has none to carry on."""
+    if (not headless_session.is_headless(meta)
             or local_codex_thread(meta) or not delivery_pane(run_id)
             or run_tasks.task_by_child(CONFIG_DIR, run_id)):
         return None
@@ -7477,7 +7469,7 @@ def _send_plan_build_turn(run_id, request, now):
     if now:
         start_beside_queue([run_id])
     else:
-        _queue_continued_answer(run_id)
+        _schedule_continued_run(run_id, beside=False)
     queued, error = queue_until_turn(run_id, request, source="plan-build")
     if queued or error:
         return {"queued": True}
@@ -8540,6 +8532,9 @@ PAGE_TMPL = Template("""<!doctype html>
       primaryProbe.setAttribute('variant', 'primary');
       primaryProbe.setAttribute('aria-hidden', 'true');
       primaryProbe.hidden = true;
+      // The component's :host display outranks the UA's [hidden] rule, so
+      // hide it inline; custom properties still compute without a box.
+      primaryProbe.style.display = 'none';
       document.body.appendChild(primaryProbe);
     }
     var primaryStyle = getComputedStyle(primaryProbe);
@@ -15780,7 +15775,7 @@ def focus_pause(run_id):
 
 def _defer_focus_pause(run_id):
     """Hold a run for its queue turn without interrupting the active turn,
-    for an answered question that just switched to a build and will stop cleanly."""
+    for a plan whose Start work build waits in line and will stop cleanly."""
     with follow_up_lock(run_id):
         state = read_follow_ups(run_id)
         if state.get("held"):
@@ -16063,6 +16058,7 @@ def _schedule_focus_locked(names=None, *, prioritise=None, start=None, metas=Non
         state["resumedAt"] = resumed
     if lanes:
         state["lanes"] = {name: lanes[name] for name in state["queue"]}
+    state["waiting"] = [name for name in state["queue"] if name in waiting]
     power_mode.write_focus(state if limited else {}, CONFIG_DIR)
     return state if limited else None
 
@@ -16092,21 +16088,29 @@ def schedule_focus(names=None, *, prioritise=None, start=None, metas=None, exemp
 
 
 def focus_marks(state):
-    """Each queued run's place. A project queue numbers its own runs and
-    says so with ``scope: "project"``; Low power numbers every run."""
+    """Each queued run's place. Only runs in line for a turn take a number:
+    the active runs, then runs started beside them, then runs paused for
+    their turn. A run waiting on the user, or one Queue mode kept going when
+    it was turned on, has no ``position``. A project queue numbers its own
+    runs and says so with ``scope: "project"``; Low power numbers every run."""
     if not state:
         return {}
     active = set(state.get("active") or ([state["focused"]] if state.get("focused") else []))
     paused, beside = set(state.get("paused", [])), set(state.get("beside", []))
+    waiting = set(state.get("waiting", []))
     lanes = state.get("lanes") or {}
-    places, marks = {}, {}
-    for run_id in state.get("queue", []):
+    queue = state.get("queue", [])
+    in_line = ([run_id for run_id in queue if run_id in active]
+               + [run_id for run_id in queue if run_id in beside - active - waiting]
+               + [run_id for run_id in queue if run_id in paused - active - beside])
+    places, positions = {}, {}
+    for run_id in in_line:
         lane = lanes.get(run_id)
-        places[lane] = places.get(lane, 0) + 1
-        marks[run_id] = {"position": places[lane], "focused": run_id in active,
-                         "paused": run_id in paused, "beside": run_id in beside,
-                         "scope": "project" if lane else "low"}
-    return marks
+        places[lane] = positions[run_id] = places.get(lane, 0) + 1
+    return {run_id: {"position": positions.get(run_id), "focused": run_id in active,
+                     "paused": run_id in paused, "beside": run_id in beside,
+                     "scope": "project" if lanes.get(run_id) else "low"}
+            for run_id in queue}
 
 
 def project_focus_queue(meta, name, focus):
@@ -16630,7 +16634,7 @@ def run_chat_payload(run_id, cursor=None):
     ] if meta.get("status") in LIVE_STATUSES and not is_question_run(meta) else []
     payload["manualSteps"] = manual_steps_view(run_id, meta)
     payload["checks"] = checks_with_fix_runs(run_checks.view(os.path.join(RUNS, run_id)), run_id=run_id, meta=meta)
-    payload["prUpdates"] = pr_updates.view(os.path.join(RUNS, run_id))
+    payload["prUpdates"] = pr_updates.view(os.path.join(RUNS, run_id), meta)
     payload["settingChanges"] = chat_settings.changes(CONFIG_DIR, run_id=run_id)
     payload["autoMergeChanges"] = auto_merge_changes(run_id)
     payload["mergeConfirmation"] = merge_confirmation(run_id, meta)
@@ -16919,9 +16923,10 @@ def follow_up_selection_mismatch(child_id, child_meta, data):
                                else current + " Claude account")
     else:
         return None
-    return ("Active child %s %s, so forwarding would not move this work. Hand that run "
-            "over with POST /runs/%s/rescue (runs.rescue), or let it finish before "
-            "starting a new child." % (child_id, where, child_id))
+    return ("Active child %s %s, so forwarding would not move this work. To move that "
+            "run, hand it over with POST /runs/%s/rescue (runs.rescue). When this is "
+            "new work, repeat the request with \"newRun\": true to start it as a run "
+            "of its own." % (child_id, where, child_id))
 
 
 def infer_run_agent(meta):
@@ -17052,24 +17057,29 @@ NEW_CONV_PASTE_VERIFY_ATTEMPTS = 20
 FOLLOW_UP_LAUNCH_CHOICES = ("agent", "claudeAccount", "model", "effort", "orchestration")
 
 
-def _queue_continued_answer(run_id):
-    """Schedule a question run that just turned into a build. When another
-    run holds the queue slot, hold this run cleanly without interrupting its
-    active turn so it can tell the user it is queued and stop."""
+def _schedule_continued_run(run_id, *, beside):
+    """Tell the run queue about a run that just turned into a build.
+
+    A plan's Start work build (`beside=False`) takes its place in line: when
+    another run holds the slot, Orc holds it without interrupting the active
+    turn, so it can say it is queued and stop. A finished run a follow-up
+    reopens (`beside=True`) never joins the line again. It works beside the
+    queue at once, as a run started by hand does."""
     if not runs_schedules():
-        return None
+        return
     meta = run_meta(run_id)
     if not focus_queue_member(meta):
-        return None
+        return
     config = read_config()[0]
-    low = power_mode.mode(config) == "low"
-    scheduled = low_queue_member(meta, config) if low else bool(focus_lane(meta)[0])
+    if power_mode.mode(config) == "low":
+        scheduled = low_queue_member(meta, config)
+    else:
+        scheduled = bool(focus_lane(meta)[0])
     if not scheduled:
-        return None
-    state = schedule_focus(defer_pause=run_id)
+        return
+    state = schedule_focus(start=run_id) if beside else schedule_focus(defer_pause=run_id)
     if state is not None:
         invalidate_runs_body(queue_changed=True)
-    return focus_marks(state or {}).get(run_id)
 
 
 def _in_place_continuation(run_id, text, project, *, action, label, reopened=False):
@@ -17087,30 +17097,12 @@ def _in_place_continuation(run_id, text, project, *, action, label, reopened=Fal
     finally:
         invalidate_runs_body()
     unsettle_messaged_run(run_id)
-    run_dir = os.path.join(RUNS, run_id)
-    mark = _queue_continued_answer(run_id)
+    _schedule_continued_run(run_id, beside=True)
     extra = {"reopened": True} if reopened else {}
-    if mark and mark.get("paused"):
-        queue_name = "This project's queue" if mark.get("scope") == "project" else "Queue mode"
-        pos = mark["position"]
-        verb = ("reopened for the follow-up fix" if reopened
-                else "switched from a question to a build")
-        return {
-            "ok": True, "state": "continued", **extra, "runId": run_id,
-            "project": result.get("project"),
-            "queued": True, "queuePosition": pos,
-            "instructions": (
-                "[orc hook] %s queued this build at #%d behind another active run. "
-                "Do not run `orc-worktree` or edit files in this turn. Reply in one short "
-                "sentence saying this run has %s and is "
-                "queued at #%d to start when its turn comes, then end your turn."
-                % (queue_name, pos, verb, pos)
-            ),
-        }
     return {"ok": True, "state": "continued", **extra, "runId": run_id,
             "project": result.get("project"),
             "instructions": harness_context.turn_policy(
-                run_meta(run_id), run_dir=run_dir, config_dir=CONFIG_DIR)}
+                run_meta(run_id), run_dir=os.path.join(RUNS, run_id), config_dir=CONFIG_DIR)}
 
 
 def continue_answer(run_id, text, project):
@@ -23738,11 +23730,12 @@ def scan():
 
 def starts_own_work(meta):
     """Whether a run nested under another is its own work rather than part of
-    the plan that run builds: a planning session has its own plan, a
-    follow-up or fork started from a run (a context fork) is new work, and an
-    Orchestrate worker builds the task its coordinator handed it."""
-    return (meta.get("route") == PLANNING_ROUTE or meta.get("source") == "context-fork"
-            or is_orchestration_worker(meta))
+    the plan that run builds: a planning session has its own plan, and keeps
+    it once Start work carries it on into its build in place, a follow-up or
+    fork started from a run (a context fork) is new work, and an Orchestrate
+    worker builds the task its coordinator handed it."""
+    return (meta.get("route") == PLANNING_ROUTE or run_relationships.plan_built_in_run(meta)
+            or meta.get("source") == "context-fork" or is_orchestration_worker(meta))
 
 
 def inherit_plan_source(runs):
@@ -23773,13 +23766,13 @@ def plan_build_partner(plan_meta, candidates):
 
     `candidates` are (run id, meta) pairs of the top-level runs the plan's
     Start work launched, each meta carrying ``planWhole: True`` when its
-    relationship row says it builds the whole plan. Only a finished
-    /orc:plan plan pairs: a question-round session (/orc:plan-session) ends
-    on round 1 or later and keeps its runs apart. A run building the whole
-    plan pairs; otherwise the first step started does, so a later step never
-    takes the pairing over. A cancelled run hands it on to the next."""
+    relationship row says it builds the whole plan. Any finished plan pairs
+    with its build unless it heads a ``runGroup`` (then the plan keeps its
+    own row). A run building the whole plan pairs; otherwise the first step
+    started does, so a later step never takes the pairing over. A cancelled
+    run hands it on to the next."""
     if (not isinstance(plan_meta, dict) or not planning_complete(plan_meta)
-            or not plan_writes_one_run(plan_meta)):
+            or plan_meta.get("runGroup")):
         return None
     # Work the plan's own session delegated or reviewed is never its build.
     standing = [(run_id, meta) for run_id, meta in candidates
@@ -23867,6 +23860,8 @@ def paired_plan_of(build_run_id):
     if build_run_id not in launches:
         return None
     plan_id = launches[build_run_id]["sourceRunId"]
+    if run_relationships.group_view(plan_id, view["children"], metas):
+        return None
     candidates = [
         (child, dict(metas[child], planWhole=row.get("planWhole") is True))
         for child, row in launches.items()
@@ -28418,6 +28413,10 @@ class ApplicationHandler:
                     and APP_PLUGINS.allows_feature("animations-gallery")):
                 body = body.replace(b"window.ORC_SHOW_ANIMATIONS_GALLERY = false;",
                                     b"window.ORC_SHOW_ANIMATIONS_GALLERY = true;")
+            # Only Orc's owner gets ⌘K's "Open this page in your browser".
+            if APP_PLUGINS.allows_feature("open-page-in-browser"):
+                body = body.replace(b"window.ORC_SHOW_OPEN_PAGE_IN_BROWSER = false;",
+                                    b"window.ORC_SHOW_OPEN_PAGE_IN_BROWSER = true;")
             if offers_permission_switch():
                 body = body.replace(b"window.ORC_OFFER_PERMISSIONS = false;", b"window.ORC_OFFER_PERMISSIONS = true;")
             if configured_permission_default() == "bypass":
@@ -28795,6 +28794,20 @@ class ApplicationHandler:
             if card is None:
                 return self.json_error(404, "this run has no drafted review", False)
             return self.send_body(json.dumps(card).encode(), "application/json")
+        prefix, suffix = "/api/runs/", "/review-recap"
+        if path.startswith(prefix) and path.endswith(suffix):
+            run_id = path[len(prefix):-len(suffix)]
+            full = os.path.realpath(os.path.join(RUNS, run_id))
+            if (not run_id or run_id.startswith(".") or os.sep in run_id
+                    or not full.startswith(os.path.realpath(RUNS) + os.sep)):
+                return self.send_error(400)
+            if not os.path.isdir(full):
+                return self.send_error(404)
+            # The published review, as the side panel's Review view draws it.
+            model = local_review.panel_model(full)
+            if model is None:
+                return self.json_error(404, "this review has not published yet", False)
+            return self.send_body(json.dumps(model).encode(), "application/json")
         prefix, suffix = "/api/runs/", "/pr-round"
         if path.startswith(prefix) and path.endswith(suffix):
             run_id = path[len(prefix):-len(suffix)]
@@ -31036,6 +31049,23 @@ class ApplicationHandler:
             return self.json_error(503, "Could not save that.", True)
         return self.send_body(json.dumps({"ok": True}).encode(), "application/json")
 
+    def post_pr_update_addressed(self, run_id):
+        """A review round was started from a PR card; the card drops its button."""
+        run_dir = os.path.join(RUNS, run_id)
+        if not os.path.isfile(os.path.join(run_dir, "meta.json")):
+            return self.json_error(404, "run not found", False)
+        data = self.read_json_object(4 * 1024)
+        card = data.get("id") if data is not None else None
+        if not isinstance(card, str) or not card:
+            return self.json_error(400, "expected a card id")
+        try:
+            found = pr_updates.mark_addressed(run_dir, card)
+        except OSError:
+            return self.json_error(503, "Could not save that.", True)
+        if not found:
+            return self.json_error(404, "That card is gone.", False)
+        return self.send_body(json.dumps({"ok": True}).encode(), "application/json")
+
     def post_run_read(self, run_id):
         """Record the outstanding actions displayed when the user opened the run."""
         if not os.path.isfile(os.path.join(RUNS, run_id, "meta.json")):
@@ -31114,6 +31144,9 @@ class ApplicationHandler:
         seen_match = re.fullmatch(r"/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/pr-updates-seen", path)
         if seen_match:
             return self.post_pr_updates_seen(seen_match[1])
+        addressed_match = re.fullmatch(r"/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/pr-update-addressed", path)
+        if addressed_match:
+            return self.post_pr_update_addressed(addressed_match[1])
         read_match = re.fullmatch(r"/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/read", path)
         if read_match:
             return self.post_run_read(read_match[1])
@@ -33050,10 +33083,17 @@ class ApplicationHandler:
             mode = context_child_mode(data)
         except ValueError as exc:
             return self.json_error(400, str(exc))
+        if "newRun" in data and type(data["newRun"]) is not bool:
+            return self.json_error(400, "newRun must be boolean")
+        new_run = data.get("newRun") is True
+        if new_run and "childRunId" in data:
+            return self.json_error(400, "newRun starts a run of its own; leave out childRunId")
+        # Separate work, or a named agent, account, model, effort or Orchestrate
+        # choice, never continues this run in place.
+        own_run = new_run or any(key in data for key in FOLLOW_UP_LAUNCH_CHOICES)
         project = meta.get("mainRepoPath") or meta.get("repoPath")
         if (not question and data.get("takeOver") is True and mode == "orc"
-                and "childRunId" not in data
-                and not any(key in data for key in FOLLOW_UP_LAUNCH_CHOICES)):
+                and "childRunId" not in data and not own_run):
             continued = reopen_merged_run(run_id, text, project)
             if continued:
                 return self.send_body(json.dumps(continued).encode(), "application/json")
@@ -33074,12 +33114,13 @@ class ApplicationHandler:
                 children.append(row)
         continuedBy = question_continuation(
             children, lambda cid: run_meta(cid).get("status"))
-        if continuedBy or "childRunId" in data:
+        # New work starts a run of its own even while another run this chat
+        # started is still going, instead of joining that run.
+        if not new_run and (continuedBy or "childRunId" in data):
             return self.forward_answer_follow_up(run_id, data, {**store, "children": children})
         if question:
             project = project or run_relationships.question_project_context(store, run_id)
-            if data.get("takeOver") is True and mode == "orc" and not any(
-                    key in data for key in FOLLOW_UP_LAUNCH_CHOICES):
+            if data.get("takeOver") is True and mode == "orc" and not own_run:
                 continued = continue_answer(run_id, text, project)
                 if continued:
                     return self.send_body(json.dumps(continued).encode(), "application/json")

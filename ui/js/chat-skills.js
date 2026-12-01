@@ -198,11 +198,14 @@ const SKILL_TYPED = /(?:^|\s)\/([\w:.-]*)$/;
 const RUN_TYPED = /(?:^|\s)@((?:[^\s@][^\n@]{0,99})?)$/;
 
 // The popup opens at the caret in every composer, small enough to keep the
-// draft and the conversation around it in view.
-export function bindChatSkills(area, source, { onCatalog } = {}) {
+// draft and the conversation around it in view. With `skills: false` the box
+// only finds and marks runs, as a plan's boxes do; `surface` is the
+// positioned box that holds the pills and the popup when it is not the
+// composer's `.newconv-prompt`.
+export function bindChatSkills(area, source, { onCatalog, skills: findsSkills = true, ownRun: own, surface: holder } = {}) {
   const getUrl = typeof source === 'function' ? source : () => `/api/runs/${encodeURIComponent(source)}/skills`;
   // The run whose chat this is has nothing to gain from naming itself.
-  const ownRun = typeof source === 'string' ? source : '';
+  const ownRun = own ?? (typeof source === 'string' ? source : '');
   const idPrefix = area.id === 'chat-prompt' ? 'chat' : area.id || 'chat';
   const popup = document.createElement('div');
   popup.className = 'chat-skills';
@@ -211,7 +214,7 @@ export function bindChatSkills(area, source, { onCatalog } = {}) {
     + '<div class="chat-skills-status" role="status"></div>'
     + `<ul id="${idPrefix}-skill-options" role="listbox" aria-label="Available skills"></ul>`
     + '<div class="chat-skills-usage" role="status" hidden>Usage: <code></code></div>';
-  const surface = area.closest('.newconv-prompt');
+  const surface = holder || area.closest('.newconv-prompt');
   surface.append(popup);
   const list = popup.querySelector('ul');
   const heading = popup.querySelector('.chat-skills-heading strong');
@@ -221,7 +224,7 @@ export function bindChatSkills(area, source, { onCatalog } = {}) {
   const mentioned = new Map();
   const live = new AbortController();
   const { signal } = live;
-  const paintMark = bindSkillMark(area, surface, name => findSkill(catalog, name), mentioned, signal);
+  const paintMark = bindSkillMark(area, surface, name => (findsSkills ? findSkill(catalog, name) : null), mentioned, signal);
   // An open list of runs must not offer one that has just gone.
   onRunsChange(() => { if (!popup.hidden && picking === 'runs') render(); }, signal);
   area.setAttribute('role', 'combobox');
@@ -265,7 +268,7 @@ export function bindChatSkills(area, source, { onCatalog } = {}) {
     if (area.disabled || area.readOnly || document.activeElement !== area
         || area.selectionStart !== area.selectionEnd) return null;
     const before = area.value.slice(0, area.selectionStart);
-    const skill = before.match(SKILL_TYPED);
+    const skill = findsSkills && before.match(SKILL_TYPED);
     const typed = skill || before.match(RUN_TYPED);
     // A closing backtick added at the caret finds a span the user is still typing.
     if (!typed || codeRanges(`${before}\``).some(([, end]) => end > typed.index)) return null;
@@ -381,7 +384,7 @@ export function bindChatSkills(area, source, { onCatalog } = {}) {
   }, { signal });
   const update = () => {
     dismissed = false;
-    const named = namesCommand(area.value) && (!error || getUrl() !== loadedUrl);
+    const named = findsSkills && namesCommand(area.value) && (!error || getUrl() !== loadedUrl);
     if (query()?.kind === 'skills' || named) load();
     render();
     paintMark();
@@ -459,7 +462,7 @@ export function bindChatSkills(area, source, { onCatalog } = {}) {
   });
   const invocation = async draft => {
     const text = sentText(draft, mentioned);
-    if (!namesCommand(text)) return text;
+    if (!findsSkills || !namesCommand(text)) return text;
     const skills = await load();
     return replaceOutsideCode(text, COMMAND, (command, name) => findSkill(skills, name)?.invocation ?? command);
   };
@@ -468,7 +471,7 @@ export function bindChatSkills(area, source, { onCatalog } = {}) {
   invocation.mentions = draft => sentText(draft, mentioned);
   invocation.skill = name => findSkill(catalog, name);
   // Fetches once for a transcript that names a skill; a failure waits for a typed `/` to retry.
-  invocation.preload = () => { if (!catalog && !pending && !error) load(); };
-  if (namesCommand(area.value)) load();
+  invocation.preload = () => { if (findsSkills && !catalog && !pending && !error) load(); };
+  if (findsSkills && namesCommand(area.value)) load();
   return invocation;
 }

@@ -86,6 +86,11 @@ def peer_version_status(repo, ours, theirs):
     if ours == theirs:
         return 'current'
     if has_commit(repo, ours) and has_commit(repo, theirs):
+        # A laptop that pulled a release commit (VERSION, CHANGELOG.md) keeps
+        # running the commit before it, since nothing it installs changed.
+        # Both laptops run the same Orc, and no sync can make them closer.
+        if same_install(repo, ours, theirs):
+            return 'current'
         if is_ancestor(repo, ours, theirs):
             return 'behind'
         if is_ancestor(repo, theirs, ours):
@@ -113,6 +118,12 @@ def inputs_differ(repo, old, new):
             _INPUTS_DIFFER.clear()
         _INPUTS_DIFFER[key] = before != after
     return before != after
+
+
+def same_install(repo, old, new):
+    """Whether two commits install the same files. Only trees that were both
+    read count: an unreadable one never makes two commits the same."""
+    return not inputs_differ(repo, old, new) and _INPUTS_DIFFER.get((str(repo), old, new)) is False
 
 
 def status(repo):

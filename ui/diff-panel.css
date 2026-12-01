@@ -292,6 +292,40 @@ a.pr-chip:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; 
 .pr-history-item a:hover { text-decoration: underline; }
 .pr-history-item a:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
+/* A review's recap (review-recap-panel.js): the verdict card, then the
+   findings, the review's own checks and its evidence as sections. */
+.rr-verdict { margin: 4px 16px 8px; padding: 14px 16px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); font-size: 13px; }
+.rr-verdict p { margin: 8px 0 0; }
+.rr-verdict-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; }
+.rr-verdict h3 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 15px; font-weight: 600; color: var(--heading); }
+.rr-dot { width: 9px; height: 9px; flex: none; border-radius: 50%; background: var(--green); }
+.rr-verdict[data-verdict="hold"] .rr-dot { background: var(--red); }
+.rr-verdict .rr-hint { color: var(--muted-strong); font-size: 12px; }
+.rr-hint a, .rr-evidence a { color: var(--accent-text); text-decoration: none; }
+.rr-hint a:hover, .rr-evidence a:hover { text-decoration: underline; text-underline-offset: 2px; }
+.rr-hint a:focus-visible, .rr-evidence a:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 2px; }
+.rr-head-changed { color: var(--yellow-text); font-weight: 500; }
+.rr-pending { margin: 4px 16px 12px; }
+.rr-findings, .rr-checks { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; font-size: 12.5px; }
+.rr-finding { display: grid; gap: 4px; }
+.rr-finding-title { font-weight: 600; color: var(--heading); }
+.rr-finding p { margin: 0; overflow-wrap: anywhere; }
+.rr-fix span { color: var(--muted-strong); }
+.rr-findings code, .rr-checks code {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px;
+  overflow-wrap: anywhere; color: var(--heading);
+}
+.rr-finding > code { justify-self: start; }
+.rr-checks { gap: 6px; }
+.rr-check { display: flex; gap: 8px; align-items: baseline; overflow-wrap: anywhere; }
+.rr-check-mark { flex: none; width: 1em; font-weight: 600; text-align: center; }
+.rr-check[data-tone="pass"] .rr-check-mark { color: var(--green-text); }
+.rr-check[data-tone="fail"] .rr-check-mark { color: var(--red-text); }
+.rr-check[data-tone="warn"] .rr-check-mark { color: var(--yellow-text); }
+.rr-evidence { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0; font-size: 12.5px; }
+.rr-github { padding: 0; }
+.rr-github .pr-checks { width: 100%; }
+
 .run-diff-note { padding: 32px 20px; text-align: center; color: var(--muted-strong); font-size: 12.5px; }
 .run-diff-note p { margin: 0 0 10px; }
 .diff-tool {

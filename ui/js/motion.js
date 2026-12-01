@@ -70,3 +70,10 @@ window.addEventListener('storage', event => {
   if (event.key === ANIMATIONS_OFF_KEY) paintAnimationsOff(event.newValue === '1' || (event.newValue === null && hostAnimationsOff()));
   if (event.key === FACTORY_VISUALS_OFF_KEY || event.key === null) window.dispatchEvent(new Event(FACTORY_VISUALS_CHANGED));
 });
+
+function syncPageHidden() {
+  if (document.hidden) document.documentElement.setAttribute('data-page-hidden', '');
+  else document.documentElement.removeAttribute('data-page-hidden');
+}
+syncPageHidden();
+document.addEventListener?.('visibilitychange', syncPageHidden);

@@ -28,6 +28,9 @@ are what a plan's Start work builds with. The user starts each build and
 ships each run: this run never does. Orc notes in this run's Chat when a
 plan is ready, when a build starts, reaches Ship or ships, when a review is
 done and when a question is answered; `--list` shows where each one is.
+A finished run, such as a merged one, can still open runs from its Chat but
+takes no notes about them, so `--list` is how it checks on them. Only a
+cancelled run opens none.
 """
 
 import argparse
@@ -125,8 +128,8 @@ def main(argv=None):
         items = [item.strip() for item in args.items if item.strip()]
         if not items:
             raise SystemExit("%s: say what to start" % TOOL)
-        if status in ("complete", "merged", "merged-to-parent", "cancelled"):
-            raise SystemExit("%s: this run has finished and cannot open runs" % TOOL)
+        if status == "cancelled":
+            raise SystemExit("%s: this run was cancelled and cannot open runs" % TOOL)
         payload = {"items": items}
         if args.kind:
             payload["kind"] = args.kind

@@ -150,13 +150,11 @@ function threadsLink(run, label) {
 
 // After the push the card is one line: what went, and where the threads are.
 function pushedLine(run, entry, count) {
-  const { action, short, replies, already } = entry.pushed;
+  const { action, replies, already } = entry.pushed;
   const done = action === 'push' ? (already ? 'Already pushed' : 'Pushed') : (already ? 'Already posted' : 'Posted');
   const heading = count ? `${commentsText(count)} answered` : 'Review fixes pushed';
-  const said = [action === 'push' && short ? `<code>${esc(short)}</code>` : '',
-    replies ? `${repliesText(replies)} posted` : ''].filter(Boolean);
   return `<div class="prr is-pushed" role="region" aria-label="Review comments">
-    <span class="prr-done">✓ ${done}</span><strong>${heading}</strong>${said.length ? `<span role="status">${said.map(part => `<span class="prr-sep" aria-hidden="true">·</span> ${part}`).join(' ')}</span>` : ''}${threadsLink(run, 'PR comments')}
+    <span class="prr-done">✓ ${done}</span><strong>${heading}</strong>${replies ? `<span role="status"><span class="prr-sep" aria-hidden="true">·</span> ${repliesText(replies)} posted</span>` : ''}${threadsLink(run, 'PR comments')}
   </div>`;
 }
 

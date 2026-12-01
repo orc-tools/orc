@@ -10,7 +10,7 @@ import { offersPermissionSwitch, permissionPreference, QA_CHAT_EFFORTS, qaChatCh
 import { paintedFunMode, savedFunMode } from './fun-modes.js';
 import { animationsOff, factoryVisualsEnabled } from './motion.js';
 import { sendOffsEnabled } from './send-offs.js';
-import { quietNow } from './quiet.js';
+import { automuteDuringMeetings, quietNow } from './quiet.js';
 import {
   SETTINGS_TABS,
   branchExample,
@@ -487,6 +487,7 @@ export function buildSettingsIndex(overrides = {}) {
   const soundsOn = ui.sounds !== false;
   const volume = overrides.volume ?? Math.round(soundVolume() * 100);
   const quiet = overrides.quiet !== undefined ? overrides.quiet : quietNow();
+  const automute = overrides.automute ?? automuteDuringMeetings();
   const offerFast = ui.offerFastMode !== false;
   const permDefault = permissionPreference(ui.permissionDefault);
   const offerPerm = offersPermissionSwitch(ui);
@@ -886,6 +887,29 @@ export function buildSettingsIndex(overrides = {}) {
         legend: 'Sound effects',
         enabled: soundsOn,
         volume,
+        quietMeeting: quiet?.reason === 'meeting',
+      },
+    },
+    {
+      id: 'sounds-automute',
+      section: 'sounds',
+      sectionLabel: 'Sounds',
+      title: 'Automute during meetings',
+      snippet: 'No sound while a meeting on your calendar is on',
+      pill: automute ? 'On' : 'Off',
+      pillTone: automute ? 'green' : 'muted',
+      keywords: ['automute', 'auto mute', 'meeting', 'meetings', 'calendar', 'quiet', 'mute', 'unmute', 'snooze', 'silence', 'dnd', 'do not disturb', 'sound', 'sounds'],
+      controlsText: 'Automute during meetings',
+      icon: SETTINGS_SEARCH_ICON_MAP.calendar,
+      href: '#settings/sounds/sound-effects',
+      anchor: 'sound-effects',
+      tab: 'sounds',
+      jumpNote: 'Jumps straight to Sounds and highlights Sound effects, where the switch sits under the volume.',
+      openLabel: 'Open in Sounds →',
+      preview: {
+        kind: 'automute',
+        legend: 'Sound effects',
+        enabled: automute,
         quietMeeting: quiet?.reason === 'meeting',
       },
     },
@@ -1376,39 +1400,6 @@ export function buildSettingsIndex(overrides = {}) {
       : `#settings/plugins/plugin-${encodeURIComponent(plugin.id)}`;
     const icon = plugin.id === 'calendar' ? SETTINGS_SEARCH_ICON_MAP.calendar : SETTINGS_SEARCH_ICON_MAP.plugins;
 
-    if (plugin.id === 'calendar') {
-      items.push({
-        id: 'plugin-calendar-quiet',
-        section: 'plugins',
-        sectionLabel: 'Plugins',
-        title: 'Calendar · quiet during meetings',
-        snippet: 'Mute sound effects automatically while a meeting is on',
-        pill: isOn ? 'Enabled' : 'Off',
-        pillTone: isOn ? 'green' : 'muted',
-        keywords: ['calendar', 'meeting', 'meetings', 'quiet', 'mute', 'sound', 'sounds', 'silence', 'dnd', 'do not disturb', 'audio', 'google calendar', 'ical'],
-        controlsText: 'Calendar quiet during meetings Mute sound effects',
-        icon: SETTINGS_SEARCH_ICON_MAP.calendar,
-        href,
-        anchor: configurable ? null : 'plugin-calendar',
-        tab: configurable ? null : 'plugins',
-        hiddenWhenEmpty: true,
-        jumpNote: configurable
-          ? 'Opens Calendar plugin settings to configure feeds and quiet-during-meetings.'
-          : 'Jumps to Plugins and highlights the Calendar plugin.',
-        openLabel: configurable ? 'Open Calendar →' : 'Open in Plugins →',
-        preview: {
-          kind: 'plugin-detail',
-          legend: 'Calendar',
-          name: 'Calendar · quiet during meetings',
-          description: plugin.description || 'Mute sound effects automatically while a meeting is on.',
-          enabled: isOn,
-          configurable,
-          quietActive: quiet?.reason === 'meeting',
-          iconUrl: plugin.icon && plugin.base && isOn ? plugin.base + plugin.icon : '',
-        },
-      });
-    }
-
     items.push({
       id: `plugin-${plugin.id}`,
       section: 'plugins',
@@ -1537,8 +1528,19 @@ export function renderSettingPreviewHtml(item, query = '') {
         <span class="ss-fake-volume-val">${level}%</span>
       </div>
       <p class="ss-mini-hint">${p.quietMeeting
-        ? 'Quiet while a meeting is on (Calendar plugin).'
+        ? 'Muted while a meeting is on (Automute during meetings).'
         : 'Master toggle and browser volume for chimes and events.'}</p>`, { lampTone: p.enabled ? 'on' : 'idle' });
+  }
+
+  if (p.kind === 'automute') {
+    return card(p.legend, `
+      <div class="ss-fake-switch${p.enabled ? ' on' : ''}">
+        <span>Automute during meetings</span>
+        <span class="ss-switch-track"><span class="ss-switch-thumb"></span></span>
+      </div>
+      <p class="ss-mini-hint">${p.quietMeeting
+        ? 'Muted now: a meeting is on. Point at the orc in the top left to unmute.'
+        : 'No sound while a meeting on your calendar is on.'}</p>`, { lampTone: p.enabled ? 'on' : 'idle' });
   }
 
   if (p.kind === 'motion-factory') {
@@ -1718,7 +1720,6 @@ export function renderSettingPreviewHtml(item, query = '') {
           <div class="ss-entity-title">${esc(p.name)}</div>
           <div class="ss-entity-badges">
             <span class="ss-pill ${p.enabled ? 'ss-pill-green' : 'ss-pill-muted'}">${p.enabled ? 'Enabled' : 'Off'}</span>
-            ${p.quietActive ? '<span class="ss-pill ss-pill-accent">Quiet now</span>' : ''}
             ${p.version ? `<span class="ss-entity-ver">v${esc(p.version)}</span>` : ''}
           </div>
         </div>

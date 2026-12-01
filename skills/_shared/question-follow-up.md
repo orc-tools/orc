@@ -42,11 +42,14 @@ starting work for a read-only question is the costly mistake:
   `inputs/follow-up-brief.md` on a fresh branch off main). Any other reply
   names a child: link `[Open run](http://127.0.0.1:4173/#<childRunId>)` and
   stop. Explicit `agent`, `claudeAccount`, `model`, or `effort` fields (e.g.
-  `"agent":"claude"`): a named choice always starts a child. When earlier
-  children are terminal or missing, a child-only or non-continuable run starts
-  a new child. With one active child (when not reopening in place), it forwards
-  (`state: forwarded` or `queued`); link the child. On
-  `follow_up_agent_mismatch`, rescue via `POST /runs/<childRunId>/rescue`.
+  `"agent":"claude"`): a named choice always starts a child rather than
+  reopening in place. When earlier children are
+  terminal or missing, a child-only or non-continuable run starts a new
+  child. With one active child (when not reopening in place), it forwards
+  (`state: forwarded` or `queued`); link the child. Separate work sends
+  `"newRun": true`, which always starts a new child and never forwards. On
+  `follow_up_agent_mismatch`, rescue via `POST /runs/<childRunId>/rescue` to
+  move that child, or repeat with `"newRun": true` when the message is new work.
 
   With multiple active children, `follow_up_target_required` returns
   candidates (`childRunId`, `title`, `task`, `startPrompt`, `status`, `phase`,

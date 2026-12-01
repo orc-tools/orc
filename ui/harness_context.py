@@ -318,7 +318,7 @@ def answer_follow_up_context(meta, text, *, run_dir=None, config_dir=None):
     curl = "curl -sS -X POST http://127.0.0.1:4173/runs/%s/follow-up -H 'Content-Type: application/json' --data %s"
     work = {"text": message, **({"takeOver": True} if (question or reopenable) else {})}
     work_curl = curl % (rid, shlex.quote(json.dumps(work)))
-    child_curl = curl % (rid, shlex.quote(json.dumps({"text": message})))
+    child_curl = curl % (rid, shlex.quote(json.dumps({"text": message, "newRun": True})))
     quiz_curl = curl % (rid, shlex.quote(json.dumps({"text": message, "mode": "orc-plan-session"})))
     diagram = "" if not question else (
         "\n- DIAGRAM: the message asks only to draw or update this run's own "
@@ -371,9 +371,7 @@ def answer_follow_up_context(meta, text, *, run_dir=None, config_dir=None):
             "{continued}"
             "  Otherwise print [Open run](http://127.0.0.1:4173/#<childRunId>) and stop.\n"
             "  For an explicit launch choice (`agent`, `claudeAccount`, `model`, `effort`), "
-            "add those top-level keys to the JSON (which always starts a separate child run). "
-            "Code `follow_up_agent_mismatch` means the active child runs on another agent "
-            "or account: move it with `POST http://127.0.0.1:4173/runs/<childRunId>/rescue`.\n"
+            "add those top-level keys to the separate-run command below.\n"
             "- LARGER OR SEPARATE WORK (NUDGE, NOT BLOCK): if the ask looks like a new "
             "feature, big scope, or unrelated change — and the user did not already ask "
             "to keep it in this run — do NOT reopen or start a child yet. Briefly suggest "
@@ -383,10 +381,8 @@ def answer_follow_up_context(meta, text, *, run_dir=None, config_dir=None):
             "[Open run](http://127.0.0.1:4173/#<childRunId>) and stop:\n"
             "  {child_curl}\n"
             "  If they choose to keep it in this run, run the reopen command above (`takeOver: true`).\n"
-            "  If an active child exists when starting a separate run, it forwards there "
-            "and returns `childRunId` with state `forwarded` or `queued` (or "
-            "`follow_up_target_required` to pick among multiple candidates). Never guess "
-            "across children or forward when `canForward` is false.\n"
+            "  Its `\"newRun\": true` starts a run of its own even while another run "
+            "from this chat is still going; never send separate work without it.\n"
         ).format(curl=work_curl, child_curl=child_curl, continued=continued_text)
     else:
         work_section = (
@@ -399,7 +395,9 @@ def answer_follow_up_context(meta, text, *, run_dir=None, config_dir=None):
             "  For an explicit launch choice, add top-level `agent`, `claudeAccount`, "
             "`model`, and `effort` to that JSON; any supported agent can start another. "
             "Code `follow_up_agent_mismatch` means the active child runs on another agent "
-            "or account: move it with `POST http://127.0.0.1:4173/runs/<childRunId>/rescue`.\n"
+            "or account: move it with `POST http://127.0.0.1:4173/runs/<childRunId>/rescue`, "
+            "or, when the message is new work rather than more of that child's, repeat "
+            "the request with `\"newRun\": true` to start it as a run of its own.\n"
             "  If an active child exists, the endpoint forwards there and returns "
             "childRunId with state forwarded or queued. Report that state and link "
             "the child. If earlier children are terminal or missing, it launches a new "

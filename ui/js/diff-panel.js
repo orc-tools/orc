@@ -1,4 +1,4 @@
-import { bindSidePanelNavigation } from './panel-navigation.js';
+import { bindSidePanelNavigation, bindSidePanelSheetClose } from './panel-navigation.js';
 export { revealDiffPanel } from './panel-navigation.js';
 import { DIFF_PREVIEW_BYTES } from './text-preview.js';
 import { $, announce, esc, isQuestionRun, reviewsForRun, runs } from './core.js';
@@ -11,7 +11,7 @@ import { pauseClipsOutsideRun } from './clip-player.js';
 import { hasAssets, onRunDiffFiles, runDiffFiles, showAssetsPanel } from './assets-panel.js';
 import { prBodyPaths, prPanelAvailable, retirePrPanelUnlessRun, showPrPanel } from './pr-panel.js';
 import { shortcutMatches } from './shortcuts.js';
-import { isFinalReady, isFlashcardRun, isPlanningComplete } from './run-presentation.js';
+import { isFinalReady, isFlashcardRun, isLocalReviewRun, isPlanningComplete } from './run-presentation.js';
 
 // panel-right, stroked like the other Run tools chips beside it. Its right
 // half fills in while the panel is open.
@@ -239,7 +239,10 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
     return [
       { view: 'diff', label: 'Diff', shown: !card },
       { view: 'files', label: 'Files', shown: filesPanelAvailable() },
-      { view: 'pr', label: 'Pull request', short: 'PR', shown: !isFlashcardRun(run), result: prPanelAvailable(run) },
+      // A review of a PR shows its recap here, so the tab is named for that.
+      isLocalReviewRun(run?.meta)
+        ? { view: 'pr', label: 'Review', shown: true, result: prPanelAvailable(run) }
+        : { view: 'pr', label: 'Pull request', short: 'PR', shown: !isFlashcardRun(run), result: prPanelAvailable(run) },
       { view: 'answer', label: card ? 'Flashcard' : 'Answer', shown: isQuestionRun(run), result: true },
       { view: 'diagram', label: 'Diagram', shown: hasDiagram(run), result: true },
       { view: 'techdoc', label: 'Tech doc', shown: hasTechDoc(run), result: true },
@@ -452,6 +455,8 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
 
   // Names the PR bodies as they stand, so a rewrite reads as a new body.
   function prBodySignature(run, ready) {
+    // A review's result is its published recap: a new round reads as new.
+    if (isLocalReviewRun(run.meta)) return run.meta.review?.resultDigest ? `review:${run.meta.review.resultDigest}` : '';
     const paths = prBodyPaths(run);
     if (!paths.length) return ready && run.meta.prUrl ? `pr:${run.meta.prUrl}` : '';
     return paths.map(path => {
@@ -498,6 +503,9 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
     const answerTab = $('run-panel-tab-answer');
     const answerLabel = tabs.find(tab => tab.view === 'answer').label;
     if (answerTab.textContent !== answerLabel) answerTab.textContent = answerLabel;
+    const prLabel = $('run-panel-tab-pr').querySelector('[data-tab-label]');
+    const prName = tabs.find(tab => tab.view === 'pr').label;
+    if (prLabel.textContent !== prName) prLabel.textContent = prName;
     if (run) {
       if (!resultSeenByRun.has(run.id)) {
         let stored = null;
@@ -672,6 +680,7 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
   });
   $('run-diff-close').addEventListener('click', () => toggleDiffPanel());
   backdrop.addEventListener('click', () => { if (isSheet()) closeSheet(); });
+  bindSidePanelSheetClose(() => { if (isSheet()) closeSheet(); });
   // Escape belongs to whatever handled it first: a menu, a dialog, the
   // composer, or the terminal's own programs.
   document.addEventListener('keydown', event => {

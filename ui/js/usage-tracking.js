@@ -11,7 +11,7 @@ const APP_ROUTES = {
   'servers': 'Servers', 'prs': 'Pull requests', 'gallery': 'Gallery',
   'calendar': 'Calendar', 'timings': 'Activity',
 };
-const SPECIAL_TABS = { __chat__: 'Chat', __control__: 'Control', __shots__: 'Shots', 'diff.patch': 'Diff' };
+const SPECIAL_TABS = { __chat__: 'Chat', __control__: 'Control', __shots__: 'Shots', __review__: 'Your review', 'diff.patch': 'Diff' };
 const KEY_NAMES = {
   Enter: '↵', Escape: 'Esc', ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→',
   ' ': 'Space', Backspace: '⌫', Delete: '⌦', Tab: '⇥',

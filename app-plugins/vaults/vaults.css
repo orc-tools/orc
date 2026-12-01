@@ -358,7 +358,11 @@ a.vault-stat:hover { border-color: var(--orange); }
 .vault-chat .vault-ask { border-color: var(--border); }
 .vault-chat .vault-said { margin: 0; min-height: 0; }
 .vault-chat .vault-said:not(:has(> :not(.vault-status:empty))) { display: none; }
-.vault-chat-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+/* A click on the header outside its buttons shrinks the chat. The title shares
+   a baseline with Show conversation, so a theme's heading face, whose letters
+   sit higher in their line, still reads level with it. */
+.vault-chat-head { display: flex; align-items: center; gap: 6px; min-width: 0; cursor: var(--orc-cursor-pointer, pointer); }
+.vault-chat-head > :is(.vault-chat-title, .vault-chat-history) { align-self: baseline; }
 .vault-chat-title { margin: 0 auto 0 0; color: var(--heading); font-size: 13px; font-weight: 600; }
 .vault-chat-tool { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 28px; height: 28px; padding: 0 8px; border: 0; border-radius: 8px;
   background: none; color: var(--muted-strong); font: inherit; font-size: 12px; cursor: var(--orc-cursor-pointer, pointer); white-space: nowrap; }

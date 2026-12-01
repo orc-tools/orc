@@ -1,5 +1,6 @@
 import { $, announce, esc, relativeStamp } from '/js/core.js';
 import { outsideMarkdownHtml } from '/js/user-markdown.js';
+import { selectingTextIn } from '/js/chat-card.js';
 import { launchSetupLabel } from '/js/model-picker.js';
 import { ATTACH_ACCEPT, ATTACH_ICON } from '/js/prompt-composer.js';
 import '/js/effort-slider.js';
@@ -915,7 +916,8 @@ function dockHtml() {
 
 // Orc's chat floats over every vault's page, so a new vault has one from the
 // start: the box, and the conversation when asked for. It moves by its
-// handle and shrinks to a button, and each vault remembers both. A page that
+// handle and shrinks to a button, by that button or a click anywhere on its
+// header, as the plan's cards fold, and each vault remembers both. A page that
 // holds its own box has it put away until the menu brings it back.
 const chatOpen = () => !pageOwnsBox();
 const chatShown = () => chatOpen() && !layoutNow().small;
@@ -1818,7 +1820,19 @@ async function deleteVault() {
 
 // ---------- Events ----------
 
+// The pressed control goes with the render, so focus moves on by hand.
+function setChatSmall(small) {
+  saveLayout({ small });
+  render();
+  $(small ? 'vault-chat-grow' : 'vault-ask-text')?.focus();
+}
+
 function onClick(event) {
+  const head = event.target.closest('.vault-chat-head');
+  if (head && !dragged && !event.target.closest('button, a') && !selectingTextIn(head)) {
+    setChatSmall(true);
+    return;
+  }
   const target = event.target.closest('button');
   if (!target || target.disabled) return;
   if (target.dataset.vaultNew !== undefined) openNewDialog(target.dataset.vaultNew || undefined);
@@ -1834,13 +1848,7 @@ function onClick(event) {
     saveLayout({ history: !layoutNow().history });
     keepFocus = 'vault-chat-history';
     render();
-  } else if (target.dataset.vaultChatSmall) {
-    // The pressed button goes with the render, so focus moves on by hand.
-    const small = target.dataset.vaultChatSmall === 'true';
-    saveLayout({ small });
-    render();
-    $(small ? 'vault-chat-grow' : 'vault-ask-text')?.focus();
-  }
+  } else if (target.dataset.vaultChatSmall) setChatSmall(target.dataset.vaultChatSmall === 'true');
   else if (target.matches('[data-vault-stop]')) stopBuild();
   else if (target.matches('[data-vault-sync-join]')) setSync(true, true);
   else if (target.matches('[data-vault-orc-box]')) {

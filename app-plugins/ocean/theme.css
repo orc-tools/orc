@@ -399,7 +399,7 @@
 /* Design-system primary buttons fill with --orc-green; inside ocean mode they
    take the water's own colour instead. Scoped to the button host so status
    chips keep their green. */
-:root[data-ocean] orc-button:is(:not([variant]), [variant="primary"]) {
+:root[data-ocean] :is(orc-button:is(:not([variant]), [variant="primary"]), orc-split-button) {
   --orc-green: var(--accent);
   --orc-button-text: var(--ocean-on-accent);
 }
@@ -591,6 +591,8 @@
 .ocean-jelly::before {
   transform-origin: 50% 20%;
   scale: calc(1 - var(--push-stretch, 0) * .8) calc(1 + var(--push-stretch, 0));
+}
+.ocean-jelly.ocean-pushed::before {
   filter: brightness(calc(1 + var(--push-glow, 0) * .35)) saturate(calc(1 + var(--push-glow, 0) * .6));
 }
 .ocean-jelly.ocean-booped::after {

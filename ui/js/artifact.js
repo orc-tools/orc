@@ -1,7 +1,7 @@
 // orc-ui: Artifact shell: tabs and version history.
 
 import { chatTabAvailable } from './chat-timeline.js';
-import { refresh, bindRunNavigation, hasRunSnapshot, revealDiffPanel } from './panel-navigation.js';
+import { refresh, bindRunNavigation, hasRunSnapshot, reflectRunChange, revealDiffPanel } from './panel-navigation.js';
 import { readScroll, saveScroll } from './artifact-load.js';
 import { loadFile } from './artifact-content.js';
 import { byPeople, prChipContent, resolvePrUrls } from './pr-badge.js';
@@ -9,6 +9,7 @@ import { harnessMark, LINEAR_MARK_SVG, SLACK_MARK_SVG } from './agent-marks.js';
 import { $, CHAT_KEY, CLARIFICATION_PAGE, LABELS, PLANNING_PAGE, calendarAvailable, deliveryTagHtml, serversTaskTagHtml, DECISION_FILES, GEAR_ICON, SOURCE_LABELS, announce, artifactPageUnloading, canonicalPhase, captureFocus, currentArtifactLoad, doneSettled, esc, flashcardMeeting, flashcardWhen, hasOwnedLivePane, hideTabHoverIndicator, isFinalReady, isHeadlessRun, isMergedToParent, isPlanBuiltInRun, isPlanningRun, isPresentReady, isQuestionRun, isShipReady, mediaSignature, moveTabHoverIndicator, moveTabIndicator, prPushPending, prRepliesPending, pullRequestKey, renderedArtifactKey, requestedArtifactKey, restoreFocus, restoreTabIndicator, reviewParent, runLinkBadges, runTimesHtml, runs, setCurrentArtifactLoad, setRenderedArtifactKey, setRequestedArtifactKey, versionLabel, CONTROL_KEY, PR_BODY_RE, linkedMarkdownTab, tabsFor } from './core.js';
 import { q } from './diff.js';
 import { followOpenRun, groupedPlanBuild, renderList } from './filters.js';
+import { dismissSidebarEvent } from './sidebar-edge-cue.js';
 import { renderCodexQuestions } from './pending-questions.js';
 import { TERMINAL_ICON, isTerminalOpen } from './terminal.js';
 import { DIFF_ICON, isDiffPanelOpen, sidePanelAvailable, syncDiffPanel } from './diff-panel.js';
@@ -22,6 +23,8 @@ import { FACTORY_KEY, factoryMounted, unmountFactory, updateFactoryRun } from '.
 import { factoryVisualsEnabled } from './motion.js';
 import { appChipsHtml } from './app-chips.js';
 import { MCP_KEY, mcpMounted, mcpTabAvailable, unmountMcp, updateMcpRun } from './mcp-tab.js';
+import { REVIEW_KEY, loadPrReview, prDraftFile, reviewTabAvailable } from './pr-review-card.js';
+import { reviewTabMounted, unmountReviewTab, updateReviewTab } from './pr-review-tab.js';
 import { handPlanPageOver, planPageMounted, planPageShows, unmountPlanPage, updatePlanPage } from './plan-page.js';
 import { pullRequestQa, qaAvailable } from './qa-launch.js';
 import { renderEmptyStateSlot, renderThemeTabBar } from './theme-components.js';
@@ -83,12 +86,15 @@ const PHASE_TAB = {
   ship: ['ship/ship.html', 'verification-receipt.json'],
 };
 const PR_COMMENTS_TAB = 'pr-comments.html';
+const REVIEW_RECAP_PAGE = 'review/recap.html';
 const PLANNING_TAB = 'planning/planning.html';
 function defaultTab(meta, tabs, files = []) {
   // An answered question reads as its conversation; answer.md stays the
   // landing only for a run whose conversation Orc cannot read.
   if (isQuestionRun(meta, files)) return tabs.some(t => t.key === CHAT_KEY) ? CHAT_KEY : 'answer.md';
-  if (meta.route === 'local-review') return 'review/recap.html';
+  // A review reads in Chat with its recap in the side panel; the recap page
+  // is the landing only for an old review whose conversation Orc cannot read.
+  if (meta.route === 'local-review') return tabs.some(t => t.key === CHAT_KEY) ? CHAT_KEY : REVIEW_RECAP_PAGE;
   const prPlan = prPlanTab(meta, tabs);
   if (prPlan) return prPlan;
   // A planning session has one page whatever its phase says, closed or not.
@@ -135,7 +141,7 @@ function lifecycleTabs(meta, tabs, chat) {
   if (meta.route === 'evals') {
     return [{ key: EVALS_REPORT, label: LABELS[EVALS_REPORT] }, ...tabs.filter(tab => tab.key === '__shots__')];
   }
-  if (meta.route === 'local-review') return tabs.filter(tab => tab.key === 'review/recap.html');
+  if (meta.route === 'local-review') return chat ? [] : tabs.filter(tab => tab.key === REVIEW_RECAP_PAGE);
   // A planning session owns no lifecycle artifact; a Notion draft drafted on
   // request is linked from the header, not a tab. Its Planning tab waits for
   // the plan reveal wherever Chat can carry the session.
@@ -438,7 +444,7 @@ export function openRun(id, file, opts) {
     return;
   }
   const parent = reviewParent(run);
-  if (parent && (!file || file === 'review/recap.html' || file === 'review/recap.mdx')) {
+  if (parent && (!file || file === REVIEW_RECAP_PAGE || file === 'review/recap.mdx')) {
     selectReview(parent.id, run.id);
     const parentTab = chatTabAvailable(parent) ? CHAT_KEY : null;
     history.replaceState(null, '', `#${encodeURIComponent(parent.id)}${parentTab ? `/${parentTab}` : ''}`);
@@ -450,6 +456,7 @@ export function openRun(id, file, opts) {
   document.querySelectorAll('.run').forEach(el =>
     el.classList.toggle('active', el.dataset.id === id));
   followOpenRun(id);
+  dismissSidebarEvent(id);
   $('empty').hidden = true;
   $('head').hidden = $('tabs').hidden = $('content').hidden = false;
 
@@ -494,6 +501,10 @@ export function openRun(id, file, opts) {
   const prBodyLink = file === 'pr-body.md' || PR_BODY_RE.test(file || '')
     || (meta.lifecycleVersion === 4 && file === 'ship/ship.html');
   if (prBodyLink) { file = null; revealDiffPanel('pr'); }
+  // A review's recap moved to the panel's Review view, beside its Chat.
+  const recapLink = meta.route === 'local-review' && chatTabAvailable(run)
+    && (file === REVIEW_RECAP_PAGE || file === 'review/recap.mdx');
+  if (recapLink) { file = CHAT_KEY; revealDiffPanel('pr'); }
   const evalsLink = meta.route === 'evals' && file === '__evals__';
   if (evalsLink) file = EVALS_REPORT;
   if (answered && file === 'answer.md' && chatTabAvailable(run)) {
@@ -623,6 +634,11 @@ export function openRun(id, file, opts) {
   const factory = chat && factoryVisualsEnabled();
   if (chat) tabs.unshift({ key: CHAT_KEY, label: 'Chat' }, ...(factory ? [{ key: FACTORY_KEY, label: 'Factory' }] : []));
   if (mcpTabAvailable(run)) tabs.splice(chat ? (factory ? 2 : 1) : 0, 0, { key: MCP_KEY, label: 'MCP' });
+  // A review of a colleague's PR reads as GitHub will show it in Your review,
+  // beside Chat, once its drafted comments are walked. Its model loads here
+  // too, so the tab is there when a link or a reload lands on it.
+  if (prDraftFile(run)) loadPrReview(run, () => reflectRunChange(run.id));
+  if (reviewTabAvailable(run)) tabs.splice(chat ? 1 : 0, 0, { key: REVIEW_KEY, label: 'Your review' });
   // Swapping run from another run's Factory stays in the Factory, where the
   // floor travels to this run's town.
   const factoryHop = bare && !planLanding && factory && !!opts?.fromFactory;
@@ -744,7 +760,7 @@ export function openRun(id, file, opts) {
   // into the hash so a reload keeps it instead of re-deriving from the (by then
   // advanced) phase, which snapped you to a different artifact (plan -> recap).
   // replaceState adds no history entry and doesn't refire route().
-  if (((bare || !file) && current) || factoryHop || factoryFallback || diffLink || prBodyLink || evalsLink || clarificationLink || planningLink || archivedBriefLink || prRoundSwitch) {
+  if (((bare || !file) && current) || factoryHop || factoryFallback || diffLink || prBodyLink || recapLink || evalsLink || clarificationLink || planningLink || archivedBriefLink || prRoundSwitch) {
     try { history.replaceState(history.state, '', '#' + encodeURIComponent(id) + (current ? '/' + current : '')); } catch {}
   }
   const snaps = (current && (run.versions || {})[current]) || [];
@@ -768,6 +784,9 @@ export function openRun(id, file, opts) {
   } else if (current === MCP_KEY && id + '/' + MCP_KEY === requestedArtifactKey && mcpMounted(id)) {
     lastEmptySlotData = null;
     updateMcpRun(run);
+  } else if (current === REVIEW_KEY && id + '/' + REVIEW_KEY === requestedArtifactKey && reviewTabMounted(id)) {
+    lastEmptySlotData = null;
+    updateReviewTab(run);
   } else if (viewing === EVALS_REPORT && meta.route === 'evals' && renderedArtifactKey === id + '/' + viewing
       && requestedArtifactKey === renderedArtifactKey) {
     updateEvalsPage(run, $('content').firstElementChild);
@@ -817,6 +836,7 @@ export function openRun(id, file, opts) {
     // unsent note drops its images rather than lingering off the page.
     unmountFactory();
     unmountMcp();
+    unmountReviewTab();
     unmountPlanPage();
     const hasDiff = paths.includes('diff.patch');
     const emptyMessage = hasDiff
