@@ -1,8 +1,16 @@
 import { LINEAR_MARK_SVG, SLACK_MARK_SVG } from '/js/agent-marks.js';
 import { $, announce, esc } from '/js/core.js';
+import { showToast, toast } from '/js/toast.js';
 import { GITHUB_MARK_SVG, openCancel } from '/js/dialogs.js';
 import { createLaunchSelection } from '/js/launch-selection.js';
-import { BOARD_LISTS, SLACK_SIGN_IN, mountBoardSetup } from './board-setup.js';
+import { prefillNewConversation } from '/js/panel-navigation.js';
+import {
+  DEFAULT_LISTS, DESCRIPTION_MAX, NAME_MAX, addBackDefault, addList, boardLists, deleteList, deletedDefaults, describeList, duplicateList, filterList,
+  LISTS_MAX, isDefault, listFilters, listLook, listName, placeBefore, renameList, restoreList, stepList,
+} from './board-lists.js';
+import { SLACK_SIGN_IN, mountBoardSetup } from './board-setup.js';
+import { bindDragReorder, bindLongPress, openListEditor } from './list-editor.js';
+import { hideContextMenu, placeContextMenu, bindContextMenu } from '/js/context-menu.js';
 import {
   ADVANCED_FIELDS, MENU_GROUPS, activeCount, chips, emptyFilters, matchesFilters, matchesRunFilters, menuOptions,
   normalizeFilters, readFilters, toggled, uniqueRows, without, writeFilters,
@@ -67,6 +75,8 @@ const ICON_PATHS = {
   bell: '<path d="M4 11V7.5a4 4 0 0 1 8 0V11l1.2 1.5H2.8z"/><path d="M6.8 14a1.3 1.3 0 0 0 2.4 0"/>',
   megaphone: '<path d="M2.5 6.5v3h2l5 3v-9l-5 3z"/><path d="M12 6.2a2.6 2.6 0 0 1 0 3.6"/>',
   filter: '<path d="M2 4h12M4.5 8h7M7 12h2"/>',
+  plus: '<path d="M8 3v10M3 8h10"/>',
+  funnel: '<path d="M2 3.5h12L9.5 8.5v4l-3 1.5v-5.5z"/>',
   tick: '<path d="m3 8.5 3.2 3L13 4.5"/>',
 };
 // Drawn on a 40px grid. An outline says what kind of thing sits in it before
@@ -135,6 +145,14 @@ let openOnboardingNext = false;
 let settingsSlot = null;
 let pickedTab = readStore(TAB_KEY);
 let filters = readFilters(storage());
+// Lists saved from the tabs and not yet confirmed: a poll that lands first
+// does not put the old ones back.
+let pendingLists = null;
+// Moves on with every list save, so a poll that started before one keeps
+// the lists the page has rather than the ones it fetched.
+let listsEpoch = 0;
+let listMenu = null;
+let listMenuFor = null;
 const frames = new Map();
 
 function storage() {
@@ -214,10 +232,13 @@ function logoFailed(image) {
   image.src = next;
 }
 
+// The Orc project a PR's repository is checked out in, or undefined.
+const rowProject = row => snapshot?.repoProjects?.[String(row.repo).toLowerCase()];
+
 // An Orc project shows its own icon, as in the sidebar. Any other repository
 // shows its owner's GitHub picture.
 function repoRef(row) {
-  const project = snapshot?.repoProjects?.[String(row.repo).toLowerCase()];
+  const project = rowProject(row);
   const mark = logo('repo', String(row.repo).split('/').pop(),
     [project && `/api/project-icon?project=${encodeURIComponent(project)}`, safeUrl(row.ownerAvatarUrl)]);
   return `<span class="prs-repo">${mark}<span class="prs-ref">${esc(prRef(row))}</span></span>`;
@@ -414,31 +435,59 @@ function replaceHtml(el, html) {
 // The server sections whose rows go to Do next instead of your other pull requests.
 const TOP_SECTIONS = ['ready', 'needs-action'];
 
-// The lists in page order. Each is a tab: its button carries the count, its panel the rows.
-const TABS = Object.keys(BOARD_LISTS);
+// The lists in your order. Each is a tab: its button carries the count, its
+// panel the rows. Your lists of your own sit among Orc's.
+const currentLists = () => boardLists(snapshot);
+const findList = id => currentLists().find(entry => entry.id === id);
 
-function tabHtml(id) {
-  return `<button type="button" role="tab" id="prs-${id}-title" class="prs-tab" data-tab="${id}" aria-controls="prs-panel-${id}" aria-selected="false" tabindex="-1"></button>`;
+function tabHtml({ id }) {
+  return `<button type="button" role="tab" id="prs-${id}-title" class="prs-tab" data-tab="${id}" data-list-id="${id}" aria-controls="prs-panel-${id}" aria-selected="false" tabindex="-1"></button>`;
 }
 
-function panelHtml(id, extra = '') {
+function panelHtml({ id }) {
+  const extra = id === 'team-reviews' ? '<div id="prs-team-pick" class="prs-panel-tools"></div>' : '';
   return `<section id="prs-panel-${id}" class="prs-section" role="tabpanel" aria-labelledby="prs-${id}-title" hidden>${extra}<div id="prs-${id}"></div></section>`;
 }
 
 function listsHtml() {
-  const extra = { 'team-reviews': '<div id="prs-team-pick" class="prs-panel-tools"></div>' };
-  return `<div id="prs-lists" class="prs-lists"><div id="prs-tabs" class="prs-tabs" role="tablist" aria-label="Pull request lists">${TABS.map(tabHtml).join('')}</div>
-    ${TABS.map(id => panelHtml(id, extra[id])).join('')}</div>`;
+  return `<div id="prs-lists" class="prs-lists"><div id="prs-tabs" class="prs-tabs" role="tablist" aria-label="Pull request lists"></div>
+    <div id="prs-panels"></div></div>`;
 }
 
-const visibleTabs = () => [...$('prs-tabs').children].filter(tab => !tab.hidden);
+// Draws a tab and a panel for each list when the set of lists changes, and
+// keeps them in your order. Panels stay put, so their rows are not redrawn
+// for a move.
+function syncListShell(lists) {
+  const tabs = $('prs-tabs');
+  const want = lists.map(entry => entry.id).join(' ');
+  if (tabButtons().map(tab => tab.dataset.tab).join(' ') === want) return;
+  const focused = tabs.contains(document.activeElement) ? document.activeElement : null;
+  const panels = $('prs-panels');
+  const oldTabs = new Map(tabButtons().map(tab => [tab.dataset.tab, tab]));
+  // A name being typed stays beside its tab, focus and all.
+  const fields = [...tabs.querySelectorAll(':scope > .prs-tab-rename')];
+  const oldPanels = new Map([...panels.children].map(panel => [panel.id.replace(/^prs-panel-/, ''), panel]));
+  const make = html => {
+    const box = document.createElement('div');
+    box.innerHTML = html;
+    return box.firstElementChild;
+  };
+  tabs.replaceChildren(...lists.map(entry => oldTabs.get(entry.id) || make(tabHtml(entry))));
+  panels.replaceChildren(...lists.map(entry => oldPanels.get(entry.id) || make(panelHtml(entry))));
+  for (const field of fields) $(`prs-${field.dataset.for}-title`)?.after(field);
+  if (focused && !focused.isConnected) $(`prs-${focused.dataset.tab}-title`)?.focus({ preventScroll: true });
+  else if (focused && document.activeElement !== focused) focused.focus({ preventScroll: true });
+}
+
+const tabButtons = () => [...$('prs-tabs').querySelectorAll(':scope > .prs-tab')];
+const visibleTabs = () => tabButtons().filter(tab => !tab.hidden && !tab.dataset.renaming);
 
 // The tab you picked while it is on the page, else the first one there.
 // Focus on a tab that just left follows to the open one.
 function showTab(onTab = false) {
   const tabs = visibleTabs();
   const current = tabs.find(tab => tab.dataset.tab === pickedTab) || tabs[0];
-  for (const tab of $('prs-tabs').children) {
+  for (const tab of tabButtons()) {
     const on = tab === current;
     tab.setAttribute('aria-selected', String(on));
     tab.tabIndex = on ? 0 : -1;
@@ -459,6 +508,303 @@ function pickTab(tab) {
   tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
 
+// Saves the lists at once on the page, then on the server. A failure puts
+// the lists back and says so.
+// The page shows pendingLists at once; snapshot.boardLists stays what the
+// server last confirmed. One save goes at a time, and edits made while it is
+// on its way go in the next, so the server never takes them out of order. A
+// failure drops what was not saved and goes back to the confirmed lists.
+let savingLists = false;
+
+function saveLists(next, done = '') {
+  // The open tab stays open wherever it moves to.
+  if (!pickedTab) pickedTab = tabButtons().find(tab => tab.getAttribute('aria-selected') === 'true')?.dataset.tab || null;
+  pendingLists = next;
+  listsEpoch += 1;
+  renderDashboard();
+  if (!savingLists) sendLists(done);
+}
+
+async function sendLists(done) {
+  savingLists = true;
+  try {
+    while (pendingLists) {
+      const sending = pendingLists;
+      const response = await fetch('/api/prs/lists', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ boardLists: sending }) });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || 'Try again.');
+      snapshot = data;
+      if (pendingLists === sending) pendingLists = null;
+    }
+    renderDashboard();
+    if (done) announce(done);
+  } catch (error) {
+    pendingLists = null;
+    renderDashboard();
+    showToast(`Could not save your lists. ${error.message}`);
+  } finally {
+    savingLists = false;
+    listsEpoch += 1;
+  }
+}
+
+const shownListIds = () => visibleTabs().map(tab => tab.dataset.tab);
+
+// After an action on a list its tab opens and takes focus: a redraw sends
+// focus on any other tab to the open one. A list that is not showing hands
+// focus to Settings, where New list lives.
+function landOn(id) {
+  const tab = $(`prs-${id}-title`);
+  if (tab && !tab.hidden && !tab.dataset.renaming) pickTab(tab);
+  else $('prs-settings')?.focus();
+}
+// A tab's words without its count.
+const tabName = tab => tab.textContent.replace(/\s*\d+\s*$/, '').trim();
+
+function listMenuRows(id) {
+  const shown = shownListIds();
+  const at = shown.indexOf(id);
+  return [
+    { label: 'Rename', act: 'rename' },
+    { label: 'Edit description', act: 'describe' },
+    { label: 'Edit filters…', act: 'filters' },
+    { label: 'Move left', act: 'left', off: at <= 0 },
+    { label: 'Move right', act: 'right', off: at === -1 || at === shown.length - 1 },
+    { separator: true },
+    { label: 'Duplicate as a new list', act: 'duplicate', off: atListLimit() },
+    { label: 'Delete list', act: 'delete', danger: true },
+  ];
+}
+
+function closeListMenu({ refocus = false } = {}) {
+  if (!listMenu || listMenu.hidden) return;
+  const id = listMenuFor;
+  listMenuFor = null;
+  hideContextMenu(listMenu);
+  $('prs-settings')?.setAttribute('aria-expanded', 'false');
+  if (refocus) $(id === 'settings' ? 'prs-settings' : `prs-${id}-title`)?.focus();
+}
+
+function ensureListMenu() {
+  if (listMenu) return listMenu;
+  listMenu = document.createElement('div');
+  listMenu.id = 'prs-list-menu';
+  listMenu.className = 'orc-menu prs-list-menu';
+  listMenu.setAttribute('role', 'menu');
+  listMenu.hidden = true;
+  document.body.append(listMenu);
+  listMenu.addEventListener('click', event => {
+    const item = event.target.closest('[data-act]');
+    if (!item || item.getAttribute('aria-disabled') === 'true') return;
+    const id = listMenuFor;
+    const { act, list } = item.dataset;
+    closeListMenu({ refocus: !['rename', 'describe', 'filters', 'new', 'setup'].includes(act) });
+    listAction(act, id, list);
+  });
+  bindContextMenu(listMenu, closeListMenu);
+  return listMenu;
+}
+
+function menuHtml(rows) {
+  return rows.map(row => (row.separator ? '<div role="separator"></div>'
+    : `<button type="button" role="menuitem" data-act="${row.act}"${row.list ? ` data-list="${esc(row.list)}"` : ''} tabindex="-1"${row.off ? ' aria-disabled="true"' : ''}${row.danger ? ' class="is-danger"' : ''}><span class="run-menu-label">${esc(row.label)}</span></button>`)).join('');
+}
+
+function openListMenu(tab, x = 0, y = 0) {
+  const id = tab.dataset.tab;
+  if (!(pendingLists || currentLists()).some(entry => entry.id === id)) return;
+  const menu = ensureListMenu();
+  listMenuFor = id;
+  menu.setAttribute('aria-label', `${tabName(tab)} list`);
+  menu.innerHTML = menuHtml(listMenuRows(id));
+  placeContextMenu(menu, tab, x, y);
+}
+
+const atListLimit = () => (pendingLists || currentLists()).length >= LISTS_MAX;
+
+// Settings holds what is rarely needed: a new list, each deleted default to
+// add back, and the board's setup.
+function openSettingsMenu(button) {
+  const gone = deletedDefaults(pendingLists || currentLists());
+  const menu = ensureListMenu();
+  listMenuFor = 'settings';
+  menu.setAttribute('aria-label', 'Settings');
+  menu.innerHTML = menuHtml([{ label: 'New list…', act: 'new', off: atListLimit() },
+    ...gone.map(id => ({ label: `Add back ${DEFAULT_LISTS[id].label}`, act: 'restore', list: id })),
+    { separator: true }, { label: 'Board settings…', act: 'setup' }]);
+  button.setAttribute('aria-expanded', 'true');
+  const box = button.getBoundingClientRect();
+  placeContextMenu(menu, button, box.left, box.bottom + 4);
+  // The menu sits under the right edge of the page, so it lines up with the button's right edge.
+  menu.style.left = `${Math.max(4, Math.min(box.right - menu.offsetWidth, innerWidth - menu.offsetWidth - 4))}px`;
+}
+
+function listAction(act, id, extra) {
+  const lists = pendingLists || currentLists();
+  const entry = lists.find(item => item.id === id);
+  const name = entry ? tabName($(`prs-${id}-title`)) || listName(entry) : '';
+  if (act === 'rename') startRename(id);
+  else if (act === 'describe') startDescribe(id);
+  else if (act === 'filters') editList(id);
+  else if (act === 'new') editList(null);
+  else if (act === 'setup') openOnboarding();
+  else if (act === 'left' || act === 'right') {
+    saveLists(stepList(lists, id, act === 'left' ? -1 : 1, shownListIds()), `Moved ${name} ${act}.`);
+    landOn(id);
+  } else if (act === 'duplicate') {
+    const { lists: next, id: copy } = duplicateList(lists, id);
+    if (!copy) return;
+    pickedTab = copy;
+    writeStore(TAB_KEY, copy);
+    saveLists(next, `Added ${listName(next.find(item => item.id === copy))}.`);
+    landOn(copy);
+  } else if (act === 'delete') {
+    const at = shownListIds().indexOf(id);
+    const place = lists.findIndex(item => item.id === id);
+    saveLists(deleteList(lists, id), `Deleted ${name}.`);
+    landOn(shownListIds()[Math.max(0, at - 1)]);
+    toast(`Deleted ${name}`, {
+      description: isDefault(id) ? 'Add it back any time from Settings.' : '',
+      actions: [{ label: 'Undo', onClick: () => {
+        saveLists(restoreList(pendingLists || currentLists(), entry, place), `Put back ${name}.`);
+        landOn(id);
+      } }],
+    });
+  } else if (act === 'restore') {
+    pickedTab = extra;
+    writeStore(TAB_KEY, extra);
+    saveLists(addBackDefault(lists, extra), `Added back ${DEFAULT_LISTS[extra].label}.`);
+    landOn(extra);
+  }
+}
+
+// An edit made in place: Enter or leaving the field saves, Escape keeps what was there.
+function editInPlace(field, finish) {
+  let finished = false;
+  const end = keep => {
+    if (finished) return;
+    finished = true;
+    field.remove();
+    finish(keep, field.value.trim());
+  };
+  field.addEventListener('keydown', event => {
+    if (event.key === 'Enter') end(true);
+    else if (event.key === 'Escape') end(false);
+    else return;
+    event.preventDefault();
+    event.stopPropagation();
+  });
+  field.addEventListener('blur', () => end(true));
+  field.focus();
+  field.select();
+}
+
+// Rename happens in the tab itself.
+function startRename(id) {
+  const tab = $(`prs-${id}-title`);
+  const entry = (pendingLists || currentLists()).find(item => item.id === id);
+  if (!tab || !entry || tab.dataset.renaming) return;
+  const field = document.createElement('input');
+  field.type = 'text';
+  field.className = 'prs-tab-rename';
+  field.dataset.for = id;
+  field.maxLength = NAME_MAX;
+  field.value = entry.name || tabName(tab);
+  field.placeholder = isDefault(id) ? DEFAULT_LISTS[id].label : 'List name';
+  field.setAttribute('aria-label', 'List name');
+  const fit = () => { field.size = Math.max(8, field.value.length + 1); };
+  fit();
+  field.addEventListener('input', fit);
+  tab.dataset.renaming = 'true';
+  tab.after(field);
+  editInPlace(field, (keep, name) => {
+    delete tab.dataset.renaming;
+    const before = entry.name || tabName(tab);
+    if (keep && name !== before && (name || isDefault(id))) {
+      saveLists(renameList(pendingLists || currentLists(), id, name), `Renamed to ${name || DEFAULT_LISTS[id].label}.`);
+    } else renderDashboard();
+    landOn(id);
+  });
+}
+
+// The line under the tabs is edited where it shows. Left empty, no line shows.
+function startDescribe(id) {
+  const tab = $(`prs-${id}-title`);
+  const panel = $(`prs-panel-${id}`);
+  const entry = (pendingLists || currentLists()).find(item => item.id === id);
+  if (!tab || !panel || !entry || panel.dataset.describing) return;
+  pickTab(tab);
+  const shown = typeof entry.description === 'string' ? entry.description
+    : panel.querySelector('.prs-list-description')?.textContent || '';
+  const field = document.createElement('input');
+  field.type = 'text';
+  field.className = 'prs-describe';
+  field.maxLength = DESCRIPTION_MAX;
+  field.value = shown;
+  field.placeholder = 'A line under the tabs. Leave it empty for none.';
+  field.setAttribute('aria-label', `Description of ${tabName(tab)}`);
+  panel.dataset.describing = 'true';
+  $(`prs-${id}`).before(field);
+  editInPlace(field, (keep, text) => {
+    delete panel.dataset.describing;
+    if (keep && text !== shown) {
+      saveLists(describeList(pendingLists || currentLists(), id, text), text ? 'Description saved.' : 'Description removed.');
+    }
+    landOn(id);
+  });
+}
+
+// The dialog for New list (id null) and for Edit filters on any list. A
+// default's filters narrow its own rule; a list of your own draws from every
+// pull request Orc follows.
+function editList(id) {
+  const lists = pendingLists || currentLists();
+  const entry = id ? lists.find(item => item.id === id) : null;
+  if (id && !entry) return;
+  const options = {
+    team: selectedTeam(),
+    splitActions: !snapshot.customSections && lists.some(item => item.id === 'now'),
+    usesTeamList: lists.some(item => item.id === 'team-reviews'),
+  };
+  const probe = id || 'list-draft';
+  const count = rule => {
+    const entries = entry ? filterList(lists, id, rule) : [...lists, { id: probe, name: 'Draft', filters: rule }];
+    return collectLists(keepRow, keepRun, { ...options, entries }).counts[probe] || 0;
+  };
+  let landing = id;
+  const narrows = !!entry && isDefault(id);
+  openListEditor({
+    heading: entry ? `Edit ${tabName($(`prs-${id}-title`)) || listName(entry)}` : 'New list',
+    lead: narrows ? `${DEFAULT_LISTS[id].label} keeps its own rule. The filters you pick here narrow it.`
+      : 'Your list shows every pull request Orc follows that matches all you pick.',
+    entry: entry || {},
+    rows: allPullRequests(),
+    viewer: snapshot.viewer?.login || '',
+    focus: entry ? 'filters' : 'name',
+    count,
+    save(draft) {
+      const name = draft.name.trim();
+      if (!name && !narrows) return 'Give the list a name.';
+      const now = pendingLists || currentLists();
+      if (!entry) {
+        const { lists: next, id: made } = addList(now, draft);
+        pickedTab = made;
+        writeStore(TAB_KEY, made);
+        landing = made;
+        saveLists(next, `Added ${name}.`);
+        return '';
+      }
+      let next = filterList(renameList(now, id, name), id, draft.filters);
+      if (typeof entry.description === 'string' || draft.description.trim()) next = describeList(next, id, draft.description);
+      saveLists(next, `Saved ${name || DEFAULT_LISTS[id].label}.`);
+      return '';
+    },
+    closed() {
+      if (active && mode === 'dashboard') landOn(landing);
+    },
+  });
+}
+
 function headingHtml() {
   return `<div class="prs-heading">${shaped('blob', icon('pr'), 'prs-crest')}<div><h2 id="pr-manager-title" tabindex="-1">Pull requests</h2>
       <p class="prs-note"><span id="prs-status" role="status">Loading pull requests…</span><span id="prs-sources"></span></p></div></div>`;
@@ -474,10 +820,10 @@ function dashboardShell() {
       <div class="prs-filters"><button type="button" id="prs-filters" class="settings-btn-inline prs-filters-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="prs-filter-menu">${icon('filter')}<span>Filters</span><span id="prs-filter-count" class="prs-filter-count" hidden></span></button>
         <div id="prs-filter-menu" class="prs-filter-menu" role="menu" aria-label="Filter pull requests" hidden></div></div>
       <button type="button" id="prs-refresh" class="settings-btn-inline">${icon('refresh')}<span>Refresh</span></button>
-      <button type="button" id="prs-settings" class="settings-btn-inline prs-settings-btn" aria-label="Settings">${icon('settings')}<span>Settings</span></button></div></header>
+      <button type="button" id="prs-settings" class="settings-btn-inline prs-settings-btn" aria-label="Settings" aria-haspopup="menu">${icon('settings')}<span>Settings</span></button></div></header>
     <div id="prs-applied" class="prs-applied" role="group" aria-label="Filters applied" hidden></div>
     <ul id="prs-notices" class="prs-notices"></ul>
-    ${listsHtml()}<p id="prs-no-lists" class="prs-empty" hidden>Your selected lists need Slack. Connect Slack or choose a GitHub list in Settings.</p></div>`;
+    ${listsHtml()}<p id="prs-no-lists" class="prs-empty" hidden></p></div>`;
 }
 
 function scopeSummaryText(scope) {
@@ -626,14 +972,34 @@ function statusHtml(status) {
     <p class="prs-status-line"><span class="prs-status-text">${esc(status.text)}</span>${status.detail ? `<span class="prs-status-detail">${esc(status.detail)}</span>` : ''}</p></div>`;
 }
 
+// A conflicting PR in an Orc project leads with its conflict run when one is
+// going, else with New conversation holding the prompt that resolves it.
+function conflictButton(row, status, ref) {
+  if (status.id !== 'conflict' || !row.conflictPrompt || !rowProject(row)) return '';
+  if (row.conflictRun) {
+    return `<a class="prs-start" data-lead="true" href="#${esc(encodeURIComponent(row.conflictRun))}" aria-label="Open the conflict run for ${ref}" data-focus-key="next:${esc(row.url)}">Open conflict run</a>`;
+  }
+  return `<a class="prs-start" data-lead="true" href="#new" data-conflict-draft="${esc(row.url)}" aria-label="${esc(status.text)} for ${ref}" title="Start a run that resolves it" data-focus-key="next:${esc(row.url)}">${esc(status.text)}</a>`;
+}
+
+// Puts the row's conflict prompt in New conversation, on its project.
+function openConflictDraft(link) {
+  const row = (snapshot?.sections || []).flatMap(section => section.items || [])
+    .find(item => item.url === link.dataset.conflictDraft);
+  if (!row?.conflictPrompt) return;
+  prefillNewConversation(row.conflictPrompt, null, null, rowProject(row) || null);
+  location.hash = 'new';
+}
+
 // On Do next, the row's way forward is a pair of buttons beside the links:
-// one named after the step, which opens the assistant's plan, and Open run.
-// Each shows only where its small link does, and the links stay.
+// one named after the step, and Open run. The step's button opens the
+// assistant's plan, or for a conflict the composer ready to resolve it. Each
+// shows only where its small link does, and the links stay.
 function nextButtons(row, status) {
   const ref = esc(prRef(row));
-  const plan = row.garyProposal?.href
-    ? `<a class="prs-start" data-lead="true" href="${esc(row.garyProposal.href)}" aria-label="${esc(status.text)} for ${ref}" title="${esc(row.garyProposal.label || 'See the suggested plan')}" data-focus-key="next:${esc(row.url)}">${esc(status.text)}</a>`
-    : '';
+  const conflict = conflictButton(row, status, ref);
+  const plan = conflict || !row.garyProposal?.href ? conflict
+    : `<a class="prs-start" data-lead="true" href="${esc(row.garyProposal.href)}" aria-label="${esc(status.text)} for ${ref}" title="${esc(row.garyProposal.label || 'See the suggested plan')}" data-focus-key="next:${esc(row.url)}">${esc(status.text)}</a>`;
   const run = row.orcRun?.runId
     ? `<a class="prs-start" href="#${esc(encodeURIComponent(row.orcRun.runId))}" aria-label="Open run ${esc(row.orcRun.title || row.orcRun.runId)}" data-focus-key="open-run:${esc(row.url)}">Open run</a>`
     : '';
@@ -811,6 +1177,10 @@ function pagePullRequests() {
   return uniqueRows([...(snapshot.sections || []).map(section => section.items || []),
     snapshot.waiting || [], snapshot.posted || [], snapshot.stale || [], snapshot.reviewed || []]);
 }
+
+// Every pull request Orc follows, for your own lists: the ones the page has,
+// each once.
+const allPullRequests = pagePullRequests;
 
 function setFilters(next, { announceCount = true } = {}) {
   filters = normalizeFilters(next);
@@ -994,40 +1364,71 @@ const keepRow = row => matchesQuery(row) && matchesFilters(row, filters, filterC
 const keepRun = run => matchesRunQuery(run) && matchesRunFilters(run, filters);
 
 // Every list's rows, kept by `keep` (a pull request) and `keepRuns` (a run
-// waiting to open its PR). The page draws one pass with the search and your
-// filters, and counts another with the search alone to say what the filters hide.
-function collectLists(keep, keepRuns, { team, splitActions, usesTeamList }) {
-  const sections = (snapshot.sections || [])
-    .map(section => ({ ...section, items: (section.items || []).filter(keep) }));
-  const top = id => (splitActions && sections.find(section => section.id === id))?.items || [];
+// waiting to open its PR), then narrowed by each list's own filters. The page
+// draws one pass with the search and your filters, and counts another with
+// the search alone to say what the filters hide. A list of your own draws
+// from every pull request Orc follows.
+function collectLists(keep, keepRuns, { team, splitActions, usesTeamList, entries }) {
+  const context = filterContext();
+  const own = new Map(entries.map(entry => [entry.id, listFilters(entry)]));
+  const narrow = (id, base = keep) => {
+    const rule = own.get(id);
+    return rule && activeCount(rule) ? row => base(row) && matchesFilters(row, rule, context) : base;
+  };
+  const narrowRuns = id => {
+    const rule = own.get(id);
+    return rule && activeCount(rule) ? run => keepRuns(run) && matchesRunFilters(run, rule, context) : keepRuns;
+  };
+  const sections = (snapshot.sections || []).map(section => ({ ...section, items: section.items || [] }));
+  // Do next's own filters pick what it takes. What they leave stays in the
+  // list it would be in without Do next: your other pull requests, or
+  // Waiting on authors.
+  const doNext = entries.some(entry => entry.id === 'now');
+  const nowRule = own.get('now');
+  const forNow = row => !nowRule || !activeCount(nowRule) || matchesFilters(row, nowRule, context);
+  const top = id => ((splitActions && sections.find(section => section.id === id))?.items || []).filter(row => keep(row) && forNow(row));
 
   // Do next leads with what one click finishes: your PRs that can merge now.
   // Then what blocks you most: your PRs that need a fix or an answer, runs
   // ready to open, reviews an author came back on, approved PRs whose checks
   // still run, then reviews of yours gone quiet.
   const mergeable = row => ownStatus(row).id === 'ready';
-  const chasing = row => splitActions && ownStatus(row).id === 'chase';
-  const others = sections.filter(section => !splitActions || !TOP_SECTIONS.includes(section.id));
-  const reviewed = (snapshot.reviewed || []).filter(keep);
-  const teamRows = team ? (snapshot.posted || []).filter(row => tagged(row, team) && keep(row)) : [];
+  const chasing = row => splitActions && ownStatus(row).id === 'chase' && forNow(row);
+  const others = sections.flatMap(section => {
+    if (!splitActions || !TOP_SECTIONS.includes(section.id)) return [section];
+    const left = section.items.filter(row => !forNow(row));
+    return left.length ? [{ ...section, items: left }] : [];
+  });
+  const backFromNow = row => reviewedStatus(row).tone === 'gate' && doNext && forNow(row);
+  const reviewed = (snapshot.reviewed || []).filter(narrow('reviewed'));
+  const teamRows = team ? (snapshot.posted || []).filter(narrow('team-reviews', row => tagged(row, team) && keep(row))) : [];
   // A row shows once: a team post stays in the team list, marked when it is
   // also requested from you.
   const inTeam = new Set(usesTeamList ? teamRows.map(row => row.url) : []);
-  const waiting = (snapshot.waiting || []).filter(row => !inTeam.has(row.url) && keep(row));
+  const waiting = (snapshot.waiting || []).filter(narrow('waiting', row => !inTeam.has(row.url) && keep(row)));
+  const keepOwn = narrow('own');
   const lists = {
     ready: top('ready').filter(mergeable),
     action: top('needs-action'),
-    opening: (snapshot.readyToOpen || []).filter(keepRuns),
-    rereview: reviewed.filter(row => reviewedStatus(row).tone === 'gate'),
+    opening: (snapshot.readyToOpen || []).filter(narrowRuns('now')),
+    rereview: (snapshot.reviewed || []).filter(row => keep(row) && backFromNow(row)),
     approved: top('ready').filter(row => !mergeable(row)),
-    chase: others.flatMap(section => section.items.filter(chasing)),
-    quiet: reviewed.filter(row => reviewedStatus(row).tone !== 'gate'),
-    stale: (snapshot.stale || []).filter(keep),
+    chase: others.flatMap(section => section.items.filter(row => keep(row) && chasing(row))),
+    quiet: reviewed.filter(row => !backFromNow(row)),
+    stale: (snapshot.stale || []).filter(narrow('stale')),
     team: teamRows,
     requested: waiting.filter(row => row.reviewRequestedFromYou),
     open: waiting.filter(row => !row.reviewRequestedFromYou && tagged(row, 'All')),
-    rest: others.map(section => ({ ...section, items: section.items.filter(row => !chasing(row)) })).filter(section => section.items.length),
+    rest: others.map(section => ({ ...section, items: section.items.filter(row => keepOwn(row) && !chasing(row)) }))
+      .filter(section => section.items.length),
+    custom: {},
   };
+  const everything = allPullRequests();
+  for (const entry of entries) {
+    if (isDefault(entry.id)) continue;
+    lists.custom[entry.id] = everything.filter(narrow(entry.id))
+      .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+  }
   lists.counts = {
     now: lists.ready.length + lists.action.length + lists.opening.length + lists.rereview.length + lists.approved.length + lists.chase.length,
     stale: lists.stale.length,
@@ -1036,6 +1437,7 @@ function collectLists(keep, keepRuns, { team, splitActions, usesTeamList }) {
     reviewed: lists.quiet.length,
     own: lists.rest.reduce((sum, section) => sum + section.items.length, 0),
   };
+  for (const [id, rows] of Object.entries(lists.custom)) lists.counts[id] = rows.length;
   return lists;
 }
 
@@ -1049,54 +1451,69 @@ function filteredEmpty(count, label) {
   return emptyHtml(`Nothing in ${label} matches your filters.`, ` ${count} ${count === 1 ? 'is' : 'are'} hidden by them.`, 'search');
 }
 
+// A list's line under the tabs: what you wrote, else the line Orc gives it.
+// Left empty, no line shows.
+function descriptionHtml(entry, orcLine = '') {
+  if (typeof entry?.description !== 'string') return orcLine ? `<p class="prs-hint prs-list-description">${orcLine}</p>` : '';
+  return entry.description ? `<p class="prs-hint prs-list-description">${esc(entry.description)}</p>` : '';
+}
+
+// A list of your own shows any pull request in the way its kind is shown elsewhere.
+function anyRow(row, near) {
+  const me = (snapshot.viewer?.login || '').toLowerCase();
+  if (me && String(row.author || '').toLowerCase() === me) return ownRow(row, near);
+  return row.waitingSince ? reviewRow(row, near) : reviewedRow(row, near);
+}
+
 function renderDashboard() {
   if (!active || mode !== 'dashboard' || shellKind !== 'dashboard') return;
   renderStatus();
   if (!snapshot) return;
   renderNotices();
   renderFilterControls();
-  const onTab = $('prs-tabs').contains(document.activeElement);
+  const entries = pendingLists || currentLists();
+  syncListShell(entries);
+  const onTab = document.activeElement?.parentElement === $('prs-tabs') && document.activeElement.matches('.prs-tab');
   const loading = snapshot.refreshing && !snapshot.fetchedAt;
   const searching = !!query.trim();
   const narrowed = filtering();
   const team = selectedTeam();
-  replaceHtml($('prs-team-pick'), teamPickHtml(team));
-  const selected = snapshot.visibleLists || TABS;
-  const usesList = id => selected.includes(id) && (!BOARD_LISTS[id].slack || slackOn());
+  const byId = new Map(entries.map(entry => [entry.id, entry]));
+  const usesList = id => byId.has(id) && (!DEFAULT_LISTS[id]?.slack || slackOn());
   const tab = id => $(`prs-${id}-title`);
   const count = (id, title, total) => {
-    const { shape, icon: mark, tone } = BOARD_LISTS[id];
+    const { shape, icon: mark, tone } = listLook(byId.get(id));
     // An empty list's mark goes quiet.
     tab(id).dataset.tone = total ? tone : 'neutral';
     tab(id).innerHTML = `${shaped(shape, icon(mark), 'prs-section-mark')}${title} <span class="prs-count">${total}</span>`;
   };
 
   // A configured prManager.sections without the default ids gives Do next
-  // none of your own PRs, so your tab leads the page instead. The server
-  // decides this from the config: it sends only sections with rows, so the
-  // ids that came back say nothing. The own tab moves to the front and back
-  // as the config changes.
-  const custom = !!snapshot.customSections;
-  if (custom !== (tab('own').nextElementSibling === tab('now'))) {
-    if (custom) tab('now').before(tab('own'));
-    else tab('reviewed').after(tab('own'));
-  }
-  const splitActions = !custom && usesList('now');
-  const options = { team, splitActions, usesTeamList: usesList('team-reviews') };
+  // none of your own PRs, so they all stay in your own list.
+  const splitActions = !snapshot.customSections && usesList('now');
+  if ($('prs-team-pick')) replaceHtml($('prs-team-pick'), teamPickHtml(team));
+  const options = { team, splitActions, usesTeamList: usesList('team-reviews'), entries };
   const lists = collectLists(keepRow, keepRun, options);
   const searched = narrowed ? collectLists(matchesQuery, matchesRunQuery, options).counts : lists.counts;
   const hidden = id => searched[id] - lists.counts[id];
-  const labels = {
-    now: BOARD_LISTS.now.label, stale: BOARD_LISTS.stale.label, waiting: BOARD_LISTS.waiting.label, reviewed: BOARD_LISTS.reviewed.label,
-    'team-reviews': team ? `${esc(team)} reviews` : BOARD_LISTS['team-reviews'].label,
-    own: splitActions ? 'Your other pull requests' : BOARD_LISTS.own.label,
+  const orcLabels = {
+    'team-reviews': team ? `${esc(team)} reviews` : DEFAULT_LISTS['team-reviews'].label,
+    own: splitActions ? 'Your other pull requests' : DEFAULT_LISTS.own.label,
   };
+  const labels = Object.fromEntries(entries.map(entry => [entry.id, entry.name ? esc(entry.name) : orcLabels[entry.id] || esc(listName(entry))]));
   // What a list shows with no rows: what your filters hide, else what your
   // search found nothing for, else its own quiet note.
   const empty = (id, searchText, quiet) => (hidden(id) ? filteredEmpty(hidden(id), labels[id])
     : searching ? emptyHtml(searchText, '', 'search') : quiet);
-  const fill = (id, html, emptied) => replaceHtml($(`prs-${id}`), lists.counts[id] ? html + hiddenNote(hidden(id), labels[id]) : emptied);
-  for (const id of TABS) count(id, labels[id], lists.counts[id]);
+  // A line you wrote shows even over an empty list; Orc's own lines only over rows.
+  const fill = (id, html, emptied, orcLine = '') => {
+    if (!byId.has(id)) return;
+    const entry = byId.get(id);
+    const line = descriptionHtml(entry, orcLine);
+    const yours = typeof entry.description === 'string' ? line : '';
+    replaceHtml($(`prs-${id}`), lists.counts[id] ? line + html + hiddenNote(hidden(id), labels[id]) : yours + emptied);
+  };
+  for (const entry of entries) count(entry.id, labels[entry.id], lists.counts[entry.id]);
 
   fill('now', `<ul class="prs-rows">${rowsHtml(lists.ready, nextRow)}${rowsHtml(lists.action, nextRow)}${lists.opening.map(readyToOpenRow).join('')}${rowsHtml(lists.rereview, reviewedRow)}${rowsHtml(lists.approved, nextRow)}${rowsHtml(lists.chase, nextRow)}</ul>`,
     loading ? '' : empty('now', 'Nothing that needs you matches your search.',
@@ -1105,13 +1522,15 @@ function renderDashboard() {
   const days = snapshot.slack?.lookbackDays;
   const checked = ` Checked ${channelNames()}${days ? ` for the last ${plural(days, 'day')}` : ''}`;
   const slack = slackOn();
-  fill('stale', `<p class="prs-hint">Posted in ${channelNames()} 4+ days ago with no 👀 or ✅ yet, oldest first. Every team, yours included.</p><ul class="prs-rows">${lists.stale.map(staleRow).join('')}</ul>`,
+  fill('stale', `<ul class="prs-rows">${lists.stale.map(staleRow).join('')}</ul>`,
     loading ? '' : empty('stale', 'No stale Slack posts match your search.',
-      emptyHtml('No stale review posts.', `${checked}: every post from 4+ days ago has a 👀 or ✅.`, 'clear')));
+      emptyHtml('No stale review posts.', `${checked}: every post from 4+ days ago has a 👀 or ✅.`, 'clear')),
+    `Posted in ${channelNames()} 4+ days ago with no 👀 or ✅ yet, oldest first. Every team, yours included.`);
 
-  fill('team-reviews', `<p class="prs-hint">Posted in ${channelNames()}. Oldest first in each group.</p>${teamGroupsHtml(lists.team)}`,
+  fill('team-reviews', teamGroupsHtml(lists.team),
     loading ? '' : !team ? emptyHtml('Pick your team to list its review requests here.', '', 'watch')
-      : empty('team-reviews', `No ${esc(team)} review requests match your search.`, emptyHtml(`No open ${esc(team)} review requests.`, `${checked}.`, 'watch')));
+      : empty('team-reviews', `No ${esc(team)} review requests match your search.`, emptyHtml(`No open ${esc(team)} review requests.`, `${checked}.`, 'watch')),
+    `Posted in ${channelNames()}. Oldest first in each group.`);
 
   const { requested, open } = lists;
   fill('waiting', (requested.length ? waitingGroup('prs-group-requested', 'bubble', 'Requested from you', '', requested) : '')
@@ -1126,15 +1545,25 @@ function renderDashboard() {
         <ul class="prs-rows">${rowsHtml(section.items, ownRow)}</ul></section>`).join(''),
     empty('own', `None of your ${splitActions ? 'other ' : ''}pull requests match your search.`, emptyHtml('No open pull requests here.', '', 'clear')));
 
+  for (const [id, rows] of Object.entries(lists.custom)) {
+    fill(id, `<ul class="prs-rows">${rowsHtml(rows, anyRow)}</ul>`,
+      loading ? '' : empty(id, `Nothing in ${labels[id]} matches your search.`,
+        emptyHtml('Nothing matches this list right now.', ' Right-click its tab to edit its filters.', 'clear')));
+  }
+
   // Your other pull requests and Waiting on authors leave the page when
   // empty, unless a search or a filter emptied them.
-  const available = TABS.filter(usesList);
+  const available = entries.map(entry => entry.id).filter(usesList);
   const quietWhenEmpty = ['own', 'reviewed'];
-  const visible = available.filter(id => searching || narrowed || !quietWhenEmpty.includes(id) || lists.counts[id] !== 0);
+  const ownFilters = id => activeCount(listFilters(byId.get(id))) > 0;
+  const visible = available.filter(id => searching || narrowed || ownFilters(id) || !quietWhenEmpty.includes(id) || lists.counts[id] !== 0);
   if (!visible.length && available.length) visible.push(available[0]);
-  for (const id of TABS) tab(id).hidden = !visible.includes(id);
+  for (const entry of entries) tab(entry.id).hidden = !visible.includes(entry.id);
+  $('prs-no-lists').textContent = entries.length
+    ? 'Your lists need Slack. Connect Slack, or add a list from Settings, New list.'
+    : 'You have no lists. Add one from Settings, New list.';
   $('prs-no-lists').hidden = !!visible.length;
-  $('prs-lists').hidden = !visible.length;
+  $('prs-panels').hidden = !visible.length;
   showTab(onTab);
 }
 
@@ -1160,11 +1589,13 @@ async function refreshDashboard() {
   const controller = new AbortController();
   request = controller;
   const deadline = setTimeout(() => controller.abort(), 15000);
+  const epoch = listsEpoch;
   try {
     const response = await fetch('/api/prs', { signal: controller.signal, cache: 'no-store' });
     if (!response.ok) throw new Error('Pull requests request failed');
     const data = await response.json();
     if (request === controller) {
+      if ((epoch !== listsEpoch || savingLists) && snapshot) data.boardLists = snapshot.boardLists;
       snapshot = data;
       loadError = false;
       renderPluginSettingsCard();
@@ -1253,6 +1684,12 @@ function openOnboarding() {
   disposeSetup = mountBoardSetup(view, snapshot, {
     crest: shaped('blob', icon('pr'), 'prs-crest'),
     preview: previewRow,
+    rows: allPullRequests,
+    // What the list would hold with your search and Filters set aside.
+    count: (entries, id) => collectLists(() => true, () => true, {
+      team: selectedTeam(), splitActions: !snapshot.customSections && entries.some(entry => entry.id === 'now'),
+      usesTeamList: entries.some(entry => entry.id === 'team-reviews'), entries,
+    }).counts[id] || 0,
     saved(data) {
       closeSetup();
       snapshot = data;
@@ -2050,10 +2487,19 @@ function wireView(view) {
     }
   });
   view.addEventListener('click', event => {
+    const draft = event.target.closest('a[data-conflict-draft]');
+    if (draft && !event.metaKey && !event.ctrlKey && !event.shiftKey) {
+      event.preventDefault();
+      openConflictDraft(draft);
+      return;
+    }
     const button = event.target.closest('button');
     if (!button) return;
     if (button.id === 'prs-refresh') startRefresh();
-    else if (button.id === 'prs-settings') openOnboarding();
+    else if (button.id === 'prs-settings') {
+      if (listMenu && !listMenu.hidden && listMenuFor === 'settings') closeListMenu();
+      else openSettingsMenu(button);
+    }
     else if (button.id === 'prs-retry') loadDetail();
     else if (button.dataset.stepAct) stepAction(button);
     else if (button.id === 'prs-merge') startMerge(button);
@@ -2070,6 +2516,25 @@ function wireView(view) {
       setFilters(emptyFilters());
       $('prs-filters').focus();
     }
+  });
+  // Right-click a tab, or hold it on a phone, for its menu. Drag a tab to move it.
+  const tabSelector = '#prs-tabs > .prs-tab';
+  view.addEventListener('contextmenu', event => {
+    const tab = event.target.closest?.(tabSelector);
+    if (!tab || mode !== 'dashboard') return;
+    event.preventDefault();
+    openListMenu(tab, event.clientX, event.clientY);
+  });
+  bindLongPress(view, tabSelector, tab => openListMenu(tab));
+  bindDragReorder(view, tabSelector, {
+    axis: 'x',
+    idOf: tab => tab.dataset.tab,
+    drop(id, before) {
+      const lists = pendingLists || currentLists();
+      const moved = placeBefore(lists, id, before);
+      if (moved.map(entry => entry.id).join() === lists.map(entry => entry.id).join()) return;
+      saveLists(moved, `Moved ${tabName($(`prs-${id}-title`))}.`);
+    },
   });
   // A press anywhere outside the Filters menu and its button closes it.
   document.addEventListener('pointerdown', event => {
@@ -2094,6 +2559,11 @@ function wireView(view) {
       return;
     }
     if (event.target.getAttribute?.('role') !== 'tab') return;
+    if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+      event.preventDefault();
+      openListMenu(event.target);
+      return;
+    }
     const tabs = visibleTabs();
     const at = tabs.indexOf(event.target);
     const next = { ArrowRight: at + 1, ArrowLeft: at - 1, Home: 0, End: tabs.length - 1 }[event.key];
@@ -2141,6 +2611,7 @@ export function showPrManager(hash = '#prs') {
 
 export function hidePrManager() {
   active = false;
+  closeListMenu();
   clearTimeout(timer);
   closeSetup();
   request?.abort();

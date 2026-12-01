@@ -56,7 +56,7 @@ def main():
         parser.print_help()
         return 1
     if args.test:
-        result = apns.notify(config_dir, devices, 'Orc', 'Notifications from this Mac are working.', url='#bots/orchestrator')
+        result = apns.notify(config_dir, devices, 'Orc', 'Notifications from this Mac are working.')
         if result['sent']:
             print('Sent to %d phone%s.' % (result['sent'], '' if result['sent'] == 1 else 's'))
         if result['failed']:

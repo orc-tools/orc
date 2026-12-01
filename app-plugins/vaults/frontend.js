@@ -1,6 +1,7 @@
 import { $, announce, esc, relativeStamp } from '/js/core.js';
 import { outsideMarkdownHtml } from '/js/user-markdown.js';
 import { launchSetupLabel } from '/js/model-picker.js';
+import { ATTACH_ACCEPT, ATTACH_ICON } from '/js/prompt-composer.js';
 import '/js/effort-slider.js';
 import qrcode from '/vendor/orc-qr.min.js';
 import {
@@ -20,6 +21,14 @@ const BUILD_POLL_MS = 1500;
 const IDLE_POLL_MS = 15000;
 const FRAME_SWAP_MS = 4000;
 const ASK_MAX = 8000;
+// What one ask carries, and the most a file may hold: a run's own limits
+// (ATTACHMENTS_MAX in vault_store.py, MAX_BYTES and MAX_VIDEO_BYTES in
+// ui/staged_images.py). The build reads each where Orc staged it.
+const ATTACHMENTS_MAX = 10;
+const PICTURE_MAX_BYTES = 10 * 1024 * 1024;
+const VIDEO_MAX_BYTES = 200 * 1024 * 1024;
+const isVideo = file => /^video\//.test(file?.type || '');
+const tooBig = file => file.size > (isVideo(file) ? VIDEO_MAX_BYTES : PICTURE_MAX_BYTES);
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const COG_ICON = `<svg ${ICON}><circle cx="12" cy="12" r="3.2"/><path d="M12 3v2.2M12 18.800V21M3 12h2.2M18.800 12H21M5.600 5.600l1.600 1.600M16.800 16.800l1.600 1.600M5.600 18.400l1.600-1.600M16.800 7.200l1.600-1.600"/></svg>`;
 // What the frame may do: run the page's own script. It opens no window, so a
@@ -107,6 +116,8 @@ let enterTimer = 0;
 let freshNote = '';
 let freshTimer = 0;
 let askDraft = '';
+// What a new vault's first build was to carry when it would not start, for its box.
+let askRestore = null;
 let cogOpen = false;
 let pollTimer = 0;
 let frameTimer = 0;
@@ -149,6 +160,7 @@ function resetDetailState() {
   newNoteDraft = '';
   renameDraft = null;
   askDraft = '';
+  askRestore = null;
   cogOpen = false;
   askedLink = null;
   syncJoin = false;
@@ -287,7 +299,15 @@ function render() {
   const textScroll = focused?.tagName === 'TEXTAREA' ? focused.scrollTop : 0;
   const scroll = view.scrollTop;
   const turns = turnsPlace();
+  const box = $('vault-ask-text');
+  const wrapper = box?.parentElement?.classList.contains('orc-attachment-field') ? box.parentElement : null;
+  const trayStatus = wrapper?.nextElementSibling?.classList.contains('orc-attachment-status') ? wrapper.nextElementSibling : null;
   $('vaults-body').innerHTML = html;
+  keepAskBox(box, wrapper, trayStatus);
+  if (askRestore && $('vault-ask-text')) {
+    window.orcRestoreAttachments?.($('vault-ask-text'), askRestore);
+    askRestore = null;
+  }
   view.scrollTop = scroll;
   keepTurnsPlace(turns);
   fitDockStack();
@@ -473,12 +493,13 @@ function templatesHtml(templates, picked) {
 
 function newDialogHtml() {
   return `<dialog id="vault-new-dialog" class="vault-dialog" aria-labelledby="vault-new-title">
-    <form method="dialog" data-vault-create>
+    <form method="dialog" data-vault-create data-orc-attach-drop>
       <h3 id="vault-new-title">New vault</h3>
       <p class="vault-note">Templates open with a finished page and built-in chat. You can change them as you go.</p>
       <label class="vault-field">Name<input id="vault-new-name" name="name" type="text" maxlength="60" autocomplete="off" required></label>
       <fieldset class="vault-templates" id="vault-new-templates"><legend>Start from</legend></fieldset>
       <label class="vault-field"><span id="vault-prompt-label">What should this page be?</span><textarea id="vault-new-prompt" name="prompt" rows="4" maxlength="${ASK_MAX}" placeholder="Leave empty to make the vault and build its page later."></textarea></label>
+      <div class="vault-new-attach">${attachButtonHtml('vault-new-prompt')}<span class="vault-note">Paste, drop or attach pictures and videos for its first build.</span></div>
       <div class="vault-new-builds" id="vault-new-builds"></div>
       <p id="vault-new-status" class="vault-status" role="status" aria-live="polite"></p>
       <div class="vault-dialog-actions">
@@ -573,6 +594,7 @@ function openNewDialog(templateId) {
   const templates = listData.templates || [];
   const picked = templates.some(item => item.id === templateId) ? templateId : templates[0]?.id;
   dialog.querySelector('form').reset();
+  clearAttached($('vault-new-prompt'));
   nameTouched = false;
   newPromptTouched = false;
   const status = $('vault-new-status');
@@ -597,12 +619,16 @@ async function createVault(form) {
   const prompt = String(data.get('prompt') || '').trim();
   const status = $('vault-new-status');
   status.className = 'vault-status';
-  if (!name) {
-    status.textContent = 'Name the vault first.';
+  const box = $('vault-new-prompt');
+  const attachments = attachedTo(box);
+  const stop = (text, focus) => {
+    status.textContent = text;
     status.classList.add('is-error');
-    $('vault-new-name')?.focus();
-    return;
-  }
+    focus?.focus();
+  };
+  if (!name) return stop('Name the vault first.', $('vault-new-name'));
+  if (attachments.length && !prompt) return stop('Say what to do with what you attached.', box);
+  if (window.orcTextareaUploading?.(box)) return stop('Wait for the attachment to finish adding.');
   const submit = $('vault-new-submit');
   submit.disabled = true;
   status.textContent = 'Creating…';
@@ -621,7 +647,10 @@ async function createVault(form) {
   }
   const vault = result.data.vault;
   // The vault exists either way; a build that will not start is said on its screen.
-  const started = prompt ? await request(`${vaultUrl(vault.slug)}/build`, { prompt }) : null;
+  const started = prompt
+    ? await request(`${vaultUrl(vault.slug)}/build`, { prompt, ...(attachments.length ? { attachments } : {}) }) : null;
+  // A build that started reads them where they are; one that did not hands them to the vault's box.
+  clearAttached(box, { forget: false });
   submit.disabled = false;
   $('vault-new-dialog')?.close();
   if (listData) listData = { ...listData, vaults: [vault, ...(listData.vaults || []).filter(item => item.slug !== vault.slug)] };
@@ -630,6 +659,7 @@ async function createVault(form) {
   detail = started?.ok && started.data.vault ? started.data : result.data;
   if (started && !started.ok) {
     askDraft = prompt;
+    askRestore = attachments;
     sectionStatus.ask = { text: started.data.error || 'Could not start the build. Try again.', tone: 'error' };
   }
   announce(started?.ok ? `Created ${vault.name}. Building its page.` : `Created ${vault.name}.`);
@@ -655,6 +685,96 @@ function modelLabel(settings) {
 
 const buildEndedLine = vaultBuildEndedLine;
 
+// The paperclip and its file picker for the box `box`. The shared tray
+// (ATTACHMENTS_JS in ui/serve.py, which lists both vault boxes) takes the
+// files from there, as it takes a paste or a drop.
+function attachButtonHtml(box, disabled = false) {
+  return `<button type="button" class="vault-chat-tool vault-attach" data-vault-attach="${box}" aria-label="Attach pictures or videos" title="Attach pictures or videos" ${disabled ? 'disabled' : ''}>${ATTACH_ICON}</button>
+    <input type="file" accept="${ATTACH_ACCEPT}" multiple hidden data-vault-file="${box}">`;
+}
+
+const attachedTo = box => (box && window.orcTextareaAttachments?.(box)) || [];
+
+// Hands `files` to the box's tray, leaving out any a vault cannot keep and
+// saying why.
+function attachTo(box, files) {
+  const room = ATTACHMENTS_MAX - attachedTo(box).length;
+  const big = files.filter(tooBig);
+  const fits = files.filter(file => !tooBig(file)).slice(0, Math.max(0, room));
+  const limits = 'Pictures take up to 10 MB and videos up to 200 MB.';
+  const why = big.length
+    ? `${big.length === 1 ? big[0].name || 'That file' : `${big.length} files`} ${big.length === 1 ? 'is' : 'are'} too large. ${limits}`
+    : fits.length < files.length ? `One ask carries at most ${ATTACHMENTS_MAX} files.` : '';
+  if (why) {
+    if (box.id === 'vault-new-prompt') {
+      const status = $('vault-new-status');
+      status.textContent = why;
+      status.className = 'vault-status is-error';
+    } else setStatus('ask', why, 'error');
+    announce(why);
+  }
+  if (fits.length) window.orcAttachFiles?.(box, fits);
+}
+
+// A paste into a vault's box, or a drop anywhere on the card around it,
+// before the shared tray takes it all: files over the limit or past the
+// count are held back here.
+const BOXES = '#vault-ask-text, #vault-new-prompt';
+function onAttachCapture(event) {
+  const box = event.target.closest?.(BOXES)
+    || (event.type === 'drop' ? event.target.closest?.('[data-orc-attach-drop]')?.querySelector(BOXES) : null);
+  const files = [...(event.clipboardData?.files || event.dataTransfer?.files || [])];
+  if (!box || box.disabled || !files.length) return;
+  if (!files.some(tooBig) && attachedTo(box).length + files.length <= ATTACHMENTS_MAX) return;
+  event.target.closest?.('[data-orc-attach-drop]')?.classList.remove('orc-attachment-drop');
+  event.preventDefault();
+  event.stopPropagation();
+  attachTo(box, files);
+}
+
+// Staged uploads a box let go of before any build read them are not needed again.
+function forgetStaged(references) {
+  for (const reference of references) {
+    fetch(`/api/attachments/${encodeURIComponent(reference.split('/').pop())}`, { method: 'DELETE' }).catch(() => {});
+  }
+}
+
+function clearAttached(box, { forget = true } = {}) {
+  if (!box) return;
+  if (forget) forgetStaged(attachedTo(box));
+  window.orcClearAttachments?.(box);
+}
+
+// A render writes the ask box anew, and the shared tray keeps its pictures on
+// the box it wrapped. So the box, with its tray, stays across renders of the
+// same vault and takes the new one's settings.
+function keepAskBox(old, wrapper, status) {
+  const fresh = $('vault-ask-text');
+  if (!old || !fresh || old === fresh || old.dataset.vaultSlug !== fresh.dataset.vaultSlug) return;
+  for (const name of ['placeholder', 'aria-describedby', 'maxlength']) old.setAttribute(name, fresh.getAttribute(name) || '');
+  old.disabled = fresh.disabled;
+  if (old.value !== fresh.value) old.value = fresh.value;
+  const kept = wrapper || old;
+  fresh.replaceWith(kept);
+  if (status) kept.after(status);
+}
+
+// What one turn of the conversation carried: a file in Orc's attachments
+// folder by its full path, or, from before, one kept beside the page.
+function turnPicturesHtml(paths) {
+  if (!paths?.length) return '';
+  const url = path => (path.startsWith('/')
+    ? `/api/attachments/${encodeURIComponent(path.split('/').pop())}`
+    : `/api/vaults/${encodeURIComponent(detailSlug)}/page/${path.split('/').map(encodeURIComponent).join('/')}`);
+  return `<span class="vault-chat-pics">${paths.map(path => (/\.(mp4|mov|webm)$/i.test(path)
+    ? `<video src="${esc(url(path))}" controls preload="metadata" aria-label="Attached video"></video>`
+    : `<button type="button" class="vault-chat-pic" data-vault-picture="${esc(url(path))}" aria-label="Open the attached picture"><img src="${esc(url(path))}" alt="" loading="lazy"></button>`)).join('')}</span>`;
+}
+
+function openPicture(src) {
+  window.postMessage({ type: 'orc-lightbox', items: [{ src, alt: 'Attached picture', label: 'Attachment' }], i: 0 }, location.origin);
+}
+
 function askHtml() {
   const building = isBuilding();
   const sending = busy === 'ask';
@@ -662,9 +782,10 @@ function askHtml() {
   const exists = detail.vault?.page?.exists;
   return `<form class="vault-ask${building ? ' is-building' : ''}" data-vault-ask aria-labelledby="vault-ask-label">
     <label id="vault-ask-label" class="sr-only" for="vault-ask-text">${exists ? 'What should change on this page?' : 'What should this page be?'}</label>
-    <textarea id="vault-ask-text" rows="1" maxlength="${ASK_MAX}" aria-describedby="vault-said" placeholder="${exists ? 'Change this page: add a win, move a section, restyle it…' : 'Describe the page you want…'}" ${sending ? 'disabled' : ''}>${esc(askDraft)}</textarea>
+    <textarea id="vault-ask-text" data-vault-slug="${esc(detailSlug)}" rows="1" maxlength="${ASK_MAX}" aria-describedby="vault-said" placeholder="${exists ? 'Change this page: add a win, move a section, restyle it…' : 'Describe the page you want…'}" ${sending ? 'disabled' : ''}>${esc(askDraft)}</textarea>
     <div class="vault-ask-foot">
       <button type="button" class="vault-ask-model" id="vault-ask-model" data-vault-cog="model" title="Change the model this page builds with"><span class="sr-only">Model: </span>${esc(modelLabel(settings))}</button>
+      ${attachButtonHtml('vault-ask-text', sending)}
       <span class="vault-ask-hint" aria-hidden="true">⏎ builds · ⇧⏎ new line</span>
       ${building
     ? `<button type="button" class="settings-btn-inline vault-danger" id="vault-stop" data-vault-stop ${busy === 'stop' ? 'disabled' : ''}>${busy === 'stop' ? 'Stopping…' : 'Stop'}</button>`
@@ -808,14 +929,14 @@ function chatHtml() {
       <button type="button" class="vault-chat-pill${building ? ' is-building' : ''}" id="vault-chat-grow" data-vault-chat-small="false">${CHAT_ICON}<span>${building ? 'Building…' : 'Chat'}</span>${building ? '<span class="vault-pulse" aria-hidden="true"></span>' : ''}</button>
     </div>`;
   }
-  const state = vaultPageState(detail);
+  const state = vaultPageState(detail, '', { inOrc: true });
   const turns = history ? `<ol class="vault-chat-turns" id="vault-chat-turns" aria-label="The conversation so far">${state.turns.length
     ? state.turns.map(turn => `<li class="vault-chat-turn">
-        <p class="vault-chat-asked">${turn.from ? `<span class="vault-tag">${esc(turn.from)}</span> ` : ''}${esc(turn.asked)}</p>
+        <p class="vault-chat-asked">${turn.from ? `<span class="vault-tag">${esc(turn.from)}</span> ` : ''}${esc(turn.asked)}${turnPicturesHtml(turn.attachments)}</p>
         <p class="vault-chat-reply${turn.failed ? ' is-error' : ''}${turn.pending ? ' is-pending' : ''}">${esc(turn.pending ? `${state.activity}…` : turn.reply)}</p>
       </li>`).join('')
     : '<li class="vault-note">Nothing asked yet. What you ask, and what it answers, shows here.</li>'}</ol>` : '';
-  return `<section class="vault-float vault-chat${history ? ' has-history' : ''}" id="vault-chat" style="${style}" aria-labelledby="vault-chat-title">
+  return `<section class="vault-float vault-chat${history ? ' has-history' : ''}" id="vault-chat" style="${style}" aria-labelledby="vault-chat-title" data-orc-attach-drop>
     <div class="vault-chat-head">
       <button type="button" class="vault-chat-tool vault-chat-grip" id="vault-chat-grip" data-vault-grip="chat" aria-label="Move the chat" title="Drag, or press the arrow keys, to move the chat">${GRIP_ICON}</button>
       <h3 class="vault-chat-title" id="vault-chat-title">Chat</h3>
@@ -1188,12 +1309,12 @@ async function mutate(section, url, body, { saved, apply }) {
 
 // Starts a build of `prompt`, from Orc's box or the page's own. Returns the
 // error to show, or '' once it started.
-async function startBuild(prompt) {
+async function startBuild(prompt, attachments = []) {
   const slug = detailSlug;
   busy = 'ask';
   delete sectionStatus.ask;
   render();
-  const result = await request(`${vaultUrl(slug)}/build`, { prompt });
+  const result = await request(`${vaultUrl(slug)}/build`, { prompt, ...(attachments.length ? { attachments } : {}) });
   busy = '';
   if (slug !== detailSlug || !active) return 'The vault was closed.';
   // A poll that left before this did must not put the older answer back.
@@ -1214,14 +1335,25 @@ async function startBuild(prompt) {
 async function ask() {
   if (busy || !detailSlug || isBuilding()) return;
   const prompt = askDraft.trim();
+  const box = $('vault-ask-text');
   if (!prompt) {
-    setStatus('ask', 'Say what to build first.', 'error');
+    setStatus('ask', attachedTo(box).length ? 'Say what to do with what you attached.' : 'Say what to build first.', 'error');
     boxOrButton()?.focus();
     return;
   }
+  // A file still uploading has no reference yet, and would be left behind.
+  if (box && window.orcTextareaUploading?.(box)) {
+    setStatus('ask', 'Wait for the attachment to finish adding.', 'error');
+    return;
+  }
+  const attachments = attachedTo(box);
   keepFocus = 'vault-ask-text';
-  const failed = await startBuild(prompt);
-  if (!failed) askDraft = '';
+  const failed = await startBuild(prompt, attachments);
+  if (!failed) {
+    askDraft = '';
+    // The build reads them where Orc staged them, so they stay there.
+    if (box?.isConnected) clearAttached(box, { forget: false });
+  }
   keepFocus = 'vault-ask-text';
   render();
   if (!failed) schedulePoll();
@@ -1690,6 +1822,8 @@ function onClick(event) {
   const target = event.target.closest('button');
   if (!target || target.disabled) return;
   if (target.dataset.vaultNew !== undefined) openNewDialog(target.dataset.vaultNew || undefined);
+  else if (target.dataset.vaultAttach) target.parentElement.querySelector(`[data-vault-file="${target.dataset.vaultAttach}"]`)?.click();
+  else if (target.dataset.vaultPicture) openPicture(target.dataset.vaultPicture);
   else if (target.dataset.vaultCog !== undefined) openCog(target.dataset.vaultCog);
   else if (dragged && target.dataset.vaultGrip) dragged = false;
   else if (target.matches('[data-vault-dock]')) {
@@ -1801,7 +1935,13 @@ function updateCount(countId, saveId, text, limit) {
 
 function onChange(event) {
   const target = event.target;
-  if (target.name === 'template' && target.closest('#vault-new-dialog')) pickTemplate(target.value);
+  if (target.dataset?.vaultFile) {
+    const box = $(target.dataset.vaultFile);
+    const files = [...(target.files || [])];
+    target.value = '';
+    if (box && files.length) attachTo(box, files);
+    box?.focus({ preventScroll: true });
+  } else if (target.name === 'template' && target.closest('#vault-new-dialog')) pickTemplate(target.value);
   else if (target.id === 'vault-model') chooseModel(target);
   else if (target.id === 'vault-new-model') pickNewModel(target);
   else if (target.id === 'vault-effort') saveSettings({ effort: target.value }, 'model', 'Effort saved.');
@@ -1959,6 +2099,8 @@ function wire(view) {
   view.addEventListener('submit', onSubmit);
   view.addEventListener('keydown', onKeydown);
   view.addEventListener('pointerdown', onPointerdown);
+  view.addEventListener('paste', onAttachCapture, true);
+  view.addEventListener('drop', onAttachCapture, true);
 }
 
 export function showVaults(hash = '#vaults') {

@@ -7,6 +7,7 @@ import {
   SKILL_MD_LIMIT,
   cadenceLine,
   detectSkillInputKind,
+  divergedCopies,
   filterSkills,
   headline,
   listSections,
@@ -48,11 +49,17 @@ function statusHtml(state, section) {
   return `<p id="skills-${section}-status" class="skills-status${entry.tone ? ` is-${entry.tone}` : ''}" role="status" aria-live="polite">${esc(entry.text || '')}</p>`;
 }
 
+// relativeStamp for the middle of a sentence: "checked yesterday at 10:00",
+// but a weekday keeps its capital ("edited Tuesday at 10:00").
+function stampInSentence(date) {
+  return relativeStamp(date).replace(/^(Just now|Yesterday)/, word => word.toLowerCase());
+}
+
 function relativeOrNever(iso) {
   if (!iso) return 'Not checked yet';
   const dt = new Date(iso);
   if (!Number.isFinite(dt.getTime())) return 'Not checked yet';
-  return `Checked ${relativeStamp(dt).replace(/^./, c => c.toLowerCase())}`;
+  return `Checked ${stampInSentence(dt)}`;
 }
 
 export function addHintHtml(text) {
@@ -199,7 +206,7 @@ function footRegion(state) {
   const settings = snapshot.settings || {};
   const ignored = Number(snapshot.summary?.ignored) || 0;
   const cadence = cadenceLine(settings.lastUpdateCheckAt, settings.updateCheckInterval || 'daily', Date.now(),
-    dt => relativeStamp(dt).replace(/^./, c => c.toLowerCase()));
+    stampInSentence);
   return `<div class="skills-foot">
     <span>${esc(cadence)}</span>
     <span class="skills-foot-acts">
@@ -291,27 +298,35 @@ function conflictRegion(state) {
   if (!skill || skill.kind === 'orc-plugin') return '';
   if (variants.length <= 1 && skill.syncStatus !== 'conflict') return '';
   const manage = canManage(state);
-  const syncing = state.busyKey === 'resolve';
+  const busy = state.busyKey ? 'disabled' : '';
   const unique = uniqueLines(variants.map(v => v.preview || ''));
+  const { intro, cards: words } = divergedCopies(variants);
   const cards = variants.map((v, index) => {
-    const preferId = v.holders?.[0]?.id || 'store';
+    const digest = String(v.digest || '');
     const lines = String(v.preview || '').split('\n').map((line, row) =>
       `<span class="skills-line${unique[index][row] ? ' is-unique' : ''}">${esc(line) || ' '}</span>`).join('');
     const differs = unique[index].filter(Boolean).length;
+    const edited = v.mtime ? ` · edited ${esc(stampInSentence(new Date(v.mtime * 1000)))}${v.newest ? ', newest' : ''}` : '';
+    const card = words[index];
+    const whereId = `skills-variant-where-${index}`;
+    const buttons = card.actions.map(action => {
+      const key = `keep:${digest}:${action.everywhere ? 'all' : 'here'}`;
+      return `<button type="button" class="settings-btn-inline${action.primary ? ' skills-primary' : ''}" data-act="keep-copy" data-digest="${esc(digest)}" data-everywhere="${action.everywhere}" aria-describedby="${whereId}" ${busy}>${state.busyKey === key ? 'Keeping…' : esc(action.label)}</button>`;
+    }).join('');
     return `<div class="skills-variant">
       <div class="skills-variant-head">
-        <span class="skills-variant-holders">${(v.holders || []).map(h => `<span class="skills-tag">${esc(h.label)}</span>`).join('')}</span>
-        <span class="skills-variant-meta"><code class="skills-mono" translate="no">${esc(String(v.digest || '').slice(0, 8))}</code> · ${esc(skillsSizeLabel(v.totalBytes))} · ${v.fileCount} ${plural(v.fileCount, 'file')}${differs ? ` · ${differs} ${plural(differs, 'line')} only here` : ''}</span>
+        <span class="skills-variant-holders" id="${whereId}"><span class="skills-variant-where">${esc(card.where)}</span>${card.tags.map(tag => `<span class="skills-tag">${esc(tag)}</span>`).join('')}</span>
+        <span class="skills-variant-meta"><code class="skills-mono" translate="no">${esc(digest.slice(0, 8))}</code> · ${esc(skillsSizeLabel(v.totalBytes))} · ${v.fileCount} ${plural(v.fileCount, 'file')}${edited}${differs ? ` · ${differs} ${plural(differs, 'line')} only here` : ''}</span>
       </div>
       <pre class="skills-variant-pre">${lines}</pre>
-      ${manage ? `<button type="button" class="settings-btn-inline skills-primary" data-act="prefer" data-source="${esc(preferId)}" ${syncing ? 'disabled' : ''}>${syncing ? 'Syncing…' : 'Use this copy &amp; sync all'}</button>` : ''}
+      ${manage ? `<div class="skills-variant-actions">${buttons}</div>` : ''}
     </div>`;
   }).join('');
 
   return `<section class="skills-panel is-conflict" aria-labelledby="skills-conflict-title">
     <div class="skills-panel-head">
       <h3 id="skills-conflict-title">Diverged copies</h3>
-      <p>Instances hold different versions of this skill. Sync all harnesses keeps ${skill.inStore ? 'the canonical store copy' : 'the most recently edited copy'}, or pick another copy here. Any replaced directory is backed up to <code class="skills-mono" translate="no">${esc(TRASH_PATH)}</code>.</p>
+      <p>${esc(intro)} Pick the one to keep. A copy you remove or replace is backed up to <code class="skills-mono" translate="no">${esc(TRASH_PATH)}</code>, and one Undo puts it back.</p>
     </div>
     ${variants.length ? `<div class="skills-variants">${cards}</div>` : '<p class="skills-note">One or more symlinks are broken on disk. Sync all harnesses repairs them.</p>'}
   </section>`;

@@ -56,7 +56,16 @@ floating chat remember where you left them on this Mac.
   chat floats at the foot to start with. Type a change, such as "put this
   quarter's goals first" or "add a win: shipped the new editor", and press
   **Build**. **Show conversation** lists the last 6 things you asked and what
-  each build answered. Drag it by its handle (or focus the handle and press
+  each build answered. To show the build a picture or a video, paste it,
+  drop it anywhere on the chat or pick it with the paperclip; **First
+  change** in New vault takes them too. As in a run's chat, a picture is at
+  most 10 MB, a video at most 200 MB, and up to 10 go with one ask. The file
+  stays in Orc's attachments folder and the build reads it there, so you can
+  ask about it without adding it to the vault. When you ask for it on the
+  page, the build refers to it and Orc copies it beside the page in
+  `page/attachments/` once the build ends, if it is 5 MB or less; that copy
+  goes with Undo and syncs like the page's other files (one over 1 MB stays
+  on this Mac). Drag the chat by its handle (or focus the handle and press
   the arrow keys) to put it anywhere, or shrink it to a **Chat** button.
 
 ### Light and dark

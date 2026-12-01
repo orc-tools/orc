@@ -11,7 +11,7 @@ import { CARD_FOLD_TIMING } from './chat-card.js';
 import { CHAT_KEY, announce, esc, startWorkLabel, submitChord } from './core.js';
 import { sessionModelBadge, sessionModelBadgeHtml } from './launch-options.js';
 import { reducedMotion } from './motion.js';
-import { ATTACH_ICON, composerText, promptComposerHtml } from './prompt-composer.js';
+import { ATTACH_ICON, IMAGE_ACCEPT, composerText, limitTrayImages, promptComposerHtml, trayImages } from './prompt-composer.js';
 import { readSessionDraft, saveSessionDraft } from './session-draft.js';
 
 const NOTES_ARTIFACT = 'planning/planning.html';
@@ -30,7 +30,6 @@ export const planPictureNotes = new WeakMap();
 const CONTEXT = 80;
 // Images one note may carry: FEEDBACK_IMAGES_MAX in ui/serve.py.
 export const NOTE_IMAGES_MAX = 6;
-const IMAGE_ACCEPT = 'image/png,image/jpeg,image/gif,image/webp,image/bmp,image/avif';
 const ANSWER_LABELS = {
   applied: 'Changed', answered: 'Answered', declined: 'Not changed',
   'needs-input': 'Needs your answer', 'stale-anchor': 'Could not find this part', failed: 'Failed',
@@ -157,6 +156,22 @@ export function planNotesModel(state, { historyOnly = false } = {}) {
 export function feedbackBatchModel(state, batchId) {
   const batch = (state?.batches || []).find(entry => entry?.id === batchId);
   return batch ? sentBatch(state, batch) : null;
+}
+
+// First readable line a notes handoff badge previews: the overall message
+// when the batch carries one, otherwise the first note with text. Newlines
+// and repeated spaces collapse to single spaces; image-only or missing
+// batches return ''.
+export function feedbackBatchPreview(batch) {
+  if (!batch) return '';
+  const collapse = text => String(text || '').replace(/\s+/g, ' ').trim();
+  const overall = collapse(batch.overallNote);
+  if (overall) return overall;
+  for (const item of batch.items || []) {
+    const body = collapse(item?.body);
+    if (body) return body;
+  }
+  return '';
 }
 
 const batchReplies = state => new Map((state?.events || [])
@@ -492,30 +507,13 @@ const missingImage = (failure, images) => (/not an attached image/.test(failure)
 // is on its way, when the server still has to copy them.
 function noteImageBox(box, field, picker, sending) {
   field.dataset.orcAttachmentKey = `plan-note:${++boxes}`;
-  const attached = () => window.orcTextareaAttachments?.(field) || [];
-  const roomFor = files => {
-    const room = NOTE_IMAGES_MAX - attached().length;
-    if (files.length > room) announce(`A note holds at most ${NOTE_IMAGES_MAX} images`);
-    return [...files].slice(0, Math.max(0, room));
-  };
+  const attached = () => trayImages(field);
+  const limit = limitTrayImages(box, { max: NOTE_IMAGES_MAX, fieldFor: () => field, holder: 'A note' });
   picker.addEventListener('change', () => {
-    const files = roomFor(picker.files || []);
+    limit.attach(field, picker.files || []);
     picker.value = '';
-    if (files.length) window.orcAttachFiles?.(field, files);
     field.focus({ preventScroll: true });
   });
-  const overLimit = event => {
-    const items = [...(event.clipboardData?.items || event.dataTransfer?.items || [])]
-      .filter(item => item.kind === 'file');
-    if (!items.length || items.length <= NOTE_IMAGES_MAX - attached().length) return;
-    // Captured before the shared paste and drop handlers, which take them all.
-    event.preventDefault();
-    event.stopImmediatePropagation();
-    const files = roomFor(event.dataTransfer?.files || items.map(item => item.getAsFile()).filter(Boolean));
-    if (files.length) window.orcAttachFiles?.(field, files);
-  };
-  box.addEventListener('paste', overLimit, true);
-  box.addEventListener('drop', overLimit, true);
   return {
     attached,
     // Images in a box put away without a note are thrown away; `kept` is true

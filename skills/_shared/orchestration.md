@@ -17,6 +17,14 @@ you pass. Every other role stays on the coordinator's plan: the same agent and
 account. Never hand the user a delegation form or require them to name child
 agents.
 
+Work the user asks you to start as a run of its own ("start a plan for X",
+"spin up a run to fix Y", "get this PR reviewed") is never a task: a worker
+ends as Done with no plan page, Start work or Ship. Open each one with
+`orc-start-run "<what to do>" ["<another>" ...]` (its `--help` names
+`--build`, `--review` and the plan and `--build-*` choices), and never press
+Start work or Ship for the user. A request only to start runs takes no
+branch: open them, link them, and end the turn.
+
 ## Keep fan-out small
 
 Every worker on the coordinator's own login draws on its one usage limit, and

@@ -112,7 +112,7 @@ export function startShipWhenDone() {
   });
 
   // One button per Chat; `view` is the last state the server sent for its run.
-  let button = null, view = null, saving = false, latest = null;
+  let button = null, buttonTooltip = null, view = null, saving = false, latest = null, loadVersion = 0;
   setInterval(() => {
     if (offered() && view?.enabled && !saving && button?.isConnected && latest) load(latest);
   }, RECHECK_MS);
@@ -121,11 +121,13 @@ export function startShipWhenDone() {
     if (!button || !latest) return;
     if (!offered()) {
       button.hidden = true;
+      buttonTooltip?.refresh();
       latest.setPlanStart(false);
       latest.setStatus('', 'error');
       return;
     }
     button.hidden = latest.mode === 'readonly' || !view || view.available === false;
+    if (button.hidden) buttonTooltip?.refresh();
     const on = !!view?.enabled;
     // Chat keeps the last answer until the server's arrives.
     if (view) latest.setPlanStart(on);
@@ -138,10 +140,12 @@ export function startShipWhenDone() {
 
   const load = async context => {
     if (!offered()) return;
+    const version = ++loadVersion;
     try {
       const response = await fetch(stateUrl(context.runId), { cache: 'no-store' });
       const body = response.ok ? await response.json() : null;
-      if (latest?.runId === context.runId && !saving) view = body;
+      if (version !== loadVersion || latest?.runId !== context.runId || saving) return;
+      view = body;
     } catch (_) {
       return;
     }
@@ -150,7 +154,8 @@ export function startShipWhenDone() {
 
   const toggle = async () => {
     const context = latest;
-    if (!offered() || !context || !view || saving) return;
+    if (!offered() || !context || !view || view.available === false || saving) return;
+    loadVersion += 1;
     const enabled = !view.enabled;
     const before = view;
     saving = true;
@@ -184,7 +189,10 @@ export function startShipWhenDone() {
   };
 
   const render = context => {
-    if (latest?.runId !== context.runId) view = null;
+    if (latest?.runId !== context.runId) {
+      view = null;
+      loadVersion += 1;
+    }
     latest = context;
     if (!button || !button.isConnected || button.parentElement !== context.slot) {
       button = document.createElement('orc-icon-button');
@@ -198,7 +206,7 @@ export function startShipWhenDone() {
       button.addEventListener('mousedown', event => event.preventDefault());
       button.addEventListener('click', toggle);
       context.slot.prepend(button);
-      iconButtonTooltip(button, { detail: chatTooltipDetail });
+      buttonTooltip = iconButtonTooltip(button, { detail: chatTooltipDetail });
     }
     paint();
     if (offered()) load(context);

@@ -204,11 +204,13 @@ class WebSocket:
 
 
 def terminal_cwd(meta: dict[str, Any]) -> str | None:
-    """The first of the run's worktree, its recorded checkout, and its main
-    repository that still exists. A merged run's worktree is usually gone, and
-    its repoPath with it; the terminal then opens in the main repository."""
+    """The first of the run's worktree, its recorded checkout, its main
+    repository, and a No project run's own folder that still exists. A
+    merged run's worktree is usually gone, and its repoPath with it; the
+    terminal then opens in the main repository."""
     worktree = meta.get("worktree") if isinstance(meta.get("worktree"), dict) else {}
-    for path in (worktree.get("path"), meta.get("repoPath"), meta.get("mainRepoPath")):
+    for path in (worktree.get("path"), meta.get("repoPath"), meta.get("mainRepoPath"),
+                 meta.get("workspace")):
         if isinstance(path, str) and path and os.path.isdir(path):
             return path
     return None

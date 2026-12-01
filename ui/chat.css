@@ -90,7 +90,14 @@ button.chat-system-badge:focus-visible { outline: 2px solid var(--badge-color); 
 .chat-system-badge svg { width: 12px; height: 12px; flex: none; }
 /* Orc handing a batch of notes to the session (notesHandoffHtml in
    ui/js/chat.js): its badge opens to the notes and Orc's answers. */
+.chat-notes-badge { max-width: min(80%, 560px); box-sizing: border-box; }
 .chat-notes-badge .chat-chevron { width: 12px; height: 12px; color: currentColor; opacity: .7; }
+.chat-notes-label { flex: none; }
+.chat-notes-sep { flex: none; opacity: .6; }
+.chat-notes-preview {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-weight: 400; color: color-mix(in srgb, var(--badge-color) 28%, var(--text));
+}
 .chat-notes { display: grid; gap: 8px; width: min(80%, 560px); font-size: 13px; line-height: 1.5; }
 .chat-notes-overall { margin: 0; color: var(--heading); white-space: pre-wrap; overflow-wrap: anywhere; }
 .chat-notes-loading { margin: 0; color: var(--muted-strong); font-size: 12px; }
@@ -964,6 +971,22 @@ a.chat-pr-update:hover { background: color-mix(in srgb, var(--accent) 14%, trans
 .chat-done-note { margin: 2px 0 0; color: var(--muted-strong); font-size: 12px; font-weight: 400; line-height: 1.4; }
 .chat-done-sep[hidden], .chat-done-stages[hidden], .chat-done-note[hidden] { display: none; }
 .chat-done-actions { display: flex; flex: none; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.chat-done-push[hidden] { display: none; }
+/* Push to PR's split button (push-split.js), in the done bar and the review
+   round's card: both push choices with a line each, the default ticked, then
+   Change the default… under a rule. */
+.push-split .push-choice {
+  display: flex; align-items: flex-start; gap: 8px; max-width: 18rem; padding: 7px 10px 7px 8px;
+  border-radius: 6px; color: var(--text); font-weight: 400; text-align: start;
+}
+.push-split .push-choice[aria-checked="true"] { background: var(--chip); }
+.push-split .push-choice:not([aria-checked="true"]) .push-choice-tick { visibility: hidden; }
+.push-split .push-choice-settings { padding-inline-start: 29px; color: var(--muted-strong); font-size: 13px;
+  border-top: 1px solid var(--border); border-radius: 0 0 6px 6px; }
+.push-choice-tick { flex: none; margin-top: 3px; color: var(--green-text); }
+.push-choice-text { display: grid; gap: 1px; min-width: 0; }
+.push-choice-name { color: var(--heading); font-size: 13px; font-weight: 600; line-height: 1.4; }
+.push-choice-line { color: var(--muted-strong); font-size: 12px; line-height: 1.4; }
 /* On a phone the buttons sit beside the title, so the steps and the note under
    them get the card's full width. The steps take their own line, so the dot
    that separates them from the title on one line goes: wrapped, it hung alone

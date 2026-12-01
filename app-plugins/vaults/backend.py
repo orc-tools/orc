@@ -220,10 +220,15 @@ class Service:
         return True
 
     def _send(self, handler, slug, body, kind):
-        handler._respond(200, body, kind, {
+        headers = {
             "Cache-Control": "no-store", "Content-Security-Policy": page_policy(handler.headers.get("Host"), slug),
             "X-Frame-Options": "SAMEORIGIN",
-            "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer"})
+            "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer"}
+        if kind.startswith("video/"):
+            # WebKit plays a video only from a server that answers byte ranges.
+            handler.deliver(body, kind, extra_headers=headers)
+        else:
+            handler._respond(200, body, kind, headers)
         return True
 
     def serve_page(self, handler, slug, path):
@@ -358,8 +363,8 @@ class Service:
             return None, None
         slug, action = match[1], match[2]
         if action == "/build":
-            only(data, "prompt")
-            self.builder.start(slug, data.get("prompt"))
+            only(data, "prompt", "attachments")
+            self.builder.start(slug, data.get("prompt"), attachments=data.get("attachments"))
         elif action == "/stop":
             only(data)
             self.builder.stop(slug)

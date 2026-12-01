@@ -113,8 +113,14 @@ LINK_HOSTS_MAX = 40
 # What the page route serves, by suffix. Anything else in page/ stays unserved.
 PAGE_TYPES = {".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".json": "application/json",
               ".txt": "text/plain", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg",
-              ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".ico": "image/x-icon"}
+              ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".ico": "image/x-icon",
+              ".avif": "image/avif", ".bmp": "image/bmp",
+              ".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm"}
 PAGE_FILE_MAX_BYTES = 5 * 1024 * 1024
+# Where the pictures and videos the user attaches in the chat are kept,
+# beside the page so it can show them, and the most one ask carries.
+ATTACHMENTS = "attachments"
+ATTACHMENTS_MAX = 10
 # The most one file may hold to sync (vault_sync.py): the Worker keeps it in one D1 value.
 SYNC_FILE_MAX_BYTES = 1000000
 PAGE_FILES_MAX = 200
@@ -778,6 +784,36 @@ class Store:
         if found.stat().st_size > PAGE_FILE_MAX_BYTES:
             raise VaultError(413, "%s is over %s." % (path, _size(PAGE_FILE_MAX_BYTES)))
         return found.read_bytes(), kind
+
+    def place_attachments(self, slug, paths):
+        """Copy beside the page, into page/attachments/, each file at
+        ``paths`` (pictures and videos the user attached, where Orc staged
+        them) that the page refers to as attachments/<name> and that a page
+        file may hold, and return their places in page/. They sync like any
+        other page file."""
+        with self._locked():
+            folder = self._folder(slug)
+            try:
+                text = self._inside(folder, "%s/%s" % (PAGE, PAGE_INDEX)).read_text(encoding="utf-8", errors="replace")
+            except (OSError, VaultError):
+                return []
+            directory = self._inside(folder, "%s/%s" % (PAGE, ATTACHMENTS))
+            placed = []
+            for path in paths:
+                name = os.path.basename(path)
+                place = "%s/%s" % (ATTACHMENTS, name)
+                if (not SEGMENT.fullmatch(name) or os.path.splitext(name)[1].lower() not in PAGE_TYPES
+                        or place not in text):
+                    continue
+                with contextlib.suppress(OSError):
+                    if os.path.getsize(path) > PAGE_FILE_MAX_BYTES:
+                        continue
+                    directory.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(path, directory / name)
+                    placed.append(place)
+            if placed:
+                self._touch(folder)
+        return placed
 
     # ---------- Settings: what Orc acts on, kept where the page's builder cannot write ----------
 

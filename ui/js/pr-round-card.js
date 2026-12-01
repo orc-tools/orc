@@ -1,12 +1,14 @@
 import { esc } from './core.js';
 import { rememberReviewCard, roundCards } from './pr-review-card.js';
 import { prPushButton, prPushPending, prRepliesPending } from './run-presentation.js';
+import { pushSplitHtml } from './push-split.js';
 
 // A PR feedback round finishes in Chat. Once the agent has acted on the
 // user's answers (skills/orc-pr, "PR feedback round"), this card sums the
 // round up in two rows (how many comments, a count per outcome, who left
 // them) and holds the round's one GitHub write: Push comments & commits (or
-// Push commits, when Settings say so). After the push it shrinks to one line.
+// Push commits, when Settings say so), with both in its arrow's menu for one
+// click. After the push it shrinks to one line.
 // The threads and their replies, editable until they post, live in the PR
 // comments tab, which the card links to rather than repeating.
 // The card shares the chat's question slot (#answer-card) with Answer mode's
@@ -45,12 +47,14 @@ export function prRoundCardPushed(run) {
 // Chat sends the click's request and reports it here, so the button reads
 // Pushing… (dimmed, ignoring clicks) while it is out, and the card says
 // Pushed once it lands. `state` is 'sending', then 'done' or 'failed';
-// `already` says an earlier click had already pushed the round.
-export function notePrRoundPush(run, state, { already = false } = {}) {
+// `already` says an earlier click had already pushed the round, and
+// `postReplies` what the click asked for when a menu pick overrode Settings.
+export function notePrRoundPush(run, state, { already = false, postReplies: picked } = {}) {
   const entry = roundCards.get(run.id);
   if (!entry) return;
   if (state === 'sending') {
-    const { action, postReplies } = actionFor(run.meta);
+    const { action, postReplies: byDefault } = actionFor(run.meta);
+    const postReplies = picked ?? byDefault;
     const threads = entry.round?.threads || [];
     entry.pushing = { action, postReplies, commit: run.meta.prFeedback?.commit ?? null,
       short: entry.round?.commit || String(run.meta.prFeedback?.commit || '').slice(0, 7),
@@ -102,8 +106,8 @@ export function syncPrRoundCard(host, run, isCurrent) {
 
 function actionFor(meta) {
   if (prPushPending(meta)) {
-    const { label, postReplies } = prPushButton(meta);
-    return { action: 'push', label, postReplies };
+    const { label, postReplies, choosable } = prPushButton(meta);
+    return { action: 'push', label, postReplies, choosable };
   }
   return { action: 'post-replies', label: 'Push comments', postReplies: true };
 }
@@ -162,7 +166,7 @@ function cardHtml(run, entry) {
   const threads = round?.threads || [];
   const count = threads.length;
   if (prRoundCardPushed(run)) return pushedLine(run, entry, count);
-  const { action, label, postReplies } = actionFor(meta);
+  const { action, label, postReplies, choosable } = actionFor(meta);
   const pushing = meta.status === 'running' && entry.sent;
   const replies = threads.filter(thread => thread.reply && !thread.reply.posted).length;
   const heading = count ? `${commentsText(count)} ready to ${action === 'push' ? 'push' : 'answer'}` : 'Review fixes ready to push';
@@ -175,7 +179,8 @@ function cardHtml(run, entry) {
     <div class="prr-top"><span class="prr-dot" aria-hidden="true"></span><strong>${heading}</strong>${outcomeChips(threads)}${who ? `<span class="prr-who">${esc(who)}</span>` : ''}</div>
     ${!count && entry.error ? `<p class="prr-note">${esc(entry.error)} The PR comments tab has the details.</p>` : ''}
     <div class="prr-foot">${entry.pushing ? progressFoot(entry)
-      : `<orc-button variant="primary" size="compact" data-chat-action="${action}"${pushing ? ' disabled' : ''}>${pushing ? (action === 'push' ? 'Pushing…' : 'Posting…') : label}</orc-button><span>${detail}</span>`}${threadsLink(run, replies ? 'Read or edit replies in PR comments' : 'Read the threads in PR comments')}</div>
+      : `${action === 'push' && choosable && !pushing ? pushSplitHtml({ label })
+        : `<orc-button variant="primary" size="compact" data-chat-action="${action}"${pushing ? ' disabled' : ''}>${pushing ? (action === 'push' ? 'Pushing…' : 'Posting…') : label}</orc-button>`}<span>${detail}</span>`}${threadsLink(run, replies ? 'Read or edit replies in PR comments' : 'Read the threads in PR comments')}</div>
   </div>`;
 }
 
@@ -189,7 +194,7 @@ function paint(host, run, entry) {
   host.hidden = !entry.round && !entry.error;
   host.innerHTML = host.hidden ? '' : cardHtml(run, entry);
   if (following) scroller.scrollTop = scroller.scrollHeight;
-  host.querySelectorAll('.prr-foot [data-chat-action]').forEach(button => {
+  host.querySelectorAll('.prr-foot [data-chat-action]:not([data-chat-action="push-settings"])').forEach(button => {
     // Chat's own handler sends the push; the card only notes that it went.
     button.addEventListener('click', () => { entry.sent = true; }, { capture: true });
   });

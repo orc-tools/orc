@@ -156,12 +156,24 @@ def check_body_budget(lines: list[str], sections: list[tuple[str, int, int]], er
     for title, start, _end in sections:
         if title in EXEMPT_FROM_BODY:
             exempt_from = min(exempt_from, start)
+    qa_lines = {
+        index for title, start, end in sections if title in QA_HEADINGS for index in range(start, end)
+    }
     counted = 0
     in_details = False
-    for line in lines[:exempt_from]:
+    for index, line in enumerate(lines[:exempt_from]):
         stripped = line.strip()
-        # Test data in a collapsed <details> block is exempt, like screenshots.
-        if stripped.lower().startswith("<details"):
+        # A QA step's test data in a collapsed <details> block is exempt, like
+        # screenshots. Anywhere else a collapsed block hides what the reviewer
+        # should read, so it is refused rather than exempt.
+        if stripped.lower().startswith("<details") and not in_details:
+            if index not in qa_lines:
+                summary = re.search(r"<summary>(.*?)</summary>", stripped, re.IGNORECASE)
+                label = summary.group(1).strip() if summary else stripped
+                errors.append(
+                    f'collapsed <details> outside ### QA: "{label[:70]}" — only a QA step\'s '
+                    "seed data goes in one; write the rest as visible lines"
+                )
             in_details = True
         if in_details:
             in_details = not stripped.lower().endswith("</details>")

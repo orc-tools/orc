@@ -193,14 +193,14 @@
 }
 
 /* Everything in the sidebar is a frosted tile on the shell. */
-:root[data-pocket] :is(#sidebar-head, #search-wrap, #sidebar-status, #merge-selection-bar, #sidebar-usage, #radio-now, #sidebar-footer) {
+:root[data-pocket] :is(#sidebar-head, #search-wrap, #sidebar-status, #sidebar-usage, #radio-now, #sidebar-footer) {
   border: 1px solid var(--pocket-frost-line); border-radius: 12px;
   background: var(--pocket-frost);
 }
 :root[data-pocket] #sidebar-head { margin: 12px 12px 6px; padding: 7px 10px 7px 12px; }
 :root[data-pocket] #search-wrap { margin: 0 12px 8px; padding: 3px 4px; border-radius: 99px; }
 :root[data-pocket] #search-wrap orc-input { --orc-radius-sm: 99px; }
-:root[data-pocket] :is(#sidebar-status, #merge-selection-bar) { margin: 0 12px 6px; }
+:root[data-pocket] #sidebar-status { margin: 0 12px 6px; }
 :root[data-pocket] :is(#sidebar-usage, #radio-now, #sidebar-footer) { margin: 6px 12px 0; }
 :root[data-pocket] #sidebar-footer { margin-bottom: 12px; }
 /* A tile stops above a phone's home indicator, not under it. */

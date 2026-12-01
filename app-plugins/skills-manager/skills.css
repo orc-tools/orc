@@ -211,7 +211,10 @@ button.skills-where:hover, .skills-where[aria-expanded="true"] { border-color: v
 .skills-variants { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 10px; }
 .skills-variant { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); min-width: 0; }
 .skills-variant-head { display: grid; gap: 6px; }
-.skills-variant-holders { display: flex; flex-wrap: wrap; gap: 4px; }
+.skills-variant-holders { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.skills-variant-where { margin-right: 4px; color: var(--heading); font-size: 13px; font-weight: 600; }
+.skills-variant-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.skills-variant-actions .settings-btn-inline { flex: 1 1 auto; }
 .skills-variant-meta { font-size: 11.5px; color: var(--muted-strong); font-variant-numeric: tabular-nums; }
 .skills-variant-pre { flex: 1; margin: 0; padding: 8px 0; max-height: 300px; overflow: auto; border: 1px solid var(--border); border-radius: 6px; background: var(--code); color: var(--text); font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
 .skills-line { display: block; padding: 0 10px; }

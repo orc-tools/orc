@@ -1,5 +1,5 @@
 {
-  "apiVersion": 2,
+  "apiVersion": 3,
   "about": "What Orc promises a theme. Removing or renaming anything here is a breaking change: it needs a \"Theme changes\" entry in distribution/CHANGELOG.md and a higher apiVersion. bin/orc-theme-surface checks both. A theme's own names start with its id (--<id>-…, .<id>-…, #<id>-…) and are never Orc's.",
   "tokens": {
     "palette": [
@@ -84,6 +84,10 @@
       {
         "name": "--accent-strong",
         "what": "The accent on filled controls"
+      },
+      {
+        "name": "--accent-calm",
+        "what": "A quieter accent for glows and focus rims, such as the settle's glow on the Settled heading; --accent when unset"
       },
       {
         "name": "--red-text",
@@ -650,10 +654,6 @@
         "what": "Radio's now-playing strip"
       },
       {
-        "name": "merge-selection-bar",
-        "what": "The bar shown while runs are selected for merging"
-      },
-      {
         "name": "content",
         "what": "The run page's main column"
       },
@@ -1160,6 +1160,10 @@
       {
         "name": "data-suppress-focus-ring",
         "what": "On .newconv-prompt when its focus ring is hidden for a pointer click"
+      },
+      {
+        "name": "data-settle-arriving",
+        "what": "On <html> while a settle's leaving page still covers the next screen; hold the composer's focus rim at rest until it goes"
       },
       {
         "name": "data-part",

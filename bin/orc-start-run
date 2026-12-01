@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""Start other runs for the user, nested under this run, or list them.
+
+    orc-start-run [--run-dir <run-dir>] "<what to do>" ["<another>" ...]
+                  [--build | --review] [--project <name-or-path>]
+                  [--agent <agent>] [--model <model>] [--effort <effort>]
+                  [--fast on|off|ultrafast] [--permission-mode <mode>] [--account <account>]
+                  [--build-agent <agent>] [--build-model <model>] [--build-effort <effort>]
+                  [--build-fast on|off|ultrafast] [--build-permission-mode <mode>]
+                  [--build-account <account>]
+    orc-start-run --list [--run-dir <run-dir>]
+
+A run calls this only when the user plainly asks it to start other work
+("start a plan for X", "spin up a run to fix Y", "get this PR reviewed",
+"look into Z in its own run"), never on its own and never as an Orchestrate
+worker task: a worker task ends as Done with no page of its own. Each item
+opens as its own run, as the composer would, nested under this run, in this
+run's project unless `--project` names another:
+
+- by default a plan run, as the composer's Start: it stops at its plan for
+  the user to press Start work, or answers an item that is only a question;
+- `--build` a run that builds straight away and stops at Ship, only when the
+  user said to skip the plan;
+- `--review` a review of each item, a pull request link.
+
+`--agent`, `--model`, ... choose what runs each one; the `--build-*` choices
+are what a plan's Start work builds with. The user starts each build and
+ships each run: this run never does. Orc notes in this run's Chat when a
+plan is ready, when a build starts, reaches Ship or ships, when a review is
+done and when a question is answered; `--list` shows where each one is.
+"""
+
+import argparse
+import json
+import os
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
+
+import run_dir_args  # noqa: E402
+
+TOOL = "orc-start-run"
+STAGES = {"plan-ready": "plan ready", "at-ship": "at Ship"}
+
+
+def port():
+    return int(os.environ.get("ORC_UI_PORT") or 4173)
+
+
+def post(run_id, payload):
+    url = "http://127.0.0.1:%d/runs/%s/child-runs" % (port(), urllib.parse.quote(run_id, safe=""))
+    req = urllib.request.Request(url, data=json.dumps(payload).encode(), method="POST",
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=300) as response:
+            return json.loads(response.read())
+    except urllib.error.HTTPError as exc:
+        try:
+            detail = json.loads(exc.read()).get("error") or str(exc)
+        except (ValueError, AttributeError):
+            detail = str(exc)
+        raise ValueError(detail) from exc
+    except urllib.error.URLError as exc:
+        raise ValueError("Orc could not be reached: %s" % exc.reason) from exc
+
+
+def fast_value(value):
+    return {"on": True, "off": False}.get(value, value)
+
+
+def choices(args, prefix=""):
+    found = {}
+    for key, flag in (("agent", "agent"), ("model", "model"), ("effort", "effort"),
+                      ("fast", "fast"), ("permissionMode", "permission_mode"),
+                      ("claudeAccount", "account")):
+        value = getattr(args, prefix + flag)
+        if value is not None:
+            found[key] = fast_value(value) if key == "fast" else value
+    return found
+
+
+def show(run_id, reply):
+    runs = reply.get("runs") or []
+    if not runs:
+        print("This run has opened no runs.")
+        return
+    for run in runs:
+        print("%-7s %-12s %s  %s" % (run.get("kind") or "", STAGES.get(run.get("stage"), run.get("stage")),
+                                     run["runId"], run.get("title") or ""))
+        for build in run.get("builds") or []:
+            print("    build %s  %s  %s" % (build["runId"], build.get("status") or "",
+                                            build.get("phase") or ""))
+    print("http://127.0.0.1:%d/#%s" % (port(), run_id))
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog=TOOL)
+    run_dir_args.add_arguments(parser)
+    parser.add_argument("items", nargs="*", help="what each run does, one per item")
+    parser.add_argument("--list", action="store_true", help="show the runs this run opened")
+    kind = parser.add_mutually_exclusive_group()
+    kind.add_argument("--build", dest="kind", action="store_const", const="build",
+                      help="build straight away, only when the user said to skip the plan")
+    kind.add_argument("--review", dest="kind", action="store_const", const="review",
+                      help="review each item, a pull request link")
+    parser.add_argument("--project", help="the configured project: folder name or path")
+    for prefix, side in (("", "runs each one"), ("build_", "builds a plan after Start work")):
+        flag = "--" + prefix.replace("_", "-")
+        parser.add_argument(flag + "agent", help="the agent that " + side)
+        parser.add_argument(flag + "model")
+        parser.add_argument(flag + "effort")
+        parser.add_argument(flag + "fast", choices=("on", "off", "ultrafast"))
+        parser.add_argument(flag + "permission-mode")
+        parser.add_argument(flag + "account", help="the Claude account, such as .claude-work")
+    args = parser.parse_args(argv)
+    run_dir, status = run_dir_args.resolve(args, TOOL)
+    run_id = Path(run_dir).name
+    try:
+        if args.list:
+            return show(run_id, post(run_id, {"list": True}))
+        items = [item.strip() for item in args.items if item.strip()]
+        if not items:
+            raise SystemExit("%s: say what to start" % TOOL)
+        if status in ("complete", "merged", "merged-to-parent", "cancelled"):
+            raise SystemExit("%s: this run has finished and cannot open runs" % TOOL)
+        payload = {"items": items}
+        if args.kind:
+            payload["kind"] = args.kind
+        if args.project:
+            payload["project"] = args.project
+        for key, prefix in (("plan", ""), ("build", "build_")):
+            found = choices(args, prefix)
+            if found:
+                payload[key] = found
+        reply = post(run_id, payload)
+    except ValueError as exc:
+        raise SystemExit("%s: %s" % (TOOL, exc))
+    for child in reply.get("runIds") or []:
+        print("Opened run %s: http://127.0.0.1:%d/#%s" % (child, port(), child))
+    for error in reply.get("errors") or []:
+        print("Could not open %s" % error, file=sys.stderr)
+    stop = {"build": "stops at Ship for the user; do not ship it",
+            "review": "reviews its pull request"}.get(
+        args.kind, "stops at its plan for the user to press Start work; do not start it")
+    print("Each one %s. Orc notes in this Chat as each one moves on; `%s --list` shows "
+          "where each one is." % (stop, TOOL))
+
+
+if __name__ == "__main__":
+    main()

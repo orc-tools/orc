@@ -31,7 +31,8 @@
 
 When a single-repo run already has an open PR (`meta.prUrl`, `meta.prUrls`, or `source: "pr"` `meta.sourceUrl`) and receives `Present action (<run-id>): push to the linked PR` (legacy `Recap action`) or direct explicit chat consent:
 
-- Refuse when no linked PR exists or `meta.delivery` is set; if `meta.prFeedback.state == "awaiting-push"`, follow **Push comments & commits** in [references/pr-feedback-and-ci.md](pr-feedback-and-ci.md) instead.
+- With no linked PR, a request to push to one that `gh pr list --head <branch> --state open` finds is still consent: link it with `orc-worktree link-pr --run-dir "$RUN_DIR" --url <url>` and push. When nothing is found or `link-pr` refuses, say why in one line; never answer a push request by waiting for a Ship choice.
+- Refuse when `meta.delivery` is set; if `meta.prFeedback.state == "awaiting-push"`, follow **Push comments & commits** in [references/pr-feedback-and-ci.md](pr-feedback-and-ci.md) instead.
 - Commit stray `branch` edits in `repoPath`, then run `git push origin <branch>` (never force-push or push the default branch; `Everything up-to-date` is success).
-- Then follow Settings > Push to a PR under **Push with no review round** in [pr-feedback-and-ci.md](pr-feedback-and-ci.md): with **Push comments & commits**, reply to and react 👍 on the review comments the push fixes; with **Push commits**, make no other GitHub write.
+- Then follow **Push with no review round** in [pr-feedback-and-ci.md](pr-feedback-and-ci.md): with **Push comments & commits** (`..., then reply to and react 👍 on the review comments those commits fix`), reply to and react 👍 on the review comments the push fixes; with **Push commits** (`...: commits only, leave the review comments for Push comments`), make no other GitHub write. The choice the message names wins over Settings > Push to a PR, which decides only for a message that names neither.
 - Reopen the final gate and print the PR link.

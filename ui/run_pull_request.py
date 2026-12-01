@@ -20,6 +20,7 @@ from typing import Any, Callable
 from run_lifecycle import SHIP_GATE_PHASES
 import github_cli
 import integrations
+from linked_pr import PASTED_PULL_URL_RE
 import settings_backup
 import zerohands_review
 from stat_cache import keep_recent
@@ -113,9 +114,8 @@ def linked_urls(meta: dict[str, Any], read_start_prompt: Callable[[], str | None
 
 
 # A request that is nothing but one PR link, such as "Review PR 8904" pasted as
-# its URL. A tab of the PR (/files) or a query still names the same PR.
-SINGLE_PR_LINK_RE = re.compile(
-    r"https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)(?:/[\w/-]*)?(?:[?#]\S*)?")
+# its URL.
+SINGLE_PR_LINK_RE = PASTED_PULL_URL_RE
 
 
 def single_pr_link(text: str | None) -> str | None:
@@ -471,6 +471,17 @@ def conflict_prompt(pr: dict[str, Any]) -> str:
             "into the branch, resolve each conflict keeping both sides' intent, run the repository's "
             "checks and stop before pushing." % (pr.get("headRef") or "the branch", base, pr["url"],
                                                  pr["title"], base))
+
+
+def conflict_run_prompt(pr: dict[str, Any]) -> str:
+    """The whole prompt for a run resolving `pr`'s conflict: the follow-up
+    line naming the run that built it, when one did, then conflict_prompt.
+    The PR page's button starts a run with it and a Do next row puts it in
+    the composer, so both say the same."""
+    built = pr.get("orcRun") or {}
+    # A local review did not build the PR, so it has no context to hand on.
+    parent = None if built.get("review") else built.get("runId")
+    return (BUILT_RUN_FOLLOW_UP % (parent, parent) if parent else "") + conflict_prompt(pr)
 
 
 def review_where(number: int | str, base_ref: str) -> str:

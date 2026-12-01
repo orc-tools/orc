@@ -13,7 +13,7 @@ import './scenes.js';
 import './activity.js';
 import './palette.js';
 import { bindSettingsSearch } from './secondary-screens.js';
-import './merge-plan.js';
+import './run-menu.js';
 import './project-order.js';
 import './sidebar-footer.js';
 // Paints the sidebar logo's face. Nothing else in core imports it now the
@@ -34,6 +34,7 @@ import { startProviderUsage } from './provider-usage.js';
 import { startTypingFx } from './typing-fx.js';
 import { startOrchestrate } from './orchestrate.js';
 import { startShipWhenDone } from './ship-when-done.js';
+import { startStorageWarning } from './storage-usage.js';
 import { arriveFromLaptop } from './laptop-switch.js';
 import { startImageMenu } from './image-menu.js';
 import { installTextStageLinks } from './text-stage.js';
@@ -55,6 +56,7 @@ startTypingFx();
 // before they arrive moves to its Presets tab when they do.
 startOrchestrate();
 startShipWhenDone();
+startStorageWarning();
 await startAppPlugins();
 // After plugins, so the first usage check already knows which plugin rows to expect.
 startProviderUsage();

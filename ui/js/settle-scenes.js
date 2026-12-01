@@ -68,9 +68,17 @@ export async function playSettle(settle, arrive) {
   // render beneath it before anything moves: its first render holds the main
   // thread for a few hundred milliseconds, and the page then vanishes over
   // the real next screen. The hashchange this causes must not end the scene.
+  // data-settle-arriving lets a theme hold the composer's focus rim at rest
+  // until the page has gone, so it never lights up through the leaving page.
+  const root = document.documentElement;
+  const arrived = () => { delete root.dataset.settleArriving; };
+  root.dataset.settleArriving = '';
   arrive();
   await painted();
-  if (scene.ended) return true;
+  if (scene.ended) {
+    arrived();
+    return true;
+  }
   const lifted = `scale(${LIFT_SCALE})`;
   const whole = { duration: LIFT_MS + VANISH_MS, fill: 'forwards' };
   const lifting = LIFT_MS / (LIFT_MS + VANISH_MS);
@@ -102,11 +110,12 @@ export async function playSettle(settle, arrive) {
     card?.remove();
   }, () => {});
   vanish.finished.then(() => {
+    arrived();
     // The page and its shade end invisible, and the page copy would only slow
     // every frame of the landing.
     sheet.remove();
     shade.remove();
-  }, () => {});
+  }, arrived);
   return true;
 }
 
@@ -325,10 +334,10 @@ function settleScene(target, ms, style, build) {
     ${stillCopies('.orc-settle-scene *')}
     .orc-settle-halo, .orc-settle-glow { position:absolute; }
     ${style}
-    .orc-settle-halo { border-radius:6px; opacity:0; background:color-mix(in srgb,var(--accent,#78a9c2) 20%,transparent);
-      box-shadow:0 0 0 1px color-mix(in srgb,var(--accent,#78a9c2) 45%,transparent),0 0 22px color-mix(in srgb,var(--accent,#78a9c2) 32%,transparent); }
+    .orc-settle-halo { border-radius:6px; opacity:0; background:color-mix(in srgb,var(--accent-calm,var(--accent,#78a9c2)) 20%,transparent);
+      box-shadow:0 0 0 1px color-mix(in srgb,var(--accent-calm,var(--accent,#78a9c2)) 45%,transparent),0 0 22px color-mix(in srgb,var(--accent-calm,var(--accent,#78a9c2)) 32%,transparent); }
     .orc-settle-glow { width:160px; height:160px; margin:-80px 0 0 -80px; border-radius:50%; opacity:0;
-      background:radial-gradient(closest-side,color-mix(in srgb,var(--accent,#78a9c2) 55%,transparent),transparent); }
+      background:radial-gradient(closest-side,color-mix(in srgb,var(--accent-calm,var(--accent,#78a9c2)) 55%,transparent),transparent); }
   </style>`;
   const part = (parent, name, rect) => {
     const node = document.createElement('div');
@@ -456,7 +465,7 @@ function landSettled(motion) {
   if (!head) return;
   if (!motion) {
     if (animationsOff()) return;
-    const accent = share => `color-mix(in srgb,var(--accent) ${share}%,transparent)`;
+    const accent = share => `color-mix(in srgb,var(--accent-calm,var(--accent)) ${share}%,transparent)`;
     head.animate([
       { background: accent(22), boxShadow: `0 0 0 1px ${accent(40)}`, color: 'var(--heading)' },
       { background: 'transparent', boxShadow: '0 0 0 1px transparent' },

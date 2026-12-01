@@ -106,6 +106,17 @@ DEFAULTS = {
 }
 VISIBLE_LISTS = ("now", "waiting", "reviewed", "own", "stale", "team-reviews")
 BOARD_COLUMNS = ("repo", "author", "size", "ticket", "checks")
+# A saved board: the defaults above by id, and lists of your own with a
+# `list-` id. pr-filters.js and board-lists.js hold the same shapes.
+CUSTOM_LIST_ID = re.compile(r"list-[a-z0-9]{1,32}")
+BOARD_LISTS_MAX = 40
+LIST_NAME_MAX = 80
+LIST_DESCRIPTION_MAX = 240
+LIST_FILTER_TEXT_MAX = 200
+STATUS_FILTERS = ("checks", "changes", "conflict", "approved", "draft")
+UPDATED_FILTERS = ("any", "day", "week", "quiet")
+ADVANCED_FILTERS = ("words", "without", "repo", "author", "reviewer", "ref", "from", "to")
+FILTER_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 # First match wins, so a PR that is approved but has new feedback or a
 # conflict lands in Needs your action; the page shows Ready to merge first.
 DEFAULT_SECTIONS = [
@@ -364,6 +375,96 @@ def validate_choices(value, field, allowed=None, required=False):
     return list(dict.fromkeys(choices))
 
 
+def _tidy(value, field, limit):
+    if not isinstance(value, str):
+        raise PrManagerError(400, "%s must be text." % field)
+    return " ".join(value.split())[:limit]
+
+
+def normalize_list_filters(value):
+    """A list's filters, keeping only what is set. The page fills in the rest."""
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise PrManagerError(400, "A list's filters must be an object.")
+
+    def strings(key):
+        items = value.get(key) or []
+        if not isinstance(items, list) or len(items) > 50:
+            raise PrManagerError(400, "A list's %s filter must be a list." % key)
+        return list(dict.fromkeys(_tidy(item, "A list's %s filter" % key, LIST_FILTER_TEXT_MAX)
+                                  for item in items if item))
+
+    filters = {
+        "repo": strings("repo"),
+        "author": [login.lower() for login in strings("author")],
+        "status": [item for item in strings("status") if item in STATUS_FILTERS],
+    }
+    if value.get("updated") in UPDATED_FILTERS[1:]:
+        filters["updated"] = value["updated"]
+    raw = value.get("advanced") or {}
+    if not isinstance(raw, dict):
+        raise PrManagerError(400, "A list's advanced filters must be an object.")
+    advanced = {}
+    for key in ADVANCED_FILTERS:
+        text = _tidy(raw.get(key) or "", "A list's %s filter" % key, LIST_FILTER_TEXT_MAX)
+        if key in ("from", "to") and not FILTER_DATE.fullmatch(text):
+            text = ""
+        if text:
+            advanced[key] = text
+    if advanced:
+        filters["advanced"] = advanced
+    return {key: item for key, item in filters.items() if item}
+
+
+def validate_board_lists(value):
+    """The board's lists in order. A default left out is deleted."""
+    if not isinstance(value, list) or len(value) > BOARD_LISTS_MAX:
+        raise PrManagerError(400, "boardLists must be a list of at most %d lists." % BOARD_LISTS_MAX)
+    lists, seen = [], set()
+    for item in value:
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+            raise PrManagerError(400, "Each list needs an id.")
+        list_id = item["id"]
+        custom = list_id not in VISIBLE_LISTS
+        if custom and not CUSTOM_LIST_ID.fullmatch(list_id):
+            raise PrManagerError(400, "Unknown list: %r." % list_id)
+        if list_id in seen:
+            raise PrManagerError(400, "The list %r appears twice." % list_id)
+        seen.add(list_id)
+        entry = {"id": list_id}
+        name = _tidy(item.get("name") or "", "A list's name", LIST_NAME_MAX)
+        if custom and not name:
+            raise PrManagerError(400, "Give each of your lists a name.")
+        if name:
+            entry["name"] = name
+        if item.get("description") is not None:
+            entry["description"] = _tidy(item["description"], "A list's description", LIST_DESCRIPTION_MAX)
+        filters = normalize_list_filters(item.get("filters"))
+        if filters:
+            entry["filters"] = filters
+        lists.append(entry)
+    return lists
+
+
+def read_board_lists(value):
+    """A saved board, skipping any entry this Orc cannot read (a hand edit, or
+    a default from a newer Orc) rather than dropping the board. Saving stays
+    strict."""
+    if not isinstance(value, list):
+        return None
+    lists, seen = [], set()
+    for item in value[:BOARD_LISTS_MAX]:
+        try:
+            entry = validate_board_lists([item])[0]
+        except PrManagerError:
+            continue
+        if entry["id"] not in seen:
+            seen.add(entry["id"])
+            lists.append(entry)
+    return lists
+
+
 BOARD_CHOICES = {
     "visibleLists": (VISIBLE_LISTS, True),
     "columns": (BOARD_COLUMNS, False),
@@ -385,6 +486,9 @@ def settings(config):
             result[field] = validate_choices(raw[field], field, allowed, required)
         except (KeyError, PrManagerError):
             result[field] = list(allowed) if allowed is not None else [result["slackChannel"]]
+    result["boardLists"] = read_board_lists(raw.get("boardLists"))
+    if result["boardLists"] is not None:
+        result["visibleLists"] = [entry["id"] for entry in result["boardLists"] if entry["id"] in VISIBLE_LISTS]
     if result["slackChannels"] and result["slackChannels"][0] != result["slackChannel"]:
         result["slackChannel"] = result["slackChannels"][0]
         result["slackChannelId"] = None
@@ -1967,6 +2071,8 @@ def assemble(state, opts, refreshing, now=None):
         "onboardingComplete": opts.get("repoScope") is not None,
         "repoScope": opts.get("repoScope"),
         "visibleLists": opts["visibleLists"],
+        # Null until you save a board; the page then orders the ticked lists.
+        "boardLists": opts.get("boardLists"),
         "columns": opts["columns"],
         "refreshing": refreshing,
         "fetchedAt": state.get("fetchedAt"),
@@ -2235,7 +2341,19 @@ class Manager:
         # The page reaches these rows through its sections; sending them
         # twice would double the payload.
         del snapshot["mine"]
+        self._attach_conflict_drafts(snapshot)
         return snapshot
+
+    def _attach_conflict_drafts(self, snapshot):
+        """Give each open PR that conflicts with its base the prompt its Do
+        next button puts in the composer, and the run Resolve the conflict
+        already started for it, if one is still going."""
+        for section in snapshot.get("sections") or ():
+            for row in section.get("items") or ():
+                if row.get("mergeable") != "CONFLICTING" or not row.get("url"):
+                    continue
+                row["conflictPrompt"] = run_pull_request.conflict_run_prompt(row)
+                row["conflictRun"] = self.conflict_run(row["url"])
 
     def watched(self):
         """The snapshot the assistant watches for PRs that need you. The
@@ -2533,6 +2651,7 @@ class Manager:
                 raise PrManagerError(400, "slackChannel must be a Slack channel name, such as review-requests.")
         choices = {field: validate_choices(raw_scope[field], field, allowed, required)
                    for field, (allowed, required) in BOARD_CHOICES.items() if field in raw_scope}
+        board_lists = validate_board_lists(raw_scope["boardLists"]) if "boardLists" in raw_scope else None
 
         source_changed = False
 
@@ -2545,6 +2664,13 @@ class Manager:
             if use_slack is not None:
                 pr_cfg["useSlack"] = use_slack
             pr_cfg.update(choices)
+            # The newer boardLists replaces the Layout step's old ticks, and
+            # ticks saved alone (by an older page) drop it.
+            if board_lists is not None:
+                pr_cfg["boardLists"] = board_lists
+                pr_cfg.pop("visibleLists", None)
+            elif "visibleLists" in choices:
+                pr_cfg.pop("boardLists", None)
             if "slackChannels" in choices:
                 primary = next(iter(choices["slackChannels"]), current["slackChannel"])
             else:
@@ -2575,6 +2701,26 @@ class Manager:
                 self._sources_changed = threading.Event()
                 self._details.clear()
             self.request_refresh(force=True, after_save=True)
+        return self.snapshot()
+
+    def save_board_lists(self, raw, update_config):
+        """Save the board's lists from its tabs: names, order, filters, deletions."""
+        if not isinstance(raw, dict) or "boardLists" not in raw:
+            raise PrManagerError(400, "Send boardLists.")
+        board_lists = validate_board_lists(raw["boardLists"])
+
+        def apply(config):
+            raw_cfg = config.get("prManager")
+            pr_cfg = dict(raw_cfg) if isinstance(raw_cfg, dict) else {}
+            pr_cfg["boardLists"] = board_lists
+            pr_cfg.pop("visibleLists", None)
+            config["prManager"] = pr_cfg
+            return config
+
+        try:
+            update_config(apply)
+        except OSError as error:
+            raise PrManagerError(500, "Could not save your lists: %s" % error) from None
         return self.snapshot()
 
     def prepare_review_worktree(self, project, repo, number, base_ref):
@@ -2636,10 +2782,8 @@ class Manager:
             if not review["available"]:
                 raise PrManagerError(409, review["reason"])
             built = detail.get("orcRun") or {}
-            # A local review did not build the PR, so it has no context to hand on.
             parent = None if built.get("review") else built.get("runId")
-            prompt = ((run_pull_request.BUILT_RUN_FOLLOW_UP % (parent, parent) if parent else "")
-                      + run_pull_request.conflict_prompt(detail))
+            prompt = run_pull_request.conflict_run_prompt(detail)
             try:
                 run_id = start_run(os.path.basename(review["project"]), "run", prompt, launch,
                                    parent_run=parent, pr={"url": detail["url"], "reason": "conflict"},

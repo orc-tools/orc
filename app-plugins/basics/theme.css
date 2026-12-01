@@ -18,6 +18,11 @@
   --basics-graphite: light-dark(#4b5563, #b4bcc8);
   --accent: var(--green);
   --accent-text: light-dark(color-mix(in srgb, var(--accent) 70%, var(--heading)), var(--accent));
+  /* By night, the accent eased into the border: the composer's focus rim and
+     the settle's glow, which should read as focus without glowing. By day the
+     accent is already quiet on white, and a paler rim would look fainter
+     than the resting one. Text and buttons keep the full accent. */
+  --accent-calm: light-dark(var(--accent), color-mix(in srgb, var(--accent) 50%, var(--border)));
   --blue-text: light-dark(#1c5db0, #74a9f7);
   /* Working keeps Orc's blue whatever the accent, so it never reads as Ready. */
   --state-working: var(--basics-blue);
@@ -86,18 +91,20 @@
   --nc-firefly-alpha: 0; --nc-mist-alpha-low: 0; --nc-mist-alpha-high: 0;
 }
 
-/* The composer is a plain box: no beam round its rim, and the accent when it has focus. */
+/* The composer is a plain box: no beam round its rim, and the calm accent
+   when it has focus. Arriving from a settle, the rim stays at rest while the
+   old page leaves over it (settle-scenes.js), then fades in. */
 :root[data-basics] .nc-beam { display: none; }
 @media (forced-colors: none) {
-  :root[data-basics] .newconv-prompt:has(textarea:focus) { border-color: var(--accent); }
+  :root[data-basics]:not([data-settle-arriving]) .newconv-prompt:has(textarea:focus) { border-color: var(--accent-calm); }
 }
 @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
   :root[data-basics] .newconv-prompt,
   :root[data-basics] .newconv-prompt:has(textarea:focus-visible):not([data-suppress-focus-ring]) {
     border-color: var(--typing-heat-rest);
     --typing-glow: none;
+    transition: border-color .3s ease-out, outline-color .16s ease-out, --typing-heat 1s ease-out;
   }
-  :root[data-basics] .newconv-prompt:has(textarea:focus) { border-color: var(--accent); }
 }
 
 /* Sticky notes sit square on the board: flat cards in a tint of the note's own colour. */

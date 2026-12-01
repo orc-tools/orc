@@ -24,7 +24,7 @@ When anything needs tidying, a box says how many skills and what **Sync all** do
 
 The list has a **Needs tidying** section and an **All good** section, filtered by All, Global or Project and a search. Each row says its state in words ("Missing in .agents", "Two different copies", "Twice in Codex", "Update ready", "In all 4"), and a skill that needs tidying carries its own fix (Link, Update, Remove duplicate or Keep newest, with the same Undo) and **Ignore**, which keeps that skill off your plate until its problem changes; the foot of the list counts ignored skills and shows them. Codex reads `~/.agents/skills` as well as its own folder, so when `.agents` holds the link Codex needs none of its own, and a second link in `~/.codex/skills` is a duplicate. A chip beside each name says where the skill lives; its menu moves a global skill into one project (its global links go), adds a project while keeping it global, or moves it back. The whole row opens the skill. The defaults (new Claude logins, update checks and Check now) open from **Defaults** at the foot of the list.
 
-A skill's own page holds the per-harness detail: its crest, its `SKILL.md` with the front matter as a table, where it is linked in each harness and project, its upstream source, and Remove, which removes at once and offers Undo. When copies have diverged, the page shows them side by side and marks the lines only one of them has.
+A skill's own page holds the per-harness detail: its crest, its `SKILL.md` with the front matter as a table, where it is linked in each harness and project, its upstream source, and Remove, which removes at once and offers Undo. When copies have diverged, the page shows them side by side, global copies and a project's own copy alike, says where each lives, when it was edited and which is newest, and marks the lines only one of them has. **Keep only this** keeps that copy where it is and removes the skill from the other places: on a project's card it removes the global copy, on the global card it removes the project's. **Use this in both** puts that copy in every place. A project's folder stays a real folder in its working tree; Orc never commits or pushes it. Either press backs up what it removes or replaces and offers one Undo.
 
 ## Features
 
@@ -45,6 +45,8 @@ orc-skills add owner/repo
 orc-skills sync --all
 orc-skills tidy            # what Sync all would fix, per skill
 orc-skills tidy --apply    # run it; prints an undo token
+orc-skills keep zh-qa rails   # keep the rails project's copy, remove the global one
+orc-skills keep zh-qa global --everywhere
 orc-skills undo <token>
 orc-skills check-updates
 orc-skills update --all

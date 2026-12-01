@@ -48,13 +48,9 @@ class Service:
         full = os.path.join(base, name)
         return full if os.path.realpath(full) == full else None
 
-    def store_staged_images(self, references, target, maximum):
-        """Copy composer uploads from the staged jail into the folder `target()`
-        makes. Returns `(names, error)`; nothing is copied unless all are good.
-
-        A copy rather than a move: the composer deletes its staged file when its
-        thumbnail is removed, and that must not take the stored image with it.
-        """
+    def _staged_image_bodies(self, references, maximum):
+        """`[(name, bytes)]` for composer uploads still in the staged jail, or
+        `(None, error)` naming the first that is not one."""
         if not isinstance(references, list) or len(references) > maximum \
                 or not all(isinstance(item, str) for item in references):
             return None, "images must be a list of at most %d attached images" % maximum
@@ -76,6 +72,27 @@ class Service:
             if staged_images.image_type(body) is None:
                 return None, "image is not a supported image: " + os.path.basename(reference)
             bodies.append((os.path.basename(source), body))
+        return bodies, None
+
+    def staged_image_paths(self, references, maximum):
+        """The paths of composer uploads a message references in place, as the
+        chat box sends them, after the same checks a copy gets. Returns
+        `(paths, error)`."""
+        bodies, error = self._staged_image_bodies(references, maximum)
+        if error:
+            return None, error
+        return [self.staged_attachment_path(name) for name, _body in bodies], None
+
+    def store_staged_images(self, references, target, maximum):
+        """Copy composer uploads from the staged jail into the folder `target()`
+        makes. Returns `(names, error)`; nothing is copied unless all are good.
+
+        A copy rather than a move: the composer deletes its staged file when its
+        thumbnail is removed, and that must not take the stored image with it.
+        """
+        bodies, error = self._staged_image_bodies(references, maximum)
+        if error:
+            return None, error
         names = []
         for name, body in bodies:
             try:

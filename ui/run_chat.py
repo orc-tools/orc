@@ -172,11 +172,13 @@ def gate_answers(text):
     answers, notes = [], None
     for line in re.split(r"\n(?=\d+\. |Notes: )", body):
         entry = GATE_ANSWER_LINE.fullmatch(line.strip())
+        # An answer's images show under the card (the message's attachments),
+        # so its words read without their paths.
         if entry and notes is None and int(entry.group(1)) == len(answers) + 1:
             answers.append({"question": clip(entry.group(2).strip() + "?", 2000),
-                            "answer": clip(entry.group(3).strip(), 4000)})
+                            "answer": clip(split_attachments(entry.group(3))[0].strip(), 4000)})
         elif line.startswith("Notes: ") and notes is None:
-            notes = clip(line[len("Notes: "):].strip(), 4000)
+            notes = clip(split_attachments(line[len("Notes: "):])[0].strip(), 4000)
         else:
             return None
     if not answers and notes is None:

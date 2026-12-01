@@ -8,7 +8,7 @@ from urllib.parse import parse_qs, urlsplit
 from . import pr_manager
 
 GET_ROUTES = ("/api/prs", "/api/prs/pr", "/api/prs/repos")
-POST_ROUTES = ("/api/prs/refresh", "/api/prs/review", "/api/prs/merge", "/api/prs/onboarding",
+POST_ROUTES = ("/api/prs/refresh", "/api/prs/review", "/api/prs/merge", "/api/prs/onboarding", "/api/prs/lists",
                "/api/prs/reviewer", "/api/prs/eyes", "/api/prs/resolve-conflict")
 
 
@@ -86,12 +86,22 @@ class Service:
                 return True
 
             if path == "/api/prs/onboarding":
-                data = handler.read_json_object(32 * 1024)
+                data = handler.read_json_object(64 * 1024)
                 if data is None:
                     handler.json_error(400, "expected a JSON object")
                     return True
                 snapshot = self._attach_proposals(
                     self._active_manager().save_repo_scope(data, self.context["update_config"]))
+                handler.send_body(json.dumps(snapshot).encode(), "application/json")
+                return True
+
+            if path == "/api/prs/lists":
+                data = handler.read_json_object(64 * 1024)
+                if data is None:
+                    handler.json_error(400, "expected a JSON object")
+                    return True
+                snapshot = self._attach_proposals(
+                    self._active_manager().save_board_lists(data, self.context["update_config"]))
                 handler.send_body(json.dumps(snapshot).encode(), "application/json")
                 return True
 

@@ -153,6 +153,7 @@
 }
 .nc-title.unplaced .nc-title-in, .nc-title:not(.unplaced) .nc-title-unplaced { display: none; }
 .nc-title:has(#nc-project-name:empty) { visibility: hidden; }
+#new-view[data-no-project] :is(.nc-startbar-evals, .nc-startbar-auto-merge, #nc-evals-panel) { display: none; }
 .nc-project-switch {
   margin: 0 -2px; padding: 0 2px; border: 0; border-radius: 6px; background: none;
   color: inherit; font: inherit; letter-spacing: inherit; cursor: var(--orc-cursor-pointer, pointer);

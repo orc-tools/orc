@@ -240,6 +240,11 @@ a.vault-stat:hover { border-color: var(--orange); }
 .vault-ask-model { padding: 2px 9px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg); color: var(--muted-strong); font: inherit; font-size: 12px; cursor: var(--orc-cursor-pointer, pointer); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .vault-ask-model:hover { border-color: var(--accent); color: var(--heading); }
 .vault-ask-hint { margin-left: auto; color: var(--muted-strong); font-size: 11.5px; white-space: nowrap; }
+/* The shared tray (ATTACHMENTS_JS in ui/serve.py) wraps the box and lets it be
+   dragged taller; this box grows with its text instead. */
+.vault-ask .orc-attachment-field > textarea { resize: none; }
+.vault-new-attach { display: flex; align-items: center; gap: 6px; margin-top: -4px; }
+.vault-new-attach .vault-note { margin: 0; font-size: 12px; }
 .vault-said { margin: 8px 2px 0; min-height: 20px; font-size: 13px; }
 .vault-said-line { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; margin: 0; padding: 8px 12px; border: 1px solid color-mix(in srgb, var(--orange) 45%, var(--border)); border-radius: 10px; background: var(--panel); color: var(--text); overflow-wrap: anywhere; }
 .vault-said-line strong { color: var(--heading); font-weight: 600; }
@@ -366,6 +371,11 @@ a.vault-stat:hover { border-color: var(--orange); }
 .vault-chat-turn p { margin: 0; padding: 7px 11px; border-radius: 12px; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; white-space: pre-wrap; max-width: 88%; }
 .vault-chat-asked { justify-self: end; background: var(--accent); color: var(--bg); border-bottom-right-radius: 4px; }
 .vault-chat-asked .vault-tag { vertical-align: 1px; }
+.vault-chat-pics { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.vault-chat-pic { display: block; padding: 0; border: 0; border-radius: 6px; background: none; cursor: zoom-in; }
+.vault-chat-pic img, .vault-chat-pics video { display: block; width: 132px; height: 84px; object-fit: cover; border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--bg) 35%, transparent); background: color-mix(in srgb, var(--bg) 20%, transparent); }
+.vault-chat-pic:focus-visible { outline: 2px solid var(--bg); outline-offset: 2px; }
 .vault-chat-reply { justify-self: start; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-bottom-left-radius: 4px; }
 .vault-chat-reply.is-error { color: var(--red-text); border-color: color-mix(in srgb, var(--red-text) 40%, var(--border)); }
 .vault-chat-reply.is-pending { color: var(--muted-strong); font-style: italic; }

@@ -1,4 +1,5 @@
 import { newRequestId } from './request-id.js';
+import { ATTACH_ACCEPT } from './prompt-composer.js';
 import { matchingRunDescription, showRepeatPrompt } from './repeat-prompt.js';
 import { focusChatComposer } from './chat.js';
 import { bindActivityNavigation, orcCloseOverlays } from './panel-navigation.js';
@@ -45,6 +46,7 @@ import { renderEmptyStateSlot } from './theme-components.js';
 import { factoryShowing, unmountFactory } from './secondary-screens.js';
 import { themeAllowsCharacterMotion } from './character-motion.js';
 import { parentAgent } from './control.js';
+import { mountStorageUsage, storageLimitOptionsHtml, storageUsageHtml, writeStorageLimit } from './storage-usage.js';
 import { $, CHAT_KEY, POWER_MODES, RUN_MODE_LABEL, announce, esc, focusRunDestination, gateNoun, isOrcApp, isQuestionRun, mergeWrappingUpUntil, powerModeOf, queueBuildsOnlyOf, runningLabel, reviewsForRun, runs, sessionActivity, setFocusRunDestination, setPowerMode, setQueueBuildsOnly, setRuns, setSidebarProjectOrder, showsMergedTerminalLabel, carrySoundState, soundKindForStates, soundStateOf, statusActivity, toast, CONTROL_KEY } from './core.js';
 import { activateSidebarRun, focusControl, projectIconHtml, releaseOpenRunRow, renderList, syncPriorityRuns, syncSettledRuns } from './filters.js';
 import { QA_CHAT_DEFAULT, QA_CHAT_EFFORTS, ncAgents, ncLaunchBackend, ncLaunchUnavailableReason, offersPermissionSwitch, permissionPreference, qaChatChoice } from './launch-options.js';
@@ -328,7 +330,8 @@ function showNewConversation(presetRunId, focusPrompt) {
   }
   const handoffProject = ncPrefillProject;
   ncPrefillProject = null;
-  if (handoffProject) newConvPendingProject = handoffProject;
+  // '' asks for No project; null leaves the choice to the preset or memory.
+  if (handoffProject !== null) newConvPendingProject = handoffProject;
   else if (preset) newConvPendingProject = preset.project;
   else newConvPendingProject ??= ncSavedProject();
   // Paint the name now from the project already known, so the heading does not
@@ -514,9 +517,11 @@ function ncRenderHeader(project = $('nc-project')?.value || '', { settled = ncAv
   const adding = !project && ncNoProjects();
   name.textContent = project ? ncProjectName(project) : adding ? 'Add a project' : 'No project';
   $('nc-switch-project').title = adding ? 'Add project' : 'Switch project';
-  // "What should we build in No project?" reads as a typo, so an unplaced
-  // composer asks the question on its own and leaves the switcher after it.
+  // With No project there is nothing to build, so an unplaced composer asks
+  // "What should Orc do?" on its own and leaves the switcher after it.
   $('nc-title').classList.toggle('unplaced', !project);
+  // Evals and Ship when done need a repository, so No project hides them.
+  $('new-view')?.toggleAttribute('data-no-project', !project);
 }
 
 function buildNewConversation(view, presetAgent) {
@@ -526,7 +531,7 @@ function buildNewConversation(view, presetAgent) {
     <div class="nc-scroll">
     <div class="newconv">
       <div class="nc-startbar">
-        <h2 id="nc-title" class="nc-title" tabindex="-1">What should we build<span class="nc-title-in"> in</span><span class="nc-title-unplaced">?</span> <button type="button" id="nc-switch-project" class="nc-project-switch" title="Switch project"><span id="nc-project-name"></span></button><span class="nc-title-in">?</span></h2>
+        <h2 id="nc-title" class="nc-title" tabindex="-1">What should <span class="nc-title-in">we build in</span><span class="nc-title-unplaced">Orc do?</span> <button type="button" id="nc-switch-project" class="nc-project-switch" title="Switch project"><span id="nc-project-name"></span></button><span class="nc-title-in">?</span></h2>
         ${promptComposerHtml({ id: 'nc-prompt', rows: 4, placeholder: 'Describe the task…', footer: `
             <div class="nc-startbar-config">
               <div class="newconv-field nc-startbar-model">
@@ -554,7 +559,7 @@ function buildNewConversation(view, presetAgent) {
             </div>
             <span class="nc-actions">
               <orc-icon-button id="nc-attach" label="Attach images or videos"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5l-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l8.6-8.6a3.7 3.7 0 0 1 5.2 5.2l-8.6 8.6a1.8 1.8 0 0 1-2.6-2.6l7.9-7.9"/></svg></orc-icon-button>
-              <input id="nc-attach-input" type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/bmp,image/avif,video/mp4,video/quicktime,video/webm" multiple hidden>
+              <input id="nc-attach-input" type="file" accept="${ATTACH_ACCEPT}" multiple hidden>
               <orc-split-button id="nc-start" size="compact" label="What Enter starts" menu-label="Choose what Enter starts">
                 <orc-button id="nc-send" size="compact" disabled>Plan</orc-button>
                 ${NC_START_CHOICES.map(choice => `<button type="button" slot="menu" role="menuitemradio" aria-checked="false" class="nc-start-choice" data-start-choice="${choice.key}"><svg class="nc-start-tick" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span class="nc-start-choice-text"><span class="nc-start-choice-name">${choice.name}</span><span class="nc-start-choice-line">${choice.line}</span></span></button>`).join('')}
@@ -846,14 +851,17 @@ function ncApplyProjects(projects, { provisional = false } = {}) {
   const wanted = newConvPendingProject;
   const has = path => projects.some(p => p.path === path);
   if (!provisional || has(wanted)) newConvPendingProject = null;
-  const target = wanted && has(wanted) ? wanted
+  const target = wanted === '' ? ''
+    : wanted && has(wanted) ? wanted
     : prev && has(prev) ? prev
       : (projects[0]?.path ?? '');
   if (target !== prev) {
     ncCloseRepeat();
     cancelDictation($('nc-prompt'));
   }
-  if (!provisional || has(wanted)) ncSaveProject(target);
+  // A draft sent to No project, such as Settings' Optimize, keeps the project
+  // you last worked in for the next New conversation.
+  if ((!provisional || has(wanted)) && wanted !== '') ncSaveProject(target);
   // `selected` in the markup, not a later `.value =`: <orc-select> mirrors
   // its light-DOM options into the shadow select on every sync, and that
   // mirror copies each option's `selected` — so a value assigned in the same
@@ -1147,16 +1155,13 @@ async function newConvSubmit(launchMode = 'orc', launchAction = 'start', { backg
   const repo = $('nc-project').value;
   const promptEl = $('nc-prompt');
   const status = $('nc-status');
-  if (!repo) {
-    if (ncProjectListPending()) return;
-    if (ncNoProjects()) {
-      ncHeldForProject = { launchMode, launchAction, options: { background } };
-      window.orcOpenAddProject?.();
-      return;
-    }
-    status.textContent = 'Pick a project first';
-    status.classList.remove('launching');
-    status.classList.add('error');
+  // An empty value is No project, a run in a folder of its own, once the
+  // list has loaded; until then the hint reads Loading projects…. A machine
+  // with no projects still adds one first.
+  if (!repo && ncProjectListPending()) return;
+  if (!repo && ncNoProjects()) {
+    ncHeldForProject = { launchMode, launchAction, options: { background } };
+    window.orcOpenAddProject?.();
     return;
   }
   if (canFinishDictation(promptEl)) {
@@ -1168,7 +1173,11 @@ async function newConvSubmit(launchMode = 'orc', launchAction = 'start', { backg
   }
   const meeting = promptMeeting();
   if (meeting) launchMode = 'orc';
-  const { agent, model, effort, fast, orchestration, orchestrationPreset, autoMerge, evals, mode, prompt, transport, tickets } = newConvInput(launchMode);
+  const { agent, model, effort, fast, orchestration, orchestrationPreset, autoMerge: chosenAutoMerge, evals: chosenEvals, mode, prompt, transport, tickets } = newConvInput(launchMode);
+  // No project hides Evals and Ship when done; a choice remembered from a
+  // project stays out of its launch rather than being refused.
+  const evals = repo ? chosenEvals : null;
+  const autoMerge = Boolean(repo) && chosenAutoMerge;
   const hasTicketImages = tickets.some(ticket => (ticket.images || []).length > 0);
   if (!prompt && !hasTicketImages && !meeting) return;
   if (ncSelection.blocker) {
@@ -1205,7 +1214,7 @@ async function newConvSubmit(launchMode = 'orc', launchAction = 'start', { backg
   const heldNotes = holdPluginNotes(tickets.filter(ticket => !ticket.sourceRun).map(ticket => ticket.id));
   promptEl.closest('.newconv-prompt')?.setAttribute('data-suppress-focus-ring', '');
   promptEl.focus();
-  ncLaunchSending(ncProjectName(repo), transport);
+  ncLaunchSending(repo ? ncProjectName(repo) : 'No project', transport);
   // Start and Enter both land here, so a theme that animates the send-off
   // (Comic Strip throws its paper plane) listens for this rather than a click.
   const animations = [];
@@ -1777,7 +1786,7 @@ export function playTransitionSounds() {
   runs.forEach(r => {
     const meta = r.meta || {};
     const prev = soundStates.get(r.id);
-    const state = carrySoundState(prev, soundStateOf(meta));
+    const state = carrySoundState(prev, soundStateOf({ meta, files: r.files }));
     maybePlaySoundForStates(prev, state);
     next.set(r.id, state);
     const until = mergeWrappingUpUntil(meta);
@@ -2008,6 +2017,15 @@ export function renderSettingsForm({ focusPlugin = null } = {}) {
         <p class="settings-hint" id="hint-queue-builds">Plans, questions, reviews and flashcards start straight away. Builds go one at a time, and each keeps its place until Ship.</p>
       </div>
       <p class="settings-hint">Every mode runs only the tests a change touches. A change reaches each run from its next message. Saved on this computer only: your other computers keep their own mode.</p>
+      <div class="settings-subblock storage-usage" data-settings-anchor="storage-usage">
+        <div id="storage-usage" class="storage-usage" aria-live="polite">${storageUsageHtml({ folders: [] })}</div>
+        <p class="settings-hint">Measured once a day and when you open Settings. Orc warns you once each time the total passes the limit. It deletes nothing itself: Clean up moves old Orc versions nothing is using to the Bin.</p>
+        <div class="settings-field">
+          <orc-select id="set-storage-limit" name="set-storage-limit" label="Warn when Orc’s files pass">
+            ${storageLimitOptionsHtml(ui.storageWarnGb)}
+          </orc-select>
+        </div>
+      </div>
       <div class="settings-subblock" data-settings-anchor="storage">
         <div class="settings-field">
           <orc-select id="set-archive-assets" name="set-archive-assets" label="${window.ORC_INSTANCE?.windows ? 'Archive settled runs’ files' : 'Move settled runs’ files to the Bin'}" aria-describedby="hint-archive-assets">
@@ -2241,6 +2259,7 @@ function wireSettingsEvents() {
   const syncExportGo = () => {
     exportGo.disabled = !exportRows().some(el => el.checked);
   };
+  mountStorageUsage();
   $('proj-export-btn').onclick = () => {
     exportList.innerHTML = sortSettingsProjects(settingsData.projects).map(p => {
       const runs = p.runCount || 0;
@@ -2758,6 +2777,7 @@ export function buildConfigFromForm() {
     if (modeValue === 'standard') delete cfg.ui.powerMode;
     else cfg.ui.powerMode = modeValue;
   }
+  if ($('set-storage-limit')) writeStorageLimit(cfg, $('set-storage-limit').value);
   const archiveAssets = $('set-archive-assets');
   if (archiveAssets) {
     const days = Number(archiveAssets.value);

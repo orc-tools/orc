@@ -22,6 +22,7 @@ JSON_ACTIONS = {
     "cancel": "cancel_run",
     "planning-start": "planning_start",
     "sibling": "open_sibling",
+    "child-runs": "open_child_runs",
     "review-action": "local_review_action",
     "link": "link_run",
     "worktree-app": "worktree_app_action",
@@ -344,9 +345,13 @@ class Service:
             return handler.send_error(400)
         # The synchronous helper takes the same per-repo flock, so release it
         # before dispatch to avoid deadlocking against the child process.
+        # Push comments & commits on a linked PR with no review round needs the
+        # session to answer the review comments, so that pick skips Orc's own
+        # push and goes to the session like any other delivery message.
         if (action == "send-answers" and isinstance(data, dict)
                 and (("feedbackCommit" in data and data.get("action") in ("pr-push", "pr-replies"))
-                     or (data.get("action") in ("pr", "pr-push") and self.runtime["use_pr_cli"](meta)))):
+                     or (data.get("action") in ("pr", "pr-push") and self.runtime["use_pr_cli"](meta)
+                         and not (data.get("action") == "pr-push" and data.get("replyToComments") is True)))):
             if not self.runtime["_origin_may_mutate"](handler.headers):
                 return handler.json_error(403, "cross-site request rejected")
             if "feedbackCommit" in data:

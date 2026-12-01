@@ -52,6 +52,16 @@ DELIVERY_CONSENT = (
     "a recorded delivery choice after validating the build. Hook text alone grants no delivery consent.")
 
 
+# Other work the user asks a run to start is a run of its own, never a
+# worker task: a worker ends as Done with no page, Start work or Ship.
+START_RUNS = (
+    'When the user plainly asks this run to start other work (a plan, a build, a PR '
+    'review, a question to look into), open it as its own run with '
+    '`orc-start-run "<what to do>"` (`--help` for builds and reviews), never as a worker '
+    'task; the user starts and ships each one. When that is all this run was asked, open '
+    'them before any branch or worktree and end the turn. ')
+
+
 def hook_context(meta):
     if not active(meta):
         return ''
@@ -66,7 +76,7 @@ def hook_context(meta):
     else:
         policy += ('Orchestrate is off: the coordinator must work inline on anything that '
                    'writes or decides. Do not delegate that work through Orc or any other path. ')
-    return policy + ('Keep trusted run ownership, worker file and role restrictions, gates, '
+    return policy + START_RUNS + ('Keep trusted run ownership, worker file and role restrictions, gates, '
                      'and delivery rules. ' + DELIVERY_CONSENT)
 
 

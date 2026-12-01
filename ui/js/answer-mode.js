@@ -2,7 +2,9 @@ import { refresh, showSendingAnswers, reflectRunChange } from './panel-navigatio
 import { $, CLARIFICATION_PAGE, PLANNING_PAGE, announce, esc, holdInert, runs, setRuns, showToast } from './core.js';
 import { ASSET_ICONS, clipUrl, clockTime } from './assets-panel.js';
 import { clipError, clipPlayback, onClipChange, onClipTime, playClips, setClipsPaused, stopClips } from './clip-player.js';
+import { attachmentUrl } from './chat-timeline.js';
 import { knownHarness } from './harnesses.js';
+import { ATTACH_ICON, IMAGE_ACCEPT, limitTrayImages, trayImages } from './prompt-composer.js';
 import { prRoundCardPending, syncPrRoundCard } from './pr-round-card.js';
 import { loadPrReview, prDraftFile, prReviewCardPending, prReviewState, reloadPrReview, syncPrReviewCard } from './pr-review-card.js';
 import { isPlanningComplete, isPlanTabHidden } from './run-presentation.js';
@@ -29,6 +31,11 @@ const AM_BACK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stro
 const AM_LINK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg>';
 const AM_LETTERS = 'abcdefghi';
 const DRAFT_KEEP = 'Keep it in the review';
+// Images one box takes: ANSWER_IMAGES_MAX in ui/serve.py.
+const AM_IMAGES_MAX = 4;
+// What an answer made only of images reads as: IMAGES_ONLY in ui/question_sets.py.
+const AM_IMAGES_ONLY = '(an image, no words)';
+const amImagesLabel = count => `${count} image${count === 1 ? '' : 's'}`;
 
 // A planning session whose Planning tab is still hidden asks its rounds here,
 // the same way Clarification does.
@@ -258,7 +265,7 @@ function amInlineCardHtml(run, set, answers, error, sending) {
     const note = amOptionNotes(option)[0];
     return `<label class="am-invite-opt">${key ? `<kbd aria-hidden="true">${key}</kbd>` : '<span></span>'}<input type="${type}" name="am-card-${esc(question.id)}" value="${esc(option.label)}" data-am-card-pick${picked.includes(option.label) ? ' checked' : ''}${key ? ` aria-keyshortcuts="${key}"` : ''}><span class="am-invite-opt-text"><strong>${esc(option.label)}${option.recommended ? '<span class="am-pill">Recommended</span>' : ''}</strong>${note ? `<small>${esc(note)}</small>` : ''}</span><span class="am-invite-tick" aria-hidden="true"></span></label>`;
   }).join('');
-  const own = amActiveOther(question, answers[question.id]);
+  const own = amOwnAnswer(question, answers[question.id]);
   const last = Math.min(question.options.length, 9);
   const keys = last > 1 ? `<span class="am-invite-keys" aria-hidden="true"><kbd>1</kbd> to <kbd>${last}</kbd> pick</span>` : '';
   return `<div class="am-invite" role="region" aria-label="Question from ${esc(agent)}">
@@ -381,6 +388,7 @@ function amPaintCard(host, run, entry) {
     entry.answers = amMergeAnswers(amBlankAnswers(entry.set), draft?.answers);
     entry.picked = new Set(draft?.picked || []);
     entry.notes = draft?.notes || '';
+    entry.notesImages = draft?.notesImages || [];
   }
   const signature = JSON.stringify([run.id, entry.key, !!entry.set, entry.error]);
   if (host.dataset.signature === signature && !host.hidden) return;
@@ -403,7 +411,7 @@ function amPaintCard(host, run, entry) {
 function amSaveInlineDraft(runId, entry) {
   try {
     sessionStorage.setItem(amDraftKey(runId, entry.set), JSON.stringify({
-      answers: entry.answers, picked: [...entry.picked], step: 0, notes: entry.notes,
+      answers: entry.answers, picked: [...entry.picked], step: 0, notes: entry.notes, notesImages: entry.notesImages,
     }));
   } catch {}
 }
@@ -437,13 +445,13 @@ function amWireInlineCard(host, run, entry) {
   };
   const send = () => {
     const answer = entry.answers[question.id];
-    if (!(answer.picked || []).length && !amActiveOther(question, answer)) {
+    if (!(answer.picked || []).length && !amOwnAnswer(question, answer)) {
       amInlineError(host, 'Pick an answer before sending.');
       return;
     }
     const button = host.querySelector('[data-am-card-send]');
     if (button) { button.disabled = true; button.textContent = 'Sending…'; }
-    amSendNow(amNewState(run.id, entry.set, { answers: entry.answers, picked: [...entry.picked], notes: entry.notes },
+    amSendNow(amNewState(run.id, entry.set, { answers: entry.answers, picked: [...entry.picked], notes: entry.notes, notesImages: entry.notesImages },
       host.querySelector('[data-answer-mode-start]')));
   };
   host.onchange = event => {
@@ -513,7 +521,7 @@ function amSaveDraft() {
   if (!am || am.set.readOnly) return;
   try {
     sessionStorage.setItem(amDraftKey(am.runId, am.set), JSON.stringify({
-      answers: am.answers, picked: [...am.picked], step: am.step, notes: am.notes,
+      answers: am.answers, picked: [...am.picked], step: am.step, notes: am.notes, notesImages: am.notesImages,
     }));
   } catch {}
 }
@@ -537,6 +545,20 @@ function amActiveOther(question, answer) {
   return amOtherSelected(question, answer) ? (answer?.other || '').trim() : '';
 }
 
+// The images that go with a written answer: a choice's only while Something
+// else is picked, as its words are.
+function amAnswerImages(question, answer) {
+  if (!answer || !Array.isArray(answer.images)) return [];
+  return question.type === 'text' || amOtherSelected(question, answer) ? answer.images : [];
+}
+
+// A written-in answer as the reader sees it: its words, or how many images
+// it is when it has none.
+function amOwnAnswer(question, answer) {
+  const images = amAnswerImages(question, answer).length;
+  return amActiveOther(question, answer) || (images ? amImagesLabel(images) : '');
+}
+
 function amPayloadAnswers(set, answers) {
   const out = {};
   for (const question of set.questions) {
@@ -550,21 +572,26 @@ function amPayloadAnswers(set, answers) {
       };
       if (question.draft) out[question.id].draft = answer.draft ?? question.draft.body;
     }
+    const images = amAnswerImages(question, answer);
+    if (images.length) out[question.id].images = images;
   }
   return out;
 }
 
 function amAnswered(question) {
   const answer = am.answers[question.id] || {};
-  return question.type === 'text' ? !!(answer.text || '').trim()
-    : !!(answer.picked || []).length || !!amActiveOther(question, answer);
+  return question.type === 'text' ? !!(answer.text || '').trim() || !!amAnswerImages(question, answer).length
+    : !!(answer.picked || []).length || !!amOwnAnswer(question, answer);
 }
 
 function amAnswerText(question, otherSeparator = ' — ', answers = am.answers) {
   const answer = answers[question.id] || {};
-  if (question.type === 'text') return (answer.text || '').trim();
+  if (question.type === 'text') {
+    const images = amAnswerImages(question, answer).length;
+    return (answer.text || '').trim() || (images ? amImagesLabel(images) : '');
+  }
   const picked = question.options.map(option => option.label).filter(label => (answer.picked || []).includes(label));
-  const other = amActiveOther(question, answer);
+  const other = amOwnAnswer(question, answer);
   return picked.join(', ') + (other ? (picked.length ? otherSeparator + other : other) : '');
 }
 
@@ -594,8 +621,79 @@ function amSendLabel() {
 }
 
 function amNotesHtml() {
-  return am.set.notes ? `<label class="am-notes"><span>Add a note for ${esc(am.agent)} (optional)</span><textarea data-am-notes>${esc(am.notes)}</textarea></label>` : '';
+  return am.set.notes ? `<div class="am-notes"><label for="am-notes">Add a note for ${esc(am.agent)} (optional)</label><div class="am-box"${amDropZone()}><textarea id="am-notes" data-am-notes${amImageAttrs('notes')}>${esc(am.notes)}</textarea>${amAttachHtml('notes')}</div></div>` : '';
 }
+
+// ---------- images in a box ----------
+// The note, a typed answer, Something else and the ask bar take pasted,
+// dropped or attached images through the shared image tray (ATTACHMENTS_JS
+// in ui/serve.py lists textarea[data-am-images]). A box is drawn anew on each
+// change, so its images live here and go back in after every paint. They
+// reach the agent as the chat box's [Image attachment: …] lines. A PR review
+// round's answers post to GitHub, which cannot take a local file.
+const amTakesImages = () => !am.set.readOnly && !amReviewSet(am.set);
+
+// A box's images by its slot: notes, ask:<id>, or other:<id> and text:<id>,
+// which keep theirs with the answer.
+function amSlotImages(slot) {
+  const [kind, id] = amSlot(slot);
+  if (kind === 'notes') return am.notesImages;
+  if (kind === 'ask') return am.askImages.get(id) || [];
+  return am.answers[id]?.images || [];
+}
+
+function amSetSlotImages(slot, images) {
+  const [kind, id] = amSlot(slot);
+  if (kind === 'notes') am.notesImages = images;
+  else if (kind === 'ask') am.askImages.set(id, images);
+  else if (am.answers[id]) am.answers[id].images = images;
+}
+
+function amSlot(slot) {
+  const at = slot.indexOf(':');
+  return at < 0 ? [slot, ''] : [slot.slice(0, at), slot.slice(at + 1)];
+}
+
+// A one-line box keeps its images beside its words.
+function amImageAttrs(slot, { inline = false } = {}) {
+  if (!amTakesImages()) return '';
+  return ` data-am-images="${esc(slot)}" data-orc-attachment-key="am:${esc(am.runId)}:${esc(slot)}"${inline ? ' data-orc-attachment-inline' : ''}`;
+}
+
+// A drop anywhere on the box's row or frame goes into it (data-orc-attach-drop
+// in ATTACHMENTS_JS), not to the chat box behind Answer mode.
+const amDropZone = () => (amTakesImages() ? ' data-orc-attach-drop' : '');
+
+function amAttachHtml(slot) {
+  return amTakesImages() ? `<button type="button" class="am-attach" data-am-attach="${esc(slot)}" aria-label="Attach images" title="Attach images">${ATTACH_ICON}</button>` : '';
+}
+
+// A one-line box. Where it takes images it is a one-row textarea, the only
+// box the shared tray takes up, with its paperclip after it.
+function amLineHtml(attrs, value, slot) {
+  return amTakesImages()
+    ? `<textarea rows="1" ${attrs}${amImageAttrs(slot, { inline: true })}>${esc(value)}</textarea>${amAttachHtml(slot)}`
+    : `<input type="text" ${attrs} value="${esc(value)}">`;
+}
+
+const amImageBox = slot => $('answer-mode').querySelector(`textarea[data-am-images="${CSS.escape(slot)}"]`);
+
+// Puts each box's images back after a paint has drawn it anew.
+function amRestoreImages(host) {
+  for (const field of host.querySelectorAll('textarea[data-am-images]')) {
+    window.orcRestoreAttachments?.(field, amSlotImages(field.dataset.amImages));
+  }
+}
+
+// An image still uploading has no path yet, and a send now would leave it out.
+function amImagesUploading() {
+  return [...$('answer-mode').querySelectorAll('textarea[data-am-images]')].some(field => window.orcTextareaUploading?.(field));
+}
+
+const amImageLimit = limitTrayImages(document, {
+  max: AM_IMAGES_MAX, holder: 'A box',
+  fieldFor: event => event.target.closest?.('#answer-mode [data-orc-attach-drop]')?.querySelector('textarea[data-am-images]') || null,
+});
 
 function amClearError() {
   if (!am?.error) return;
@@ -618,7 +716,8 @@ function amNewState(runId, set, draft, opener, answerId = null) {
     answers: set.readOnly ? {} : amMergeAnswers(amBlankAnswers(set), draft?.answers),
     picked: new Set(draft?.picked || draft?.touched || []),
     step: Math.min(Math.max(0, draft?.step || 0), amMaxStep(set)),
-    notes: draft?.notes || '', error: '', sending: false, updated: new Set(),
+    notes: draft?.notes || '', notesImages: Array.isArray(draft?.notesImages) ? draft.notesImages : [],
+    askImages: new Map(), error: '', sending: false, updated: new Set(),
     threads: new Map(), pendingAsks: new Map(), askTimer: null, clip: null, focusOther: false,
   };
 }
@@ -854,7 +953,8 @@ function amQuestionHtml(question, position, batch) {
   if (am.set.readOnly) {
     control = `<div class="am-original-options">${question.options.map(option => `<div class="am-original-option"><strong>${esc(option.label)}${option.recommended ? '<span class="am-pill">Recommended</span>' : ''}</strong>${amOptionNotes(option).map(note => `<p>${esc(note)}</p>`).join('')}</div>`).join('')}${question.other ? '<p class="am-why">A custom answer was also available.</p>' : ''}</div><div class="am-submitted-answer"><strong>Your answer</strong><p>${esc(am.set.submittedAnswers[question.id] || '(no answer)')}</p></div>`;
   } else if (question.type === 'text') {
-    control = `<textarea class="am-text" data-am-text="${esc(question.id)}" aria-labelledby="${id}" placeholder="${esc(question.placeholder ? `${question.placeholder}…` : 'Write your answer…')}">${esc(answer.text || '')}</textarea>`;
+    const slot = `text:${question.id}`;
+    control = `<div class="am-box"${amDropZone()}><textarea class="am-text" data-am-text="${esc(question.id)}" aria-labelledby="${id}" placeholder="${esc(question.placeholder ? `${question.placeholder}…` : 'Write your answer…')}"${amImageAttrs(slot)}>${esc(answer.text || '')}</textarea>${amAttachHtml(slot)}</div>`;
   } else {
     const type = question.type === 'multi' ? 'checkbox' : 'radio';
     const options = question.options.map((option, index) => {
@@ -870,7 +970,7 @@ function amQuestionHtml(question, position, batch) {
     const otherChecked = amOtherSelected(question, answer);
     const otherId = `${id}-other`;
     const other = question.other
-      ? `<div class="am-opt am-other"><label class="am-other-key" for="${otherId}"><input type="${type}" id="${otherId}" name="am-${esc(question.id)}" value="__other__" data-am-other-pick="${esc(question.id)}"${otherChecked ? ' checked' : ''}${otherKey ? ` aria-keyshortcuts="${otherKey}"` : ''} aria-label="${otherLabel}">${otherKey ? `<kbd aria-hidden="true">${otherKey}</kbd>` : ''}</label><input class="am-other-input" type="text" data-am-other="${esc(question.id)}" value="${esc(answer.other || '')}" placeholder="${otherPlaceholder}" aria-label="${otherLabel}" autocomplete="off"><label class="am-tick" for="${otherId}" aria-hidden="true">✓</label></div>` : '';
+      ? `<div class="am-opt am-other${amTakesImages() ? ' has-attach' : ''}"${amDropZone()}><label class="am-other-key" for="${otherId}"><input type="${type}" id="${otherId}" name="am-${esc(question.id)}" value="__other__" data-am-other-pick="${esc(question.id)}"${otherChecked ? ' checked' : ''}${otherKey ? ` aria-keyshortcuts="${otherKey}"` : ''} aria-label="${otherLabel}">${otherKey ? `<kbd aria-hidden="true">${otherKey}</kbd>` : ''}</label>${amLineHtml(`class="am-other-input" data-am-other="${esc(question.id)}" placeholder="${otherPlaceholder}" aria-label="${otherLabel}" autocomplete="off"`, answer.other || '', `other:${question.id}`)}<label class="am-tick" for="${otherId}" aria-hidden="true">✓</label></div>` : '';
     control = `<fieldset class="am-options" data-type="${question.type}" aria-labelledby="${id}">${options}${other}</fieldset>`;
   }
   if (question.draft && question.comment) {
@@ -931,7 +1031,7 @@ function amThreadMessages(question) {
   const shown = am.threads.get(question.id) || [];
   const waiting = (am.pendingAsks.get(question.id) || []).filter(ask =>
     shown.filter(entry => entry.who === 'you' && entry.text === ask.text).length <= ask.seen);
-  return [...shown, ...waiting.map(ask => ({ who: 'you', text: ask.text, pending: true }))];
+  return [...shown, ...waiting.map(ask => ({ who: 'you', text: ask.text, images: ask.images, pending: true }))];
 }
 
 // Text with its `code` spans set as code, the way GitHub shows a comment.
@@ -952,15 +1052,23 @@ function amThreadHtml(question) {
   return `<aside class="am-thread" aria-label="About ${amNoun().toLowerCase()} ${question.number}">
     <header><h3>About this ${amNoun().toLowerCase()}</h3><p>Stays with ${amNoun().toLowerCase()} ${question.number}. It is in the chat too.</p></header>
     <div class="am-messages" role="log" aria-live="polite">${messages.map(entry => entry.who === 'you'
-      ? `<div class="am-msg is-you">${amParagraphs(entry.text)}</div>`
+      ? `<div class="am-msg is-you">${amParagraphs(entry.text)}${amMessageImagesHtml(entry.images)}</div>`
       : `<div class="am-msg is-agent"><span class="am-msg-who">${esc(am.agent)}</span>${amReplyHtml(entry.text)}</div>`).join('')}
       ${waiting ? `<div class="am-msg is-agent is-waiting">${esc(am.agent)} is answering…</div>` : ''}</div>
   </aside>`;
 }
 
+// The pictures an ask carried, small, each opening at full size.
+function amMessageImagesHtml(images) {
+  const shown = (images || []).map(path => [path, attachmentUrl(path)]).filter(([, url]) => url);
+  if (!shown.length) return '';
+  return `<div class="am-msg-images">${shown.map(([path, url], index) => `<a href="${esc(url)}" target="_blank" rel="noopener" title="${esc(path.split('/').pop())}"><img src="${esc(url)}" alt="Image ${index + 1}" loading="lazy" width="40" height="40"></a>`).join('')}</div>`;
+}
+
 function amAskHtml(question) {
   if (!am.set.askable) return '';
-  return `<form class="am-ask" data-am-ask="${esc(question.id)}"><span class="am-ask-mark" aria-hidden="true">?</span><label class="sr-only" for="am-ask-input">Ask ${esc(am.agent)} about question ${question.number}</label><input id="am-ask-input" type="text" autocomplete="off" maxlength="2000" placeholder="Ask ${esc(am.agent)} about this ${amNoun().toLowerCase()}. You stay on it."><button type="submit" class="am-btn ghost">Ask</button></form>`;
+  const slot = `ask:${question.id}`;
+  return `<form class="am-ask${amTakesImages() ? ' has-attach' : ''}" data-am-ask="${esc(question.id)}"${amDropZone()}><span class="am-ask-mark" aria-hidden="true">?</span><label class="sr-only" for="am-ask-input">Ask ${esc(am.agent)} about question ${question.number}</label>${amLineHtml(`id="am-ask-input" autocomplete="off" maxlength="2000" placeholder="Ask ${esc(am.agent)} about this ${amNoun().toLowerCase()}. You stay on it."`, '', slot)}<button type="submit" class="am-btn ghost">Ask</button></form>`;
 }
 
 function amKeysHtml(questions, batch) {
@@ -976,7 +1084,10 @@ function amReviewHtml() {
     const index = am.set.steps.findIndex(step => step.questions.includes(am.set.questions.indexOf(question)));
     const text = amAnswerText(question);
     const asked = (am.threads.get(question.id) || []).filter(entry => entry.who === 'you').length;
-    return `<li class="${text ? '' : 'is-skipped'}"><span class="am-review-mark" aria-hidden="true"></span><span class="am-review-head">${esc(question.header || `${amNoun()} ${question.number}`)}</span><span class="am-review-answer">${esc(text || (amMustAnswer(question) ? 'Needs an answer' : 'Skipped'))}${asked ? `<small>With your ${asked === 1 ? 'question' : `${asked} questions`} about it</small>` : ''}</span><button type="button" class="am-change" data-am="goto" data-step="${index}">Change<span class="sr-only"> ${esc(question.header || `question ${question.number}`)}</span></button></li>`;
+    const images = amAnswerImages(question, am.answers[question.id]).length;
+    const words = question.type === 'text' ? (am.answers[question.id]?.text || '').trim() : amActiveOther(question, am.answers[question.id]);
+    const withImages = images && words ? `<small>With ${amImagesLabel(images)}</small>` : '';
+    return `<li class="${text ? '' : 'is-skipped'}"><span class="am-review-mark" aria-hidden="true"></span><span class="am-review-head">${esc(question.header || `${amNoun()} ${question.number}`)}</span><span class="am-review-answer">${esc(text || (amMustAnswer(question) ? 'Needs an answer' : 'Skipped'))}${withImages}${asked ? `<small>With your ${asked === 1 ? 'question' : `${asked} questions`} about it</small>` : ''}</span><button type="button" class="am-change" data-am="goto" data-step="${index}">Change<span class="sr-only"> ${esc(question.header || `question ${question.number}`)}</span></button></li>`;
   }).join('');
   const all = am.set.questions.every(amAnswered);
   return `<section class="am-card" aria-labelledby="am-review-title">
@@ -1017,9 +1128,11 @@ function amRender({ focus = false } = {}) {
     </div>
     ${!review && questions.length === 1 ? amAskHtml(questions[0]) : ''}
     ${review ? '' : amKeysHtml(questions, batch)}
-  </div>`;
+    ${amTakesImages() ? '<p class="am-images-hint">Paste or drop an image into any box, or use its paperclip</p>' : ''}
+  </div>${amTakesImages() ? `<input type="file" accept="${IMAGE_ACCEPT}" multiple hidden data-am-file>` : ''}`;
   const askInput = host.querySelector('#am-ask-input');
   if (askInput) askInput.value = askValue;
+  amRestoreImages(host);
   const log = host.querySelector('.am-messages');
   if (log) log.scrollTop = log.scrollHeight;
   if (kept) {
@@ -1066,6 +1179,11 @@ function amNext() {
     return am.step >= am.set.steps.length - 1 ? amSend() : amGoTo(am.step + 1);
   }
   if (amSingle() || am.step >= am.set.steps.length) return amSend();
+  if (amImagesUploading()) {
+    am.error = 'Wait for the image to finish adding.';
+    amRender();
+    return;
+  }
   const missing = amStepQuestions(am.step).filter(question => amMustAnswer(question) && !amAnswered(question));
   if (missing.length) {
     am.error = missing.length === 1 && amStepQuestions(am.step).length === 1
@@ -1146,10 +1264,11 @@ function amPickByKey(key) {
   return true;
 }
 
-async function amSubmit(runId, set, answers, notes, delivery, submissionId) {
+async function amSubmit(runId, set, answers, notes, notesImages, delivery, submissionId) {
   const response = await fetch(`/runs/${encodeURIComponent(runId)}/question-set-submit`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ kind: set.kind, generation: set.generation, answers: amPayloadAnswers(set, answers), notes, delivery,
+      ...(set.notes && notesImages?.length ? { notesImages } : {}),
       ...(submissionId ? { chatSubmission: submissionId } : {}) }),
   });
   const body = await response.json().catch(() => ({}));
@@ -1164,6 +1283,11 @@ function amSend() {
       && (am.answers[item.id]?.picked || []).includes(DRAFT_KEEP) && !(am.answers[item.id].draft || '').trim()));
     if (bad >= 0) { amDraftProblem(bad); return; }
     return amSaveReview();
+  }
+  if (amImagesUploading()) {
+    am.error = 'Wait for the image to finish adding.';
+    amRender();
+    return;
   }
   const missing = amMissingSteps();
   if (missing.length) {
@@ -1224,7 +1348,7 @@ async function amCopy() {
   amRender();
   let body;
   try {
-    body = await amSubmit(runId, am.set, am.answers, am.notes, 'copy');
+    body = await amSubmit(runId, am.set, am.answers, am.notes, am.notesImages, 'copy');
   } catch (error) {
     if (am?.runId !== runId) return;
     am.sending = false;
@@ -1250,13 +1374,13 @@ async function amSendNow(sending = am) {
     answers: set.questions.map(question => ({
       question: `${question.prompt}?`, answer: amAnswerText(question, ' — other: ', sending.answers) || 'Skipped',
     })),
-    notes: set.notes ? sending.notes.trim() : '',
+    notes: set.notes ? sending.notes.trim() || (sending.notesImages.length ? amImagesLabel(sending.notesImages.length) : '') : '',
   };
   closeAnswerMode();
   const pending = gateAnswers ? showSendingAnswers(runId, gateAnswers) : null;
   const sent = markSentQuestions(runId);
   try {
-    const receipt = await amSubmit(runId, set, sending.answers, sending.notes, 'send', pending?.id);
+    const receipt = await amSubmit(runId, set, sending.answers, sending.notes, sending.notesImages, 'send', pending?.id);
     pending?.finish(!receipt.idempotent || receipt.chatSubmission === pending.id);
   } catch (error) {
     pending?.finish(false);
@@ -1294,7 +1418,7 @@ function amThreadFrom(items, question) {
       const match = AM_ASK.exec((item.text || '').trim());
       open = !!match && Number(match[1]) === question.number
         && (!question.header || !match[2] || match[2] === question.header);
-      if (open) out.push({ who: 'you', text: match[3] });
+      if (open) out.push({ who: 'you', text: match[3], ...(item.attachments?.length ? { images: item.attachments } : {}) });
     } else if (open && item.kind === 'assistant' && (item.text || '').trim()) {
       out.push({ who: 'agent', text: item.text });
     }
@@ -1366,15 +1490,18 @@ function amAskWaiting() {
   });
 }
 
-async function amAsk(questionId, text) {
+async function amAsk(questionId, text, images = []) {
   const question = am.set.questions.find(item => item.id === questionId);
-  const trimmed = text.trim();
+  // The chat shows an ask's words without its image lines; one with only
+  // images reads as the server's placeholder.
+  const trimmed = text.trim() || (images.length ? AM_IMAGES_ONLY : '');
   if (am.set.readOnly || !question || !trimmed) return;
   const runId = am.runId;
-  const message = `About question ${question.number}${question.header ? ` (${question.header})` : ''}: ${trimmed}`;
+  const lines = images.map(path => `\n[Image attachment: ${path}]`).join('');
+  const message = `About question ${question.number}${question.header ? ` (${question.header})` : ''}: ${trimmed}${lines}`;
   const seen = (am.threads.get(question.id) || []).filter(entry => entry.who === 'you' && entry.text === trimmed).length
     + (am.pendingAsks.get(question.id) || []).filter(ask => ask.text === trimmed).length;
-  const pendingEntry = { text: trimmed, seen };
+  const pendingEntry = { text: trimmed, seen, ...(images.length ? { images } : {}) };
   am.pendingAsks.set(question.id, [...(am.pendingAsks.get(question.id) || []), pendingEntry]);
   const hold = { phase: am.phase, sawRunning: false, waiting: true, settleUntil: 0 };
   amAskHoldsByRun.set(runId, hold);
@@ -1390,6 +1517,8 @@ async function amAsk(questionId, text) {
   } catch (error) {
     if (am?.runId === runId) {
       am.pendingAsks.set(question.id, (am.pendingAsks.get(question.id) || []).filter(item => item !== pendingEntry));
+      // The images go back in the box; the words were cleared as before.
+      if (images.length && !(am.askImages.get(question.id) || []).length) am.askImages.set(question.id, images);
       if (!amAskWaiting() && amAskHoldsByRun.get(runId) === hold) amAskHoldsByRun.delete(runId);
       am.error = error.message;
       amRender();
@@ -1435,7 +1564,7 @@ document.addEventListener('click', event => {
     }
   }
   const otherRow = event.target.closest?.('#answer-mode .am-other');
-  if (am && otherRow && !event.target.closest('.am-other-key, .am-tick, [data-am-other-pick], [data-am-other]')) {
+  if (am && otherRow && !event.target.closest('.am-other-key, .am-tick, [data-am-other-pick], [data-am-other], .orc-attachment')) {
     const toggle = otherRow.querySelector('[data-am-other-pick]');
     const input = otherRow.querySelector('[data-am-other]');
     if (toggle && !toggle.checked) {
@@ -1443,6 +1572,12 @@ document.addEventListener('click', event => {
       amPickOther(toggle.dataset.amOtherPick, true);
     }
     input?.focus({ preventScroll: true });
+  }
+  const attach = event.target.closest?.('#answer-mode [data-am-attach]');
+  if (am && attach) {
+    am.attachSlot = attach.dataset.amAttach;
+    host.querySelector('[data-am-file]')?.click();
+    return;
   }
   const action = event.target.closest?.('#answer-mode [data-am]');
   if (!am || !action || !host.contains(action)) return;
@@ -1455,15 +1590,66 @@ document.addEventListener('click', event => {
 });
 
 document.addEventListener('change', event => {
+  const picker = event.target.closest?.('#answer-mode [data-am-file]');
+  if (am && picker) {
+    const field = am.attachSlot && amImageBox(am.attachSlot);
+    if (field) {
+      amImageLimit.attach(field, picker.files || []);
+      field.focus({ preventScroll: true });
+    }
+    picker.value = '';
+    return;
+  }
   const input = event.target.closest?.('#answer-mode [data-am-pick]');
   if (am && input) { amPick(input.dataset.amPick, input.value, input.checked); return; }
   const other = event.target.closest?.('#answer-mode [data-am-other-pick]');
   if (am && other) amPickOther(other.dataset.amOtherPick, other.checked);
 });
 
+// What a box held before this input event, by the answer it writes to.
+function amTypedValue(field) {
+  if (field.dataset.amOther) return am.answers[field.dataset.amOther]?.other || '';
+  if (field.dataset.amText) return am.answers[field.dataset.amText]?.text || '';
+  if ('amNotes' in field.dataset) return am.notes;
+  return null;
+}
+
+// The shared tray says an image came or went with an input event on its box.
+// Only a box it has taken up holds its images; one drawn a moment ago has not
+// been given them back yet.
+function amSyncImages(field) {
+  if (!('orcAttachments' in field.dataset)) return;
+  const slot = field.dataset.amImages;
+  const images = trayImages(field);
+  if (JSON.stringify(images) === JSON.stringify(amSlotImages(slot))) return;
+  amSetSlotImages(slot, images);
+  const [kind, id] = amSlot(slot);
+  // An image in Something else answers with it, as typing there does.
+  const toggle = kind === 'other' && images.length ? field.closest('.am-other')?.querySelector('[data-am-other-pick]') : null;
+  if (toggle && !toggle.checked) {
+    toggle.checked = true;
+    amPickOther(id, true);
+  } else if (kind !== 'ask') {
+    amClearError();
+    amSaveDraft();
+  }
+}
+
 document.addEventListener('input', event => {
   if (!am) return;
   const target = event.target;
+  // A one-line box stays one line: pasted line breaks become spaces.
+  if (target.matches?.('#answer-mode .am-other-input, #answer-mode #am-ask-input') && /[\r\n]/.test(target.value)) {
+    const caret = target.selectionStart;
+    target.value = target.value.replace(/\r?\n|\r/g, ' ');
+    target.setSelectionRange(caret, caret);
+  }
+  if (target.matches?.('#answer-mode textarea[data-am-images]')) {
+    amSyncImages(target);
+    // The tray also says a box changed when it gives a redrawn box its images
+    // back or an upload starts; the words are the same, so nothing was typed.
+    if (target.value === amTypedValue(target)) return;
+  }
   if (target.matches?.('#answer-mode [data-am-other]')) {
     const id = target.dataset.amOther;
     am.answers[id].other = target.value;
@@ -1496,10 +1682,19 @@ document.addEventListener('submit', event => {
   const form = event.target.closest?.('#answer-mode [data-am-ask]');
   if (!am || !form) return;
   event.preventDefault();
-  const input = form.querySelector('input');
+  const input = form.querySelector('#am-ask-input');
+  if (window.orcTextareaUploading?.(input)) {
+    am.error = 'Wait for the image to finish adding.';
+    amRender();
+    return;
+  }
   const text = input.value;
+  const images = am.askImages.get(form.dataset.amAsk) || [];
+  if (!text.trim() && !images.length) return;
   input.value = '';
-  amAsk(form.dataset.amAsk, text);
+  am.askImages.delete(form.dataset.amAsk);
+  window.orcClearAttachments?.(input);
+  amAsk(form.dataset.amAsk, text, images);
 });
 
 document.addEventListener('keydown', event => {
@@ -1516,8 +1711,10 @@ document.addEventListener('keydown', event => {
   if (event.key === 'Enter') {
     const chord = event.metaKey || event.ctrlKey;
     const target = event.target;
+    // A one-line box takes no line break.
+    if (!chord && (event.shiftKey || event.altKey) && target.matches('[data-am-other], #am-ask-input')) { event.preventDefault(); return; }
     if (!chord && (event.shiftKey || event.altKey || target.closest('button'))) return;
-    if (!chord && amTyping(target) && !target.matches('[data-am-other], [data-am-text], [data-am-notes]')) return;
+    if (!chord && amTyping(target) && !target.matches('[data-am-other], [data-am-text], [data-am-notes], #am-ask-input')) return;
     event.preventDefault();
     if (event.repeat) return;
     if (target.id === 'am-ask-input') target.form?.requestSubmit();

@@ -5,6 +5,7 @@
   orc-skills show <slug> [--json]
   orc-skills add <source> [--skill <subdir-or-slug>] [--project <repo-id>] [--json]
   orc-skills sync [<slug> | --all] [--prefer <store|newest|target-id>] [--json]
+  orc-skills keep <slug> <global|project> [--everywhere] [--copy <digest>] [--json]
   orc-skills tidy [--apply] [--json]
   orc-skills undo <token> [--json]
   orc-skills check-updates [<slug>] [--json]
@@ -95,6 +96,26 @@ def _describe_tidy(entry: dict) -> str:
     return "; ".join(parts)
 
 
+def _pick_copy(variants: list[dict], slug: str, place: str, prefix: str | None) -> str:
+    """The digest of the copy that place holds, by place id or a project's name."""
+    want = place.strip()
+    held = [
+        v for v in variants
+        if any(p["id"] == want or (p["id"] != "global" and p["label"] == want) for p in v.get("places") or [])
+    ]
+    if prefix:
+        held = [v for v in held if v["digest"].startswith(prefix)]
+    if not held:
+        places = sorted({p["id"] if p["id"] == "global" else p["label"] for v in variants for p in v.get("places") or []})
+        raise skills_store.SkillsError(
+            f"{place} holds no copy of {slug}" + (f"; it is in: {', '.join(places)}." if places else "."), 404, "not_found")
+    if len(held) > 1:
+        raise skills_store.SkillsError(
+            f"{place} holds {len(held)} different copies of {slug}; pick one with --copy "
+            + " or ".join(v["digest"][:8] for v in held) + ".")
+    return held[0]["digest"]
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="orc-skills",
@@ -123,6 +144,15 @@ def main(argv: list[str] | None = None) -> int:
     sync.add_argument("slug", nargs="?")
     sync.add_argument("--all", action="store_true", dest="sync_all")
     sync.add_argument("--prefer", help="store, newest, or a target id such as claude:.claude")
+
+    keep = commands.add_parser(
+        "keep", parents=[sub_common],
+        help="keep one copy of a diverged skill: the global copy or a project's, removing it from the other places",
+    )
+    keep.add_argument("slug")
+    keep.add_argument("place", help="global, or a project's name or id (e.g. ~/Projects/app)")
+    keep.add_argument("--everywhere", action="store_true", help="keep every place and put this copy in all of them")
+    keep.add_argument("--copy", help="digest prefix, when the place holds more than one copy")
 
     tidy = commands.add_parser("tidy", parents=[sub_common], help="show what Sync all would fix per skill, or --apply it")
     tidy.add_argument("--apply", action="store_true", help="run Sync all and print its undo token")
@@ -208,6 +238,17 @@ def main(argv: list[str] | None = None) -> int:
                     print(json.dumps(result, indent=2, ensure_ascii=False))
                 else:
                     print(f"Synced {args.slug} across configured harnesses.")
+            return 0
+
+        if args.command == "keep":
+            digest = _pick_copy(store.detail(args.slug)["variants"], args.slug, args.place, args.copy)
+            result = store.keep_copy(args.slug, digest, everywhere=args.everywhere)
+            if args.json:
+                print(json.dumps(result, indent=2, ensure_ascii=False))
+            else:
+                done = "put it in every place" if args.everywhere else "removed it from the other places"
+                print(f"Kept the {args.place} copy of {args.slug} and {done}.")
+                print(f"Undo with: orc-skills undo {result['undo']['token']}")
             return 0
 
         if args.command == "tidy":

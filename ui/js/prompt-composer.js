@@ -1,7 +1,43 @@
-import { esc } from './core.js';
+import { announce, esc } from './core.js';
 
 // The paperclip on every box that takes images.
+// What the upload endpoint takes (staged_images.TYPES and VIDEO_TYPES in
+// ui/staged_images.py): images only, or images and videos.
+export const IMAGE_ACCEPT = 'image/png,image/jpeg,image/gif,image/webp,image/bmp,image/avif';
+export const ATTACH_ACCEPT = `${IMAGE_ACCEPT},video/mp4,video/quicktime,video/webm`;
 export const ATTACH_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M21 11.5l-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l8.6-8.6a3.7 3.7 0 0 1 5.2 5.2l-8.6 8.6a1.8 1.8 0 0 1-2.6-2.6l7.9-7.9"/></svg>';
+
+// The images a box of the shared image tray (ATTACHMENTS_JS in ui/serve.py)
+// holds, as the paths its uploads were staged at.
+export const trayImages = field => window.orcTextareaAttachments?.(field) || [];
+
+// Holds the boxes inside `container` to `max` images each, however they come:
+// pasted, dropped, or picked with a paperclip (`attach`). `fieldFor(event)` is
+// the box an event is for, or null; `holder` names it in the message.
+export function limitTrayImages(container, { max, fieldFor, holder }) {
+  const roomFor = (field, files) => {
+    const room = max - trayImages(field).length;
+    if (files.length > room) announce(`${holder} holds at most ${max} images`);
+    return [...files].slice(0, Math.max(0, room));
+  };
+  const attach = (field, files) => {
+    const fit = roomFor(field, files);
+    if (fit.length) window.orcAttachFiles?.(field, fit);
+  };
+  const overLimit = event => {
+    const field = fieldFor(event);
+    const items = [...(event.clipboardData?.items || event.dataTransfer?.items || [])]
+      .filter(item => item.kind === 'file');
+    if (!field || !items.length || items.length <= max - trayImages(field).length) return;
+    // Captured before the shared paste and drop handlers, which take them all.
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    attach(field, event.dataTransfer?.files || items.map(item => item.getAsFile()).filter(Boolean));
+  };
+  container.addEventListener('paste', overLimit, true);
+  container.addEventListener('drop', overLimit, true);
+  return { attach };
+}
 
 // .nc-beam is the travelling border beam, which project-home.css draws.
 export function promptComposerHtml({ id, label = 'Prompt', footer = '', rows = 6, placeholder = 'Describe the task…' }) {

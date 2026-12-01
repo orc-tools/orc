@@ -13,8 +13,10 @@ build is the same run the button would launch: the plan run's own model,
 Fast, permissions, account and Orchestrate (the preset's Lead when the
 plan was written on its Planner), and effort — reverting to the preset
 lead's saved default effort when the plan ran under an Orchestrate preset
-(unless `--effort` names another) — with notes still in the plan's tray. Without `--step` the run
-builds the whole plan; `--step N` starts step N of its `## Work` list, and
+(unless `--effort` names another) — with notes still in the plan's tray. Without `--step` the
+whole plan is built, by this plan run itself on its own agent and account
+(`"sameRun": true` in the output, its request this conversation's next turn)
+or else by a run of its own; `--step N` starts step N of its `## Work` list, and
 `--each` opens one run per step at once, as the plan page's Split
 does. It prints the new run's id and its link, and with `--each` every run
 that opened.
@@ -110,6 +112,10 @@ def main(argv=None):
         return 1
     out = {"ok": True, "childRunId": child,
            "link": "http://127.0.0.1:%d/#%s" % (port(), child)}
+    # Start work on the whole plan carries this run on into the build: its
+    # request is this conversation's next turn, once this one ends.
+    if reply.get("sameRun") is True:
+        out["sameRun"] = True
     # A plan opened one run per step: every one that opened, and a step that
     # waits on another is not among them yet.
     others = reply.get("childRunIds") if isinstance(reply.get("childRunIds"), list) else []

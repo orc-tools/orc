@@ -46,7 +46,7 @@ HOST_THEME_IDS = {'theme', 'fun-mode', 'orc-embedded', 'orc-questions-only', 'or
 # (app-plugins/theme-surface.json, which must match it) and rises when that
 # surface drops a promise. Older packages still load, marked as made for an
 # older Orc.
-API_VERSION = 2
+API_VERSION = 3
 # Bundled packages retired or moved by a release, by their old manifest names.
 RETIRED_THEMES = {'forest': 'Forest', 'hive': 'Hive'}
 RETIRED_BUNDLED = {

@@ -265,8 +265,10 @@ One PR or Split choice made in chat.
    the build, as with Start work.
 4. **Start before you reply.** Run the helper first and write the reply
    from its output, never ahead of it, so a reply never claims a run that
-   did not open. One line with `[Open the build](<link>)` for each link it
-   printed, then stop. With `--each`, name each step in `waitingSteps` as
+   did not open. When it printed `"sameRun": true`, the plan run builds the
+   plan itself: one line saying the build starts here when this turn ends,
+   then stop. Otherwise one line with `[Open the build](<link>)` for each
+   link it printed, then stop. With `--each`, name each step in `waitingSteps` as
    waiting on the step it waits on, and each line in `errors` as a step
    that did not start. Chat follows the build from there, as after Start
    on the plan page.

@@ -106,11 +106,39 @@ def ship_when_done_context(meta, run_dir, config_dir):
             "to publish the checked build for a manual Ship decision.")
 
 
+def no_project(meta):
+    return isinstance(meta, dict) and meta.get("noProject") is True
+
+
+def no_project_context(meta, run_dir=None):
+    """What a No project run does instead of the change route's branch,
+    worktree and Ship gate. Every turn carries it, since the skills describe
+    a run in a repository."""
+    if not no_project(meta):
+        return ""
+    folder = meta.get("workspace") or "its own folder"
+    # A plan, review or prep keeps its own route's ending; only a run that
+    # does the work settles itself.
+    ending = ("Its route ends as it always does: a plan opens its plan gate, and Start work on "
+              "it builds in a No project run of its own."
+              if meta.get("route") in run_relationships.NON_BUILD_ROUTES else
+              "A question still publishes `answer.md`. When the work is done, settle the run at "
+              "Done with `orc-record-delivery --run-dir %s --no-diff --summary \"<what completed>\" "
+              "--title \"<title>\"`." % (run_dir or "<run-dir>"))
+    return ("[orc hook] Run `%s` has no project. Work in its own folder, %s, which is your "
+            "working directory; reach anything outside it, such as `~/.orc/runs`, only through "
+            "the usual permission asks. It has no branch, worktree, pull request or Ship gate: "
+            "never run `orc-worktree start-minimal`, `orc-delivery-authority` or `/orc-pr`. %s "
+            "If the work turns out to need a repository, stop and say which project to start it "
+            "in, rather than picking one." % (meta.get("runId"), folder, ending))
+
+
 def turn_policy(meta, *, run_dir=None, config_dir=None):
     cfg = _config_dir(run_dir=run_dir, config_dir=config_dir)
+    unplaced = no_project(meta)
     parts = [delegation_context(meta, cfg),
-             ship_when_done_context(meta, run_dir, cfg),
-             code_ownership.hook_context(meta, cfg),
+             no_project_context(meta, run_dir) if unplaced else ship_when_done_context(meta, run_dir, cfg),
+             "" if unplaced else code_ownership.hook_context(meta, cfg),
              power_mode.hook_context(meta.get("runId") if isinstance(meta, dict) else None, meta),
              chat_settings.hook_context(meta),
              project_settings.pr_push_hook_context(meta, cfg)]
@@ -166,6 +194,15 @@ def embedded_skill(skill):
             % (skill.parent, skill, skill.read_text(encoding="utf-8").rstrip()))
 
 
+# When a change run makes its branch: at its first code edit, so work that
+# changes no repository never has a branch or worktree to clean up. Start
+# work's brief and the launch binding both say it.
+BRANCH_AT_FIRST_EDIT = (
+    "Right before the first code edit, enter Build with `orc-worktree start-minimal`, which "
+    "creates the local branch and prepares the configured worktree. Work that changes no "
+    "repository stays branchless and settles with `orc-record-delivery --no-diff`.")
+
+
 def launch_prompt(meta, run_dir, entry, arguments, policy=None, *, config_dir=None, embed_skill=False):
     raw_prompt = run_chat.unwrap_launch(arguments or "")
     if raw_prompt == (arguments or ""):
@@ -213,10 +250,11 @@ def launch_prompt(meta, run_dir, entry, arguments, policy=None, *, config_dir=No
             "route's command (`orc-publish-question --title`, "
             "`orc-worktree start-minimal --title`, `orc-local-review init`, or "
             "`orc-ui open --gate --title`) instead of hand-editing `meta.json`. "
-            "Planning-only runs stay branchless. Start work on a settled plan requests Build, "
-            "including its local branch and configured worktree via `orc-worktree start-minimal`. "
+            "Planning-only runs stay branchless. %s "
             "Do not rewrite `harness` or `sessionBackend`."
-            % (meta.get("runId"), run_dir, prompt_note, seeded))
+            % (meta.get("runId"), run_dir, prompt_note, seeded,
+               "This run has no project, so it never branches." if no_project(meta) else
+               "Start work on a settled plan requests Build. " + BRANCH_AT_FIRST_EDIT))
     if embed_skill:
         instruction = "Follow the supplied skill as `%s %s`.\n\n%s" % (
             entry, arguments, embedded_skill(_skill(entry)))
@@ -471,17 +509,28 @@ def _build_continued_answer(rid, run_dir, *, reopened=False):
 
 
 def continued_answer_context(meta, run_dir):
-    """A turn on an answer or reopened merged run that became a change run
-    but never reached Build, say because the turn that took it over ended first."""
+    """A turn on an answer, reopened merged run or finished plan that became a
+    change run but never reached Build, say because the turn that took it over
+    ended first."""
     rid = meta.get("runId")
     reopened = bool(meta.get("reopenedAt")) and not meta.get("answerContinuedAt")
-    intro = (
-        "[orc hook] Run `%s` was a merged run that a follow-up reopened for a fix, "
-        "and it has not entered Build, so first "
-        if reopened else
-        "[orc hook] Run `%s` was an answered question that a follow-up turned into a "
-        "change run, and it has not entered Build, so first "
-    )
+    if meta.get("planBuildAt") and not meta.get("reopenedAt"):
+        intro = (
+            "[orc hook] Run `%s` wrote the plan in planning/planning.mdx, and Start work "
+            "carries it on as the plan's build in this same run. The plan's decisions are "
+            "settled direction; do not reopen them, and its mockups are the design to match. "
+            "This run is a change run now, no longer a plan run, and it has not entered "
+            "Build, so first "
+        )
+        reopened = False
+    else:
+        intro = (
+            "[orc hook] Run `%s` was a merged run that a follow-up reopened for a fix, "
+            "and it has not entered Build, so first "
+            if reopened else
+            "[orc hook] Run `%s` was an answered question that a follow-up turned into a "
+            "change run, and it has not entered Build, so first "
+        )
     return intro % rid + _build_continued_answer(
         rid, run_dir or os.path.join(_runs_dir(), rid), reopened=reopened)
 

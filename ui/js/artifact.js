@@ -6,7 +6,7 @@ import { readScroll, saveScroll } from './artifact-load.js';
 import { loadFile } from './artifact-content.js';
 import { byPeople, prChipContent, resolvePrUrls } from './pr-badge.js';
 import { harnessMark, LINEAR_MARK_SVG, SLACK_MARK_SVG } from './agent-marks.js';
-import { $, CHAT_KEY, CLARIFICATION_PAGE, LABELS, PLANNING_PAGE, calendarAvailable, deliveryTagHtml, serversTaskTagHtml, DECISION_FILES, GEAR_ICON, SOURCE_LABELS, announce, artifactPageUnloading, canonicalPhase, captureFocus, currentArtifactLoad, doneSettled, esc, flashcardMeeting, flashcardWhen, hasOwnedLivePane, hideTabHoverIndicator, isFinalReady, isHeadlessRun, isMergedToParent, isPlanningRun, isPresentReady, isQuestionRun, isShipReady, mediaSignature, moveTabHoverIndicator, moveTabIndicator, prPushPending, prRepliesPending, pullRequestKey, renderedArtifactKey, requestedArtifactKey, restoreFocus, restoreTabIndicator, reviewParent, runLinkBadges, runTimesHtml, runs, setCurrentArtifactLoad, setRenderedArtifactKey, setRequestedArtifactKey, versionLabel, CONTROL_KEY, PR_BODY_RE, linkedMarkdownTab, tabsFor } from './core.js';
+import { $, CHAT_KEY, CLARIFICATION_PAGE, LABELS, PLANNING_PAGE, calendarAvailable, deliveryTagHtml, serversTaskTagHtml, DECISION_FILES, GEAR_ICON, SOURCE_LABELS, announce, artifactPageUnloading, canonicalPhase, captureFocus, currentArtifactLoad, doneSettled, esc, flashcardMeeting, flashcardWhen, hasOwnedLivePane, hideTabHoverIndicator, isFinalReady, isHeadlessRun, isMergedToParent, isPlanBuiltInRun, isPlanningRun, isPresentReady, isQuestionRun, isShipReady, mediaSignature, moveTabHoverIndicator, moveTabIndicator, prPushPending, prRepliesPending, pullRequestKey, renderedArtifactKey, requestedArtifactKey, restoreFocus, restoreTabIndicator, reviewParent, runLinkBadges, runTimesHtml, runs, setCurrentArtifactLoad, setRenderedArtifactKey, setRequestedArtifactKey, versionLabel, CONTROL_KEY, PR_BODY_RE, linkedMarkdownTab, tabsFor } from './core.js';
 import { q } from './diff.js';
 import { followOpenRun, groupedPlanBuild, renderList } from './filters.js';
 import { renderCodexQuestions } from './pending-questions.js';
@@ -611,9 +611,11 @@ export function openRun(id, file, opts) {
   const tabs = answered
     ? (chat ? [] : tabsFor(run).filter(tab => tab.key === 'answer.md'))
     : lifecycleTabs(meta, tabsFor(run), chat);
-  // A run a plan started reads that plan in a Plan tab after Chat and Factory.
-  // Both share one key, so a run that already has its own Plan tab keeps it.
-  if (!answered && !tabs.some(tab => tab.key === PLANNING_TAB) && planOf(run, runs)) {
+  // A run a plan started reads that plan in a Plan tab after Chat and Factory,
+  // as does a plan run building its own plan. Both share one key, so a run
+  // that already has its own Plan tab keeps it.
+  if (!answered && !tabs.some(tab => tab.key === PLANNING_TAB)
+    && (planOf(run, runs) || isPlanBuiltInRun(meta))) {
     tabs.unshift({ key: PLANNING_TAB, label: 'Plan' });
   }
   const linkedTab = linkedMarkdownTab(run, file);

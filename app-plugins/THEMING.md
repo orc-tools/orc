@@ -2,7 +2,7 @@
 
 <!-- Written by bin/orc-theme-surface --write from app-plugins/theme-surface.json. Edit that file, not this one. -->
 
-Everything Orc promises a theme, for plugin API 2. A theme that uses only what
+Everything Orc promises a theme, for plugin API 3. A theme that uses only what
 this page lists keeps working across releases. When a release removes or renames
 something here, its notes say so under **Theme changes**, with the old name, the new
 name and what to edit, and the plugin API version goes up. A theme made for an older
@@ -15,7 +15,7 @@ Your own names start with your theme's id: `--paper-ink`, `.paper-cloud`,
 
 1. Run `orc-app-plugin new <folder> --id <id> --name "<Label>"` to scaffold a
    `check`-clean `orc-plugin.json`, `theme.css` and `favicon.svg` (or write them by hand;
-   see the Paper example in [README.md](README.md#package-contract-api-2)).
+   see the Paper example in [README.md](README.md#package-contract-api-3)).
 2. Set the palette under `:root[data-<id>]`. Give night twice: as
    `:root[data-<id>][data-theme="dark"]`, and as `:root[data-<id>]:not([data-theme="light"])`
    inside `@media (prefers-color-scheme: dark)` for people who leave the mode on Auto.
@@ -73,6 +73,7 @@ Swamp works these out from the palette. Set them when your palette needs a diffe
 | `--muted-strong` | Small secondary text and placeholders; --muted mixed 45% with --heading |
 | `--accent-text` | Accent-coloured small text |
 | `--accent-strong` | The accent on filled controls |
+| `--accent-calm` | A quieter accent for glows and focus rims, such as the settle's glow on the Settled heading; --accent when unset |
 | `--red-text` | Error text |
 | `--yellow-text` | Warning text |
 | `--green-text` | Success text |
@@ -346,7 +347,6 @@ Shadow-DOM `part` names exposed on `<orc-*>` design-system and composer controls
 | `#settled-shelf` | The Settled heading over finished runs |
 | `#focus-indicator` | The Queue mode badge in the sidebar head |
 | `#radio-now` | Radio's now-playing strip |
-| `#merge-selection-bar` | The bar shown while runs are selected for merging |
 | `#content` | The run page's main column |
 | `#empty` | The empty state when no run is open |
 | `#new-view` | The new-run screen |
@@ -483,6 +483,7 @@ Shadow-DOM `part` names exposed on `<orc-*>` design-system and composer controls
 | `[data-view-transition]` | On <html> while a screen change plays: the destination (settings, activity, run, terminal and so on) |
 | `[data-typing-hot]` | On .newconv-prompt while you type quickly |
 | `[data-suppress-focus-ring]` | On .newconv-prompt when its focus ring is hidden for a pointer click |
+| `[data-settle-arriving]` | On <html> while a settle's leaving page still covers the next screen; hold the composer's focus rim at rest until it goes |
 | `[data-part]` | Names a promised part of the shell; see Named parts below |
 | `[data-state]` | On run rows, status lamps, state tags, factory stage, and answer-mode markers |
 | `[data-unread]` | On a run row that stopped and has not been opened since |
@@ -515,23 +516,23 @@ run, previewing another theme swaps and reverts mounted slots live, and any slot
 
 ## Scene kit
 
-ES modules served at /theme-kit/2/. A scene or factory module imports them by URL and needs no build step. For example:
+ES modules served at /theme-kit/3/. A scene or factory module imports them by URL and needs no build step. For example:
 
 ```js
-import { Mesh, MeshStandardMaterial, SphereGeometry } from '/theme-kit/2/three.js';
-import { createStage, smooth } from '/theme-kit/2/stage.js';
+import { Mesh, MeshStandardMaterial, SphereGeometry } from '/theme-kit/3/three.js';
+import { createStage, smooth } from '/theme-kit/3/stage.js';
 ```
 
 README.md describes what a scene module exports and what a Factory skin receives.
 
 | Module | What it is | Promised exports |
 |---|---|---|
-| `/theme-kit/2/three.js` | three.js r186, every export | all of three.js |
-| `/theme-kit/2/stage.js` | The scene stage and easing helpers every scene uses | `back`, `clamp`, `createStage`, `fall`, `keys`, `mix`, `out`, `pulse`, `range`, `smooth`, `wearSkin`, `whip`, `wobble` |
-| `/theme-kit/2/party.js` | The All settled fireworks | `CLEAR_LANDS`, `createFireworks`, `finale` |
-| `/theme-kit/2/factory.js` | The Factory engine, a flat SVG floor; a skin is the second argument | `createFactory`, `createKit`, `stock` |
-| `/theme-kit/2/factory-layout.js` | Where Factory stations stand on the flat floor, tipped back by TILT | `CAPACITY`, `HALL_RIM`, `STATION_RIM`, `TILT`, `slotPosition` |
-| `/theme-kit/2/swamp.js` | Swamp's scene module, to build on | `default` |
+| `/theme-kit/3/three.js` | three.js r186, every export | all of three.js |
+| `/theme-kit/3/stage.js` | The scene stage and easing helpers every scene uses | `back`, `clamp`, `createStage`, `fall`, `keys`, `mix`, `out`, `pulse`, `range`, `smooth`, `wearSkin`, `whip`, `wobble` |
+| `/theme-kit/3/party.js` | The All settled fireworks | `CLEAR_LANDS`, `createFireworks`, `finale` |
+| `/theme-kit/3/factory.js` | The Factory engine, a flat SVG floor; a skin is the second argument | `createFactory`, `createKit`, `stock` |
+| `/theme-kit/3/factory-layout.js` | Where Factory stations stand on the flat floor, tipped back by TILT | `CAPACITY`, `HALL_RIM`, `STATION_RIM`, `TILT`, `slotPosition` |
+| `/theme-kit/3/swamp.js` | Swamp's scene module, to build on | `default` |
 
 ## Page modules
 

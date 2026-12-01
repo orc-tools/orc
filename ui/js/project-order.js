@@ -4,8 +4,11 @@
 import { normPath } from './config-data.js';
 import { $, announce, esc, setSidebarProjectOrder } from './core.js';
 import { focusControl, keepProjectIcons, projectIconHtml, renderList } from './filters.js';
-import { ICON_DOWN, ICON_GRIP, ICON_UP } from './merge-plan.js';
 import { projectName, projectOrderFromConfigPayload, setSettingsDeferredData, settingsData } from './settings.js';
+
+const ICON_UP = '<svg viewBox="0 0 256 256" aria-hidden="true" focusable="false"><path fill="currentColor" d="M204.24,116.24a6,6,0,0,1-8.48,0L134,54.49V216a6,6,0,0,1-12,0V54.49L60.24,116.24a6,6,0,0,1-8.48-8.48l72-72a6,6,0,0,1,8.48,0l72,72A6,6,0,0,1,204.24,116.24Z"/></svg>';
+const ICON_DOWN = '<svg viewBox="0 0 256 256" aria-hidden="true" focusable="false"><path fill="currentColor" d="M204.24,148.24l-72,72a6,6,0,0,1-8.48,0l-72-72a6,6,0,0,1,8.48-8.48L122,201.51V40a6,6,0,0,1,12,0V201.51l61.76-61.75a6,6,0,0,1,8.48,8.48Z"/></svg>';
+const ICON_GRIP = '<svg viewBox="0 0 256 256" aria-hidden="true" focusable="false"><g fill="currentColor"><circle cx="92" cy="60" r="10"/><circle cx="164" cy="60" r="10"/><circle cx="92" cy="128" r="10"/><circle cx="164" cy="128" r="10"/><circle cx="92" cy="196" r="10"/><circle cx="164" cy="196" r="10"/></g></svg>';
 
 
 const dialog = $('project-order-dialog');

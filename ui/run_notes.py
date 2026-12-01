@@ -334,8 +334,9 @@ def _attr(value, limit=None):
     return html.escape(value, quote=True)
 
 
-def marker(note, which, sender_label):
-    """The text queued into the receiving agent's session."""
+def marker(note, which, sender_label, tail_line=None):
+    """The text queued into the receiving agent's session. `tail_line`
+    replaces the line after the note that says how to reply."""
     note_id = note["id"]
     if which == "answer":
         sender = note["toRunId"]
@@ -351,7 +352,7 @@ def marker(note, which, sender_label):
             tail = 'Answer it with: orc-note answer %s "<your answer>"' % note_id
         else:
             tail = "No answer is needed; reply with orc-note tell if useful."
-    return "%s\n%s\n</orc-note>\n%s" % (head, body, tail)
+    return "%s\n%s\n</orc-note>\n%s" % (head, body, tail_line if tail_line else tail)
 
 
 _HEADER = re.compile(r"<orc-note((?:\s+[a-z]+=\"[^\"]*\")+)\s*>")

@@ -14,7 +14,6 @@ import { diffHiddenFindCounts, q } from './diff.js';
 import { projectOrderKeys, queryRank, rememberSettle, renderList, runProject, selectProjectFilter } from './filters.js';
 import { runPauseActions } from './run-presentation.js';
 import { PALETTE_INSIDE_ROWS, contentQuery, contentResult, insideHeading, insideHits, nextInsideHits, moreText, onContentResults, whereText } from './run-content-search.js';
-import { openMergePlanner } from './merge-plan.js';
 import { animationsOff, onReducedMotionChange, setAnimationsOff, systemReducedMotion } from './motion.js';
 import { openYearInReview } from './secondary-screens.js';
 import { focusSettingsHeading, projectOrderFromConfigPayload, requestSettingsSpotlight, settingsDirty, settingsViewActive } from './settings.js';
@@ -780,7 +779,6 @@ import {
     cmds.push({ label: 'New conversation', action: () => { location.hash = 'new'; closePalette(); } });
     cmds.push({ label: 'Open merge queue', action: () => openQueueCommand() });
     cmds.push({ label: 'Clear merge queue', action: () => openQueueCommand(true) });
-    cmds.push({ label: 'Open merge planner', sub: 'Order selected runs for the merge queue', action: () => { closePalette(); openMergePlanner(); } });
     cmds.push({ label: 'Toggle dark mode…', sub: 'Preview each mode as you move', keywords: ['light mode'], action: openThemeModeTier });
     const animationsAreOff = animationsOff();
     cmds.push({
@@ -1101,10 +1099,12 @@ import {
   // list is whatever the composer last loaded, refreshed as the tier opens.
   function switchProjectRows() {
     const run = currentRun();
-    const current = location.hash.slice(1).split('/')[0] === 'new'
+    const home = location.hash.slice(1).split('/')[0] === 'new';
+    const current = home
       ? normPath(ncCurrentProject()).toLowerCase()
       : run ? runProject(run).key : '';
-    return ncProjects().filter(project => normPath(project.path).toLowerCase() !== current).map(project => ({
+    const projects = ncProjects();
+    const rows = projects.filter(project => normPath(project.path).toLowerCase() !== current).map(project => ({
       label: ncProjectName(project.path),
       track: 'Switch to project',
       sub: project.path,
@@ -1112,6 +1112,16 @@ import {
       title: project.path,
       action: () => { closePalette(); ncSwitchProject(project.path); },
     }));
+    // Last, as in the project list: a run with no repository, for a one-off
+    // chore, working in a folder of its own.
+    const onNoProject = home ? !ncCurrentProject() : run && runProject(run).key === 'other';
+    if (projects.length && !onNoProject) rows.push({
+      label: 'No project',
+      track: 'Switch to project',
+      sub: 'Works in a folder of its own, with no branch',
+      action: () => { closePalette(); ncSwitchProject(''); },
+    });
+    return rows;
   }
   // Kept out of the query filter: a search that finds no project is exactly
   // when adding one is wanted. What was typed, a path or a name to search for,

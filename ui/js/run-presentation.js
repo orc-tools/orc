@@ -253,6 +253,11 @@ const reviewHasResult = meta => ['clean', 'flagged'].includes(meta.review?.state
 const isLocalReviewResultIn = meta => isLocalReviewRun(meta) && meta.status === 'awaiting-gate' && reviewHasResult(meta);
 const planningState = meta => (meta && meta.planning && typeof meta.planning === 'object') ? meta.planning : {};
 export const isPlanningComplete = meta => isPlanningRun(meta) && planningState(meta).state === 'complete';
+// A plan run that Start work carried on into its build, in place
+// (continue_plan in ui/run_relationships.py): a change run now, which keeps
+// its own plan in a Plan tab.
+export const isPlanBuiltInRun = meta => !!meta?.planBuildAt && !isPlanningRun(meta)
+  && planningState(meta).state === 'complete';
 // A run launched from the plan: the build Start work launched, or a step.
 const planLaunchedWork = meta => Array.isArray(meta.relationshipChildren)
   && meta.relationshipChildren.some(child => child?.state === 'launched'
@@ -532,23 +537,26 @@ export const isPlanReady = (meta, now = Date.now()) => planGateOpen(meta) && pla
 export const opensOnPlan = meta => isPlanningComplete(meta) && meta.status !== 'cancelled'
   && !planLaunchedWork(meta);
 // Persist settled states so an early gate publication cannot consume the sound edge.
-export const soundStateOf = (meta, now = Date.now()) => {
+export const soundStateOf = (value, now = Date.now(), files = []) => {
+  const meta = metaFor(value) || {};
+  const artifacts = artifactsFor(value, files);
   const alive = meta.sessionAlive;
   const settled = (alive === false || (meta.sessionActivity !== 'running'
     && (alive !== true || meta.sessionActivity === 'idle')))
+    && !agentWorking(meta)
     && meta.postMergePending !== true && !isMergeQueued(meta) && !isForking(meta, now);
   const activity = alive === false ? 'offline'
     : ['running', 'idle'].includes(meta.sessionActivity) ? meta.sessionActivity : null;
   return {
     ship: settled && isShipReady(meta),
-    attention: settled && attentionActive(meta, now),
+    attention: settled && (attentionActive(meta, now) || isQuestionRun(meta, artifacts)),
     plan: settled && isPlanReady(meta, now),
     merged: settled && (meta.status === 'merged' || isMergedToParent(meta)),
     activity,
     observed: typeof meta.status === 'string',
     // Which gates are open, settled or not: a gate that already sounded keeps
     // its sound while it stays open (carrySoundState). Only a gate: a run that
-    // asks again while it waits on you sounds again.
+    // asks again, or a question run that finishes a follow-up, sounds again.
     open: { ship: isShipReady(meta), plan: planGateOpen(meta),
       attention: meta.status === 'awaiting-gate' && attentionWhile(meta, planningWorkStarted(meta)) },
   };
@@ -617,35 +625,45 @@ export const prRoundHasReplies = meta => meta.prFeedback?.repliesFile === 'pr-re
 // A pushed round whose replies did not all post waits for the Push comments click.
 export const prRepliesPending = meta => meta.prFeedback?.state === 'pushed' && prRoundHasReplies(meta);
 // Settings > Projects > Ship action > Push to a PR (serve.py pr_push_action):
-// one click pushes the commits and posts the round's replies, or pushes the
-// commits alone and leaves the replies for Push comments.
+// one click pushes the commits and answers the review comments, or pushes the
+// commits alone and leaves the replies for Push comments. The setting is the
+// default; the push button's menu offers both for one click
+// (serve.py PR_PUSH_CHOICES says the same).
 export const PR_PUSH_ACTIONS = [
-  { value: 'comments-and-commits', label: 'Push comments & commits' },
-  { value: 'commits', label: 'Push commits' },
+  { value: 'comments-and-commits', label: 'Push comments & commits', line: 'Push, then reply to the review comments' },
+  { value: 'commits', label: 'Push commits', line: 'Push only; replies wait for Push comments' },
 ];
 export const DEFAULT_PR_PUSH_ACTION = 'comments-and-commits';
 export const knownPrPushAction = value => (PR_PUSH_ACTIONS.some(action => action.value === value) ? value : DEFAULT_PR_PUSH_ACTION);
 export const prPushActionLabel = value => PR_PUSH_ACTIONS.find(action => action.value === knownPrPushAction(value)).label;
-// The button that pushes this run's unpushed commits: whether it also posts
-// the round's unposted replies, and what it says.
+// Both push choices for the push button's menu, the Settings default ticked.
+export const prPushChoices = (choice = globalThis.ORC_PR_PUSH_ACTION) => PR_PUSH_ACTIONS.map(action =>
+  ({ ...action, isDefault: action.value === knownPrPushAction(choice) }));
+// The button that pushes this run's unpushed commits, for `choice` (the
+// Settings default unless a menu pick names the other): what it says, whether
+// it also posts the round's unposted replies, and whether its menu offers both
+// choices. A review round with no replies left pushes the same either way, so
+// it stays a plain Push to PR.
 export function prPushButton(meta, choice = globalThis.ORC_PR_PUSH_ACTION) {
+  const value = knownPrPushAction(choice);
   const hasReplies = prRoundHasReplies(meta);
-  const postReplies = hasReplies && knownPrPushAction(choice) === 'comments-and-commits';
-  return { postReplies, label: !hasReplies ? 'Push to PR' : prPushActionLabel(postReplies ? 'comments-and-commits' : 'commits') };
+  if (prPushPending(meta) && !hasReplies) return { value, choosable: false, postReplies: false, label: 'Push to PR' };
+  return { value, choosable: true, postReplies: hasReplies && value === 'comments-and-commits', label: prPushActionLabel(value) };
 }
 // What the push button asks the session when Orc cannot push the round itself.
-// With no round on record the button reads Push to PR, but Push comments &
-// commits still means answering the review comments the commits fix.
+// With no round on record, Push comments & commits still means answering the
+// review comments the commits fix. Push commits says so outright, since the
+// session's own hint follows the Settings default.
 export function prPushRequest(runId, meta, choice = globalThis.ORC_PR_PUSH_ACTION) {
-  const { postReplies } = prPushButton(meta, choice);
+  const { value, postReplies } = prPushButton(meta, choice);
   if (prPushPending(meta)) {
     return `PR action (${runId}): push feedback fixes${postReplies ? ' and post replies' : ''}`;
   }
   const pr = meta.prUrl || meta.prUrls?.[0];
   const push = `Push ${meta.branch || 'this run\'s branch'} to its PR${pr ? ` (${pr})` : ''}`;
   if (postReplies) return `${push}, then post the review round's replies.`;
-  if (prRoundHasReplies(meta) || knownPrPushAction(choice) !== 'comments-and-commits') return `${push}.`;
-  return `${push}, then reply to and react 👍 on the review comments those commits fix (Settings: Push comments & commits).`;
+  if (value === 'commits') return `${push}: commits only, leave the review comments for Push comments.`;
+  return `${push}, then reply to and react 👍 on the review comments those commits fix (Push comments & commits).`;
 }
 export const isProjectRedirect = meta => meta?.status === 'cancelled'
   && /^redirected to standalone orc-init: \/\S/.test(meta.cancelReason || '');
@@ -966,7 +984,7 @@ export function presentRun(run, { now = Date.now() } = {}) {
     header: {
       session,
     },
-    sound: soundStateOf(meta, now),
+    sound: soundStateOf(meta, now, files),
     mergeWrapUpUntil: mergeWrappingUpUntil(meta),
   };
 }

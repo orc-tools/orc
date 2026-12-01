@@ -102,6 +102,8 @@ For delegate_task, pass a JSON object with task, role, files for writing work,
 mode, isolation, clientRequestId, and optional target.providerInstanceId/model.
 Give each task the role that names its work: orchestrator_capabilities says under
 roles what each one is for and whether it writes.
+A plan, build or review the user asks you to start is not a task: open it with
+orc-start-run, which gives it its own run with a plan page, Start work or Ship.
 Finish implementation and stop at Orc's normal delivery gate. Orchestration does
 not grant scheduling or permission escalation authority.'''
     if worker:

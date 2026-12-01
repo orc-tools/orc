@@ -285,12 +285,27 @@ def _answer(question, answers, index):
     return picked, _text(answer.get("other")), _text(answer.get("text"))
 
 
-def encode(schema, answers, notes="", *, clarification=False, chat_answers=None):
+# What an answer made only of images reads as, beside its image lines.
+IMAGES_ONLY = "(an image, no words)"
+
+
+def image_lines(paths):
+    """The lines a composer attaches images with, one per path, so the agent
+    looks at each picture an answer carries."""
+    return "".join("\n[Image attachment: %s]" % path for path in paths or ())
+
+
+def encode(schema, answers, notes="", *, clarification=False, chat_answers=None,
+           images=None, notes_images=()):
     """(els, lines) the gate page would send for these answers, or ValueError.
 
     `answers` maps a question id to {"picked": [labels], "other": text} for a
-    choice and {"text": text} for a text question.
+    choice and {"text": text} for a text question. `images` maps a question id
+    to the checked paths of images pasted into its written answer, and
+    `notes_images` holds the note's; each goes on its own line after the words
+    it came with.
     """
+    images = images or {}
     questions = schema.get("questions") if isinstance(schema, dict) else None
     if not isinstance(questions, list) or not questions:
         raise ValueError("the questions file has no questions")
@@ -300,37 +315,40 @@ def encode(schema, answers, notes="", *, clarification=False, chat_answers=None)
     for index, question in enumerate(questions):
         qtype = _qtype(question)
         picked, other, text = _answer(question, answers, index)
+        pictures = images.get(_qid(question, index)) or []
         if qtype == "text":
             if picked or other:
                 raise ValueError("question %d takes a written answer" % (index + 1))
             els.append({"v": text})
-            reply = text
+            reply = text or (IMAGES_ONLY if pictures else "")
         else:
             labels = [str(option.get("label") or "") for option in _options(question)]
             if any(label not in labels for label in picked) or len(set(picked)) != len(picked):
                 raise ValueError("question %d has an answer it does not offer" % (index + 1))
             if qtype == "single" and len(picked) > 1:
                 raise ValueError("question %d takes one answer" % (index + 1))
-            if other and not question.get("other"):
+            if (other or pictures) and not question.get("other"):
                 raise ValueError("question %d has no Other answer" % (index + 1))
             els.extend({"c": 1 if label in picked else 0} for label in labels)
             if question.get("other"):
                 if qtype == "single":
-                    els.append({"c": 1 if other and not picked else 0})
+                    els.append({"c": 1 if (other or pictures) and not picked else 0})
                 els.append({"v": other})
             reply = ", ".join(label for label in labels if label in picked)
-            if other:
-                reply += (" — other: " if reply else "") + other
+            if other or pictures:
+                reply += (" — other: " if reply else "") + (other or IMAGES_ONLY)
         if not reply and requires_answer(question, clarification=clarification):
             raise ValueError("question %d needs an answer" % (index + 1))
         prompt = _prompt(question) + "?"
         reply = reply or "Skipped"
-        lines.append("%d. %s: %s" % (index + 1, prompt, reply))
+        lines.append("%d. %s: %s%s" % (index + 1, prompt, reply, image_lines(pictures)))
         if chat_answers is not None:
             chat_answers.append({"question": prompt, "answer": reply})
     note = _text(notes) if schema.get("notes") else ""
     if schema.get("notes"):
         els.append({"v": note})
-    if note:
+    if schema.get("notes") and notes_images:
+        lines.append("Notes: " + (note or IMAGES_ONLY) + image_lines(notes_images))
+    elif note:
         lines.append("Notes: " + note)
     return els, lines

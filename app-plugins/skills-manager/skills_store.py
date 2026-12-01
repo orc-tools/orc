@@ -1497,38 +1497,62 @@ class Store:
                         fallback = resolved
         return fallback
 
-    def _collect_variants(self, slug: str, skill: dict) -> list[dict]:
-        by_digest: dict[str, dict] = {}
+    def _skill_copies(self, slug: str, skill: dict) -> list[dict]:
+        """Every copy of a skill on disk with the place it belongs to: global (the store and the
+        harnesses you care about) or a project. A hidden harness's copy is never compared."""
+        copies: list[dict] = []
         store_candidate = self.store_dir / slug
-        if (store_candidate / "SKILL.md").is_file():
+        if not store_candidate.is_symlink():
             insp = inspect_skill_dir(store_candidate)
             if insp:
-                by_digest[insp["digest"]] = {
-                    "digest": insp["digest"],
-                    "holders": [{"id": "store", "label": "Orc canonical store"}],
-                    "totalBytes": insp["totalBytes"],
-                    "fileCount": insp["fileCount"],
-                    "mtime": insp["mtime"],
-                    "preview": (store_candidate / "SKILL.md").read_text(encoding="utf-8", errors="replace")[:4000],
-                }
+                copies.append({"holder": {"id": "store", "label": "Orc canonical store"}, "place": "global",
+                               "path": store_candidate, **insp})
         for inst in skill.get("instances") or []:
-            if not inst.get("present") or not inst.get("digest"):
+            if not inst.get("cared", True) or not inst.get("present") or not inst.get("digest"):
                 continue
-            digest = inst["digest"]
-            if digest not in by_digest:
-                p = Path(inst["path"])
-                preview = (p / "SKILL.md").read_text(encoding="utf-8", errors="replace")[:4000] if (p / "SKILL.md").is_file() else ""
-                by_digest[digest] = {
-                    "digest": digest,
+            path = Path(inst["path"])
+            insp = inspect_skill_dir(path)
+            if insp:
+                copies.append({"holder": {"id": inst["targetId"], "label": inst["label"]}, "place": "global",
+                               "path": path, **insp})
+        for proj in self.discover_projects():
+            for sub, key in (("agents", "agentsSkillsDir"), ("claude", "claudeSkillsDir")):
+                path = Path(proj[key]) / slug
+                insp = inspect_skill_dir(path)
+                if insp:
+                    copies.append({"holder": {"id": f"{proj['id']}:{sub}", "label": proj["name"]}, "place": proj["id"],
+                                   "placeLabel": proj["name"], "path": path, **insp})
+        return copies
+
+    def _collect_variants(self, slug: str, skill: dict, copies: list[dict] | None = None) -> list[dict]:
+        """One card per distinct copy, saying every place that holds it."""
+        by_digest: dict[str, dict] = {}
+        for copy in self._skill_copies(slug, skill) if copies is None else copies:
+            variant = by_digest.get(copy["digest"])
+            if variant is None:
+                skill_md = copy["path"] / "SKILL.md"
+                variant = by_digest[copy["digest"]] = {
+                    "digest": copy["digest"],
                     "holders": [],
-                    "totalBytes": inst["totalBytes"],
-                    "fileCount": inst["fileCount"],
-                    "mtime": inst["mtime"] or 0.0,
-                    "preview": preview,
+                    "places": [],
+                    "totalBytes": copy["totalBytes"],
+                    "fileCount": copy["fileCount"],
+                    "mtime": copy["mtime"] or 0.0,
+                    "newest": False,
+                    "preview": skill_md.read_text(encoding="utf-8", errors="replace")[:4000],
                 }
-            by_digest[digest]["holders"].append({"id": inst["targetId"], "label": inst["label"]})
+            variant["mtime"] = max(variant["mtime"], copy["mtime"] or 0.0)
+            if all(h["label"] != copy["holder"]["label"] for h in variant["holders"]):
+                variant["holders"].append(copy["holder"])
+            if all(p["id"] != copy["place"] for p in variant["places"]):
+                variant["places"].append({"id": copy["place"], "label": copy.get("placeLabel") or "Global"})
         variants = list(by_digest.values())
-        variants.sort(key=lambda item: (any(h["id"] == "store" for h in item["holders"]), item["mtime"]), reverse=True)
+        for variant in variants:
+            variant["places"].sort(key=lambda p: (p["id"] != "global", p["label"].lower()))
+        variants.sort(key=lambda item: (any(p["id"] == "global" for p in item["places"]),
+                                        any(h["id"] == "store" for h in item["holders"]), item["mtime"]), reverse=True)
+        if len(variants) > 1:
+            max(variants, key=lambda item: item["mtime"])["newest"] = True
         return variants
 
     def read_file(self, slug: str, rel_path: str) -> dict:
@@ -1657,13 +1681,17 @@ class Store:
             for kind, key in (("agents", "agentsSkillsDir"), ("claude", "claudeSkillsDir")):
                 yield Path(proj[key]) / slug, f"proj-{proj['name']}-{kind}", proj["id"] in wanted_projects, False
 
-    def _materialize_skill_links(self, slug: str, record: dict, state: dict, *, remove_unwanted_copies: bool = False) -> None:
+    def _materialize_skill_links(
+        self, slug: str, record: dict, state: dict, *, remove_unwanted_copies: bool = False, harnesses_only: bool = False,
+    ) -> None:
         canonical = (self.store_dir / slug).resolve()
         if not (canonical / "SKILL.md").is_file():
             raise not_found(f"Canonical store copy for {slug} is missing.")
         owned_links = self._plugin_owned_links()
         plan = self._skill_link_plan(slug, record, state, self.discover_targets(), self.discover_projects())
         for path, label, wanted, is_harness in plan:
+            if harnesses_only and not is_harness:
+                continue
             if wanted:
                 self._replace_with_store_link(path, canonical, slug, label, owned_links)
             else:
@@ -1895,36 +1923,45 @@ class Store:
             else:
                 chosen_dir = canonical
 
-            replaced_store = chosen_dir.resolve() != canonical.resolve()
-            if replaced_store:
-                inspected = self._stage_into_store(slug, chosen_dir)
-            else:
-                inspected = inspect_skill_dir(canonical)
-
-            now = utc_now()
-            record = dict(state["skills"].get(slug) or {
-                "slug": slug,
-                "scope": inferred_scope,
-                "projects": inferred_projects,
-                "enabled": True,
-                "targetMode": "global",
-                "targets": [],
-                "excludedTargets": [],
-                "createdAt": now,
-            })
-            source_meta = dict(record.get("source") or {})
-            if not source_meta:
-                source_meta = {"kind": "git" if chosen_git.get("gitUrl") else "adopted", **chosen_git}
-            if replaced_store or not source_meta.get("installedDigest"):
-                source_meta["installedDigest"] = inspected["digest"]
-            record["source"] = source_meta
-            record["enabled"] = record.get("enabled", True)
-            record["updatedAt"] = now
-            state["skills"][slug] = record
-
+            record = self._commit_store_copy(
+                state, slug, chosen_dir, chosen_git, scope=inferred_scope, projects=inferred_projects,
+            )
             self._materialize_skill_links(slug, record, state, remove_unwanted_copies=True)
             self._save_state_unlocked(state)
         return self.snapshot()
+
+    def _commit_store_copy(
+        self, state: dict, slug: str, chosen_dir: Path, chosen_git: dict, *, scope: str, projects: list[str],
+    ) -> dict:
+        """Make chosen_dir the store copy and return the registry record, made from scope and projects if new."""
+        canonical = self.store_dir / slug
+        replaced_store = chosen_dir.resolve() != canonical.resolve()
+        if replaced_store:
+            inspected = self._stage_into_store(slug, chosen_dir)
+        else:
+            inspected = inspect_skill_dir(canonical)
+
+        now = utc_now()
+        record = dict(state["skills"].get(slug) or {
+            "slug": slug,
+            "scope": scope,
+            "projects": projects,
+            "enabled": True,
+            "targetMode": "global",
+            "targets": [],
+            "excludedTargets": [],
+            "createdAt": now,
+        })
+        source_meta = dict(record.get("source") or {})
+        if not source_meta:
+            source_meta = {"kind": "git" if chosen_git.get("gitUrl") else "adopted", **chosen_git}
+        if replaced_store or not source_meta.get("installedDigest"):
+            source_meta["installedDigest"] = inspected["digest"]
+        record["source"] = source_meta
+        record["enabled"] = record.get("enabled", True)
+        record["updatedAt"] = now
+        state["skills"][slug] = record
+        return record
 
     def sync_all(
         self,
@@ -1960,6 +1997,121 @@ class Store:
         result = self.snapshot()
         result["syncReport"] = {"synced": synced_slugs, "skippedConflicts": skipped_conflicts}
         return result
+
+    # --- Diverged copies: keep one, here only or everywhere, with one Undo ---------------
+
+    def keep_copy(
+        self,
+        slug: str,
+        digest: str,
+        *,
+        everywhere: bool = False,
+        expected_revision: int | None = None,
+    ) -> dict:
+        """Keep one copy of a diverged skill.
+
+        everywhere=False keeps it only in the places that hold it (global, or a project) and
+        removes the skill from every other place. everywhere=True keeps every place and puts
+        this copy in all of them. A project's own folder stays a real folder, never a link into
+        Orc's store, and nothing is committed. Returns the snapshot and an undo token.
+        """
+        slug = validate_slug(slug)
+        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{8,64}", digest):
+            raise invalid("Name the copy to keep by its digest.")
+        self._check_revision(expected_revision)
+        skill = self._skill_row(slug)
+        copies = self._skill_copies(slug, skill)
+        chosen = [c for c in copies if c["digest"].startswith(digest)]
+        if len({c["digest"] for c in chosen}) > 1:
+            raise invalid(f"More than one copy of {slug} starts with {digest}; give more of its digest.")
+        if not chosen:
+            raise not_found(f"That copy of {slug} is no longer on disk. Reload and pick again.")
+        digest = chosen[0]["digest"]
+        places = {c["place"] for c in copies}
+        kept = places if everywhere else {c["place"] for c in chosen}
+        source = next((c for c in chosen if c["holder"]["id"] == "store"), chosen[0])["path"]
+        projects = {p["id"]: p for p in self.discover_projects()}
+        cared = set(self._read_state_unlocked()["settings"].get("defaultTargets") or [])
+        targets = self.discover_targets()
+
+        token = self._journal_begin([slug], "keep-copy")
+        try:
+            self._keep_copy_unlocked(slug, source, digest, kept, places, projects, targets, cared, expected_revision)
+        except SkillsError as exc:
+            if "revision" in exc.extra:
+                self._journal_discard(token)
+                raise
+            self._roll_back(token, exc)
+        except Exception as exc:  # noqa: BLE001 - put everything back, whatever broke
+            self._roll_back(token, exc)
+        return {**self.snapshot(), "undo": {"token": token, "slug": slug, "kind": "keep-copy"}}
+
+    def _roll_back(self, token: str, error: Exception) -> None:
+        """A keep that broke partway puts back what it changed, then says why it failed."""
+        try:
+            self.undo(token)
+        except Exception:  # noqa: BLE001 - the journal stays for a manual undo
+            raise conflict(f"Could not finish: {error}. Undo it with orc-skills undo {token}.",
+                           undo={"token": token}) from error
+        if isinstance(error, SkillsError):
+            raise error
+        raise conflict(f"Could not finish, so nothing changed: {error}") from error
+
+    def _keep_copy_unlocked(
+        self, slug: str, source: Path, digest: str, kept: set[str], places: set[str],
+        projects: dict[str, dict], targets: list[dict], cared: set[str], expected_revision: int | None,
+    ) -> None:
+        with tempfile.TemporaryDirectory(prefix=f".keep-{slug}-", dir=self.trash_dir) as tmp, \
+                self._lock(expected_revision) as state:
+            staged = Path(tmp) / slug
+            copy_skill_tree(source, staged)
+            canonical = (self.store_dir / slug).resolve()
+            owned_links = self._plugin_owned_links()
+            keep_global = "global" in kept
+
+            if keep_global:
+                record = self._commit_store_copy(state, slug, staged, {}, scope="global", projects=[])
+                record["projects"] = [pid for pid in record.get("projects") or [] if pid in kept]
+                # Harnesses only: a project's folders are this method's to settle below.
+                self._materialize_skill_links(slug, record, state, remove_unwanted_copies=True, harnesses_only=True)
+                staged = canonical
+                # The store may have added front matter, and every kept copy should match it.
+                digest = inspect_skill_dir(canonical)["digest"]
+            else:
+                for t in targets:
+                    path = Path(t["skillsDir"]) / slug
+                    if t["id"] in cared:
+                        self._remove_managed_entry(path, canonical, slug, t["id"], owned_links, remove_copies=True)
+                    elif path.is_symlink() and path.resolve() == canonical:
+                        path.unlink()  # a hidden harness's link would dangle once the store copy goes
+
+            for pid in sorted(places - {"global"}):
+                for key in ("agentsSkillsDir", "claudeSkillsDir"):
+                    path = Path(projects[pid][key]) / slug
+                    if not (path.exists() or path.is_symlink()):
+                        continue
+                    if pid in kept:
+                        links_store = path.is_symlink() and path.resolve() == canonical
+                        insp = inspect_skill_dir(path)
+                        if insp and insp["digest"] == digest and (keep_global or not links_store):
+                            continue
+                    if path.is_symlink() or not path.is_dir():
+                        path.unlink()
+                    else:
+                        shutil.rmtree(path)
+                    if pid in kept:
+                        copy_skill_tree(staged, path)
+
+            if not keep_global:
+                store_entry = self.store_dir / slug
+                if store_entry.is_symlink() or store_entry.is_file():
+                    store_entry.unlink()
+                elif store_entry.exists():
+                    shutil.rmtree(store_entry)
+                state["skills"].pop(slug, None)
+
+            state.setdefault("ignored", {}).pop(slug, None)
+            self._save_state_unlocked(state)
 
     # --- Tidy: per-skill fixes and Sync all, each with one Undo -------------------------
 

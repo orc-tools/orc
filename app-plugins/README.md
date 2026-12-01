@@ -130,13 +130,13 @@ package drops its old registry record, as it does for the retired MSN theme.
 Installer output is concise; it prints the full log's location, and
 `--verbose` streams details. No redirected input waits for a terminal prompt.
 
-## Package contract, API 2
+## Package contract, API 3
 
 Each directory has `orc-plugin.json`. A minimal theme is:
 
 ```json
 {
-  "apiVersion": 2,
+  "apiVersion": 3,
   "id": "paper",
   "name": "Paper",
   "version": "1.0.0",

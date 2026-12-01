@@ -150,7 +150,7 @@ body.answer-mode-open #run-terminal.terminal-staged #run-terminal-maximise { dis
 }
 .am-opt input:is([type="radio"], [type="checkbox"]) { position: absolute; opacity: 0; width: 1px; height: 1px; pointer-events: none; }
 .am-opt:hover { background: var(--accent-soft); }
-.am-opt:has(input:focus-visible) { outline: 2px solid var(--focus, var(--accent)); outline-offset: 2px; }
+.am-opt:has(input:focus-visible, textarea:focus-visible) { outline: 2px solid var(--focus, var(--accent)); outline-offset: 2px; }
 .am-opt strong { display: block; margin-bottom: 3px; font-size: 16px; font-weight: 600; color: var(--heading); }
 .am-opt small { display: block; font-size: 14px; line-height: 1.45; color: var(--muted-strong); }
 .am-opt small + small { margin-top: 3px; }
@@ -174,15 +174,15 @@ body.answer-mode-open #run-terminal.terminal-staged #run-terminal-maximise { dis
 }
 .am-opt.am-other { align-items: center; }
 .am-other-key { display: inline-flex; align-items: center; cursor: var(--orc-cursor-pointer, pointer); }
-.am-other-input, .am-text, .am-notes textarea, .am-ask input {
+.am-other-input, .am-text, .am-notes textarea, .am-ask :is(input, textarea) {
   width: 100%; box-sizing: border-box; border: 0; background: transparent; color: var(--heading);
   font: inherit; font-size: 15px;
 }
 .am-other-input { min-width: 0; padding: 2px 0; font-weight: 600; line-height: 1.3; cursor: text; }
 .am-other-input::placeholder { font-weight: 400; }
 /* The row draws the ring, so the input inside it must outrank #answer-mode :focus-visible. */
-#answer-mode .am-other-input, #answer-mode .am-ask input { outline: none; }
-.am-ask:has(input:focus-visible) { outline: 2px solid var(--focus, var(--accent)); outline-offset: 2px; }
+#answer-mode .am-other-input, #answer-mode #am-ask-input { outline: none; }
+.am-ask:has(#am-ask-input:focus-visible) { outline: 2px solid var(--focus, var(--accent)); outline-offset: 2px; }
 .am-text, .am-notes textarea {
   min-height: 84px; padding: 12px 14px; border: 1px solid var(--control-border, var(--border));
   border-radius: 12px; background: color-mix(in srgb, var(--bg) 40%, var(--panel)); resize: vertical;
@@ -229,7 +229,7 @@ a.am-btn { text-decoration: none; }
 .am-review-answer small { display: block; margin-top: 2px; font-size: 13px; font-weight: 400; color: var(--muted-strong); }
 .am-change { border: 0; background: none; color: var(--accent-text, var(--accent)); font: inherit; font-size: 13px; font-weight: 600; cursor: var(--orc-cursor-pointer, pointer); }
 .am-notes { display: block; margin-top: 14px; }
-.am-notes span { display: block; margin-bottom: 6px; font-size: 14px; color: var(--muted-strong); }
+.am-notes > label { display: block; margin-bottom: 6px; font-size: 14px; color: var(--muted-strong); }
 
 .am-ask {
   display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 12px; width: var(--am-width);
@@ -240,7 +240,7 @@ a.am-btn { text-decoration: none; }
   display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%;
   background: var(--accent-soft); color: var(--accent-text, var(--accent)); font-weight: 800;
 }
-.am-ask input { padding: 6px 0; }
+.am-ask :is(input, textarea) { padding: 6px 0; }
 .am-ask .am-btn { padding: 6px 14px; font-size: 14px; }
 
 .am-thread {
@@ -543,3 +543,31 @@ img.gh-emoji { width: 1.25em; height: 1.25em; vertical-align: -0.25em; }
 .gh-emoji-menu b { font-weight: 600; }
 .gh-emoji-glyph { width: 20px; text-align: center; font-size: 16px; line-height: 1; }
 .gh-emoji-glyph img.gh-emoji { width: 18px; height: 18px; vertical-align: middle; }
+
+/* Boxes that take images (ui/js/answer-mode.js amImageAttrs). A tall box keeps
+   its paperclip in the corner and its images beside it, as the mockup draws;
+   a one-line box (Something else, the ask bar) puts both after its words. */
+.am-box { position: relative; }
+.am-box textarea { padding-right: 48px; }
+.am-box .orc-attachment-tray { right: 48px; }
+.am-box > .am-attach { position: absolute; right: 10px; bottom: 10px; }
+.am-attach {
+  display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 1px solid transparent;
+  border-radius: 8px; background: transparent; color: var(--muted-strong); cursor: var(--orc-cursor-pointer, pointer);
+}
+.am-attach:hover { background: var(--accent-soft); color: var(--heading); }
+.am-attach:focus-visible { outline: 2px solid var(--focus, var(--accent)); outline-offset: 1px; }
+.am-attach svg { width: 16px; height: 16px; }
+.am-opt.am-other.has-attach { grid-template-columns: auto 1fr auto auto; }
+.am-ask.has-attach { grid-template-columns: auto 1fr auto auto; }
+.am-other .orc-attachment-field, .am-ask .orc-attachment-field { min-width: 0; }
+textarea.am-other-input, .am-ask textarea { display: block; overflow: hidden; resize: none; }
+/* An upload error spans the row rather than squeezing into a column. */
+.am-other .orc-attachment-status, .am-ask .orc-attachment-status { grid-column: 1 / -1; }
+.am-msg-images { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.am-msg-images img {
+  display: block; width: 40px; height: 40px; border: 1px solid var(--border); border-radius: 6px; object-fit: cover;
+}
+.am-images-hint { margin: 10px 0 0; text-align: center; font-size: 13px; color: var(--muted-strong); }
+/* A one-line box keeps its hint on one line, as the input it replaced did. */
+textarea.am-other-input::placeholder, .am-ask textarea::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

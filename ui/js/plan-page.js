@@ -17,7 +17,7 @@ import { planShareMenu, sharePlan } from './plan-share.js';
 import { runModelLabel } from './launch-options.js';
 import { holdPlanStart, planStartAccepted, planStartFailed } from './plan-starts.js';
 import { compactAge, groupedPlanBuild, projectMonogramHtml } from './filters.js';
-import { groupWaitLabel, isPlanningClosed, isPlanningComplete, pairedBuildOf, planOf, presentRun, stateText } from './run-presentation.js';
+import { groupWaitLabel, isPlanBuiltInRun, isPlanningClosed, isPlanningComplete, pairedBuildOf, planOf, presentRun, stateText } from './run-presentation.js';
 
 export const PLAN_SOURCE = 'planning/planning.mdx';
 
@@ -460,12 +460,25 @@ function planBuildingHtml(build) {
 
 // What the plan was made with, and where notes go now, in one quiet line
 // under the section links.
-const planBuildingFoot = planRun => `<p class="plan-building-foot">Planned with ${esc(runModelLabel(planRun.meta || {}, agentOf(planRun.meta || {})))}. Notes on the plan now go to Chat as a message.</p>`;
+// A plan its own run builds was planned on the run's model, which now builds.
+const planBuildingFoot = planRun => `<p class="plan-building-foot">${isPlanBuiltInRun(planRun.meta)
+  ? '' : `Planned with ${esc(runModelLabel(planRun.meta || {}, agentOf(planRun.meta || {})))}. `}Notes on the plan now go to Chat as a message.</p>`;
+
+// The plan's launches, and for a plan its own run builds, that run building
+// the whole of it, so its steps read as started by it.
+const planLaunches = planRun => {
+  const rows = Array.isArray(planRun.meta?.relationshipChildren) ? planRun.meta.relationshipChildren : [];
+  return isPlanBuiltInRun(planRun.meta)
+    ? [...rows, { state: 'launched', mode: 'orc', planWhole: true, childRunId: planRun.id, requestedAt: planRun.meta.planBuildAt }]
+    : rows;
+};
+// The build shown with the plan: the run it carried on into, or the one it paired with.
+const planBuildOf = planRun => (isPlanBuiltInRun(planRun.meta) ? planRun : pairedBuildOf(planRun, runs));
 
 function planWorkHtml(view, planRun) {
   const meta = planRun.meta || {};
-  const { steps, loose, whole, wholeError, wholeStarting } = planStepStates(view.model.steps, meta.relationshipChildren,
-    id => runs.find(candidate => candidate.id === id));
+  const { steps, loose, whole, wholeError, wholeStarting } = planStepStates(view.model.steps, planLaunches(planRun),
+    id => (id === planRun.id ? planRun : runs.find(candidate => candidate.id === id)));
   const agent = agentOf(meta);
   const project = String(meta.mainRepoPath || meta.repoPath || '').split('/').filter(Boolean).pop();
   const offered = (view.canStart || view.revising) && steps.some(step => step.state === 'todo' || step.state === 'failed');
@@ -481,7 +494,7 @@ function planWorkHtml(view, planRun) {
   // the plan started find themselves among its steps.
   // The plan's own page shows it too, for the moment before Orc moves the
   // page to the build (openRun), so the panel changes once.
-  const paired = pairedBuildOf(planRun, runs);
+  const paired = planBuildOf(planRun);
   const build = paired && (paired.id === view.viewerId
     || (view.viewerId === planRun.id && groupedPlanBuild(planRun)?.id === paired.id)) ? paired : null;
   const buildOnly = !!build && steps.length === 1;
@@ -759,8 +772,8 @@ async function planStart(view, number, each = false, now = false) {
   view.sync();
 }
 
-// Merge on a step's run: the same host checks and queue as the merge plan
-// (merge-plan.js), bound to the proof the host names for the run now.
+// Merge on a step's run: the same host checks and queue as the merge queue
+// (serve.py), bound to the proof the host names for the run now.
 async function planMerge(view, runId) {
   if (view.merging.get(runId)?.pending) return;
   view.merging.set(runId, { pending: true });
@@ -987,7 +1000,7 @@ let planPage = null;
 // Rounds still open keep the embedded page and its question form. A run a
 // plan started shows that plan in its own Plan tab.
 export const planPageShows = (run, key) => key === PLANNING_PAGE
-  && (isPlanningComplete(run?.meta) || !!planOf(run, runs));
+  && (isPlanningComplete(run?.meta) || isPlanBuiltInRun(run?.meta) || !!planOf(run, runs));
 export const planPageMounted = id => !!planPage && planPage.viewerId === id && planPage.root.isConnected;
 
 export function mountPlanPage(run, container, scrollTop = 0) {

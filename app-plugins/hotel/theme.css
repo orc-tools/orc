@@ -327,13 +327,13 @@
 }
 
 /* Everything in the sidebar is a card standing on the floor. */
-:root[data-hotel] :is(#search-wrap, #sidebar-status, #merge-selection-bar, #sidebar-usage, #radio-now, #sidebar-footer) {
+:root[data-hotel] :is(#search-wrap, #sidebar-status, #sidebar-usage, #radio-now, #sidebar-footer) {
   border: 2px solid var(--hotel-ink); border-radius: 6px;
   background: var(--hotel-card);
   box-shadow: var(--hotel-shadow);
 }
 :root[data-hotel] #search-wrap { margin: 0 10px 9px; padding: 2px 3px; }
-:root[data-hotel] :is(#sidebar-status, #merge-selection-bar) { margin: 0 10px 8px; }
+:root[data-hotel] #sidebar-status { margin: 0 10px 8px; }
 :root[data-hotel] :is(#sidebar-usage, #radio-now, #sidebar-footer) { margin: 8px 10px 0; }
 /* The pixel face is too wide for the two-column grid in the inset card. */
 :root[data-hotel] #sidebar-usage > * { grid-template-columns: minmax(0, 1fr); }

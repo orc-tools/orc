@@ -10,9 +10,10 @@ import './effort-slider.js';
 import './fast-toggle.js';
 import './model-picker.js';
 import { undoSettingChange } from './chat-settings.js';
-import { requestDeployCommandEdit, requestDevServerSetup } from './settings.js';
+import { SHIP_ACTION_SETTINGS_HASH, requestDeployCommandEdit, requestDevServerSetup } from './settings.js';
+import { pushSplitHtml } from './push-split.js';
 import { $, CHAT_KEY, PLANNING_PAGE, announce, calendarAvailable, esc, flashcardMeeting, FLASHCARD_ASK, isFlashcardRun, parseFlashcardPrompt, fileUrl, linkHtml, hasOwnedLivePane, isDone, isHeadlessRun, isQuestionRun, isReadOnlyRun, isShipReady, mergeWrappingUp, reviewsForRun, runState, runs, sessionStatus, showInCalendar, showToast, startWorkLabel, stateText } from './core.js';
-import { autoGrow, bindPromptComposer, composerText, promptComposerHtml } from './prompt-composer.js';
+import { ATTACH_ACCEPT, autoGrow, bindPromptComposer, composerText, promptComposerHtml } from './prompt-composer.js';
 import { bindDictation, cancelDictation, canFinishDictation, finishDictation } from './dictation.js';
 import { shortcutHint, shortcutMatches } from './shortcuts.js';
 import { bindChatSkills, bindSkillRefs, skillRefsHtml } from './chat-skills.js';
@@ -30,7 +31,7 @@ import { failedFirstLaunch, isSettledSession, rescueExpectedOwner, switchBlocker
 import { launchAttempts } from './launch-attempts.js';
 import { chatChecksReady, conflictResolutionWaitingText, modelLabel, deployHoldsRun, isConflictResolutionPending, isDraftingPlan, isMerged, isPlanReady, isPlanRevealPending, isPlanningComplete, isSidebarDone, manualStepsDue, openManualSteps, pairedPlanOf, hasOpenPullRequest, prBodyPending, prHasUnpushedCommits, prNeedsAttention, prPushButton, prPushPending, prPushRequest, prRepliesPending, shipGateMissing, showsWaitingOnYou, tasksRunning, tasksWaitingText, waitingOnBackgroundTasks } from './run-presentation.js';
 import { planUnseen, revealPlan, revealedMeta } from './plan-reveal.js';
-import { feedbackBatchModel, openNoteImages, planNotesCount, planNotesTurn, sentNotesHtml } from './plan-notes.js';
+import { feedbackBatchModel, feedbackBatchPreview, openNoteImages, planNotesCount, planNotesTurn, sentNotesHtml } from './plan-notes.js';
 import { clearRunWarning, isSettledByHand, settleWithScene, stepsWarningShown } from './filters.js';
 import { codexFollowupExtension } from './codex-followups.js';
 import { forkIntoComposer } from './control.js';
@@ -106,8 +107,6 @@ const ICONS = {
   attach: ICON('<path d="M21 11.5l-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l8.6-8.6a3.7 3.7 0 0 1 5.2 5.2l-8.6 8.6a1.8 1.8 0 0 1-2.6-2.6l7.9-7.9"/>'),
 };
 
-// The upload endpoint's ATTACHMENT_TYPES and VIDEO_ATTACHMENT_TYPES in serve.py.
-const ATTACH_ACCEPT = 'image/png,image/jpeg,image/gif,image/webp,image/bmp,image/avif,video/mp4,video/quicktime,video/webm';
 
 // ---------- per-run state ----------
 // One entry per run whose chat was opened (or launched) this page lifetime:
@@ -206,7 +205,7 @@ export function mountChat(run, container) {
         <div class="chat-delivery" hidden></div>
         <div class="chat-flashcard" role="region" aria-label="Flashcard" hidden><orc-button variant="primary" size="compact" data-chat-action="show-calendar">Show in Calendar</orc-button></div>
       </div>
-      <div class="chat-done" role="region" aria-label="Run done" hidden><div class="chat-done-copy"><div class="chat-done-head"><p class="chat-done-say">This run is done.</p><span class="chat-done-sep" aria-hidden="true">·</span><span class="chat-done-stages" aria-label="Finish stages"><span class="chat-stage-done">Built</span><span aria-hidden="true">→</span><span class="chat-stage-current" aria-current="step">Delivered</span><span aria-hidden="true">→</span><span>Settled</span></span></div><p class="chat-done-note">Moves this run to the Settled shelf and closes its session, terminals and worktree; keeps the branch, PR and history.</p></div><span class="chat-done-actions"><orc-button class="chat-done-settle" variant="ghost" size="compact" data-chat-action="settle" hidden>Settle</orc-button><orc-button class="chat-done-main" variant="primary" size="compact" data-chat-action="settle">Settle</orc-button></span></div>
+      <div class="chat-done" role="region" aria-label="Run done" hidden><div class="chat-done-copy"><div class="chat-done-head"><p class="chat-done-say">This run is done.</p><span class="chat-done-sep" aria-hidden="true">·</span><span class="chat-done-stages" aria-label="Finish stages"><span class="chat-stage-done">Built</span><span aria-hidden="true">→</span><span class="chat-stage-current" aria-current="step">Delivered</span><span aria-hidden="true">→</span><span>Settled</span></span></div><p class="chat-done-note">Moves this run to the Settled shelf and closes its session, terminals and worktree; keeps the branch, PR and history.</p></div><span class="chat-done-actions"><orc-button class="chat-done-settle" variant="ghost" size="compact" data-chat-action="settle" hidden>Settle</orc-button><orc-button class="chat-done-main" variant="primary" size="compact" data-chat-action="settle">Settle</orc-button><span class="chat-done-push" hidden></span></span></div>
       <p class="chat-ship-hold" role="status" hidden></p>
       <p class="chat-ship-missing" role="status" hidden>${ICONS.error}<span>${esc(agent)} stopped before opening Ship, so there is no Yeet or Merge button yet. Ask it to finish Ship.</span></p>
       <p class="chat-tasks-waiting" role="status" hidden></p>
@@ -1002,12 +1001,16 @@ function notesHandoffHtml(item, runId, batchId, context) {
   const entry = feedbackNotes(runId);
   const batch = entry?.state ? feedbackBatchModel(entry.state, batchId) : null;
   const label = batch?.items.length ? `Orc sent your ${planNotesCount(batch.items.length)}` : 'Orc sent your notes';
+  const preview = feedbackBatchPreview(batch);
+  const previewHtml = preview
+    ? `<span class="chat-notes-sep" aria-hidden="true">·</span><span class="chat-notes-preview">${esc(preview)}</span>`
+    : '';
   const body = !open ? ''
     : batch ? `${batch.overallNote ? `<p class="chat-notes-overall">${esc(batch.overallNote)}</p>` : ''}${sentNotesHtml(runId, batch.items, { pages: true })}`
     : entry?.loading ? '<p class="chat-notes-loading">Loading your notes…</p>'
     : `<div class="chat-md">${markdownHtml(item.text.trim(), { breaks: true })}</div>`;
   return `<div class="chat-row chat-row-user chat-row-notes" data-part="transcript-message" data-message-id="${esc(item.id)}" data-notes-run="${esc(runId)}" data-notes-batch="${esc(batchId)}">
-    <button type="button" class="chat-system-badge chat-notes-badge chat-toggle" data-toggle="${esc(key)}" data-focus-key="toggle:${esc(key)}" aria-expanded="${open}" title="Sent by Orc · ${open ? 'hide' : 'show'} your notes">${ICONS.notes}<span>${esc(label)}</span>${ICONS.chevron}</button>
+    <button type="button" class="chat-system-badge chat-notes-badge chat-toggle" data-toggle="${esc(key)}" data-focus-key="toggle:${esc(key)}" aria-expanded="${open}" title="Sent by Orc · ${open ? 'hide' : 'show'} your notes">${ICONS.notes}<span class="chat-notes-label">${esc(label)}</span>${previewHtml}${ICONS.chevron}</button>
     ${open ? `<div class="chat-bubble chat-notes" data-part="chat-bubble">${body}</div>` : ''}
     <div class="chat-meta">${timeHtml(item.at)}${copyButtonHtml(item.id, 'Copy Orc’s instruction')}</div>
   </div>`;
@@ -1901,13 +1904,24 @@ function chatPlanTarget(run) {
   return null;
 }
 
-const pushLabel = meta => prPushButton(meta).label;
+
+// Redraws the done bar's push split button only when what it shows changed,
+// so an open menu survives the poll's repaints.
+function syncDonePush(host, state) {
+  host.hidden = !state;
+  const signature = state ? JSON.stringify([state.label, state.choosable, state.disabled, globalThis.ORC_PR_PUSH_ACTION ?? null]) : '';
+  if (host.dataset.signature === signature) return;
+  host.dataset.signature = signature;
+  host.innerHTML = !state ? ''
+    : state.choosable ? pushSplitHtml({ label: state.label, disabled: state.disabled })
+      : `<orc-button variant="primary" size="compact" data-chat-action="push"${state.disabled ? ' disabled' : ''}>${esc(state.label)}</orc-button>`;
+}
 
 // Sends a v4 review round's approved push or replies straight to orc-pr. The
 // request holds until GitHub has both, so the round's card shows it under way
 // and then pushed; a click the server finds already delivered reads the same.
 async function sendRoundAction(run, session, body, failure) {
-  notePrRoundPush(run, 'sending');
+  notePrRoundPush(run, 'sending', { postReplies: body.postReplies });
   let result = 'failed';
   let already = false;
   try {
@@ -2326,10 +2340,14 @@ function renderChat(options) {
   if (stage.textContent !== stageLabel) stage.textContent = stageLabel;
   stage.classList.toggle('is-merged', stageLabel === 'Merged');
   done.querySelector('.chat-done-note').hidden = push;
-  doneButton.dataset.chatAction = push ? 'push' : body ? 'pr-body-update' : 'settle';
-  const mainLabel = push ? pushLabel(meta) : body ? (updating ? 'Updating PR body…' : 'Update PR body') : 'Settle';
+  // Unpushed commits get Push to PR's split button: the default push, and
+  // the arrow's menu with both push choices.
+  doneButton.hidden = push;
+  syncDonePush(done.querySelector('.chat-done-push'), push && { ...prPushButton(meta), disabled: updating });
+  doneButton.dataset.chatAction = body ? 'pr-body-update' : 'settle';
+  const mainLabel = body ? (updating ? 'Updating PR body…' : 'Update PR body') : 'Settle';
   if (doneButton.textContent !== mainLabel) doneButton.textContent = mainLabel;
-  doneButton.toggleAttribute('disabled', push || body ? updating : stepsLeft > 0);
+  doneButton.toggleAttribute('disabled', body ? updating : stepsLeft > 0);
   // Settle stays beside Update PR body as the quieter choice; unpushed
   // commits keep it hidden, as settling would strand them.
   settleButton.hidden = push || !body;
@@ -3453,11 +3471,19 @@ async function chatAction(action, button) {
     await updatePrBody(run, session);
     return;
   }
+  if (action === 'push-settings') {
+    trackUsage('chat.push-settings', 'Chat › Change the default push');
+    location.hash = SHIP_ACTION_SETTINGS_HASH;
+    return;
+  }
   if (action === 'push') {
     if (session.sending || session.prBodyUpdating) return;
     const meta = run.meta || {};
-    const { label, postReplies } = prPushButton(meta);
-    trackUsage('chat.push', `Chat › ${label}`, { postReplies, body: prBodyPending(meta) });
+    // A menu pick pushes its own way for this click; the main half pushes the
+    // Settings default.
+    const choice = button.dataset.pushChoice || globalThis.ORC_PR_PUSH_ACTION;
+    const { label, postReplies } = prPushButton(meta, choice);
+    trackUsage('chat.push', `Chat › ${label}`, { postReplies, body: prBodyPending(meta), picked: !!button.dataset.pushChoice });
     // One click for both: the body goes first, so a push the agent makes
     // later never leaves it behind.
     if (prBodyPending(meta) && !await updatePrBody(run, session)) return;
@@ -3469,7 +3495,7 @@ async function chatAction(action, button) {
       await sendRoundAction(run, session, { action: 'pr-push', feedbackCommit: feedback.commit, postReplies },
         'Could not push the review fixes');
     } else {
-      await postChat(runId, session, prPushRequest(runId, meta), label);
+      await postChat(runId, session, prPushRequest(runId, meta, choice), label);
     }
     return;
   }

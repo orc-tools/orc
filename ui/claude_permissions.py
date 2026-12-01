@@ -127,7 +127,7 @@ LOCAL_HELPERS = {
     "orc-validate-shots": (),
     "orc-verification-guides": (),
     # Not start-server: it runs the project's own server command.
-    "orc-worktree": ("start-minimal", "add-repo", "resolve", "setup-generic", "setup-devd"),
+    "orc-worktree": ("start-minimal", "link-pr", "add-repo", "resolve", "setup-generic", "setup-devd"),
 }
 DELIVERY_HELPERS = ("orc-pr", "orc-merge-main", "orc-pr-replies", "orc-pr-review",
                     "orc-bring-to-main", "orc-record-delivery")

@@ -317,7 +317,7 @@ a.prs-link-btn { color: var(--heading); text-decoration: none; }
 .prs-onboard-card legend, #prs-channel-settings > label { margin: 0; padding: 0 0 8px; font-size: 13px; font-weight: 600; color: var(--heading); }
 .prs-onboard-card [hidden], #prs-no-lists[hidden] { display: none; }
 .prs-choices { display: grid; gap: 8px; }
-.prs-scope-options, .prs-layout-lists { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.prs-scope-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .prs-choice { display: flex; gap: 9px; align-items: flex-start; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); cursor: pointer; min-width: 0; }
 .prs-choice:has(input:checked) { background: color-mix(in srgb, var(--accent) 8%, var(--panel)); border-color: color-mix(in srgb, var(--accent) 68%, var(--border)); }
 .prs-choice:hover { border-color: var(--accent); }
@@ -366,7 +366,6 @@ a.prs-link-btn { color: var(--heading); text-decoration: none; }
   .prs-setup-steps li { gap: 3px; }
   .prs-setup-steps li + li::before { width: 8px; }
   .prs-scope-options { grid-template-columns: 1fr; }
-  .prs-layout-lists .prs-choice { padding: 8px; gap: 6px; }
   .prs-layout-columns .prs-choice, .prs-setup-footer button, .prs-setup-steps button, .prs-quiet-btn { min-height: 44px; }
   .prs-choice { align-items: center; }
   .prs-choice input { margin-top: 0; }
@@ -437,4 +436,64 @@ a.prs-link-btn { color: var(--heading); text-decoration: none; }
   .prs-row-actions .prs-link-btn { position: relative; min-height: 30px; padding: 4px 10px; display: inline-flex; align-items: center; }
   /* Stretches the touch target to 44px while the button looks compact. */
   .prs-row-actions .prs-link-btn::after { content: ""; position: absolute; inset: -8px -1px; }
+}
+/* Editable lists. A tab being renamed gives its place to a field the same size. */
+.prs-tab:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.prs-tab[data-renaming] { display: none; }
+.prs-tab[data-dragging] { z-index: 2; opacity: .85; cursor: grabbing; }
+/* A long press opens the tab's menu, not the system's text selection. */
+.prs-tab { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+.prs-tab-rename { flex: none; align-self: center; margin: 0 4px 3px; padding: 5px 10px; border: 1px solid var(--accent); border-radius: 10px; background: var(--bg); color: var(--heading); font: inherit; font-size: 15px; font-weight: 600; }
+.prs-tab-rename:focus { outline: 2px solid var(--focus); outline-offset: 1px; }
+.prs-section[data-describing] .prs-list-description { display: none; }
+.prs-describe { box-sizing: border-box; width: 100%; margin: 4px 0 2px; padding: 5px 9px; border: 1px solid var(--accent); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; font-size: 12px; }
+.prs-describe:focus { outline: 2px solid var(--focus); outline-offset: 1px; }
+.prs-list-dialog { --orc-dialog-max-width: 600px; }
+.prs-list-group { margin: 0; padding: 0; border: 0; display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 12px; align-items: start; }
+.prs-list-group legend { float: left; width: 150px; padding: 4px 0 0; font-size: 13px; color: var(--heading); }
+.prs-list-options { display: flex; flex-wrap: wrap; gap: 6px; grid-column: 2; }
+.prs-list-option { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px 3px 7px; border: 1px solid var(--border); border-radius: 999px; font-size: 12.5px; color: var(--heading); cursor: var(--orc-cursor-pointer, pointer); }
+.prs-list-option:has(:checked) { border-color: color-mix(in srgb, var(--accent) 68%, var(--border)); background: color-mix(in srgb, var(--accent) 10%, var(--panel)); }
+.prs-list-option:has(:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
+.prs-list-option input { margin: 0; width: 13px; height: 13px; min-height: 0; accent-color: var(--accent); }
+.prs-list-option small { color: var(--muted-strong); font-variant-numeric: tabular-nums; }
+.prs-list-filters { display: grid; gap: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
+.prs-list-error { margin: 0; color: var(--red-text); font-size: 13px; }
+.prs-list-error:empty { display: none; }
+.prs-chip-quiet { padding: 1px 9px; font-weight: 600; }
+/* The Layout step's lists: one column you drag by the grip. */
+.prs-layout-group { margin: 0 0 18px; }
+.prs-layout-legend { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: var(--heading); }
+.prs-layout-lists { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.prs-layout-list { display: flex; align-items: center; gap: 10px; padding: 10px 12px 10px 6px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); position: relative; }
+.prs-layout-list[data-dragging] { z-index: 2; border-color: var(--accent); background: var(--panel); }
+.prs-layout-grip { flex: none; display: grid; place-items: center; width: 28px; height: 32px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--muted-strong); cursor: grab; touch-action: none; }
+.prs-layout-grip:hover { color: var(--heading); background: var(--chip); }
+.prs-layout-grip:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.prs-layout-name { flex: 1; min-width: 0; display: grid; gap: 3px; }
+.prs-layout-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.prs-onboard-card .prs-layout-title input[type="text"] { min-width: 0; width: 100%; max-width: 320px; margin-left: -7px; padding: 3px 6px; border: 1px solid transparent; border-radius: 6px; background: none; color: var(--heading); font: inherit; font-size: 14px; font-weight: 600; }
+.prs-onboard-card .prs-layout-title input[type="text"]:hover { border-color: var(--border); }
+.prs-onboard-card .prs-layout-title input[type="text"]:focus { border-color: var(--accent); background: var(--panel); outline: none; }
+.prs-onboard-card .prs-layout-title input[type="text"]:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.prs-yours { flex: none; font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 999px; background: var(--chip); color: var(--muted-strong); }
+.prs-layout-name small { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; font-size: 12px; line-height: 1.5; color: var(--muted-strong); }
+.prs-layout-actions { flex: none; display: flex; align-items: center; gap: 4px; }
+.prs-layout-adds { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 10px 0 0; font-size: 13px; color: var(--muted-strong); }
+.prs-layout-new { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border: 1px dashed var(--border); border-radius: 8px; background: none; color: var(--heading); font: inherit; font-size: 13px; cursor: var(--orc-cursor-pointer, pointer); }
+.prs-layout-new:hover { border-color: var(--accent); }
+.prs-layout-restore .prs-link-btn { padding: 0; border: 0; background: none; font: inherit; color: var(--accent-text); text-decoration: underline; text-underline-offset: 2px; cursor: var(--orc-cursor-pointer, pointer); }
+@container (max-width: 480px) {
+  .prs-layout-list { flex-wrap: wrap; }
+  .prs-layout-actions { width: 100%; justify-content: flex-end; }
+  .prs-layout-grip, .prs-layout-new { min-height: 44px; }
+  .prs-list-group, .prs-advanced-field { grid-template-columns: 1fr; gap: 6px; }
+  .prs-list-group legend { float: none; width: auto; }
+  .prs-list-options { grid-column: 1; }
+}
+/* The list dialog sits on the page's body, outside the view's container. */
+@media (max-width: 560px) {
+  .prs-list-group { grid-template-columns: 1fr; gap: 6px; }
+  .prs-list-group legend { float: none; width: auto; padding: 0; }
+  .prs-list-options { grid-column: 1; }
 }

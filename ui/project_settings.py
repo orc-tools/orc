@@ -27,6 +27,12 @@ SHIP_ACTION_SWITCHED = "shipActionSwitchedToPr"
 # fixes and leave the replies for their own Push comments click.
 PR_PUSH_ACTIONS = ("comments-and-commits", "commits")
 DEFAULT_PR_PUSH_ACTION = "comments-and-commits"
+# Each push choice's label and one line on what it does, for the push
+# button's menu (ui/js/run-presentation.js PR_PUSH_ACTIONS says the same).
+PR_PUSH_CHOICES = {
+    "comments-and-commits": ("Push comments & commits", "Push, then reply to the review comments"),
+    "commits": ("Push commits", "Push only; replies wait for Push comments"),
+}
 MAX_RUNS_AT_ONCE = 9
 MAX_GENERATED_RULES = 50
 
@@ -39,8 +45,8 @@ MAX_BODY_LINES = 6
 CODE_REVIEW_ONLY = "Code review only: there is nothing to test by hand"
 
 DEFAULT_PR_BODY_INSTRUCTIONS = f"""Start with a ## headline naming the outcome a reader cares about, in plain words, not the parts that changed. Explain why it was needed in one sentence of up to {MAX_CONTEXT_WORDS} words.
-Under ### QA, give reviewers {MIN_QA_STEPS}–{MAX_QA_STEPS} short steps to try the happy path on their own development host. When there is nothing to test by hand, write the single line "{CODE_REVIEW_ONLY}" instead. When a step needs data that's hard to get, give the seed command or file in a collapsed <details> block right where the step needs it.
-Keep the body to {MAX_BODY_LINES} lines, excluding headings, template scaffolding, checklists, screenshots and <details> blocks. Omit file-by-file descriptions, implementation history, and the file names, function names and mechanisms the diff already shows.
+Under ### QA, give reviewers {MIN_QA_STEPS}–{MAX_QA_STEPS} short steps to try the happy path on their own development host. When there is nothing to test by hand, write the single line "{CODE_REVIEW_ONLY}" instead. When a step needs data that's hard to get, give the seed command or file in a collapsed <details> block right where the step needs it. Use <details> nowhere else: what changed, checks and notes stay visible.
+Keep the body to {MAX_BODY_LINES} lines, excluding headings, template scaffolding, checklists, screenshots and that QA seed data. Omit file-by-file descriptions, implementation history, and the file names, function names and mechanisms the diff already shows.
 When needed, give follow-ups, scope exclusions, risks or related fixes one visible line each. Separate distinct follow-up tasks with a semicolon."""
 
 

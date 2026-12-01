@@ -57,9 +57,11 @@ def run_directory(runtime, run_id):
     return path
 
 
-def runs_start(runtime, arguments):
+def runs_start(runtime, arguments, **options):
+    """Start a run as the composer does. `options` go to start_run (`cwd`,
+    `extra`, `meta_fields`) for callers inside the server."""
     if len(json.dumps(arguments, allow_nan=False).encode()) > 256 * 1024:
         raise OperationError(400, 'empty or oversized body')
     request = application_request(runtime, 'POST', '/api/new-conversation')
-    request.start_run(arguments)
+    request.start_run(arguments, **options)
     return request.result

@@ -644,6 +644,21 @@ def has_live_descendants(config_dir, parent_id):
     return _has_live_descendants(_shared(config_dir), parent_id)
 
 
+def open_work(config_dir, parent_id):
+    """Why ``parent_id``'s Orchestrate workers still hold its run open, or None.
+
+    A worker holds it while it, or anything it started, is still working, and
+    when it completed with changed files: a run closing with nothing to ship
+    never took them onto its branch. A failed worker's leftovers hold nothing."""
+    if _has_live_descendants(_shared(config_dir), parent_id):
+        return "an Orchestrate worker is still running; wait for it or cancel it with task_cancel"
+    for row in list_tasks(config_dir, parent_id):
+        if row.get("state") == "completed" and (row.get("manifest") or {}).get("changedFiles"):
+            return ("task %s changed files the run never took; take them onto the run's branch "
+                    "and Ship, or cancel the task" % row["taskId"])
+    return None
+
+
 def pending_count(config_dir, parent_id):
     """Tasks whose notification the parent is still owed: working, or finished
     with the result not yet sent."""

@@ -35,7 +35,7 @@ named the replies. To retry posting after the push, use
 
 For other runs, use the session workflow below.
 
-**Push comments & commits** pastes `PR action (<run-id>): push feedback fixes and post replies` (or **Push commits**, the Settings choice, and **Push to PR**, for a round with no `pr-replies.json`, paste `PR action (<run-id>): push feedback fixes`); a direct explicit request in chat counts too.
+**Push comments & commits** pastes `PR action (<run-id>): push feedback fixes and post replies` (**Push commits**, and either choice for a round with no `pr-replies.json`, paste `PR action (<run-id>): push feedback fixes`). The push button's main half sends the Settings choice and its menu sends either one for that click, so follow the message, not the setting; a direct explicit request in chat counts too.
 
 - **Zerohands replies** go out with any approved push (`orc-pr-replies --run-dir "$RUN_DIR" --zerohands-only`).
 - **Replies to people** require explicit reply approval (**Push comments & commits**, **Push comments**, a chat request naming replies, or a chat push while Settings > Push to a PR is **Push comments & commits**).
@@ -57,7 +57,7 @@ For other runs, use the session workflow below.
 
 ## Push with no review round
 
-When a push to a run's open PR is approved and no round is on record (no `meta.prFeedback`, or one already settled), Settings > Push to a PR still decides what else happens. The **Push to PR** button says so in its message; for a chat push, the turn context names the setting.
+When a push to a run's open PR is approved and no round is on record (no `meta.prFeedback`, or one already settled), the push's choice still decides what else happens. The push button's message names it (its menu can pick either for one click); for a chat push, the turn context names Settings > Push to a PR.
 
 - **Push commits:** push only, as **Push to the linked PR** in [manual-delivery.md](manual-delivery.md) says.
 - **Push comments & commits:** after the push lands, read the PR's open review comments (`gh api repos/<owner>/<repo>/pulls/<n>/comments`, plus review bodies from `gh pr view <n> --json reviews`). For each comment the pushed commits fix, reply on its thread (`gh api --method POST repos/<owner>/<repo>/pulls/<n>/comments/<comment-id>/replies -f body=...`) and react 👍 on it (`gh api --method POST repos/<owner>/<repo>/pulls/comments/<comment-id>/reactions -f content=+1`). A comment the push leaves unchanged gets a reply only, saying why. Check each reply through talk-like-rick before posting, never reply twice to a thread you already answered, and skip comments the push has nothing to do with. With no review comments on the PR, the push is the whole action.

@@ -150,10 +150,7 @@
   font: inherit; text-align: left; cursor: var(--orc-cursor-pointer, pointer);
 }
 .mcp-item:hover { background: color-mix(in srgb, var(--heading) 6%, transparent); }
-/* impeccable-disable-next-line side-tab: an allowed edge marker, listed in DESIGN.md */
-.mcp-item[aria-current="true"] {
-  background: color-mix(in srgb, var(--accent) 10%, transparent); box-shadow: inset 3px 0 var(--accent);
-}
+.mcp-item[aria-current="true"] { background: color-mix(in srgb, var(--heading) 11%, transparent); }
 .mcp-item-name { font-size: 13px; font-weight: 500; color: var(--heading); overflow-wrap: anywhere; }
 .mcp-item-failed { margin-left: 6px; font-size: 11px; font-weight: 400; color: var(--red-text, var(--red)); }
 .mcp-item-id { font-family: var(--orc-font-mono); font-size: 11px; color: var(--muted-strong); overflow-wrap: anywhere; }

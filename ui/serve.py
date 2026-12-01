@@ -52,6 +52,7 @@ import run_tasks
 import run_lifecycle
 import follow_up_queue
 import plan_check
+import opened_runs
 import plan_steps
 import plan_exports
 import run_notes
@@ -139,6 +140,7 @@ import pr_updates
 import deploys
 import run_unread
 import run_archive
+import orc_storage
 import github_cli
 import github_repos
 import integrations
@@ -1986,6 +1988,11 @@ ATTACHMENTS_JS = rb"""
     display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 7px;
     max-width: calc(100% - 20px); min-height: 0; pointer-events: none; }
   .orc-attachment-tray:empty { display: none; }
+  /* A one-line box (data-orc-attachment-inline) keeps its images beside the
+     words, so the row stays one line high. */
+  .orc-attachment-field.is-inline > textarea { resize: none; }
+  .orc-attachment-field.is-inline .orc-attachment-tray { top: 50%; right: 0; bottom: auto;
+    flex-wrap: nowrap; transform: translateY(-50%); }
   .orc-attachment { width: 28px; height: 28px; position: relative; flex: 0 0 auto; }
   .orc-attachment-preview { width: 28px !important; height: 28px !important;
     min-width: 28px !important; min-height: 28px !important; padding: 0 !important;
@@ -2012,6 +2019,7 @@ ATTACHMENTS_JS = rb"""
   .orc-attachment-drop { outline: 2px dashed var(--accent, #78a9c2) !important; }
   textarea.orc-attachment-drop { outline-offset: 2px; }
   .newconv-prompt.orc-attachment-drop { outline-offset: 2px !important; }
+  [data-orc-attach-drop].orc-attachment-drop { outline-offset: 2px; }
   .orc-attachment-status { color: var(--muted-strong, #c7cfca); font-size: 12px;
     min-height: 18px; text-align: right; }
   /* Hidden two ways: while empty (an 18px row plus the flex column gap would
@@ -2063,7 +2071,12 @@ ATTACHMENTS_JS = rb"""
 
   function isChat(key) { return key.indexOf('chat:') === 0; }
   function isReview(key) { return key.indexOf('prr:') === 0; }
-  function sharesUploads(key) { return isChat(key) || isReview(key) || !!window.orcPersistAttachments; }
+  // Answer mode draws its boxes anew on every change; an upload that lands
+  // after a redraw goes to the box drawn in its place.
+  function isAnswer(key) { return key.indexOf('am:') === 0; }
+  function sharesUploads(key) {
+    return isChat(key) || isReview(key) || isAnswer(key) || !!window.orcPersistAttachments;
+  }
   function stateFor(ta) {
     var state = ta && states[textareaKey(ta)];
     return state && state.ta === ta ? state : null;
@@ -2220,6 +2233,12 @@ ATTACHMENTS_JS = rb"""
   }
   function refreshLayout(state) {
     if (!state.ta || !state.ta.isConnected) return;
+    if (state.inline) {
+      var trayWidth = state.tray.childElementCount ? state.tray.offsetWidth : 0;
+      state.ta.style.paddingRight = (state.basePaddingRight + (trayWidth ? trayWidth + 7 : 0)) + 'px';
+      autoSize(state);
+      return;
+    }
     var trayHeight = state.tray.childElementCount ? state.tray.offsetHeight : 0;
     state.reserve = trayHeight ? trayHeight + 7 : 0;
     state.ta.style.paddingBottom = (state.basePaddingBottom + state.reserve) + 'px';
@@ -2382,8 +2401,11 @@ ATTACHMENTS_JS = rb"""
     ta.dataset.orcAttachments = '1';
     var events = new AbortController(), options = { signal: events.signal };
     var originalHeight = ta.style.height, originalPadding = ta.style.paddingBottom;
+    var originalPaddingRight = ta.style.paddingRight;
+    var inline = ta.hasAttribute('data-orc-attachment-inline');
     var initialStyle = getComputedStyle(ta);
-    var field = document.createElement('div'); field.className = 'orc-attachment-field';
+    var field = document.createElement('div');
+    field.className = 'orc-attachment-field' + (inline ? ' is-inline' : '');
     if (initialStyle.maxWidth && initialStyle.maxWidth !== 'none') {
       field.style.maxWidth = initialStyle.maxWidth;
     }
@@ -2405,6 +2427,7 @@ ATTACHMENTS_JS = rb"""
     var state = { ta: ta, tray: tray, status: status, references: {},
       key: key, imagesOnly: !!(imagesOnly && ta.matches(imagesOnly)),
       basePaddingBottom: parseFloat(initialStyle.paddingBottom) || 0,
+      inline: inline, basePaddingRight: parseFloat(initialStyle.paddingRight) || 0,
       minimumHeight: parseFloat(initialStyle.height) || ta.offsetHeight,
       manualHeight: 0, reserve: 0 };
     states[state.key] = state;
@@ -2472,6 +2495,8 @@ ATTACHMENTS_JS = rb"""
     var dropZone = ta;
     if (globalDrop && ta.matches(globalDrop)) dropZone = ta.closest('.newconv-prompt') || ta;
     function showFileDrop(event) {
+      // A card that holds the box takes the drop itself (see zoneFor).
+      if (ta.closest('[data-orc-attach-drop]')) return;
       if (ta.disabled || event.defaultPrevented || !draggingFiles(event)) return;
       event.preventDefault();
       dropZone.classList.add('orc-attachment-drop');
@@ -2510,6 +2535,7 @@ ATTACHMENTS_JS = rb"""
       dropZone.classList.remove('orc-attachment-drop');
       ta.style.height = originalHeight;
       ta.style.paddingBottom = originalPadding;
+      ta.style.paddingRight = originalPaddingRight;
       delete ta.dataset.orcAttachments;
       if (field.contains(ta)) field.replaceWith(ta);
       else field.remove();
@@ -2593,6 +2619,37 @@ ATTACHMENTS_JS = rb"""
     else if (Array.isArray(references) && references.length) pending.set(textarea, references);
     else pending.delete(textarea);
   };
+  // A card marked data-orc-attach-drop takes a drop anywhere on it for the
+  // box inside it. Listened for on the document, since the card can be drawn
+  // anew around a box that is kept.
+  function zoneOf(event) {
+    return event.target && event.target.closest ? event.target.closest('[data-orc-attach-drop]') : null;
+  }
+  function zoneFor(event) {
+    var zone = zoneOf(event);
+    var ta = zone && zone.querySelector(selector);
+    return ta && !ta.disabled ? { zone: zone, state: stateFor(ta) } : null;
+  }
+  function showZoneDrop(event) {
+    if (event.defaultPrevented || !draggingFiles(event)) return;
+    var hit = zoneFor(event);
+    if (!hit) return;
+    event.preventDefault();
+    hit.zone.classList.add('orc-attachment-drop');
+  }
+  document.addEventListener('dragenter', showZoneDrop);
+  document.addEventListener('dragover', showZoneDrop);
+  document.addEventListener('dragleave', function (event) {
+    var zone = zoneOf(event);
+    if (zone && !zone.contains(event.relatedTarget)) zone.classList.remove('orc-attachment-drop');
+  });
+  document.addEventListener('drop', function (event) {
+    var zone = zoneOf(event);
+    if (zone) zone.classList.remove('orc-attachment-drop');
+    if (event.defaultPrevented) return;
+    var hit = zoneFor(event);
+    if (hit && hit.state) attachDropped(hit.state, event);
+  });
   var globalDrop = window.orcAttachmentGlobalDrop;
   var globalPaste = window.orcAttachmentGlobalPaste;
   function globalTarget(targetSelector) {
@@ -2677,10 +2734,10 @@ ATTACHMENTS_JS = rb"""
 
 COMPOSER_ATTACHMENTS_JS = (
     b"<script>window.orcAttachmentRoot = '/api/attachments';"
-    b"window.orcAttachmentSelector = '#nc-prompt, #chat-prompt, #gary-prompt, #plan-note-text, #plan-chat-text, #prr-edit[data-prr-images]';"
+    b"window.orcAttachmentSelector = '#nc-prompt, #chat-prompt, #gary-prompt, #plan-note-text, #plan-chat-text, #prr-edit[data-prr-images], #vault-ask-text, #vault-new-prompt, #answer-mode textarea[data-am-images]';"
     b"window.orcAttachmentGlobalDrop = '#nc-prompt, #chat-prompt';"
     b"window.orcAttachmentGlobalPaste = '#chat-prompt';"
-    b"window.orcAttachmentImagesOnly = '#gary-prompt, #plan-note-text, #plan-chat-text, #prr-edit[data-prr-images]';</script>"
+    b"window.orcAttachmentImagesOnly = '#gary-prompt, #plan-note-text, #plan-chat-text, #prr-edit[data-prr-images], #answer-mode textarea[data-am-images]';</script>"
     + ATTACHMENTS_JS)
 
 
@@ -2946,6 +3003,17 @@ RECAP_ACTIONS_JS = ACTIONS_LAYOUT_CSS + b"""
       color: var(--panel, #eceeec); }
     :root:not([data-theme="dark"]) #orc-next orc-split-button button[slot="menu"].sent { color: var(--panel, #eceeec); }
   }
+  /* Push to PR's two choices: a tick marks the Settings default, and Change
+     the default sits under a rule. */
+  #orc-next orc-split-button button[slot="menu"][role="menuitemradio"] { position: relative;
+    padding-left: 30px; }
+  #orc-next orc-split-button button[slot="menu"][role="menuitemradio"] > .orc-next-tick {
+    position: absolute; left: 10px; top: 9px; width: 14px; height: 14px; margin: 0;
+    color: var(--green-text, var(--green, #9dc76b)); }
+  #orc-next orc-split-button button[slot="menu"][aria-checked="false"] > .orc-next-tick { visibility: hidden; }
+  #orc-next orc-split-button button[slot="menu"].orc-next-menu-rule { margin-top: 4px;
+    padding-left: 30px; border-top: 1px solid var(--border, #3b4540);
+    border-radius: 0 0 6px 6px; color: var(--muted-strong, #c7cfca); }
   /* A blocked item explains itself in place: a hover tooltip has nowhere to
      sit inside a scrolling menu panel. */
   #orc-next .orc-next-menu-reason { display: block; max-width: 260px; font-size: 11px;
@@ -3433,9 +3501,18 @@ RECAP_ACTIONS_JS = ACTIONS_LAYOUT_CSS + b"""
       '</svg>';
     return icon;
   }
+  // A choice item (`checked` set) carries a tick that shows on the default,
+  // and an item's note line survives a relabel after a failed click.
   function setActionLabel(btn, action, label) {
+    var note = btn.orcNote;
     btn.textContent = label;
     if (action.icon === 'check') btn.insertBefore(checkMark(), btn.firstChild);
+    if (action.checked !== undefined) {
+      var tick = checkMark();
+      tick.classList.add('orc-next-tick');
+      btn.insertBefore(tick, btn.firstChild);
+    }
+    if (note) btn.appendChild(note);
   }
   var busy = false;
   var scenes = null;
@@ -3673,6 +3750,7 @@ RECAP_ACTIONS_JS = ACTIONS_LAYOUT_CSS + b"""
     if (a.reviewAction) extra.reviewAction = a.reviewAction;
     if (a.participantId) extra.participantId = a.participantId;
     if (a.shipAction) extra.shipAction = a.shipAction;
+    if (a.replyToComments) extra.replyToComments = true;
     if (a.pushAfterMerge) extra.pushAfterMerge = true;
     if (a.closePaneAfterMerge) extra.closePaneAfterMerge = true;
     var inMenu = !compact && !!a.menu && !!splitHosts[a.menu];
@@ -3680,7 +3758,7 @@ RECAP_ACTIONS_JS = ACTIONS_LAYOUT_CSS + b"""
       var host = document.createElement('orc-split-button');
       host.setAttribute('variant', 'primary');
       host.setAttribute('label', 'More actions');
-      host.setAttribute('menu-label', 'More actions beside ' + a.label);
+      host.setAttribute('menu-label', a.menuLabel || 'More actions beside ' + a.label);
       splitHosts[a.menuHost] = host;
       container.appendChild(host);
       container = host;
@@ -3688,7 +3766,10 @@ RECAP_ACTIONS_JS = ACTIONS_LAYOUT_CSS + b"""
     if (inMenu) {
       container = splitHosts[a.menu];
       btn.slot = 'menu';
-      btn.setAttribute('role', 'menuitem');
+      // Push to PR's choices tick the Settings default.
+      btn.setAttribute('role', a.checked !== undefined ? 'menuitemradio' : 'menuitem');
+      if (a.checked !== undefined) btn.setAttribute('aria-checked', a.checked ? 'true' : 'false');
+      if (a.divider) btn.classList.add('orc-next-menu-rule');
     }
     // Configure leaves the run for the Ship action settings: the app's own
     // hash route when the bar is framed inside Orc, the app page otherwise.
@@ -3797,6 +3878,7 @@ RECAP_ACTIONS_JS = ACTIONS_LAYOUT_CSS + b"""
       note.textContent = a.note;
       btn.setAttribute('aria-describedby', note.id);
       if (inMenu) {
+        btn.orcNote = note;
         btn.appendChild(note);
         container.appendChild(btn);
       } else {
@@ -4276,6 +4358,28 @@ def pr_push_action():
     """What a review round's push button does with its replies: Settings >
     Projects > Ship action > Push to a PR."""
     return project_settings.pr_push_action(read_config()[0])
+
+
+def pr_push_choices(push, menu, *, settings_item=True):
+    """Push to PR as a split button (ui/js/push-split.js draws Chat's). `push`
+    builds the action for one choice. The host pushes the Settings default,
+    and the menu named `menu` offers both choices, the default ticked, then
+    Change the default..., which opens Settings > Ship action. A menu pick
+    pushes its way for that click and leaves Settings alone."""
+    default = pr_push_action()
+    items = [dict(push(value), label=project_settings.PR_PUSH_CHOICES[value][0],
+                  note=project_settings.PR_PUSH_CHOICES[value][1],
+                  menu=menu, checked=value == default)
+             for value in project_settings.PR_PUSH_ACTIONS]
+    if settings_item:
+        items.append({"label": "Change the default\u2026", "menu": menu, "divider": True,
+                      "openSettings": SHIP_ACTION_SETTINGS_HASH})
+    host = dict(push(default), menuHost=menu)
+    if menu != "delivery":
+        # The Ship menu holds other actions too, so only a menu of its own
+        # is named for the push.
+        host["menuLabel"] = "More push options"
+    return host, items
 
 
 def offer_other_ship_actions():
@@ -5794,28 +5898,48 @@ def final_landing_actions_inject(run_id, page=None, *, delivery_only=False):
                         "action": "pr", "shipAction": "pr",
                         "pendingLabel": "Opening PR…", **pr_endpoint}
         elif pr_eligible and linked_pr:
-            push = {"label": "Push to PR",
-                    "text": "%s action (%s): push to the linked PR" % (
-                        action_label, run_id),
-                    "action": "pr-push", "pendingLabel": "Pushing to PR…", **pr_endpoint}
+            def linked_push(value):
+                # Push commits is Orc's own push when it can make it. Push
+                # comments & commits needs the session to answer the review
+                # comments, so on that path it goes to the session instead.
+                text = "%s action (%s): push to the linked PR" % (action_label, run_id)
+                item = {"label": project_settings.PR_PUSH_CHOICES[value][0],
+                        "action": "pr-push", "pendingLabel": "Pushing to PR…", **pr_endpoint}
+                if value == "commits":
+                    text += ": commits only, leave the review comments for Push comments"
+                else:
+                    text += (", then reply to and react \U0001f44d on the review comments"
+                             " those commits fix")
+                    if pr_endpoint:
+                        item["replyToComments"] = True
+                item["text"] = text
+                return item
+            push, push_choices = pr_push_choices(
+                linked_push, "delivery" if chosen == "pr" else "pr-push",
+                settings_item=not (chosen == "pr" and offer_other_ship_actions()))
             # A push Orc did not make already put the gated commit on the PR
             # branch. bin/orc-pr then pushes nothing and settles the run, so
             # the CLI path offers that instead of a Push to PR that reads as
             # still owed. The session path has no settle step to send, so it
-            # keeps the disabled button.
+            # keeps the disabled button. Neither has a choice to make.
             if _branch_tip_already_pushed(meta):
+                push_choices = []
+                push = linked_push("commits")
+                push.pop("menuHost", None)
                 if pr_endpoint:
                     push.update({"label": "Settle as pushed",
                                  "pendingLabel": "Settling…",
                                  "note": ALREADY_PUSHED_NOTE})
                 else:
                     push.update({
-                        "disabled": True,
+                        "label": "Push to PR", "disabled": True,
                         "disabledReason": "this commit is already on the PR branch"})
             if chosen == "pr":
-                pr_offer = push
+                # The Ship menu hosts both choices, ahead of the other
+                # Ship actions.
+                pr_offer = dict(push, pushChoices=push_choices)
             else:
-                actions.append(push)
+                actions += [push, *push_choices]
         elif (not grouped and pr_head is None
               and not (delivery_error or receipt_error)
               and (linked_pr or chosen == "pr")):
@@ -5914,8 +6038,10 @@ def final_landing_actions_inject(run_id, page=None, *, delivery_only=False):
         if delivery_lead:
             # Hosts the other actions and the worktree items below in a split
             # button's menu, so the row leads with one delivery action.
+            push_choices = delivery_lead.pop("pushChoices", [])
             delivery_lead["menuHost"] = "delivery"
             actions.append(delivery_lead)
+            actions += push_choices
             for offer in offers if offer_others else ():
                 if offer is not delivery_lead:
                     actions.append(dict(offer, menu="delivery", alternative=True))
@@ -6471,6 +6597,8 @@ def planning_started_steps(run_id):
     is named by its number, and a run building the whole plan by "whole". A
     plan with no Work list records no step for its build, which is the whole
     plan too."""
+    if run_relationships.plan_built_in_run(run_meta(run_id)):
+        return {"whole"}
     try:
         rows = run_relationships.read_store(CONFIG_DIR)["children"]
     except (OSError, ValueError, KeyError, run_relationships.RelationshipStoreError):
@@ -6505,20 +6633,36 @@ def plan_source_digest(run_id):
     return hashlib.sha256(data).hexdigest()
 
 
-def planning_fork(run_id, meta, text, step=None, choices=None, cwd=None, token=None,
-                  context_run=None, plan_start=True, stack=None, auto_merge=False,
-                  seed_title=None):
-    """Fork a child from a planning session through the context-fork seam
-    an answered question's follow-up already uses. `step` is the part of
-    the plan the child builds, recorded on its relationship row.
+# What Start work on a plan authorizes, said in the build's brief.
+START_WORK_CONSENT = (
+    "\n\nThe user selected Start work on this settled plan. %s The Start work "
+    "action confirms this local setup. Delivery follows the Ship gate."
+    % harness_context.BRANCH_AT_FIRST_EDIT)
+START_WORK_NO_PROJECT = (
+    "\n\nThe user selected Start work on this settled plan. It has no project: "
+    "do the work in this run's own folder, with no branch, worktree or pull "
+    "request, and settle at Done.")
+
+
+def plan_writes_one_run(meta):
+    """A plan run (/orc:plan) drafts its plan with no question round, so its
+    whole build is one run with it: carried on in place by Start work
+    (build_plan_in_run), or shown together with it (plan_build_partner) when
+    it opened a run of its own. A question-round session (/orc:plan-session)
+    ends on round 1 or later and keeps its runs apart."""
+    rounds = planning_state(meta).get("round")
+    return rounds is None or (type(rounds) is int and rounds == 0)
+
+
+def plan_build_settings(meta, choices=None, cwd=None, plan_start=True):
+    """What a build started from a plan runs on: `(settings, error)`.
     `choices` are the plan page's Builds with settings: each one the
-    request names is the child's own, and the rest come from the plan run,
+    request names is the build's own, and the rest come from the plan run,
     except that starting a plan under an Orchestrate preset reverts effort
     to the preset lead's default unless `choices` names an effort or
     overrides the model or agent. `cwd` is the project a step names, else
-    the plan's own. `token` is a waiting step's launch token, so its row
-    becomes the launch row. `stack` is the branch a stacked step builds on
-    (plan_step_stack)."""
+    the plan's own. Start work's own run (build_plan_in_run) and a forked
+    build (planning_fork) both read it, so they launch on the same choices."""
     explicit_choices = choices if isinstance(choices, dict) else {}
     choices = dict(explicit_choices)
     explicit_model = "agent" in explicit_choices or "model" in explicit_choices
@@ -6535,8 +6679,11 @@ def planning_fork(run_id, meta, text, step=None, choices=None, cwd=None, token=N
         return None, (400, harnesses.refusal(agent))
     if shutil.which(headless_session.agent_binary(agent)) is None:
         return None, (409, agent + " not found on PATH")
-    cwd = configured_repo_cwd(cwd or meta.get("mainRepoPath") or meta.get("repoPath"))
-    if not cwd:
+    # A No project run's follow-up and plan build are No project runs too.
+    no_project = meta.get("noProject") is True and not cwd
+    cwd = NO_PROJECT if no_project else configured_repo_cwd(
+        cwd or meta.get("mainRepoPath") or meta.get("repoPath"))
+    if cwd is None:
         return None, (409, "this run's project is not a configured project")
     preset_effort = (preset_lead_default_effort(inherited_preset)
                      if plan_start and not explicit_model and not explicit_effort else None)
@@ -6585,13 +6732,32 @@ def planning_fork(run_id, meta, text, step=None, choices=None, cwd=None, token=N
             not isinstance(permission, str)
             or permission not in NEW_CONV_PERMISSION_MODES.get(agent, {})):
         return None, (400, "unknown permission mode")
+    return {"agent": agent, "cwd": cwd, "noProject": no_project, "choices": choices, "model": model,
+            "effort": effort, "flags": flags, "permission": permission,
+            "orchestration": orchestration_enabled, "preset": preset}, None
+
+
+def planning_fork(run_id, meta, text, step=None, choices=None, cwd=None, token=None,
+                  context_run=None, plan_start=True, stack=None, auto_merge=False,
+                  seed_title=None):
+    """Fork a child from a planning session through the context-fork seam
+    an answered question's follow-up already uses. `step` is the part of
+    the plan the child builds, recorded on its relationship row.
+    `choices` and `cwd` are read as plan_build_settings reads them.
+    `token` is a waiting step's launch token, so its row
+    becomes the launch row. `stack` is the branch a stacked step builds on
+    (plan_step_stack)."""
+    settings, error = plan_build_settings(meta, choices, cwd, plan_start)
+    if error:
+        return None, error
+    agent, cwd, choices = settings["agent"], settings["cwd"], settings["choices"]
+    model, effort, flags = settings["model"], settings["effort"], settings["flags"]
+    permission, orchestration_enabled = settings["permission"], settings["orchestration"]
+    preset = settings["preset"]
     token = token or secrets.token_hex(12)
     brief = text
     if plan_start:
-        brief += ("\n\nThe user selected Start work on this settled plan. "
-                  "Enter Build with `orc-worktree start-minimal`, which creates the local branch "
-                  "and prepares the configured worktree. The Start work action confirms this "
-                  "local setup. Delivery follows the Ship gate.")
+        brief += START_WORK_NO_PROJECT if settings["noProject"] else START_WORK_CONSENT
     is_step = type((step or {}).get("planStep")) is int
     step_title = (step or {}).get("planStepTitle") if is_step else None
     plan_seed = resolve_plan_title(run_id, meta) if plan_start and not is_step else None
@@ -6668,6 +6834,179 @@ def open_sibling_run(opener_id, repo, task, choices=None):
     if result is not None:
         result = {**result, "groupRunId": root}
     return result, error
+
+
+OPENED_RUN_ITEMS_MAX = 8
+OPENED_RUN_CHOICES = ("agent", "model", "effort", "fast", "permissionMode", "claudeAccount")
+OPENED_RUN_MODES = {"plan": "orc-plan", "build": "orc", "review": "orc-review"}
+PR_URL = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+/?")
+
+
+def plan_run_build_lead(agent, build):
+    """The checked "build with" choices for a plan run another run opens:
+    what its Start work launches unless the plan page names others. Returns
+    (lead, error); the lead is None when nothing was named."""
+    if not build:
+        return None, None
+    if not isinstance(build, dict) or set(build) - set(BUILD_LEAD_KEYS):
+        return None, (400, "build choices are an agent, model, effort, fast, "
+                           "permission mode and account")
+    lead = {key: value for key, value in build.items() if value is not None}
+    lead_agent = lead.setdefault("agent", agent)
+    if lead_agent not in NEW_CONV_AGENTS:
+        return None, (400, harnesses.refusal(lead_agent))
+    try:
+        launch_model_effort_args(lead_agent, lead, "orc")
+    except ValueError as exc:
+        return None, (400, "build: %s" % exc)
+    if not valid_launch_fast(lead_agent, lead.get("model"), lead.get("fast", False)):
+        return None, (400, "build: fast mode is not available")
+    permission = lead.get("permissionMode")
+    if permission is not None and (not isinstance(permission, str) or permission
+                                   not in NEW_CONV_PERMISSION_MODES.get(lead_agent, {})):
+        return None, (400, "build: unknown permission mode")
+    _, account_error = launch_account_kwargs(lead_agent, lead)
+    if account_error:
+        return None, (400, "build: %s" % account_error)
+    return lead, None
+
+
+def opened_run_prompt(kind, opener_id, opener, item):
+    """What a run another run opened is asked to do."""
+    by = 'Run %s ("%s") opened this run because the user asked it to' % (
+        opener_id, str(opener.get("title") or opener_id))
+    if kind == "review":
+        return ("%s\n\n%s review this pull request. Run %s is told when the review "
+                "is done." % (item, by, opener_id))
+    if kind == "build":
+        return ("%s\n\n%s start this work without a plan first. Build it "
+                "and stop at Ship for the user; run %s is told when it reaches Ship "
+                "and when it ships." % (item, by, opener_id))
+    return ("%s\n\n%s start this as a run of its own. Handle it as any plan run "
+            "does: answer it when it only asks a question, otherwise plan it and stop "
+            "for the user, who reads the plan and presses Start work. Run %s is told "
+            "when it is answered, when the plan is ready and when its build starts or "
+            "ships." % (item, by, opener_id))
+
+
+def open_child_runs(opener_id, items, kind="plan", project=None, plan=None, build=None):
+    """Open one run per item in `items`, nested under `opener_id`, through
+    the composer's own launch path (`orc-start-run`). `kind` is plan (the
+    composer's Start, which also answers a plain question), build (a change
+    run with no plan first) or review (each item a pull request link).
+    `project` names a configured project, else the opener's. `plan` are each
+    run's own launch choices and `build` what a plan's Start work builds
+    with. Returns (result, error): the result lists the runs opened and the
+    items that failed."""
+    opener = run_meta(opener_id)
+    if not opener:
+        return None, (404, "run not found")
+    if opener.get("status") in TERMINAL_RUN_STATUSES:
+        return None, (409, "a finished run cannot open runs")
+    if opener.get("route") == "orchestration-worker":
+        return None, (409, "a worker task cannot open runs; its coordinator can")
+    if kind not in OPENED_RUN_MODES:
+        return None, (400, "kind is plan, build or review")
+    if (not isinstance(items, list) or not 1 <= len(items) <= OPENED_RUN_ITEMS_MAX
+            or not all(isinstance(item, str) and item.strip() and len(item) <= 8000
+                       for item in items)):
+        return None, (400, "name 1 to %d things to start" % OPENED_RUN_ITEMS_MAX)
+    if kind == "review" and not all(PR_URL.match(item.strip()) for item in items):
+        return None, (400, "a review starts from a pull request link")
+    plan = dict(plan or {})
+    if set(plan) - set(OPENED_RUN_CHOICES):
+        return None, (400, "run choices are an agent, model, effort, fast, "
+                           "permission mode and account")
+    if build and kind != "plan":
+        return None, (400, "build choices are for a plan's Start work")
+    own = opener.get("mainRepoPath") or opener.get("repoPath")
+    cwd = resolve_plan_repo(project, None) if project else configured_repo_cwd(own)
+    if not cwd:
+        return None, (409, "no configured project is named %s" % project if project
+                      else "this run's project is not a configured project")
+    harness = opener.get("harness")
+    agent = plan.get("agent") or (harness if harness in NEW_CONV_AGENTS and agent_signed_in(harness)
+                                  else default_launch_agent())
+    if agent not in NEW_CONV_AGENTS:
+        return None, (400, harnesses.refusal(agent))
+    if (plan.get("claudeAccount") is None and agent == harness == "claude"
+            and opener.get("claudeAccount")):
+        plan["claudeAccount"] = opener["claudeAccount"]
+    lead, error = plan_run_build_lead(agent, build)
+    if error:
+        return None, error
+    fields = {opened_runs.META_KEY: opener_id, **({"planBuildLead": lead} if lead else {})}
+    opened, failures = [], []
+    for item in items:
+        data = {**{key: value for key, value in plan.items() if value is not None},
+                "agent": agent, "mode": OPENED_RUN_MODES[kind], "repo": cwd,
+                "prompt": opened_run_prompt(kind, opener_id, opener, item.strip())}
+        reply = start_nested_run(data, opener_id, "opened-runs", meta_fields=fields)
+        if reply.get("runId"):
+            opened.append(reply["runId"])
+        else:
+            failures.append("%s: %s" % (_clip_title(item), reply.get("error")))
+    invalidate_runs_body()
+    if not opened:
+        return None, (409, "; ".join(failures))
+    return {"ok": True, "runIds": opened, "errors": failures}, None
+
+
+def _clip_title(text, limit=60):
+    text = " ".join(str(text).split())
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
+
+
+def _relationship_rows():
+    try:
+        return run_relationships.read_store(CONFIG_DIR)["children"]
+    except (OSError, ValueError, KeyError, run_relationships.RelationshipStoreError):
+        return None
+
+
+def runs_opened_by(opener_id):
+    """Where each run `opener_id` opened has got to, oldest first."""
+    rows = _relationship_rows() or []
+    return [opened_runs.progress(run["id"], run["meta"], rows, run_meta)
+            for run in sorted(_opened_runs(), key=lambda run: run["id"])
+            if opened_runs.opened_by(run["meta"]) == opener_id]
+
+
+def _opened_runs():
+    """The runs another run opened, from the cached metas."""
+    return [run for run in run_metas() if opened_runs.opened_by(run["meta"])]
+
+
+def notify_run_openers():
+    """Tell each run that opened others where they have got to, once per
+    step, as a note in its Chat: a plan ready, its build started or shipped;
+    a build at Ship or shipped; a review done; a question answered. A run that
+    has finished takes no more notes; they are recorded as sent all the same."""
+    rows = _relationship_rows()
+    if rows is None:
+        return
+    for run in _opened_runs():
+        run_id, meta = run["id"], run["meta"]
+        opener_id = opened_runs.opened_by(meta)
+        sent = opened_runs.sent(CONFIG_DIR, run_id)
+        due = [(key, text) for key, text in opened_runs.events(
+            opened_runs.progress(run_id, meta, rows, run_meta)) if key not in sent]
+        if not due:
+            continue
+        opener = run_meta(opener_id)
+        if opener and opener.get("status") not in TERMINAL_RUN_STATUSES:
+            note = {"id": "run-" + hashlib.sha256(
+                        (run_id + "|" + due[-1][0]).encode()).hexdigest()[:8],
+                    "kind": "tell", "fromRunId": run_id,
+                    "text": "\n".join(text for _key, text in due)}
+            _queue, error = queue_follow_up(
+                opener_id, run_notes.marker(note, "note", run_note_label(run_id),
+                                            tail_line="See every run you opened with "
+                                                      "`orc-start-run --list`."),
+                source="orc-note", steer=True, orc=True)
+            if error:
+                continue
+        opened_runs.mark_sent(CONFIG_DIR, run_id, [key for key, _text in due])
 
 
 def plan_step_reached_ship(meta):
@@ -7051,6 +7390,10 @@ def start_plan_work(run_id, data=None, fork=None, auto_merge=None):
                     planRepos=len(places))
         text = plan_step_prompt(run_id, number, steps, cwd)
     text += plan_notes_for_build(run_id)
+    if number is None:
+        built = build_plan_in_run(run_id, meta, text, choices, auto_merge=auto_merge, now=now)
+        if built is not None:
+            return built
     result, error = fork(run_id, meta, text, step, choices,
                          **({"cwd": cwd} if cwd else {}),
                          **({"auto_merge": True} if auto_merge else {}))
@@ -7063,6 +7406,88 @@ def start_plan_work(run_id, data=None, fork=None, auto_merge=None):
             invalidate_runs_body()
             _refresh_boot_live()
     return {"ok": True, "childRunId": result.get("runId")}, None
+
+
+def build_plan_in_run(run_id, meta, text, choices, auto_merge=False, now=False):
+    """Start work on a whole plan carries the plan run on into its build, in
+    place: the conversation that wrote the plan builds it, in the same row
+    and Chat, with the plan still in its Plan tab. Builds with's model,
+    effort, Fast, permission mode and Orchestrate apply to this run's next
+    turns. Returns `(payload, error)`, or None when the build opens a run of
+    its own as before: a question-round session keeps its runs apart, a
+    build on another agent or Claude account cannot resume this
+    conversation, and a run without one has none to carry on."""
+    if (not plan_writes_one_run(meta) or not headless_session.is_headless(meta)
+            or local_codex_thread(meta) or not delivery_pane(run_id)
+            or run_tasks.task_by_child(CONFIG_DIR, run_id)):
+        return None
+    settings, error = plan_build_settings(meta, choices)
+    if error:
+        return None, error
+    account = settings["choices"].get("claudeAccount")
+    # A No project plan's build works in a folder of its own, with no branch.
+    if (settings["noProject"] or settings["agent"] != infer_run_agent(meta)
+            or (account is not None and account != run_claude_account(meta))):
+        return None
+    if auto_merge and not plan_auto_merge_enabled(run_id) and not choose_auto_merge(run_id):
+        return None, (500, "could not turn Ship when done on", False)
+    run_dir = os.path.join(RUNS, run_id)
+    try:
+        plan_text = Path(run_dir, PLANNING_SOURCE).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        plan_text = ""
+    request = (text + START_WORK_CONSENT + "\n\n"
+               + "\n".join(plan_mockup_lines(plan_check.mockups(plan_text, run_dir)))).rstrip()
+    try:
+        with RUN_STATUS_LOCK:
+            run_relationships.continue_plan(run_dir, request)
+    except (OSError, ValueError) as exc:
+        return None, (409, str(exc), False)
+    finally:
+        invalidate_runs_body()
+    with run_mutation_lock(run_id), RUN_STATUS_LOCK:
+        current = run_meta(run_id)
+        current.update(launchModel=settings["model"], launchEffort=settings["effort"],
+                       launchFast=settings["flags"].get("fast", False),
+                       orchestration=settings["orchestration"])
+        if settings["permission"] is not None:
+            current["launchPermissionMode"] = settings["permission"]
+        if settings["preset"] is not None:
+            current["orchestrationPreset"] = settings["preset"]
+        for key in ("launchModel", "launchEffort"):
+            if current[key] is None:
+                current.pop(key)
+        _write_run_meta(run_id, current)
+    launch_error = refresh_headless_launch(run_id, current)
+    if launch_error:
+        print("orc-ui: %s keeps its launch flags: %s" % (run_id, launch_error), file=sys.stderr)
+    unsettle_messaged_run(run_id)
+    with contextlib.suppress(OSError):
+        if run_unread.mark_read(UNREAD_PATH, run_id):
+            _refresh_boot_live()
+    return {"ok": True, "childRunId": run_id, "sameRun": True,
+            **_send_plan_build_turn(run_id, request, now)}, None
+
+
+def _send_plan_build_turn(run_id, request, now):
+    """Start work's request as the run's next turn. In Queue mode the run
+    takes its place in the queue as any build does, and Start now works
+    beside it at once. When the run's own turn asked for the build (the plan
+    run's `orc-plan-start`), the request waits for that turn to end."""
+    if now:
+        start_beside_queue([run_id])
+    else:
+        _queue_continued_answer(run_id)
+    queued, error = queue_until_turn(run_id, request, source="plan-build")
+    if queued or error:
+        return {"queued": True}
+    with follow_up_lock(run_id):
+        delivery = _submit_session_command(delivery_pane(run_id), request)
+    if delivery.busy or delivery.error:
+        # It goes when the turn ends, or from Chat's Send now if it cannot.
+        queue_after_busy(run_id, request, source="plan-build")
+        return {"queued": True}
+    return {"sent": True}
 
 
 def start_beside_queue(run_ids):
@@ -7204,7 +7629,8 @@ def run_group_sweep():
     """One pass for the runs of a group: start the steps whose wait is over,
     stop the steps stacked on a cancelled one, then deliver the notes they
     sent each other."""
-    for step in (start_waiting_plan_steps, stop_steps_stacked_on_cancelled, deliver_run_notes):
+    for step in (start_waiting_plan_steps, stop_steps_stacked_on_cancelled, deliver_run_notes,
+                 notify_run_openers):
         try:
             step()
         except Exception as exc:  # a daemon thread has nowhere to raise to
@@ -7327,17 +7753,21 @@ def pr_comments_actions_inject(run_id):
     meta = run_meta(run_id)
     actions = []
     has_replies = pr_round_has_replies(run_id, meta)
-    post_replies = has_replies and pr_push_action() == "comments-and-commits"
-    if pr_push_pending(meta) and post_replies:
-        actions.append({
-            "label": "Push comments & commits",
-            "text": "PR action (%s): push feedback fixes and post replies" % run_id,
-            "action": "pr-push", "pendingLabel": "Pushing comments & commits…"})
+
+    def round_push(value):
+        post = has_replies and value == "comments-and-commits"
+        return {"label": project_settings.PR_PUSH_CHOICES[value][0],
+                "text": "PR action (%s): push feedback fixes%s" % (
+                    run_id, " and post replies" if post else ""),
+                "action": "pr-push", "postReplies": post,
+                "pendingLabel": ("Pushing comments & commits…" if post
+                                 else "Pushing to PR…")}
+    if pr_push_pending(meta) and has_replies:
+        host, choices = pr_push_choices(round_push, "pr-push")
+        actions += [host, *choices]
     elif pr_push_pending(meta):
-        actions.append({
-            "label": "Push commits" if has_replies else "Push to PR",
-            "text": "PR action (%s): push feedback fixes" % run_id,
-            "action": "pr-push", "pendingLabel": "Pushing to PR…"})
+        # No replies left to post: either choice pushes the same.
+        actions.append(dict(round_push(pr_push_action()), label="Push to PR"))
     elif pr_replies_pending(run_id, meta):
         actions.append({
             "label": "Push comments",
@@ -7345,12 +7775,17 @@ def pr_comments_actions_inject(run_id):
             "action": "pr-replies", "pendingLabel": "Pushing comments…"})
     if actions and cli_delivery_supported(meta) and meta.get("phase") == "done":
         for item in actions:
-            item.update(endpoint="send-answers", feedbackCommit=meta["prFeedback"].get("commit"),
-                        postReplies=(post_replies if item["action"] == "pr-push"
-                                     else has_replies))
+            if item.get("action"):
+                item.update(endpoint="send-answers", feedbackCommit=meta["prFeedback"].get("commit"),
+                            postReplies=(item["postReplies"] if item["action"] == "pr-push"
+                                         else has_replies))
+    for item in actions:
+        # Only Orc's own push reads it; a session push says it in its text.
+        if "endpoint" not in item:
+            item.pop("postReplies", None)
     if meta.get("status") == "running":
         actions = [{"label": action["pendingLabel"], "disabled": True}
-                   for action in actions]
+                   for action in actions if not action.get("menu")]
     if not actions:
         return None
     # The run header's PR chip already links the PR, so the bar carries none.
@@ -12037,15 +12472,7 @@ def remove_from_merge_queue(run_id):
         return True, None
 
 
-MERGE_PLAN_ID_RE = re.compile(r"\d{8}-\d{6}-[0-9a-f]{6}")
-# An ordering with no result or exit code after this long has died unseen.
-MERGE_PLAN_TIMEOUT = 600
-MERGE_PLAN_KEEP = 20
-MERGE_PLAN_MAX_RUNS = 30
-
-
-def merge_plans_dir():
-    return os.path.join(RUNS, ".merge-plans")
+MERGE_BATCH_MAX_RUNS = 30
 
 
 def _existing_run_id(run_id):
@@ -12129,222 +12556,6 @@ def enqueue_merge_batch(items):
         ) if key in state}
         results.append({"runId": run_id, **result})
     return results
-
-
-def _merge_plan_file(plan_id, name):
-    return os.path.join(merge_plans_dir(), plan_id, name)
-
-
-def _read_merge_plan_json(plan_id, name):
-    try:
-        with open(_merge_plan_file(plan_id, name)) as handle:
-            data = json.load(handle)
-    except (OSError, ValueError):
-        return None
-    return data if isinstance(data, dict) else None
-
-
-def _write_merge_plan_json(plan_id, name, data):
-    directory = os.path.join(merge_plans_dir(), plan_id)
-    os.makedirs(directory, exist_ok=True)
-    fd, temporary = tempfile.mkstemp(dir=directory, prefix="." + name, suffix=".tmp")
-    with os.fdopen(fd, "w") as handle:
-        json.dump(data, handle, indent=2)
-        handle.write("\n")
-    os.replace(temporary, os.path.join(directory, name))
-
-
-def latest_merge_plan_id():
-    try:
-        names = [name for name in os.listdir(merge_plans_dir())
-                 if MERGE_PLAN_ID_RE.fullmatch(name)]
-    except OSError:
-        return None
-    return max(names) if names else None
-
-
-def _prune_merge_plans():
-    try:
-        names = sorted(name for name in os.listdir(merge_plans_dir())
-                       if MERGE_PLAN_ID_RE.fullmatch(name))
-    except OSError:
-        return
-    for name in names[:-MERGE_PLAN_KEEP]:
-        shutil.rmtree(os.path.join(merge_plans_dir(), name), ignore_errors=True)
-
-
-def _launch_merge_order(plan_id, repo):
-    plan_dir = os.path.join(merge_plans_dir(), plan_id)
-    helper = os.path.join(ORC_REPO_ROOT, "bin", "orc-merge-order")
-    command = "%s %s %s; printf '%%s\\n' $? >| %s" % (
-        shlex.quote(sys.executable), shlex.quote(helper),
-        shlex.quote(plan_dir), shlex.quote(os.path.join(plan_dir, "exit")))
-    launch = {"startedAt": datetime.now(timezone.utc).isoformat()}
-    cwd = os.path.expanduser(repo) if isinstance(repo, str) and os.path.isdir(
-        os.path.expanduser(repo)) else plan_dir
-    with open(os.path.join(plan_dir, "helper.log"), "ab") as log:
-        subprocess.Popen(["/bin/sh", "-c", command], cwd=cwd,
-                         stdin=subprocess.DEVNULL, stdout=log,
-                         stderr=subprocess.STDOUT, start_new_session=True)
-    launch["transport"] = "process"
-    _write_merge_plan_json(plan_id, "launch.json", launch)
-
-
-def create_merge_plan(run_ids):
-    """Record the selected runs and start ordering the ones that can merge.
-    Runs that cannot merge are listed with their reason and never ordered."""
-    ids = []
-    for run_id in run_ids:
-        if isinstance(run_id, str) and run_id not in ids:
-            ids.append(run_id)
-    if not ids:
-        return None, "select at least one run"
-    if len(ids) > MERGE_PLAN_MAX_RUNS:
-        return None, "select at most %d runs" % MERGE_PLAN_MAX_RUNS
-    candidates = [merge_candidate(run_id) for run_id in ids]
-    plan_id = "%s-%s" % (datetime.now().strftime("%Y%m%d-%H%M%S"),
-                         secrets.token_hex(3))
-    now = datetime.now(timezone.utc).isoformat()
-    runs = [{key: candidate.get(key) for key in (
-                "runId", "title", "branch", "project", "head", "digest",
-                "mainRepoPath", "shipAction")}
-            for candidate in candidates if candidate["eligible"]]
-    skipped = [{"runId": candidate["runId"], "title": candidate["title"],
-                "reason": candidate["reason"]}
-               for candidate in candidates if not candidate["eligible"]]
-    _write_merge_plan_json(plan_id, "request.json", {
-        "schemaVersion": 1, "planId": plan_id, "createdAt": now,
-        "runs": runs, "skipped": skipped})
-    if len(runs) >= 2:
-        _launch_merge_order(plan_id, runs[0].get("mainRepoPath"))
-    else:
-        _write_merge_plan_json(plan_id, "result.json", {
-            "schemaVersion": 1, "order": [run["runId"] for run in runs],
-            "reasons": {}, "source": "none", "finishedAt": now,
-            "summary": ("Only one run can merge, so there is no order to choose."
-                        if runs else "None of these runs can merge right now.")})
-    _prune_merge_plans()
-    return merge_plan_state(plan_id), None
-
-
-def merge_plan_state(plan_id, live=False):
-    """The planner's view of one plan. `live` rechecks every row against the
-    run's current state and digest, which costs a git read per run, so the
-    dialog asks for it on open and when ordering ends, not on every poll."""
-    if not isinstance(plan_id, str) or not MERGE_PLAN_ID_RE.fullmatch(plan_id):
-        return None
-    request = _read_merge_plan_json(plan_id, "request.json")
-    if not request or not isinstance(request.get("runs"), list):
-        return None
-    result = _read_merge_plan_json(plan_id, "result.json")
-    edits = _read_merge_plan_json(plan_id, "order.json")
-    submitted = _read_merge_plan_json(plan_id, "submitted.json")
-    launch = _read_merge_plan_json(plan_id, "launch.json") or {}
-    stored = {run["runId"]: run for run in request["runs"]
-              if isinstance(run, dict) and isinstance(run.get("runId"), str)}
-    ids = list(stored)
-    suggested = None
-    if result and isinstance(result.get("order"), list):
-        suggested = [run_id for run_id in result["order"] if run_id in stored]
-        suggested += [run_id for run_id in ids if run_id not in suggested]
-    if edits and isinstance(edits.get("order"), list):
-        order = [run_id for run_id in edits["order"] if run_id in stored]
-    else:
-        order = suggested or ids
-    error = None
-    if submitted:
-        state = "submitted"
-    elif result:
-        state = "ready"
-    else:
-        try:
-            with open(_merge_plan_file(plan_id, "exit")) as handle:
-                exit_code = handle.read().strip()
-        except OSError:
-            exit_code = None
-        started = launch.get("startedAt") or request.get("createdAt")
-        try:
-            age = (datetime.now(timezone.utc)
-                   - datetime.fromisoformat(started)).total_seconds()
-        except (TypeError, ValueError):
-            age = 0
-        if exit_code is not None or age > MERGE_PLAN_TIMEOUT:
-            state = "failed"
-            error = ("ordering exited with code %s before it wrote a result"
-                     % exit_code if exit_code is not None
-                     else "ordering stopped answering")
-        else:
-            state = "ordering"
-    reasons = (result or {}).get("reasons") or {}
-    analysis = (result or {}).get("analysis") or {}
-
-    def row(run_id):
-        base = merge_candidate(run_id) if live and state != "submitted" \
-            else dict(stored[run_id], eligible=True)
-        base["why"] = reasons.get(run_id) if isinstance(reasons, dict) else None
-        facts = analysis.get(run_id) if isinstance(analysis, dict) else None
-        if isinstance(facts, dict):
-            base["conflictsWithMain"] = facts.get("conflictsWithMain") is True
-            base["conflictsWith"] = [
-                other for other in facts.get("conflictsWith") or []
-                if other in stored]
-        return base
-
-    return {
-        "planId": plan_id,
-        "createdAt": request.get("createdAt"),
-        "state": state,
-        "error": error or (result or {}).get("fallbackReason"),
-        "transport": launch.get("transport"),
-        "rows": [row(run_id) for run_id in order],
-        "removed": [row(run_id) for run_id in ids if run_id not in order],
-        "skipped": request.get("skipped") or [],
-        "suggested": suggested,
-        "edited": edits is not None,
-        "summary": (result or {}).get("summary"),
-        "source": (result or {}).get("source"),
-        "submitted": submitted,
-    }
-
-
-def save_merge_plan_order(plan_id, order):
-    request = (_read_merge_plan_json(plan_id, "request.json")
-               if isinstance(plan_id, str) and MERGE_PLAN_ID_RE.fullmatch(plan_id)
-               else None)
-    if not request:
-        return None, "merge plan not found"
-    if _read_merge_plan_json(plan_id, "submitted.json"):
-        return None, "this plan was already merged"
-    known = {run.get("runId") for run in request.get("runs") or []
-             if isinstance(run, dict)}
-    if (not isinstance(order, list) or len(set(order)) != len(order)
-            or any(run_id not in known for run_id in order)):
-        return None, "order must list runs from this plan once each"
-    _write_merge_plan_json(plan_id, "order.json", {"order": order})
-    return merge_plan_state(plan_id), None
-
-
-def submit_merge_plan(plan_id, items):
-    request = (_read_merge_plan_json(plan_id, "request.json")
-               if isinstance(plan_id, str) and MERGE_PLAN_ID_RE.fullmatch(plan_id)
-               else None)
-    if not request:
-        return None, "merge plan not found"
-    if _read_merge_plan_json(plan_id, "submitted.json"):
-        return None, "this plan was already merged"
-    known = {run.get("runId") for run in request.get("runs") or []
-             if isinstance(run, dict)}
-    if (not isinstance(items, list) or not items
-            or any(not isinstance(item, dict) or item.get("runId") not in known
-                   for item in items)):
-        return None, "merge must list runs from this plan"
-    results = enqueue_merge_batch(items)
-    _write_merge_plan_json(plan_id, "order.json",
-                           {"order": [item["runId"] for item in items]})
-    _write_merge_plan_json(plan_id, "submitted.json", {
-        "submittedAt": datetime.now(timezone.utc).isoformat(),
-        "results": results})
-    return {"results": results, "plan": merge_plan_state(plan_id)}, None
 
 
 def retry_merge_queue_recovery(run_id):
@@ -13548,6 +13759,34 @@ def chat_queue_view(run_id, items):
     return [chat_answer_item(run_id, item) for item in run_chat.queued_view(items)]
 
 
+# Images one written answer, or the note under the questions, may carry.
+ANSWER_IMAGES_MAX = 4
+
+
+def answer_images(state, data):
+    """The images pasted into Answer mode's boxes, checked as composer uploads:
+    `({question id: [paths]}, [note paths], error)`. A PR review round posts
+    to GitHub, which cannot take a local file, so its answers carry none."""
+    answers = data.get("answers") if isinstance(data.get("answers"), dict) else {}
+    wanted = {qid: answer.get("images") for qid, answer in answers.items()
+              if isinstance(answer, dict) and answer.get("images")}
+    notes = data.get("notesImages") or []
+    if not wanted and not notes:
+        return {}, [], None
+    if state["kind"] == "pr-review":
+        return None, None, "a review's answers cannot carry images"
+    pictures = {}
+    for qid, references in wanted.items():
+        paths, reason = staged_image_paths(references, ANSWER_IMAGES_MAX)
+        if reason:
+            return None, None, reason
+        pictures[qid] = paths
+    notes_paths, reason = staged_image_paths(notes, ANSWER_IMAGES_MAX) if notes else ([], None)
+    if reason:
+        return None, None, reason
+    return pictures, notes_paths, None
+
+
 def answered_question_set_payload(run_id, item_id):
     items = run_chat.timeline(run_meta(run_id)).get("items", [])
     item = chat_answer_item(run_id, next((item for item in items if item.get("id") == item_id), {}))
@@ -13734,10 +13973,9 @@ def plan_notes_for_build(run_id):
             where = 'On "%s"' % exact
         else:
             where = "On the whole plan"
-        note = " ".join(body.split()) or "(an image, no words)"
         # The same line a composer attaches an image with, so the build looks
         # at each picture the note shows.
-        note += "".join("\n[Image attachment: %s]" % image for image in images)
+        note = (" ".join(body.split()) or question_sets.IMAGES_ONLY) + question_sets.image_lines(images)
         lines.append("%d. %s: %s" % (len(lines) + 1, where, note))
     if not lines:
         return ""
@@ -14833,22 +15071,46 @@ def _ensure_headless_launch(run_id, meta):
     if not cwd:
         return "the run's checkout directory is unavailable"
     try:
-        args = run_permission_args(meta, agent)
-        try:
-            args += launch_model_effort_args(
-                agent, {"model": meta.get("launchModel"), "effort": meta.get("launchEffort")},
-                meta.get("mode") or "orc")
-        except ValueError:
-            pass
-        mode = meta.get("mode") or "orc"
-        if "--model" not in args:
-            args += forced_model_args(agent, mode)
-        args += forced_effort_args(agent, args, mode)
-        args += launch_fast_args(agent, run_chat.launch_model(args), meta.get("launchFast", False))
-        args += _orchestration_args_for_agent(run_id, meta, agent)
-        args = devd_launch.with_run_mcp(args, cwd, agent, run_id)
-        headless_session.save_launch(run_dir, agent=agent, cwd=cwd, extra_args=args,
+        headless_session.save_launch(run_dir, agent=agent, cwd=cwd,
+                                     extra_args=_headless_launch_args(run_id, meta, agent, cwd),
                                      claude_account=run_claude_account(meta) if agent == "claude" else None)
+    except (OSError, ValueError) as error:
+        return str(error)
+    return None
+
+
+def _headless_launch_args(run_id, meta, agent, cwd):
+    """The flags every turn of a headless run repeats, from what its meta
+    records: permission mode, model, effort, Fast, Orchestrate and MCP."""
+    args = run_permission_args(meta, agent)
+    try:
+        args += launch_model_effort_args(
+            agent, {"model": meta.get("launchModel"), "effort": meta.get("launchEffort")},
+            meta.get("mode") or "orc")
+    except ValueError:
+        pass
+    mode = meta.get("mode") or "orc"
+    if "--model" not in args:
+        args += forced_model_args(agent, mode)
+    args += forced_effort_args(agent, args, mode)
+    args += launch_fast_args(agent, run_chat.launch_model(args), meta.get("launchFast", False))
+    args += _orchestration_args_for_agent(run_id, meta, agent)
+    return devd_launch.with_run_mcp(args, cwd, agent, run_id)
+
+
+def refresh_headless_launch(run_id, meta):
+    """Rebuild a headless run's saved launch flags from its meta, keeping the
+    directory, account and first turn its conversation lives under, so the
+    next turn runs on the model, effort and settings the meta now records."""
+    run_dir = os.path.join(RUNS, run_id)
+    launch = headless_session.read_launch(run_dir)
+    if not launch:
+        return _ensure_headless_launch(run_id, meta)
+    try:
+        headless_session.save_launch(
+            run_dir, agent=launch["agent"], cwd=launch["cwd"],
+            extra_args=_headless_launch_args(run_id, meta, launch["agent"], launch["cwd"]),
+            claude_account=launch.get("claudeAccount"), first_turn=launch.get("firstTurn") or 1)
     except (OSError, ValueError) as error:
         return str(error)
     return None
@@ -17215,6 +17477,31 @@ def configured_repo_cwd(repo):
     return cwd if os.path.isdir(cwd) else None
 
 
+# The launch "project" of a No project run: it has no repository, and works in
+# an empty folder of its own inside its run folder, so deleting the run
+# removes it too.
+NO_PROJECT = ""
+RUN_WORKSPACE = "workspace"
+
+
+def run_workspace(run_dir):
+    return os.path.join(run_dir, RUN_WORKSPACE)
+
+
+def no_project_refusal(mode, candidates, auto_merge, data):
+    """Why a No project launch cannot have these options, or None. They all
+    need a repository: a branch to review, compare, merge or wait on."""
+    if mode == "orc-review":
+        return "Local review needs a project"
+    if candidates:
+        return "Evals need a project"
+    if auto_merge:
+        return "Ship when done needs a project"
+    if data.get("startAfter") or data.get("buildOn"):
+        return "Start after and Build on need a project"
+    return None
+
+
 def is_project_worktree(project, path):
     try:
         return os.path.realpath(local_review.main_checkout(path)) == os.path.realpath(project)
@@ -17429,7 +17716,9 @@ def _context_brief_metadata(prompt, cwd):
         return {}
     if not run_relationships.valid_run_id(parent_id):
         return {}
-    if canonical_path(target_repo or "") != canonical_path(cwd):
+    # A No project child names no repository on either side.
+    if (canonical_path(target_repo) if target_repo else NO_PROJECT) != (
+            canonical_path(cwd) if cwd else NO_PROJECT):
         return {}
     package_real = os.path.realpath(os.path.expanduser(package or ""))
     if not package_real.startswith(root + os.sep) or not package_real.endswith(".json") \
@@ -17510,8 +17799,9 @@ def precreate_run_stub(cwd, agent, mode, prompt, adopt=None):
         "source": context_meta.get("source", "prompt"),
         "sourceRef": context_meta.get("sourceRef", stub_slug(seed_prompt)),
         "title": stub_title(seed_prompt),
-        "mainRepoPath": cwd,
-        "repoPath": cwd,
+        # A No project run names no repository: it files under No project
+        # and works in its own folder (`workspace`, set below).
+        **({"mainRepoPath": cwd, "repoPath": cwd} if cwd else {"noProject": True}),
         "mode": NEW_CONV_STUB_MODES.get(mode, "gated"),
         "phase": "launching",
         "status": "running",
@@ -17556,6 +17846,9 @@ def precreate_run_stub(cwd, agent, mode, prompt, adopt=None):
                 break
         meta["runId"] = run_id
         os.makedirs(os.path.join(run_dir, "inputs"), exist_ok=True)
+        if not cwd:
+            meta["workspace"] = run_workspace(run_dir)
+            os.makedirs(meta["workspace"], exist_ok=True)
         # The earlier launch's write-once files go with it; this launch writes its own.
         stale = (os.path.join(run_dir, "inputs", "launch-delivery.json"),
                  os.path.join(run_dir, "inputs", "deferred-launch.json"),
@@ -17594,7 +17887,7 @@ def composer_request_digest(project, mode, prompt, tickets, meeting):
     kind = "plan" if mode in PLAN_MODES else "review" if mode == "orc-review" else "change"
     # A prep run's prompt shows the meeting as it reads now, so the meeting's
     # key alone says which one it is: a moved or renamed meeting is the same.
-    identity = [os.path.realpath(project), kind, meeting_prep.ASK if meeting else prompt.strip(),
+    identity = [os.path.realpath(project) if project else NO_PROJECT, kind, meeting_prep.ASK if meeting else prompt.strip(),
                 sorted(tickets), meeting["key"] if meeting else None]
     return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
 
@@ -17902,22 +18195,31 @@ def orchestrator_start_run(project, kind, prompt, launch, continue_run=None, par
         data["prompt"] = (prompt.replace(_ORCH_FOLLOW_UP % parent_run, "")
                           .replace(_ORCH_FEEDBACK_FOLLOW_UP % (parent_run, parent_run), ""))
         parent_run = None
+    reply = start_nested_run(data, parent_run, source or "orchestrator",
+                             **({"cwd": cwd, "extra": {"worktree": cwd}} if cwd else {}))
+    if not reply.get("runId"):
+        runner = " · ".join(str(part) for part in (launch.get("agent"), launch.get("model")) if part)
+        raise ValueError("%s could not start here: %s" % (runner, reply.get("error") or "Orc could not start the run."))
+    return reply["runId"]
+
+
+def start_nested_run(data, parent_run, source, **options):
+    """Start a run through the composer's own launch path, nested under
+    `parent_run` (None for a top-level run). `options` go to start_run
+    (`cwd`, `extra`, `meta_fields`). Returns the reply's data, which names
+    `runId` when the run started and `error` when it did not."""
     token = LAUNCH_PARENT.set(parent_run)
     try:
-        with launch_usage_source(source or "orchestrator"):
-            if cwd:
-                request = operations.application_request(globals(), "POST", "/api/new-conversation")
-                request.start_run(data, cwd=cwd, extra={"worktree": cwd})
-                result = request.result
-            else:
-                result = operations.runs_start(globals(), data)
+        with launch_usage_source(source):
+            result = operations.runs_start(globals(), data, **options)
+    except operations.OperationError as exc:
+        return {"error": str(exc)}
     finally:
         LAUNCH_PARENT.reset(token)
-    data = result.data if isinstance(result.data, dict) else {}
-    if result.status >= 400 or not data.get("runId"):
-        runner = " · ".join(str(part) for part in (launch.get("agent"), launch.get("model")) if part)
-        raise ValueError("%s could not start here: %s" % (runner, data.get("error") or "Orc could not start the run."))
-    return data["runId"]
+    reply = result.data if isinstance(result.data, dict) else {}
+    if result.status >= 400 and not reply.get("error"):
+        reply = {**reply, "error": "Orc could not start the run."}
+    return reply if result.status < 400 else {"error": reply["error"]}
 
 
 def launch_is_fast(args):
@@ -18001,8 +18303,9 @@ def _reserve_launch(cwd, agent, mode, prompt, permission_args, launch_action,
                     qa=None, composer_request=None):
     """Reserve launch choices and Ship consent before starting the agent.
     Returns (run_id, run_dir, permission_args, error)."""
-    project_target = str(project_setup.canonical_repo(cwd)) if os.path.isdir(cwd) else cwd
-    if os.path.lexists(project_delete_journal_path(project_target)) or os.path.lexists(project_delete_journal_path(cwd)):
+    project_target = str(project_setup.canonical_repo(cwd)) if cwd and os.path.isdir(cwd) else cwd
+    if cwd and (os.path.lexists(project_delete_journal_path(project_target))
+                or os.path.lexists(project_delete_journal_path(cwd))):
         return None, None, None, (409, "project deletion is in progress for %s" % cwd)
     run_id, run_dir = precreate_run_stub(cwd, agent, mode, prompt,
                                          adopt=composer_request and composer_request["adopt"])
@@ -18107,8 +18410,9 @@ def _reserve_launch(cwd, agent, mode, prompt, permission_args, launch_action,
             message = 'could not save launch'
             _abort_reserved_stub(run_id, run_dir, adopted, "reserve", message)
             return None, None, None, (500, message)
-        permission_args = devd_launch.with_run_mcp(permission_args, cwd, agent, run_id)
-        if launch_action == "ship":
+        permission_args = devd_launch.with_run_mcp(permission_args, cwd, agent, run_id) if cwd else permission_args
+        # A No project run has nothing to merge or push, so Ship records no consent.
+        if launch_action == "ship" and cwd:
             consent = {"schemaVersion": 1, "runId": run_id,
                        "mainRepoPath": os.path.realpath(cwd),
                        "promptDigest": hashlib.sha256((prompt + "\n").encode()).hexdigest(),
@@ -18145,11 +18449,11 @@ def spawn_headless_conversation(cwd, agent, mode, prompt, permission_args=None,
                                 claude_account=None, orchestration=False, worker=None,
                                 evals=None, meeting=None, auto_merge=False, qa=None,
                                 composer_request=None):
-    if not os.path.isdir(cwd):
+    if cwd and not os.path.isdir(cwd):
         return None, (400, "launch directory does not exist: " + cwd)
     if not headless_session.available(agent):
         return None, (409, agent + " not found on PATH")
-    label = os.path.basename(cwd.rstrip("/")) or "orc"
+    label = (os.path.basename(cwd.rstrip("/")) or "orc") if cwd else "No project"
     command = agent_skill_command(agent, mode)
     account_env = claude_accounts.launch_env(claude_account) if agent == "claude" else {}
     run_id, run_dir, permission_args, error = _reserve_launch(
@@ -18160,6 +18464,8 @@ def spawn_headless_conversation(cwd, agent, mode, prompt, permission_args=None,
         **({"composer_request": composer_request} if composer_request else {}))
     if error:
         return None, error
+    # A No project run has its folder now that the run exists.
+    cwd = cwd or (run_meta(run_id) or {}).get("workspace") or run_workspace(run_dir)
     reserved_notified = False
     adopted = bool(composer_request and composer_request.get("adopt"))
     try:
@@ -18908,7 +19214,7 @@ def _capture_fork_context(source_id, text, target_cwd, agent, token,
         "request": text, "source": {"runId": source_id, "title": title,
             "source": meta.get("source"), "sourceRef": meta.get("sourceRef"),
             "sourceUrl": meta.get("sourceUrl")},
-        "target": {"project": canonical_path(target_cwd), "agent": agent,
+        "target": {"project": canonical_path(target_cwd) if target_cwd else NO_PROJECT, "agent": agent,
                    "model": model, "effort": effort, "claudeAccount": claude_account,
                    "orchestration": orchestration},
         "artifacts": artifacts, "gitProvenance": provenance,
@@ -18924,7 +19230,7 @@ def _capture_fork_context(source_id, text, target_cwd, agent, token,
     frontmatter = {
         # A sibling reads its opener's context but lists in the group's root.
         "orcPrompt": True, "orcContextFork": True, "parentRunId": parent_id or source_id,
-        "targetRepo": canonical_path(target_cwd), "contextPackage": package_path,
+        "targetRepo": canonical_path(target_cwd) if target_cwd else NO_PROJECT, "contextPackage": package_path,
         "launchToken": token,
     }
     # A plan's step run or whole-plan build opens under its step's or plan's
@@ -18948,18 +19254,7 @@ def _capture_fork_context(source_id, text, target_cwd, agent, token,
     ]
     if follow_up:
         lines += _follow_up_landed_lines(meta, source_dir)
-    if plan_mockups:
-        lines += ["## Mockups", "",
-                  "The plan shows these mockups. Each is the design to match "
-                  "(`_shared/minimal-shell.md`, step 3), and its picture goes "
-                  "beside your real screenshot in the run's Assets tab, never "
-                  "in the PR body.", ""]
-        for row in plan_mockups:
-            lines.append("- `%s`: %s" % (row["label"], "; ".join(
-                "%s `%s`" % (name, row[key]) for name, key in (
-                    ("mockup picture", "picture"), ("mockup HTML", "html"),
-                    ("the screen today", "today")) if row.get(key))))
-        lines.append("")
+    lines += plan_mockup_lines(plan_mockups)
     for artifact in artifacts:
         heading = ["## %s" % artifact["path"], ""]
         if artifact["state"] == "captured":
@@ -19018,6 +19313,24 @@ def plan_mockup_assets(source_id, package_path):
                           "html": held_path(row.get("html"))})
     PLAN_MOCKUP_ASSETS_CACHE[(source_id, package_path)] = (mtime, found)
     return [dict(row) for row in found]
+
+
+def plan_mockup_lines(mockups):
+    """A plan build's brief section naming the plan's mockups, each the
+    design to match, or no lines for a plan without any."""
+    if not mockups:
+        return []
+    lines = ["## Mockups", "",
+             "The plan shows these mockups. Each is the design to match "
+             "(`_shared/minimal-shell.md`, step 3), and its picture goes "
+             "beside your real screenshot in the run's Assets tab, never "
+             "in the PR body.", ""]
+    for row in mockups:
+        lines.append("- `%s`: %s" % (row["label"], "; ".join(
+            "%s `%s`" % (name, row[key]) for name, key in (
+                ("mockup picture", "picture"), ("mockup HTML", "html"),
+                ("the screen today", "today")) if row.get(key))))
+    return lines + [""]
 
 
 def _plan_mockups(meta, source_dir, artifacts):
@@ -23465,10 +23778,8 @@ def plan_build_partner(plan_meta, candidates):
     on round 1 or later and keeps its runs apart. A run building the whole
     plan pairs; otherwise the first step started does, so a later step never
     takes the pairing over. A cancelled run hands it on to the next."""
-    if not isinstance(plan_meta, dict) or not planning_complete(plan_meta):
-        return None
-    rounds = planning_state(plan_meta).get("round")
-    if not (rounds is None or (type(rounds) is int and rounds == 0)):
+    if (not isinstance(plan_meta, dict) or not planning_complete(plan_meta)
+            or not plan_writes_one_run(plan_meta)):
         return None
     # Work the plan's own session delegated or reviewed is never its build.
     standing = [(run_id, meta) for run_id, meta in candidates
@@ -25119,6 +25430,14 @@ def check_git_plugins():
 RUN_ARCHIVE_BIN = os.path.expanduser("~/.orc/archived-assets" if windows_host.WSL else "~/.Trash")
 
 
+def measure_orc_storage():
+    """The daily measure of ~/.orc. A daemon thread has nowhere to raise to."""
+    try:
+        orc_storage.refresh(CONFIG_DIR, read_config()[0])
+    except Exception as exc:
+        print("orc-ui: measuring Orc's files failed: %s" % exc, file=sys.stderr)
+
+
 def sweep_settled_run_assets():
     try:
         archived = run_archive.sweep(RUNS, RUN_ARCHIVE_BIN, lambda: read_config()[0], run_meta)
@@ -25173,6 +25492,7 @@ def watch_runs():
     devd_thread = None  # in-flight orc-devd status read, ditto
     archive_thread = None  # in-flight settled-run archive, ditto
     git_plugin_thread = None  # in-flight Git plugin branch check, ditto
+    storage_thread = None  # in-flight daily measure of ~/.orc, ditto
     update_process = None
     settle_since = superseded_settle_since()
     while True:
@@ -25288,6 +25608,11 @@ def watch_runs():
                         and (archive_thread is None or not archive_thread.is_alive())):
                     archive_thread = threading.Thread(target=sweep_settled_run_assets, daemon=True)
                     archive_thread.start()
+                if (OWNS_NATIVE_APP and not IS_PREVIEW and tick % ARCHIVE_SWEEP_EVERY == 0
+                        and (storage_thread is None or not storage_thread.is_alive())
+                        and orc_storage.due(CONFIG_DIR)):
+                    storage_thread = threading.Thread(target=measure_orc_storage, daemon=True)
+                    storage_thread.start()
 
                 if tick % RUN_SEARCH_REFRESH_EVERY == 0:
                     # Its own thread, never two at once; a fault here must not
@@ -26127,6 +26452,9 @@ def _project_delete_inventory(project):
         except (OSError, ValueError) as exc:
             raise ProjectDeleteAuthorityError(
                 "local run %s has malformed metadata" % name) from exc
+        # A No project run belongs to no project, so no deletion takes it.
+        if meta.get("noProject") is True:
+            continue
         repo = meta.get("mainRepoPath") or meta.get("repoPath")
         if not isinstance(repo, str) or not repo.strip():
             raise ProjectDeleteAuthorityError(
@@ -27995,6 +28323,7 @@ def dispatch_host_service(handler, method, path):
 attachment_dir = attachments_api.attachment_dir
 staged_attachment_path = ATTACHMENTS_SERVICE.staged_attachment_path
 store_staged_images = ATTACHMENTS_SERVICE.store_staged_images
+staged_image_paths = ATTACHMENTS_SERVICE.staged_image_paths
 ticket_path = TICKETS_SERVICE.ticket_path
 ticket_image_dir = TICKETS_SERVICE.ticket_image_dir
 ticket_image_path = TICKETS_SERVICE.ticket_image_path
@@ -28262,6 +28591,10 @@ class ApplicationHandler:
                     else RUN_SEARCH.search(text, limit, (query.get("offset") or [0])[0]))
             return self._respond(200, json.dumps(body).encode(), "application/json",
                                  {"Cache-Control": "no-store"})
+        if path == "/api/storage":
+            body = orc_storage.view(orc_storage.read_state(CONFIG_DIR), read_config()[0])
+            return self._respond(200, json.dumps(body).encode(), "application/json",
+                                 {"Cache-Control": "no-store"})
         if path == "/api/runs":
             # The viewer names its part in a header: Playwright route globs
             # such as **/api/runs never match a query string.
@@ -28366,16 +28699,8 @@ class ApplicationHandler:
         if path == "/api/merge-candidates":
             query = parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
             candidates = [merge_candidate(run_id)
-                          for run_id in (query.get("run") or [])[:MERGE_PLAN_MAX_RUNS]]
+                          for run_id in (query.get("run") or [])[:MERGE_BATCH_MAX_RUNS]]
             return self.send_body(json.dumps({"candidates": candidates}).encode(),
-                                  "application/json")
-        if path.startswith("/api/merge-plans/"):
-            query = parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
-            plan_id = path[len("/api/merge-plans/"):]
-            if plan_id == "latest":
-                plan_id = latest_merge_plan_id()
-            plan = merge_plan_state(plan_id, live=(query.get("live") or [""])[0] == "1")
-            return self.send_body(json.dumps({"plan": plan}).encode(),
                                   "application/json")
         prefix, suffix = "/api/runs/", "/merge-queue"
         if path.startswith(prefix) and path.endswith(suffix):
@@ -30355,6 +30680,34 @@ class ApplicationHandler:
                    'message': installed.get('message')}
         return self._respond(200, json.dumps(payload).encode(), 'application/json', {'Cache-Control': 'no-store'})
 
+    def post_storage(self, action):
+        """Settings' "Space Orc uses". `measure` measures ~/.orc now and
+        answers GET /api/storage's body, `ack` {id} records that a page showed
+        the crossing's warning, and `clean` moves old Orc versions to the Bin,
+        then measures again."""
+        if not _origin_may_mutate(self.headers):
+            return self.json_error(403, "cross-site request rejected")
+        if action == "ack":
+            data = self.read_json_object(1024)
+            crossing = data.get("id") if isinstance(data, dict) else None
+            if not isinstance(crossing, str):
+                return self.json_error(400, "Invalid warning id.", False)
+            return self.send_body(json.dumps(
+                {"ok": orc_storage.acknowledge(CONFIG_DIR, crossing)}).encode(), "application/json")
+        if not self._secret_entry_local():
+            return self.json_error(403, "Measure and clear Orc's files from Orc on the Mac that runs it.", False)
+        ok = True
+        if action == "clean":
+            if sys.platform != "darwin":
+                return self.json_error(409, "Only Orc on a Mac clears old versions.", False)
+            ok, summary = orc_storage.clean_old_versions(CONFIG_DIR, RUN_ARCHIVE_BIN)
+        config = read_config()[0]
+        body = orc_storage.view(orc_storage.refresh(CONFIG_DIR, config, fresh=action == "clean"), config)
+        if action == "clean" and not ok:
+            # Some may have moved: the body carries the sizes now.
+            body["error"] = summary or "Old Orc versions could not move to the Bin."
+        return self.send_body(json.dumps(body).encode(), "application/json")
+
     def post_finder_reveal(self):
         """Chat links a folder or path it names. A folder opens in Finder;
         a file or a package such as an app is only revealed, so a click never
@@ -30774,6 +31127,8 @@ class ApplicationHandler:
             return self.post_secrets(path.endswith("/delete"))
         if path == "/api/finder/reveal":
             return self.post_finder_reveal()
+        if path in ("/api/storage/measure", "/api/storage/ack", "/api/storage/clean"):
+            return self.post_storage(path.rsplit("/", 1)[1])
         asset_match = re.fullmatch(r"/api/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/asset", path)
         if asset_match:
             return self.post_run_asset(asset_match[1])
@@ -30860,8 +31215,8 @@ class ApplicationHandler:
             return self.post_custom_sound()
         if path == "/api/gallery-gif":
             return self.post_gallery_gif()
-        if path == "/api/merge-batch" or path.startswith("/api/merge-plans"):
-            return self.post_merge_plan(path)
+        if path == "/api/merge-batch":
+            return self.post_merge_batch()
         prefix, suffix = '/api/runs/', '/orchestrator'
         if path.startswith(prefix) and path.endswith(suffix):
             run_id = path[len(prefix):-len(suffix)]
@@ -31136,42 +31491,18 @@ class ApplicationHandler:
 
     # resolve_dir is a callable so a rejected upload never creates the
     # directory it would have been written to
-    def post_merge_plan(self, path):
-        """POST /api/merge-batch {runs:[{runId, digest}]} queues runs in order;
-        POST /api/merge-plans {runIds} starts a plan;
-        POST /api/merge-plans/<id>/order {order} saves the user's order;
-        POST /api/merge-plans/<id>/merge {runs:[{runId, digest}]} queues it."""
+    def post_merge_batch(self):
+        """POST /api/merge-batch {runs:[{runId, digest}]} queues runs in order."""
         if not _origin_may_mutate(self.headers):
             return self.json_error(403, "cross-site POST rejected")
         payload = self.read_json_object(64 * 1024)
         if payload is None:
             return self.json_error(400, "invalid JSON", False)
-        if path == "/api/merge-batch":
-            items = payload.get("runs")
-            if not isinstance(items, list) or not items:
-                return self.json_error(400, "expected {runs: [{runId, digest}]}", False)
-            body = {"results": enqueue_merge_batch(items)}
-        elif path == "/api/merge-plans":
-            run_ids = payload.get("runIds")
-            if not isinstance(run_ids, list):
-                return self.json_error(400, "expected {runIds: [...]}", False)
-            plan, error = create_merge_plan(run_ids)
-            if error:
-                return self.json_error(400, error, False)
-            body = {"plan": plan}
-        else:
-            plan_id, _, action = path[len("/api/merge-plans/"):].partition("/")
-            if action == "order":
-                plan, error = save_merge_plan_order(plan_id, payload.get("order"))
-                body = {"plan": plan}
-            elif action == "merge":
-                body, error = submit_merge_plan(plan_id, payload.get("runs"))
-            else:
-                return self.send_error(404)
-            if error:
-                return self.json_error(
-                    404 if error == "merge plan not found" else 409, error, False)
-        return self.send_body(json.dumps(body).encode(), "application/json")
+        items = payload.get("runs")
+        if not isinstance(items, list) or not items:
+            return self.json_error(400, "expected {runs: [{runId, digest}]}", False)
+        return self.send_body(json.dumps({"results": enqueue_merge_batch(items)}).encode(),
+                              "application/json")
 
     def read_mutation_body(self, limit=256 * 1024):
         """Read a JSON object, or send the error response and return None."""
@@ -31681,16 +32012,24 @@ class ApplicationHandler:
         if submission is not None and (not isinstance(submission, str) or not re.fullmatch(r"[0-9a-f]{32}", submission)):
             return self.json_error(400, "invalid chat submission")
         chat_rows = [] if submission else None
+        pictures, notes_pictures, reason = answer_images(state, data)
+        if reason:
+            return self.json_error(400, reason, False)
         try:
             els, lines = question_sets.encode(
                 state["schema"], data.get("answers"), notes,
-                clarification=state["kind"] == "clarification", chat_answers=chat_rows)
+                clarification=state["kind"] == "clarification", chat_answers=chat_rows,
+                images=pictures, notes_images=notes_pictures)
         except ValueError as exc:
             return self.json_error(400, str(exc), False)
         if state["kind"] == "clarification":
             answers = {"v": 1, "els": els}
-            seed = json.dumps({"source": state["sourceDigest"], "generation": state["generation"],
-                               "answers": answers}, sort_keys=True)
+            identity = {"source": state["sourceDigest"], "generation": state["generation"],
+                        "answers": answers}
+            if pictures or notes_pictures:
+                # The same words with other pictures are another answer.
+                identity["images"] = {"answers": pictures, "notes": notes_pictures}
+            seed = json.dumps(identity, sort_keys=True)
             return self.clarification_review_submit(run_id, {
                 "schemaVersion": 1,
                 "idempotencyKey": "clarification-%s-%s" % (
@@ -32852,6 +33191,26 @@ class ApplicationHandler:
             "ok": True, "childRunId": result.get("runId"),
             "groupRunId": result.get("groupRunId")}).encode(), "application/json")
 
+    def open_child_runs(self, run_id, data):
+        """A run you ask to start other work opens one run per item, nested
+        under it (`orc-start-run`). `{"list": true}` answers where each run
+        it opened has got to instead."""
+        if not isinstance(data, dict):
+            return self.json_error(400, "invalid request body")
+        if data.get("list") is True:
+            return self.send_body(json.dumps({
+                "ok": True, "runs": runs_opened_by(run_id)}).encode(), "application/json")
+        project = data.get("project")
+        if project is not None and (not isinstance(project, str) or not project.strip()
+                                    or len(project) > 400):
+            return self.json_error(400, "name the project the runs are for")
+        result, error = open_child_runs(run_id, data.get("items"), data.get("kind", "plan"),
+                                        project and project.strip(), data.get("plan"),
+                                        data.get("build"))
+        if error:
+            return self.json_error(*error)
+        return self.send_body(json.dumps(result).encode(), "application/json")
+
     def plan_reveal(self, run_id):
         # View plan played the reveal: record it once, so every device opens
         # the Planning tab from now on.
@@ -33512,9 +33871,15 @@ class ApplicationHandler:
             repeat_of = data.get("repeatOf")
             if repeat_of is not None and (not isinstance(repeat_of, str) or not repeat_of):
                 return self.json_error(400, "repeatOf must be a run ID")
-        project = configured_repo_cwd(data.get("repo"))
-        if not project:
+        # An explicit "" is No project: the run works in a folder of its own.
+        no_project = data.get("repo") == "" and cwd is None and qa is None
+        project = NO_PROJECT if no_project else configured_repo_cwd(data.get("repo"))
+        if project is None:
             return self.json_error(400, "repo is not a configured project")
+        if no_project:
+            refusal = no_project_refusal(mode, candidates, auto_merge, data)
+            if refusal:
+                return self.json_error(400, refusal)
         # Before the tickets are read: the first launch used them up.
         digest = composer_request_digest(project, mode, prompt, tickets, meeting) if composer else None
         material_run = None
@@ -33621,6 +33986,7 @@ class ApplicationHandler:
                 }
         if cwd is not None and not is_project_worktree(project, cwd):
             return self.json_error(400, "launch directory is not a worktree of the project")
+        # No project keeps cwd "" until the run exists to hold its folder.
         cwd = os.path.realpath(cwd) if cwd is not None else project
         unavailable = transport_unavailable(transport)
         if unavailable:

@@ -175,10 +175,12 @@ class Service:
         error = attempt.get('error') if attempt.get('state') == 'blocked' else None
         if queued or error == 'run is already queued':
             error = None
-        available = self.available(meta) and meta.get('phase') != SHIP_REVIEW
+        available = (self.available(meta)
+                     and meta.get('phase') != SHIP_REVIEW
+                     and self.context['run_is_live'](run_id))
         return {'available': available, 'enabled': available and self.enabled(run_id),
                 'action': self.context['ship_action'](meta),
-                'error': error}
+                'error': error if available else None}
 
     def watch_tick(self):
         """Start the build for any completed plan that has Ship when done on, and

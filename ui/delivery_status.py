@@ -13,7 +13,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 import integrations
-from linked_pr import linked_pr_url, query_open_pr
+from linked_pr import can_link, github_repo, linked_pr_url, query_open_pr, record_branch_pr
 
 SHA = re.compile(r"[0-9a-fA-F]{7,64}")
 REFRESH_SECONDS = 60
@@ -63,11 +63,6 @@ def web_url(value):
             and not parsed.username and not parsed.password else None
     except ValueError:
         return None
-
-
-def github_repo(remote):
-    match = re.fullmatch(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([\w.-]+/[\w.-]+?)(?:\.git)?/?", remote or "")
-    return match[1] if match else None
 
 
 def deployment_online(url):
@@ -156,14 +151,10 @@ def full_sha(repo, value):
 
 
 def branch_pr(repo, meta, slug):
-    """The open PR a pushed run branch already has when the run records none.
-
-    A run working on a branch that already has a PR only records it once Ship
-    publishes, so a run that pushes but never reaches Ship would show no PR."""
+    """The open PR a run's branch already has when the run records none."""
     branch = meta.get("branch")
     if meta.get("status") in ("merged", "merged-to-parent") or not isinstance(branch, str) \
-            or not branch.strip() or linked_pr_url(meta) or meta.get("delivery") is not None \
-            or len(meta.get("repositories") or []) > 1:
+            or not branch.strip() or not can_link(meta):
         return None
     try:
         return query_open_pr(repo, branch.strip(), slug)
@@ -177,6 +168,8 @@ def observe(repo, entries, runtime_commit=None, github=True):
     on Settings' Integrations page. Pushed and the commit link are git's."""
     refs = git(repo, "for-each-ref", "--format=%(refname:strip=2) %(objectname)", "refs/heads/") or ""
     branches = dict(line.split(" ", 1) for line in refs.splitlines() if " " in line)
+    on_origin = set((git(repo, "for-each-ref", "--format=%(refname:strip=3)",
+                         "refs/remotes/origin/") or "").splitlines())
     upstream = ancestors(repo, "--remotes")
     running = ancestors(repo, runtime_commit) if runtime_commit else set()
     slug = github_repo(git(repo, "remote", "get-url", "origin"))
@@ -209,9 +202,16 @@ def observe(repo, entries, runtime_commit=None, github=True):
             state["commitUrl"] = f"https://github.com/{slug}/commit/{head}"
             if "live" in state:
                 state["live"]["commitUrl"] = state["commitUrl"]
-            pr = branch_pr(repo, meta, slug) if github else None
+        # A branch already on origin may have a PR opened outside Orc, so it
+        # is asked about before the run's own commits are pushed, and the run
+        # records it: Ship then offers Push to PR instead of a second PR.
+        tracked = meta.get("branch") in on_origin
+        if github and slug and (state["pushed"] or tracked):
+            pr = branch_pr(repo, meta, slug)
             if pr:
                 state["prUrl"] = pr
+                if tracked and run_dir:
+                    record_branch_pr(run_dir, meta["branch"], pr)
         result[run_id] = state
     return result
 

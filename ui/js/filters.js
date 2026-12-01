@@ -1,7 +1,6 @@
 // orc-ui: Saved filter views, the filter menu, search, and the run list.
 
 import { refresh, chatComposerReady, focusChatComposer, updateChatRun, orcRegisterOverlayCloser } from './panel-navigation.js';
-import { isMergeSelected } from './merge-selection.js';
 import { prBadgeHtml } from './pr-badge.js';
 import { $, CHAT_KEY, GEAR_ICON, PLANNING_PAGE, absoluteStamp, deliveryTagHtml, focusTagHtml, serversTaskTagHtml, announce, canonicalPhase, captureFocus, collapsedGroups, esc, focusRunDestination, highlightSearchMatch, isOpenConversation, isSidebarDone, isMergeQueued, mergeWrappingUpUntil, needsAttention, isQuestionRun, labelMenuTrigger, lastActiveRunId, lastSearchSignature, nativeInput, powerMode, restoreFocus, reviewParent, reviewsForRun, runCreated, runStarted, runs, runsLoaded, runStateTagHtml, setFocusRunDestination, setLastActiveRunId, setLastSearchSignature, setSidebarGroupByState, setSidebarOpen, showToast, sidebarGroupBy, sidebarProjectOrder, sessionStatus, sessionStatusHtml, CONTROL_KEY } from './core.js';
 import { harnessMark } from './agent-marks.js';
@@ -1914,7 +1913,6 @@ export function renderList({ trustRunRefs = false } = {}) {
     const actions = settledByHand
       ? `<button class="settle-run unsettle-run" type="button" data-key="unsettle-${esc(r.id)}" data-run-id="${esc(r.id)}" aria-label="${esc(`Un-settle ${title}`)}" title="Un-settle"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg></button>`
       : `${shelved || settledInList ? '' : `<button class="settle-run" type="button" data-key="settle-${esc(r.id)}" data-run-id="${esc(r.id)}" aria-label="${esc(`Settle ${title}`)}" title="Moves this run to the Settled shelf and closes its session, terminals and worktree; keeps the branch, PR and history."><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>Settle</button>`}`;
-    const selected = typeof isMergeSelected === 'function' && isMergeSelected(r.id);
     const priorityRootId = !shelved && priorityRoot.get(r.id);
     // The reader is on this run already, and Chat reports it read.
     const unread = Boolean(badges.unread && !reviewing && !(r.id === activeId && document.hasFocus()));
@@ -1936,11 +1934,11 @@ export function renderList({ trustRunRefs = false } = {}) {
       questions: badges.questions || 0, attention: Boolean(badges.attention && !reviewing), unread,
       stale: Boolean(sidebar.stale), openSteps, warning, agent: meta.harness || '', href: '#' + encodeURIComponent(r.id),
     });
-    return `<div class="run${externalTag ? ' external-review' : ''}${depth ? ' fork-child' : ''}${workerRole ? ` worker-${workerRole}` : ''}${depth && planHosts.has(r.id) ? ' plan-child' : ''}${last ? ' fork-last' : ''}${selected ? ' merge-selected' : ''}${revealed ? ' fork-revealed' : ''}${warning ? ' has-warning' : ''}" data-id="${esc(r.id)}" data-part="run-row" data-state="${esc(state.key)}"${unread ? ' data-unread' : ''}${priorityRootId ? ` data-priority-root="${esc(priorityRootId)}"${depth ? '' : ' draggable="true"'}` : ''}>
+    return `<div class="run${externalTag ? ' external-review' : ''}${depth ? ' fork-child' : ''}${workerRole ? ` worker-${workerRole}` : ''}${depth && planHosts.has(r.id) ? ' plan-child' : ''}${last ? ' fork-last' : ''}${revealed ? ' fork-revealed' : ''}${warning ? ' has-warning' : ''}" data-id="${esc(r.id)}" data-part="run-row" data-state="${esc(state.key)}"${unread ? ' data-unread' : ''}${priorityRootId ? ` data-priority-root="${esc(priorityRootId)}"${depth ? '' : ' draggable="true"'}` : ''}>
       <div class="run-actions" data-part="run-actions">${actions}</div>
       ${project ? `<div class="run-project" data-part="run-project">${projectIcon}${externalTag}<span class="run-project-name">${reviewAuthor ? `<span class="sr-only">by </span>${esc(reviewAuthor)}` : project.key === 'other' ? 'No project' : esc(project.label)}</span></div>` : externalTag ? `<div class="run-project" data-part="run-project">${EXTERNAL_REVIEW_ICON}${externalTag}<span class="run-project-name"><span class="sr-only">by </span>${esc(reviewAuthor)}</span></div>` : ''}
       <a class="run-link" href="#${encodeURIComponent(r.id)}" data-id="${esc(r.id)}"${priorityRootId && !depth ? ' draggable="false"' : ''} title="${esc(workerRole ? `${childKind}: ${title}` : candidate ? `${candidate}: ${title}` : title)}"${r.id === activeId ? ' aria-current="page"' : ''}>
-      <div class="name" data-part="run-title">${selected ? '<span class="sr-only">Selected: </span>' : ''}${forkPrefix}${candidate ? `<span class="evals-candidate-tag">${highlightSearchMatch(candidate, q)}</span>` : highlightSearchMatch(title, q)}</div>
+      <div class="name" data-part="run-title">${forkPrefix}${candidate ? `<span class="evals-candidate-tag">${highlightSearchMatch(candidate, q)}</span>` : highlightSearchMatch(title, q)}</div>
       </a>
       ${planMatch ? `<a class="run-where run-plan-link" data-part="run-where" data-key="plan-match-${esc(r.id)}" href="#${encodeURIComponent(r.id)}/${PLANNING_PAGE}" aria-label="${esc(`Open plan for ${title}`)}">${whereHtml(hit, q)}</a>`
         : hit ? `<div class="run-where" data-part="run-where">${whereHtml(hit, q)}</div>` : ''}
@@ -2209,12 +2207,11 @@ export function renderList({ trustRunRefs = false } = {}) {
     const revealed = forcedIds.has(r.id) && restsOnShelf(r);
     const settledByHand = r.id in settledAt;
     const settledInList = !q && !shelved && !revealed && settledIds.has(r.id);
-    const selected = typeof isMergeSelected === 'function' && isMergeSelected(r.id);
     const priorityRootId = !shelved ? (priorityRoot.get(r.id) || '') : '';
     const canToggleForks = !q && (orchestrating(r.id) || startedPlanHosts.has(r.id));
     const warning = runWarnings.get(r.id)?.message || '';
     const iconState = withProject ? (projectIconState.get(runProjectPath(r)) || '') : '';
-    const contextKey = `${globalContextKey}|${depth ? 1 : 0}|${last ? 1 : 0}|${withProject ? 1 : 0}|${shelved ? 1 : 0}|${isActive ? 1 : 0}|${isActive ? docHasFocus : ''}|${q}|${parentId || ''}|${planHosts.has(r.id) ? 1 : 0}|${startedPlanHosts.has(r.id) ? 1 : 0}|${childCounts.get(r.id) || 0}|${canToggleForks ? 1 : 0}|${forksOpen ? 1 : 0}|${settledByHand ? 1 : 0}|${settledInList ? 1 : 0}|${revealed ? 1 : 0}|${selected ? 1 : 0}|${priorityRootId}|${warning}|${iconState}|${reviews.length}|${hit ? `${hit.where}:${hit.path || ''}` : ''}`;
+    const contextKey = `${globalContextKey}|${depth ? 1 : 0}|${last ? 1 : 0}|${withProject ? 1 : 0}|${shelved ? 1 : 0}|${isActive ? 1 : 0}|${isActive ? docHasFocus : ''}|${q}|${parentId || ''}|${planHosts.has(r.id) ? 1 : 0}|${startedPlanHosts.has(r.id) ? 1 : 0}|${childCounts.get(r.id) || 0}|${canToggleForks ? 1 : 0}|${forksOpen ? 1 : 0}|${settledByHand ? 1 : 0}|${settledInList ? 1 : 0}|${revealed ? 1 : 0}|${priorityRootId}|${warning}|${iconState}|${reviews.length}|${hit ? `${hit.where}:${hit.path || ''}` : ''}`;
 
     if (trustRunRefs && cached && cached.el && cached.runRef === r && cached.parentRef === parentRun
         && cached.reviewRef === latestReview && cached.contextKey === contextKey && now < cached.nextAgeAt) {

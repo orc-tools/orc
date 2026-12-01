@@ -255,6 +255,44 @@ export function uniqueLines(texts) {
   });
 }
 
+const placeWord = place => (place.id === 'global' ? 'global' : place.label);
+const andList = words => (words.length > 1 ? `${words.slice(0, -1).join(', ')} and ${words.at(-1)}` : words[0] || '');
+const GLOBAL_PLACE = { id: 'global', label: 'Global' };
+
+// What the Diverged copies panel says: one line on which places differ, and
+// for each copy where it lives, its tags and the buttons that keep it. "Keep
+// only this" keeps a copy where it is and removes the skill from every other
+// place; "Use this in both" (or everywhere, past two places) puts it in all.
+// When every copy is in one place there is nothing to remove, so the one
+// button just uses that copy.
+export function divergedCopies(variants) {
+  const list = Array.isArray(variants) ? variants : [];
+  const places = [];
+  for (const v of list) {
+    for (const place of v.places || [GLOBAL_PLACE]) {
+      if (!places.some(p => p.id === place.id)) places.push(place);
+    }
+  }
+  const projects = places.filter(p => p.id !== 'global').map(p => p.label);
+  const hasGlobal = places.some(p => p.id === 'global');
+  let intro = 'Your harnesses hold different copies.';
+  if (hasGlobal && projects.length) intro = `The global copy and the ${plural(projects.length, 'copy', 'copies')} in ${andList(projects)} are different.`;
+  else if (projects.length) intro = `The copies in ${andList(projects)} are different.`;
+  const useLabel = places.length > 2 ? 'Use this everywhere' : places.length === 2 ? 'Use this in both' : 'Use this copy';
+  const cards = list.map(v => {
+    const own = v.places || [GLOBAL_PLACE];
+    const holders = v.holders || [];
+    const tags = holders.filter(h => h.id !== 'store' || holders.length === 1).map(h => h.label);
+    const others = places.filter(p => !own.some(o => o.id === p.id));
+    const everywhere = { everywhere: true, label: useLabel, primary: !others.length };
+    const actions = others.length
+      ? [{ everywhere: false, label: `Keep only this, remove from ${andList(others.map(placeWord))}`, primary: true }, everywhere]
+      : [everywhere];
+    return { where: own.some(p => p.id === 'global') ? 'Global' : 'Project', tags, actions };
+  });
+  return { intro, cards };
+}
+
 const FRONT_MATTER_RE = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
 
 // SKILL.md opens with YAML front matter, which Markdown would print as a

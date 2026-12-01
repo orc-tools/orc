@@ -37,13 +37,18 @@
   --crepe-shadow-1: var(--float-shadow);
   --crepe-shadow-2: var(--float-shadow);
 }
-.md-editor .md-html-comment { color: var(--muted-strong); font-size: .92em; }
-.md-editor .md-html-comment::before {
+.md-editor .md-html-comment,
+.md-editor .md-html-details,
+.md-editor .md-html-details-end { color: var(--muted-strong); font-size: .92em; }
+.md-editor .md-html-details { color: var(--heading); font-weight: 600; }
+.md-editor .md-html-comment::before,
+.md-editor .md-html-details::before {
   content: "Hidden on GitHub";
   margin-right: 6px; padding: 1px 6px; border-radius: 4px;
   background: var(--chip); color: var(--muted-strong);
   font-size: 11px; font-weight: 600; white-space: nowrap;
 }
+.md-editor .md-html-details::before { content: "Collapsed on GitHub"; }
 /* Crepe's floating surfaces (selection toolbar, slash menu, link tooltip and
    editor, language picker, table cell menu) take Orc's panel recipe: panel
    fill, hairline border, 8px radius, offset shadow. The vendored stylesheet

@@ -34,7 +34,7 @@ export const allSounds = () => [...SOUNDS, ...customSounds];
 // The run events that can make a sound, named as run-presentation.js names
 // their edges. `sound` is what plays until someone chooses otherwise.
 export const SOUND_EVENTS = [
-  { id: 'attention', label: 'Input is needed', hint: 'A run stopped and is waiting on you.', sound: NO_SOUND },
+  { id: 'attention', label: 'Input is needed', hint: 'A run is waiting on you, or a question run answered.', sound: NO_SOUND },
   { id: 'ship', label: 'Ready to merge', hint: 'A run finished and is waiting for you to deliver it.', sound: 'fanfare' },
   { id: 'merged', label: 'Merged', hint: 'A run’s branch or pull request merged.', sound: NO_SOUND },
   { id: 'plan', label: 'Plan is ready', hint: 'A plan is written and waiting for you to read it.', sound: NO_SOUND },

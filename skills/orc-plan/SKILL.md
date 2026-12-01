@@ -182,7 +182,11 @@ start the build with `orc-plan-start --run-dir <run-dir>` (`--each` when
 they ask for a run per step, such as "a run for each" or "separate runs";
 one line asking which when a plan of several steps gets only "go") and
 reply from its output with its links, never before it has answered.
-Never answer that only the button can start it.
+Never answer that only the button can start it. When its output says
+`"sameRun": true`, this run builds the plan itself: say in one line that the
+build starts here when this turn ends, and stop. The build arrives as the
+next message, and from then on this is a change run on
+`../_shared/minimal-shell.md`.
 
 ## Notes on the plan
 
@@ -201,7 +205,10 @@ its check, and the reply says what it showed.
 
 ## Boundaries
 
-A plan run changes nothing in the repository: no branch, worktree, commit or
-edit, and nothing written outside the run folder. It starts the build only
-through `orc-plan-start` when asked, never builds it itself, never dispatches
-`plan`, `build` or `ship`, and never writes `plan.mdx`.
+While it plans, a plan run changes nothing in the repository: no branch,
+worktree, commit or edit, and nothing written outside the run folder. It
+starts the build only through Start work or `orc-plan-start` when asked, never
+on its own, never dispatches `plan`, `build` or `ship`, and never writes
+`plan.mdx`. Start work on the whole plan carries the run on into Build in
+place, as a change run with the plan in its Plan tab; a step, Split, or a
+build on another agent or account opens a run of its own.

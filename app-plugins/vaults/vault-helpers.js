@@ -107,16 +107,26 @@ function vaultPermalink(phoneUrl, slug) {
 // and the conversation so far, oldest first, with an ask in flight last.
 const VAULT_PAGE_TURNS = 6;
 const VAULT_PAGE_ASK_MAX = 8000;
-function vaultPageState(detail, error = '') {
+// The pictures and videos a turn carried. Orc's own chat shows each from
+// Orc's attachments folder, by its full path (or, from before, its place in
+// the page). A page sees only those kept beside it, by their place in it.
+const vaultPaths = list => (Array.isArray(list) ? list.filter(path => typeof path === 'string' && path) : []);
+const vaultTurnAttachments = (item, inOrc) => (inOrc ? vaultPaths(item?.attachments)
+  : [...vaultPaths(item?.attachments).filter(path => !path.startsWith('/')), ...vaultPaths(item?.placed)]);
+function vaultPageState(detail, error = '', { inOrc = false } = {}) {
   const build = detail?.build || {};
   const building = build.state === 'building';
   const history = Array.isArray(detail?.history) ? detail.history.slice(-VAULT_PAGE_TURNS) : [];
   const turns = history.map(item => {
     const failed = item?.outcome !== 'completed';
     return { asked: String(item?.prompt || ''), from: vaultBuildSource(item), at: item?.at || '',
-      reply: failed ? vaultBuildEndedLine(item) : item.reply || 'Done.', failed, pending: false };
+      reply: failed ? vaultBuildEndedLine(item) : item.reply || 'Done.', failed, pending: false,
+      attachments: vaultTurnAttachments(item, inOrc) };
   });
-  if (building) turns.push({ asked: String(build.prompt || ''), from: vaultBuildSource(build), at: build.startedAt || '', reply: '', failed: false, pending: true });
+  if (building) {
+    turns.push({ asked: String(build.prompt || ''), from: vaultBuildSource(build), at: build.startedAt || '', reply: '', failed: false, pending: true,
+      attachments: vaultTurnAttachments(build, inOrc) });
+  }
   return {
     building, activity: building ? build.activity || 'Working' : '',
     turns: turns.slice(-VAULT_PAGE_TURNS), error: String(error || ''),

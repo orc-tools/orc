@@ -19,8 +19,7 @@ through the Clarification form (`grilling-phase.md`), never as chat text: write
 run `orc-ui open --gate '<run-id>/clarification/clarification.html' --title "<title>"`.
 When answered, run `orc-clarification-done --run-dir "$RUN_DIR" --brief <brief.md>`
 (it publishes `inputs/clarification-brief.md` and removes the question files;
-never `rm` them) and pass the brief in
-`start-minimal --source <json>`.
+never `rm` them); `start-minimal` freezes it.
 
 Keep branchless parent conversations open after children finish; run
 `bin/orc-complete-parent --run-dir "$RUN_DIR" --confirmed-close --summary "..."`
@@ -36,17 +35,23 @@ or child runs, log one `bin/orc-decision` row, settle via
 ## 2. Freeze and branch
 
 For complex requests, apply [engineering-workflows.md](engineering-workflows.md).
-Start work on a settled plan authorizes local Build setup:
+Start work on a settled plan authorizes branching without reconfirming. Run it at
+the first code edit, keeping non-code work branchless:
 
 ```bash
 orc-worktree start-minimal --run-dir "$RUN_DIR" --title "<title>" --branch "<branch>"
 ```
 
-Pass `--source <json>` for `inputs/clarification-brief.md` or custom provenance,
-and `--model <model>` only to override `meta.launchModel`. It registers the
-project, freezes `inputs/build-spec/`, and prepares the worktree (or branches in
-place if `worktree:false`). Report permission denials with operation and reason.
-Settled plans need no chat reconfirmation.
+`--source <json>` sets custom provenance and `--model <model>` overrides
+`meta.launchModel`. It registers the project, freezes `inputs/build-spec/`, and
+prepares the worktree (or branches in place if `worktree:false`). Report
+permission denials with operation and reason.
+
+When the work changes an open PR (a link or `#<n>` in the request), build on
+that PR's own branch so Ship pushes to it: check with `gh pr view --json
+headRefName,state,isCrossRepository` that it is open and not from a fork,
+`git fetch origin <headRefName>`, then pass `--branch <headRefName> --pr <url>`.
+A PR found after the branch exists: `orc-worktree link-pr --run-dir "$RUN_DIR" --url <url>`.
 
 ## 3. Build inline
 

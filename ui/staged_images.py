@@ -75,19 +75,28 @@ def jail(config_dir):
     return os.path.realpath(os.path.join(config_dir, "attachments"))
 
 
-def check(config_dir, path):
-    """Why the staged image at ``path`` cannot be delivered, or None when it
-    is a regular image file inside this machine's attachment jail."""
+def _staged(config_dir, path):
+    """``(size, None)`` for a regular file inside this machine's attachment
+    jail, else ``(None, why not)``."""
     base = jail(config_dir)
-    if os.path.dirname(path) != base or os.path.realpath(path) != path:
-        return "not one of Orc's attachments on this machine"
+    if not isinstance(path, str) or os.path.dirname(path) != base or os.path.realpath(path) != path:
+        return None, "not one of Orc's attachments on this machine"
     try:
         info = os.lstat(path)
     except OSError:
-        return "not on this machine"
+        return None, "not on this machine"
     if not stat.S_ISREG(info.st_mode):
-        return "not on this machine"
-    if info.st_size > MAX_BYTES:
+        return None, "not on this machine"
+    return info.st_size, None
+
+
+def check(config_dir, path):
+    """Why the staged image at ``path`` cannot be delivered, or None when it
+    is a regular image file inside this machine's attachment jail."""
+    size, reason = _staged(config_dir, path)
+    if reason:
+        return reason
+    if size > MAX_BYTES:
         return "larger than 10 MB"
     try:
         with open(path, "rb") as handle:
@@ -95,3 +104,24 @@ def check(config_dir, path):
     except OSError:
         return "unreadable"
     return None if image_type(head) else "not a supported image"
+
+
+def attachable(config_dir, path):
+    """``(MIME type, None)`` of the staged image or video at ``path``, or
+    ``(None, why not)``: outside the jail, over the most a run's chat takes of
+    its kind (10 MB for a picture, 200 MB for a video), or neither."""
+    size, reason = _staged(config_dir, path)
+    if reason:
+        return None, reason
+    try:
+        with open(path, "rb") as handle:
+            head = handle.read(64)
+    except OSError:
+        return None, "unreadable"
+    kind = image_type(head) or video_type(head)
+    if not kind:
+        return None, "not a supported image or video"
+    limit = MAX_VIDEO_BYTES if kind.startswith("video/") else MAX_BYTES
+    if size > limit:
+        return None, "over %d MB" % (limit // (1024 * 1024))
+    return kind, None

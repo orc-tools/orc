@@ -36,6 +36,7 @@ import headless_session
 import integrations
 import model_defaults
 import orc_context
+import staged_images
 
 from . import vault_store
 
@@ -86,7 +87,8 @@ The folder
 - page/index.html is the page. Orc shows it in a frame and reloads it each time the file changes, so the user \
 watches it take shape. Keep the whole page in that one file, with its CSS and JavaScript inline. The frame \
 blocks the network: no modules, no fetch, and no scripts, styles, fonts or images from other sites. Draw with \
-HTML, CSS, inline SVG and emoji. Links to other sites are fine as plain <a href> links: Orc asks the user \
+HTML, CSS, inline SVG and emoji, and show the pictures and videos in page/attachments/ by their relative address, \
+such as attachments/photo.png. Those are files the user attached in the chat that Orc kept beside the page. Links to other sites are fine as plain <a href> links: Orc asks the user \
 before it opens one.
 - SOUL.md is the user's own word on what this vault is for. Read it first and keep to it. You cannot change it.
 - PAGE-BRIEF.md is yours: how the user wants this page built. When the user tells you something lasting about the \
@@ -127,7 +129,8 @@ and Orc puts its own chat away.
 - The page talks to Orc through window.orcVault, which Orc adds to every page: orcVault.ask(text) sends what \
 the user typed, exactly as Orc's box would; orcVault.stop() stops a build; orcVault.onState(fn) calls fn at \
 once and after each change with {building, activity, turns, error}. turns is the conversation so far, oldest \
-first: each {asked, from, reply, failed, pending, at}, where pending is the ask being built now and from names \
+first: each {asked, from, reply, failed, pending, at, attachments}, where attachments lists the files that ask \
+carried that Orc kept beside the page, by their place in page/ (such as attachments/photo.png), pending is the ask being built now and from names \
 an automation or approved entry that started it. Show error when it is not empty.
 - Call orcVault.ask only from the user's own click or Enter key: Orc ignores an ask sent at any other time. \
 The frame blocks forms, so a <form> never submits: send from the button's click and the textarea's Enter \
@@ -161,6 +164,12 @@ using their Notion connection, you may do too. Keep your files in this folder. N
 prompt, so a tool that would ask is refused. When one is refused, carry on without it and say in your reply \
 which one you needed: for web search and connections, Orc then offers the user a button that allows it.
 """
+
+
+def _attached_place(path):
+    """Where an attached file is: Orc's attachments folder by its full path,
+    or, from before, its place beside the page."""
+    return path if path.startswith("/") else "page/" + path
 
 
 def _data(value):
@@ -298,7 +307,7 @@ class Builder:
         pending = vault_store._read_json(self._dir(slug) / PENDING)
         if pending:
             return {"state": "building", "activity": self._activity(slug, pending["turn"]),
-                    **{key: pending.get(key) for key in ("source", "title", "prompt", "startedAt")}}
+                    **{key: pending.get(key) for key in ("source", "title", "prompt", "startedAt", "attachments")}}
         last = vault_store._read_json(self._dir(slug) / LAST) or {}
         allowed = self.store.settings(slug)["tools"]
         return {"state": "idle", **{key: last.get(key) for key in (
@@ -315,7 +324,11 @@ class Builder:
         moment = datetime.now().astimezone()
         lines = ["Now: %s." % moment.strftime("%A %Y-%m-%d %H:%M %Z")]
         recent = [{"when": item.get("at"), "from": item.get("title") or item.get("source"),
-                   "asked": item.get("prompt"), "reply": item.get("reply")}
+                   "asked": item.get("prompt"), "reply": item.get("reply"),
+                   **({"attached": [_attached_place(path) for path in item["attachments"]]}
+                      if isinstance(item.get("attachments"), list) else {}),
+                   **({"onPage": ["page/" + path for path in item["placed"]]}
+                      if isinstance(item.get("placed"), list) else {})}
                   for item in self.store.history(slug, RECENT)]
         if recent:
             lines += ["The last requests for this page and your replies, oldest first:",
@@ -343,7 +356,7 @@ class Builder:
                       "<orc-entries>\n%s\n</orc-entries>" % _data(entries)]
         return "\n".join(lines)
 
-    def argv(self, slug, settings, watched=True):
+    def argv(self, slug, settings, watched=True, reads=()):
         # The user's own settings, in their own permission mode, as their main
         # Claude runs; never the folder's, which a build can write. A build
         # nobody watches leaves Notion's tools out while its switch is off.
@@ -353,16 +366,55 @@ class Builder:
                 "--output-format", "stream-json", "--verbose",
                 "--setting-sources", "user", "--permission-prompts", "none",
                 "--allowedTools", *(FILE_TOOLS if watched else READ_TOOLS + PAGE_ONLY), *tools,
+                # The files the user attached, read where Orc staged them.
+                *("Read(/%s)" % path for path in reads),
                 "--disallowedTools", "AskUserQuestion", *PROTECTED, *(() if watched else UNWATCHED),
                 *integrations.notion_denied(settings["tools"], source, config),
                 "--append-system-prompt-file", str(self._dir(slug) / INSTRUCTIONS),
                 "--model", model_defaults.current("claude", settings["model"]), "--effort", settings["effort"],
                 "--session-id", str(uuid.uuid4()), "--no-session-persistence"]
 
-    def start(self, slug, prompt, *, source="you", automation=None, meeting=None, entries=None):
+    def _attached(self, references):
+        """The full paths of the pictures and videos the user attached, as
+        Orc staged them, or a VaultError naming the one a build cannot read.
+        They stay where they are: the build reads them there, as a run's
+        chat does, and only those the page shows are copied beside it."""
+        if references is None:
+            return []
+        if not isinstance(references, list) or not all(isinstance(item, str) for item in references):
+            raise vault_store.invalid("attachments is a list of attached files.")
+        references = list(dict.fromkeys(references))
+        if len(references) > vault_store.ATTACHMENTS_MAX:
+            raise vault_store.invalid("Attach at most %d files to one ask." % vault_store.ATTACHMENTS_MAX)
+        for reference in references:
+            _kind, reason = staged_images.attachable(str(self.store.config_dir), reference)
+            if reason:
+                raise vault_store.VaultError(413 if reason.startswith("over ") else 400,
+                                             "%s is %s." % (os.path.basename(reference), reason))
+        return references
+
+    @staticmethod
+    def _attachment_lines(paths):
+        """The lines that hand each attached file to the build, as a run's chat does."""
+        return "".join("\n[%s attachment: %s]" % (
+            "Video" if vault_store.PAGE_TYPES.get(os.path.splitext(path)[1].lower(), "").startswith("video/")
+            else "Image", path) for path in paths)
+
+    def _placed(self, slug, paths):
+        """Copy beside the page each attached file it now shows, and return
+        their places in page/."""
+        files = [path for path in paths
+                 if staged_images.attachable(str(self.store.config_dir), path)[1] is None]
+        return self.store.place_attachments(slug, files) if files else []
+
+    def start(self, slug, prompt, *, source="you", automation=None, meeting=None, entries=None, attachments=None):
         """Start a build and return its status. ``source`` is ``you``, an
-        ``automation`` or approved ``entries``."""
+        ``automation`` or approved ``entries``. ``attachments`` are the staged
+        uploads the user attached to their ask; only the user attaches."""
         prompt = vault_store._text(prompt, "What to build", PROMPT_MAX).strip()
+        if attachments and source != "you":
+            raise vault_store.invalid("Only your own ask carries attachments.")
+        attached = self._attached(attachments)
         with self._exclusive(slug) as run_dir:
             self._settle_held(slug)
             if vault_store._read_json(run_dir / PENDING):
@@ -372,12 +424,26 @@ class Builder:
             self.store.restore_automations(slug)
             before = self.store.page(slug)["version"]
             snapshot = self.store.snapshot_page(slug)
-            text = orc_context.wrap(self._context(slug, settings, automation=automation, meeting=meeting,
-                                                  entries=entries), prompt)
+            context = self._context(slug, settings, automation=automation, meeting=meeting, entries=entries)
+            if attached:
+                small = [os.path.basename(path) for path in attached
+                         if os.path.getsize(path) <= vault_store.PAGE_FILE_MAX_BYTES]
+                context += ("\nThe user attached %d file%s to this request, listed after it. They are in Orc's "
+                            "attachments folder, not this vault: read a picture at its path to see it. You cannot "
+                            "watch a video; you see its name. Answer about them as the request asks. Put one on the "
+                            "page only when the request asks for it: refer to it by its name under attachments/, "
+                            "such as attachments/%s, and when this build ends Orc copies each one the page refers "
+                            "to beside it. %s"
+                            % (len(attached), "" if len(attached) == 1 else "s", small[0] if small else "photo.png",
+                               "Only these are under 5 MB, the most a page file holds, so only these can go on the "
+                               "page: %s." % ", ".join(small) if small else
+                               "None is under 5 MB, the most a page file holds, so none can go on the page."))
+            text = orc_context.wrap(context, prompt + self._attachment_lines(attached))
             env = headless_session.standalone_env(extra=claude_accounts.launch_env(
                 settings["account"] or claude_accounts.DEFAULT))
             try:
-                state = self._start_turn(str(run_dir), agent="claude", argv=self.argv(slug, settings, source == "you"),
+                state = self._start_turn(str(run_dir), agent="claude",
+                                         argv=self.argv(slug, settings, source == "you", reads=attached),
                                          prompt=text, cwd=str(self.store.root / slug), env=env)
             except (headless_session.HeadlessError, OSError) as error:
                 if snapshot:
@@ -388,7 +454,8 @@ class Builder:
                 raise vault_store.VaultError(502, "Could not start the build: %s" % error, "spawn_failed") from None
             vault_store._write_json(run_dir / PENDING, {
                 "turn": state["turn"], "source": source, "title": automation["title"] if automation else None,
-                "prompt": prompt, "startedAt": vault_store.now(), "snapshot": snapshot, "version": before})
+                "prompt": prompt, "startedAt": vault_store.now(), "snapshot": snapshot, "version": before,
+                **({"attachments": attached} if attached else {})})
         return self.status(slug)
 
     def stop(self, slug):
@@ -432,10 +499,14 @@ class Builder:
         else:
             self.store.restore_automations(slug)
             changes = []
+        # Before the snapshot is judged, so Undo takes them away with this build.
+        attached = pending.get("attachments") if isinstance(pending.get("attachments"), list) else []
+        placed = self._placed(slug, attached) if attached else []
         if pending.get("snapshot") and self.store.page(slug)["version"] == pending.get("version"):
             self.store.drop_snapshot(slug, pending["snapshot"])
         entry = {"at": vault_store.now(), "source": pending.get("source"), "title": pending.get("title"),
-                 "prompt": pending.get("prompt"), "reply": reply[:REPLY_MAX] if reply else None,
+                 "prompt": pending.get("prompt"), "attachments": pending.get("attachments"), "placed": placed,
+                 "reply": reply[:REPLY_MAX] if reply else None,
                  "outcome": outcome, "error": error, "changes": changes}
         self.store.log(slug, {key: value for key, value in entry.items() if value not in (None, [])})
         vault_store._write_json(run_dir / LAST, {**entry, "endedAt": entry["at"], "denied": denied})

@@ -24,6 +24,8 @@ const planLaunchRows = meta => (Array.isArray(meta?.relationshipChildren) ? meta
 // Start work offered again. A reply lost on the way still ends the hold once
 // the host's row settles.
 function planStartEnded(hold, meta, listed) {
+  // Start work carried the plan run on into its build: the run is the build.
+  if (meta?.planBuildAt) return true;
   return planLaunchRows(meta).some(row => row.state === 'failed'
     ? row.launchToken && !hold.known.has(row.launchToken) && planLaunchKey(row) === hold.key
     : row.state === 'launched' && !!row.childRunId && listed.has(row.childRunId)

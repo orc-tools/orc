@@ -1281,6 +1281,13 @@ def default_minimal_source(run_dir: Path, meta: dict) -> str:
                 break
             except (OSError, UnicodeDecodeError):
                 pass
+    # A Clarification answer refines the request, so the frozen spec carries both.
+    try:
+        clarified = (run_dir / "inputs" / "clarification-brief.md").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        clarified = ""
+    if clarified.strip():
+        brief = (brief.rstrip() + "\n\n" if brief.strip() else "") + clarified
     payload: dict = {
         "brief": brief or str(meta.get("title") or ""),
         "source": meta.get("source") or "prompt",
@@ -1355,12 +1362,70 @@ def fresh_reopened_branch(repo: Path, meta: dict, branch: str) -> str:
         suffix += 1
 
 
+def pr_branch_start(repo: Path, branch: str, url: str) -> tuple[str, str]:
+    """The canonical link and the origin commit for a run that builds on an
+    open PR's own branch, so its diff and its push start where the PR is."""
+    from linked_pr import checked_pr_link
+
+    canonical, problem = checked_pr_link(repo, branch, url)
+    if problem:
+        raise WorktreeError("--pr: %s" % problem)
+    remote = ref_commit(repo, "refs/remotes/origin/%s" % branch)
+    local = ref_commit(repo, "refs/heads/%s" % branch)
+    if local and local != remote and run_git(
+            repo, "merge-base", "--is-ancestor", remote, local, check=False).returncode != 0:
+        raise WorktreeError(
+            "--pr: local branch %s is missing commits that origin/%s has; bring it up to "
+            "date first (`git branch -f %s origin/%s` when it holds nothing of yours)"
+            % (branch, branch, branch, branch))
+    return canonical, remote
+
+
+def link_pr(run_dir: Path, url: str) -> dict:
+    """Record the open PR a run's branch already has, which the session found
+    itself, so Ship offers Push to PR and a push asked for in chat goes to it."""
+    from linked_pr import checked_pr_link, linked_pr_url
+
+    run_dir = run_dir.expanduser().resolve()
+    meta_path = run_dir / "meta.json"
+    meta = read_run_meta(meta_path)
+    branch = meta.get("branch")
+    if not isinstance(branch, str) or not branch.strip():
+        raise WorktreeError(
+            "this run has no branch yet: start it on the PR's own branch with "
+            "`orc-worktree start-minimal --branch <headRefName> --pr <url>`")
+    if meta.get("status") in TERMINAL_RUN_STATUSES:
+        raise WorktreeError("this run is %s, so it has nothing left to push" % meta["status"])
+    if meta.get("delivery") is not None or len(meta.get("repositories") or []) > 1:
+        raise WorktreeError("a run with several repositories links each one's PR when it delivers")
+    repo = canonical_repo(meta.get("mainRepoPath") or meta.get("repoPath"))
+    checkout = Path(str(meta.get("repoPath") or repo)).expanduser()
+    on = run_git(checkout, "symbolic-ref", "--quiet", "--short", "HEAD", check=False).stdout.strip()
+    if on != branch:
+        raise WorktreeError(
+            "the run's checkout is on %s, but the run delivers branch %s: put the work "
+            "back on %s, or start a run on the PR's branch with "
+            "`orc-worktree start-minimal --branch <headRefName> --pr <url>`"
+            % (on or "a detached HEAD", branch, branch))
+    canonical, problem = checked_pr_link(repo, branch, url)
+    if problem:
+        raise WorktreeError(problem)
+    current = linked_pr_url(meta)
+    if current and current.casefold() != canonical.casefold():
+        raise WorktreeError("this run is already linked to %s" % current)
+    meta["prUrl"] = canonical
+    meta["prUrls"] = [canonical]
+    write_meta(meta_path, meta, caller="orc-worktree")
+    return {"ok": True, "runDir": str(run_dir), "branch": branch, "prUrl": canonical}
+
+
 def start_minimal(
     run_dir: Path,
     title: str,
     branch: str,
     model: str | None = None,
     source: str | None = None,
+    pr: str | None = None,
 ) -> dict:
     run_dir = run_dir.expanduser().resolve()
     meta_path = run_dir / "meta.json"
@@ -1374,11 +1439,21 @@ def start_minimal(
     if not clean_branch:
         raise WorktreeError("--branch must be non-empty")
 
+    if meta.get("noProject") is True:
+        # Never adopt the run's own folder, or a guess, as its repository.
+        raise WorktreeError(
+            "this run has no project, so it has no branch or worktree: do the work in "
+            "its own folder and settle with `orc-record-delivery --no-diff`. A change to a "
+            "repository needs a new run started in that project.")
     raw_repo = meta.get("mainRepoPath") or meta.get("repoPath")
     if not isinstance(raw_repo, str) or not raw_repo.strip():
         raise WorktreeError("meta.json is missing mainRepoPath")
     repo = canonical_repo(raw_repo)
-    if not meta.get("branch") and (meta.get("reopenedAt") or meta.get("deliveryHistory")):
+    pr_url = pr_base = None
+    if pr is not None:
+        # The PR's own branch keeps its name: a renamed copy would open a second PR.
+        pr_url, pr_base = pr_branch_start(repo, clean_branch, pr)
+    elif not meta.get("branch") and (meta.get("reopenedAt") or meta.get("deliveryHistory")):
         clean_branch = fresh_reopened_branch(repo, meta, clean_branch)
 
     meta["title"] = clean_title
@@ -1387,7 +1462,9 @@ def start_minimal(
     meta["lifecycleVersion"] = 4
     meta["mode"] = "quick"
     meta["route"] = "minimal-shell"
-    meta["phase"] = "plan"
+    # A plan run Start work carried on into its build is in Build already.
+    if meta.get("phase") != "build":
+        meta["phase"] = "plan"
     meta["status"] = "running"
     meta["gatedPhases"] = ["ship"]
     if not isinstance(meta.get("phaseDispatch"), dict):
@@ -1395,6 +1472,11 @@ def start_minimal(
     meta["mainRepoPath"] = str(repo)
     meta.setdefault("repoPath", str(repo))
     meta["branch"] = clean_branch
+    if pr_url:
+        meta["prUrl"] = pr_url
+        meta["prUrls"] = [pr_url]
+        if not ref_commit(repo, meta.get("buildBaseCommit")):
+            meta["buildBaseCommit"] = pr_base
     if "runtimeCommit" not in meta:
         commit = installed_runtime_commit()
         if commit:
@@ -1638,6 +1720,13 @@ def parser() -> argparse.ArgumentParser:
     start_min.add_argument("--branch", required=True)
     start_min.add_argument("--model")
     start_min.add_argument("--source")
+    start_min.add_argument(
+        "--pr", help="the open PR this run builds on: --branch is that PR's head branch, "
+                     "fetched from origin, and Ship pushes to the PR")
+    link = subs.add_parser(
+        "link-pr", help="record the open PR the run's branch already has, so Ship pushes to it")
+    link.add_argument("--run-dir", required=True, type=Path)
+    link.add_argument("--url", required=True)
     add = subs.add_parser(
         "add-repo",
         help="add another repository to a Build-phase run, with its own worktree")
@@ -1706,7 +1795,10 @@ def main() -> int:
                 args.branch,
                 model=args.model,
                 source=args.source,
+                pr=args.pr,
             )
+        elif args.command == "link-pr":
+            result = link_pr(args.run_dir, args.url)
         elif args.command == "add-repo":
             result = add_repo(args.run_dir, args.repo, args.branch, args.repo_id)
         elif args.command == "adopt-legacy-rails":

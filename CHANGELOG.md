@@ -7,6 +7,31 @@ Each release is a `## v<version>` section, newest first, written and reviewed
 by the publisher before it goes out. A release bundles every change since the
 one before.
 
+## v3.231.0 (2026-12-01)
+
+- Start runs with "No project" for one-off chores. It's also offered last in Switch project, and Evals and Ship when done are hidden for these runs.
+- Start work on a plan now builds the whole plan in the plan's own run, so the plan and its build live together in the run list and Plan tab.
+- Orc can now open plan, build and review runs for you, nested under the run that asked for them.
+- Attach pictures and videos in a vault's chat and in its first change, and builds use them. You can also drop files anywhere on the chat.
+- Paste, drop or attach images when answering a question.
+- Pull requests lists can be renamed, reordered, filtered and deleted, and New list now lives in the Settings menu.
+- When two copies of a skill differ, you can pick the winning copy, global or project.
+- Storage warns you when Orc's own files grow too large, and can clean up old versions. Settings also has Optimize on each Space Orc uses row to draft a clean-up chat.
+- Ship now finds a branch's open PR and offers Push to PR, including PRs opened outside Orc.
+- Push to PR is now split into both push choices, with a menu in the PR comments bar and Chat.
+- Runs now branch at their first code edit, and closing a run without changes works with Orchestrate on.
+- A "Do next" conflict button opens New conversation ready to resolve the conflict.
+- Hover over the notes handoff badge in chat to preview the note message.
+- The Input is needed sound now plays for answered question runs.
+- PR descriptions keep QA seed data in a collapsed section, shown properly in Orc's PR views.
+- Smaller fixes: the composer's calm rim during the Basics settle, the Ship when done button hidden on finished runs, plan notes keeping their rows whole with earlier revisions open, the push test notification opening the app, and no accent stripe on the selected MCP row.
+
+## Theme changes
+
+| Old | New | What to edit |
+|---|---|---|
+| `#merge-selection-bar` | — | Removed the sidebar multi-select merge bar; remove `#merge-selection-bar` rules from your theme. |
+
 ## v3.217.0 (2026-11-29)
 
 - Composer's Plan button now has a menu to choose Plan first or Build now, and its colours follow your theme.

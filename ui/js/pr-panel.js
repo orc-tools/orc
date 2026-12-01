@@ -8,6 +8,7 @@
 import { chatTabAvailable } from './chat-timeline.js';
 import { revealDiffPanel, chatWorkingOn } from './panel-navigation.js';
 import { resolvePrUrls } from './pr-badge.js';
+import { detailsTag } from './details-tag.js';
 import { formatDuration } from './activity-model.js';
 import { LINEAR_MARK_SVG } from './agent-marks.js';
 import { $, artifactUrl, esc, externalizeLinks, fileUrl, mediaSignature, prPushPending, resolveRelativeUrls, PR_BODY_RE, prBodySlug } from './core.js';
@@ -184,7 +185,10 @@ export function renderPrMarkdown(text, { runId = '', prUrl = '', allowRelative =
       gfm: true,
       renderer: {
         html(token) {
-          return safeGithubAttachmentImg(token.raw ?? token.text, runId, prUrl);
+          const raw = token.raw ?? token.text;
+          const details = detailsTag(raw);
+          if (details) return details.open ? `<details><summary>${esc(details.summary)}</summary>\n` : '</details>\n';
+          return safeGithubAttachmentImg(raw, runId, prUrl);
         },
         link(token) {
           const label = this.parser.parseInline(token.tokens);

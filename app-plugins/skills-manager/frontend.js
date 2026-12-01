@@ -498,7 +498,8 @@ async function undoTidy(token) {
   }
   takeSnapshot(res.data);
   announce('Put everything back.');
-  if (active) render();
+  if (active && state.detailSlug) await loadDetail(state.detailSlug);
+  else if (active) render();
 }
 
 async function setIgnored(slug, ignored) {
@@ -620,6 +621,23 @@ async function runDetailPreferSync(preferredSource) {
   setStatus('detail', 'Canonical copy updated and synced across all configured harnesses.', 'ok');
   announce('Synced across all configured harnesses.');
   await loadDetail(slug);
+}
+
+// Keep one diverged copy, where it is or everywhere; the toast offers one Undo.
+async function runKeepCopy(digest, everywhere) {
+  if (state.busyKey || !state.detailSlug || !digest) return;
+  const slug = state.detailSlug;
+  startBusy(`keep:${digest}:${everywhere ? 'all' : 'here'}`, 'detail', 'Keeping that copy…');
+  const res = await api(`/api/skills-manager/skills/${encodeURIComponent(slug)}/keep`, { digest, everywhere, revision: state.detail?.revision });
+  state.busyKey = '';
+  if (!res.ok) {
+    fail('detail', res.data.error || 'Could not keep that copy.');
+    return;
+  }
+  takeSnapshot(res.data);
+  setStatus('detail', '');
+  await loadDetail(slug);
+  offerUndo(`${everywhere ? 'Using one copy of' : 'Kept one copy of'} ${skillName(slug)}`, res.data.undo?.token);
 }
 
 async function runDetailUpdate() {
@@ -959,6 +977,7 @@ const ACTIONS = {
   'sync-all': () => runSyncAll(),
   'check-updates': () => runCheckUpdates(),
   prefer: el => runDetailPreferSync(el.dataset.source),
+  'keep-copy': el => runKeepCopy(el.dataset.digest, el.dataset.everywhere === 'true'),
   'detail-update': () => runDetailUpdate(),
   'detail-check': () => runCheckUpdates(state.detailSlug),
   'toggle-enabled': () => {

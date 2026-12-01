@@ -11,7 +11,7 @@ from . import skills_store
 PREFIX = "/api/skills-manager"
 BODY_LIMIT = 2 * skills_store.SKILL_MD_MAX_BYTES + 32 * 1024
 SKILL_FILE_RE = re.compile(r"/api/skills-manager/skills/([a-z0-9._-]+)/files/(.+)")
-SKILL_ROUTE_RE = re.compile(r"/api/skills-manager/skills/([a-z0-9._-]+)(/sync|/update|/configure|/markdown|/delete|/restore|/ignore|/tidy)?")
+SKILL_ROUTE_RE = re.compile(r"/api/skills-manager/skills/([a-z0-9._-]+)(/sync|/update|/configure|/markdown|/delete|/restore|/ignore|/tidy|/keep)?")
 
 
 def _only(data: dict, *allowed: str) -> None:
@@ -330,6 +330,16 @@ class Service:
                     )
                 finally:
                     self._checking = False
+            return 200, self._decorate_snapshot(result, handler)
+
+        if action == "/keep":
+            _only(data, "digest", "everywhere", "revision")
+            result = store.keep_copy(
+                slug,
+                data.get("digest"),
+                everywhere=data.get("everywhere") is True,
+                expected_revision=data.get("revision"),
+            )
             return 200, self._decorate_snapshot(result, handler)
 
         if action == "/restore":

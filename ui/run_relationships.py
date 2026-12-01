@@ -689,13 +689,18 @@ def _follow_up_request(message):
 
 
 def awaiting_build(meta):
-    """Whether a continued answer or reopened merged run has not yet entered
-    Build: the state a retried takeover may report again, and a later turn must
-    finish."""
-    return (isinstance(meta, dict)
-            and bool(meta.get("answerContinuedAt") or meta.get("reopenedAt"))
-            and "outcome" not in meta
-            and meta.get("phase") in run_lifecycle.LAUNCH_PHASES and meta.get("status") == "running"
+    """Whether a continued answer, reopened merged run or plan carrying on
+    into its build has not yet entered Build: the state a retried takeover may
+    report again, and a later turn must finish."""
+    if not isinstance(meta, dict) or "outcome" in meta or meta.get("status") != "running":
+        return False
+    if meta.get("planBuildAt") and not meta.get("reopenedAt"):
+        # Start work made it a change run at once (continue_plan); Build
+        # starts with its branch.
+        return (meta.get("phase") in (*run_lifecycle.LAUNCH_PHASES, "build")
+                and meta.get("route") == "minimal-shell" and "branch" not in meta)
+    return (bool(meta.get("answerContinuedAt") or meta.get("reopenedAt"))
+            and meta.get("phase") in run_lifecycle.LAUNCH_PHASES
             and not any(key in meta for key in ("lifecycleVersion", "branch", "route")))
 
 
@@ -901,6 +906,76 @@ def _reopen_merged_locked(resolved, canonical, message):
         raise
     return {"runId": run_id, "state": "continued", "reopened": True, "project": canonical}
 
+
+
+def plan_built_in_run(meta):
+    """Whether this run wrote its plan and then carried on into the plan's
+    build itself (continue_plan): it keeps the plan in planning/ and reads
+    it in a Plan tab, but is a change run now."""
+    return (isinstance(meta, dict) and bool(meta.get("planBuildAt"))
+            and meta.get("route") not in NON_BUILD_ROUTES
+            and isinstance(meta.get("planning"), dict)
+            and meta["planning"].get("state") == "complete")
+
+
+def continue_plan(run_dir, request):
+    """Carry a finished plan run on into its build, in place, so the
+    conversation that wrote the plan builds it: Start work on a whole plan.
+
+    The run stops being a planning run and starts the change route the way
+    a continued answer does (awaiting_build): inputs/follow-up-brief.md
+    carries Start work's request and the plan, so the frozen build spec has
+    both. The plan stays in planning/. Repeating the same request before
+    Build starts returns the same result without changing anything.
+    """
+    if not isinstance(request, str) or not request.strip():
+        raise ValueError("the build request is empty")
+    resolved = os.path.realpath(run_dir)
+    with run_lifecycle.locked_run(resolved):
+        return _continue_plan_locked(resolved, request)
+
+
+def _continue_plan_locked(run_dir, request):
+    run_id = os.path.basename(run_dir)
+    meta_path = os.path.join(run_dir, "meta.json")
+    with open(meta_path, encoding="utf-8") as handle:
+        meta = json.load(handle)
+    if not isinstance(meta, dict):
+        raise ValueError("meta.json is not an object")
+    if meta.get("planBuildAt"):
+        if not awaiting_build(meta):
+            raise ValueError("this plan is already being built in its run")
+        return {"runId": run_id, "state": "continued", "project": meta.get("mainRepoPath")}
+    planning = meta.get("planning") if isinstance(meta.get("planning"), dict) else {}
+    if meta.get("route") != PLANNING_ROUTE or planning.get("state") != "complete":
+        raise ValueError("only a finished plan can carry on into its build")
+    try:
+        with open(os.path.join(run_dir, "planning", "planning.mdx"), encoding="utf-8") as handle:
+            plan = handle.read().strip()
+    except (OSError, UnicodeDecodeError):
+        plan = ""
+    if not plan:
+        raise ValueError("the plan has no planning/planning.mdx to build")
+    brief = "\n\n".join((
+        "# Build the settled plan\n\n"
+        "This run wrote the plan below. Start work carries it on as the plan's "
+        "build, in the same run.",
+        _follow_up_request(request).rstrip(),
+        "## Plan\n\n" + plan,
+    )) + "\n"
+    original = dict(meta)
+    os.makedirs(os.path.join(run_dir, "inputs"), exist_ok=True)
+    _atomic_bytes(os.path.join(run_dir, FOLLOW_UP_BRIEF), brief.encode())
+    # The planning gate is over. From here the run is a change run, as a
+    # Clarification run is before its branch: the minimal shell's route and
+    # Ship gate, entering Build. A closed plan can only reopen at launching.
+    for key in ("outcome", "sentPhases"):
+        meta.pop(key, None)
+    meta.update({"lifecycleVersion": 4, "route": "minimal-shell", "mode": "quick",
+                 "gatedPhases": ["ship"], "status": "running", "planBuildAt": utc_now(),
+                 "phase": "launching" if meta.get("phase") == "done" else "build"})
+    run_lifecycle.write_locked(Path(meta_path), meta, expected=original, caller="continue plan")
+    return {"runId": run_id, "state": "continued", "project": meta.get("mainRepoPath")}
 
 def continue_question(config_dir, run_dir, project, message):
     """Turn an answered question into the change run its follow-up asks for,

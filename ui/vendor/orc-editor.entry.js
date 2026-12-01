@@ -6,6 +6,7 @@ import "@milkdown/crepe/theme/common/style.css";
 import { $prose } from "@milkdown/kit/utils";
 import { Plugin } from "@milkdown/kit/prose/state";
 import { Decoration, DecorationSet } from "@milkdown/kit/prose/view";
+import { detailsTag } from "../js/details-tag.js";
 
 const syntaxInk = hue => `color-mix(in srgb, var(--${hue}) 60%, var(--heading))`;
 const selectionFill = 'color-mix(in srgb, var(--accent) 17%, transparent)';
@@ -91,7 +92,8 @@ export function fileReferencePlugin(resolvePath) {
 }
 
 // Milkdown prints a raw HTML node as its source. GitHub hides a comment, so
-// one is drawn as its text alone, styled as hidden; the node keeps its source.
+// one is drawn as its text alone, styled as hidden. A collapsed section's tags
+// are drawn as its summary and its end. Each node keeps its source.
 const HTML_COMMENT = /^<!--([\s\S]*?)-->$/;
 
 export function htmlCommentPlugin() {
@@ -101,11 +103,19 @@ export function htmlCommentPlugin() {
         html(node) {
           const value = node.attrs.value;
           const comment = HTML_COMMENT.exec(value.trim());
+          const details = !comment && detailsTag(value);
           const dom = document.createElement('span');
           dom.dataset.type = 'html';
           dom.dataset.value = value;
-          dom.textContent = comment ? comment[1].trim() : value;
-          if (comment) dom.className = 'md-html-comment';
+          if (comment) {
+            dom.textContent = comment[1].trim();
+            dom.className = 'md-html-comment';
+          } else if (details) {
+            dom.textContent = details.open ? details.summary : 'End of collapsed section';
+            dom.className = details.open ? 'md-html-details' : 'md-html-details-end';
+          } else {
+            dom.textContent = value;
+          }
           return { dom };
         },
       },

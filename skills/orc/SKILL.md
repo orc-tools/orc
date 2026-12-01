@@ -7,8 +7,8 @@ description: >
 
 # /orc — lifecycle v4 router and control
 
-Apply `../_shared/plain-language.md`. Take the first route that matches. Each
-route names the files it needs:
+Apply `../_shared/plain-language.md`. Take the first matching route; each
+names the files it needs:
 
 1. **Reserved routes & follow-ups.**
    - `meta.route == "orchestration-worker"` with `orchestrationWorker`: read
@@ -34,16 +34,18 @@ route names the files it needs:
    `orc-publish-question --run-dir <run-dir> --answer-file <file> --title "<title>"`
    and stops; setup and build files do not apply. A mixed request uses the
    lifecycle; invalid combinations fail closed.
-4. **Fresh `/orc` change run.** Do not hand-edit `meta.json` boilerplate:
+4. **No project** (`meta.noProject`): never branch; settle via `orc-record-delivery --no-diff`.
+5. **Fresh `/orc` change run.** Do not hand-edit `meta.json` boilerplate:
    a decision-free request enters Build in one call via
-   `orc-worktree start-minimal --run-dir "$RUN_DIR" --title "<title>" --branch "<branch>"`;
+   `orc-worktree start-minimal --run-dir "$RUN_DIR" --title "<title>" --branch "<branch>"`,
+   at the first code edit;
    only a material unresolved user-owned choice starts at `phase=clarification`
    via the Clarification form (`orc-ui open --gate '<run-id>/clarification/clarification.html' --title "<title>"`),
    never as chat text. Execute [../_shared/minimal-shell.md](../_shared/minimal-shell.md)
    directly; its Clarification rules come from `../_shared/grilling-phase.md`.
    Read `../_shared/run-contract.md` only when resuming a historical `plan.mdx`
    or `lifecycleVersion == 3` run; do not read it on a fresh `/orc` run.
-5. **Resume & chat actions.** Pre-v3 runs are read-only (`../_shared/legacy.md`).
+6. **Resume & chat actions.** Pre-v3 runs are read-only (`../_shared/legacy.md`).
    Resume the first unproven phase in the file that owns the run's route
    (**Route ownership** below). For wrong-folder, browser, quiz, or
    `[Video attachment: ...]` turns, read `../_shared/chat-actions.md`; for Ship
@@ -52,9 +54,8 @@ route names the files it needs:
 
 ## Notion docs in chat
 
-On an explicit request ("draft me a Notion doc for this", "write a tech doc"),
-invoke `/orc-docs notion|techdoc <run-id>` per `../_shared/chat-actions.md`;
-leave `phase`, `status`, and gate unchanged.
+For a requested Notion or tech doc, invoke `/orc-docs notion|techdoc <run-id>`
+per `../_shared/chat-actions.md`; leave `phase`, `status` and gate unchanged.
 
 ## Route ownership
 

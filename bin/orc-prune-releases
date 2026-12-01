@@ -9,7 +9,12 @@ nothing can be using into one Bin folder, where it stays recoverable.
 A release stays when it is the target of runtime/current, one of the
 KEEP_NEWEST newest, younger than KEEP_YOUNGER_THAN_SECONDS, named in
 ~/.orc/owner, in a running process's argv, or in a live run's orchestration
-instructions, headless launch record, latest turn prompt or start prompt.
+instructions, headless launch record, latest turn prompt or start prompt
+written in the last KEEP_RUN_TEXTS_SECONDS. A run idle for longer gets the
+current release's paths in its next turn's hook context, so its old prompts
+pin nothing. Orchestration instructions are the exception: written once at
+launch and attached again on every resume, they pin for as long as the run
+is unfinished.
 
 Usage: orc-prune-releases [--dry-run] [--orc-home DIR] [--bin-dir DIR]
                           [--ps-output FILE]
@@ -30,6 +35,9 @@ KEEP_NEWEST = 3
 # in the run dir, and MCP servers started through runtime/current can all
 # still follow a release's paths for a while after it stops being current.
 KEEP_YOUNGER_THAN_SECONDS = 48 * 3600
+# Every unfinished run names the release it started on, and a run left
+# waiting at a gate for months kept every release it ever named.
+KEEP_RUN_TEXTS_SECONDS = 7 * 86400
 TERMINAL_STATUSES = ("merged", "merged-to-parent", "cancelled", "complete", "failed")
 
 
@@ -41,7 +49,15 @@ def _read(path):
         return ""
 
 
-def _live_run_texts(orc_home):
+def _recent(path, since):
+    try:
+        return os.stat(path).st_mtime >= since
+    except OSError:
+        return False
+
+
+def _live_run_texts(orc_home, now=None):
+    since = (time.time() if now is None else now) - KEEP_RUN_TEXTS_SECONDS
     runs = os.path.join(orc_home, "runs")
     try:
         names = sorted(os.listdir(runs))
@@ -55,8 +71,8 @@ def _live_run_texts(orc_home):
         if status and status.group(1) in TERMINAL_STATUSES:
             continue
         texts.append(_read(os.path.join(orc_home, "orchestration", name + ".instructions.md")))
-        texts.append(_read(os.path.join(runs, name, ".headless", "launch.json")))
-        texts.append(_read(os.path.join(runs, name, "inputs", "start-prompt.txt")))
+        paths = [os.path.join(runs, name, ".headless", "launch.json"),
+                 os.path.join(runs, name, "inputs", "start-prompt.txt")]
         try:
             prompts = [entry for entry in os.listdir(os.path.join(runs, name, ".headless"))
                        if re.fullmatch(r"turn-\d+\.prompt", entry)]
@@ -64,7 +80,8 @@ def _live_run_texts(orc_home):
             prompts = []
         if prompts:
             latest = max(prompts, key=lambda entry: int(entry[5:-7]))
-            texts.append(_read(os.path.join(runs, name, ".headless", latest)))
+            paths.append(os.path.join(runs, name, ".headless", latest))
+        texts.extend(_read(path) for path in paths if _recent(path, since))
     return texts
 
 
@@ -90,7 +107,7 @@ def plan(orc_home, ps_text, now=None):
         releases.append((os.lstat(path).st_mtime, path))
     releases.sort(reverse=True)
     current = os.path.realpath(os.path.join(orc_home, "runtime", "current"))
-    texts = [_read(os.path.join(orc_home, "owner")), ps_text] + _live_run_texts(orc_home)
+    texts = [_read(os.path.join(orc_home, "owner")), ps_text] + _live_run_texts(orc_home, now)
     young = (time.time() if now is None else now) - KEEP_YOUNGER_THAN_SECONDS
     keep, move = [], []
     for index, (mtime, path) in enumerate(releases):

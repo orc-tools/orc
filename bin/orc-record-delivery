@@ -33,6 +33,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "ui"))
 from delivery_record import DeliveryError, REFUSED_STATUSES, meta_lock, now, read_meta, settle
 from run_lifecycle import write_meta
 import run_relationships  # noqa: E402
+import run_tasks  # noqa: E402
 
 
 PR_URL = re.compile(r"https://github\.com/[^/]+/[^/]+/pull/\d+/?")
@@ -64,8 +65,10 @@ def has_child_runs(run_dir, meta, config_dir):
         store = run_relationships.read_store(str(config_dir))
     except (OSError, ValueError) as exc:
         raise DeliveryError("cannot read run relationships: %s" % exc) from exc
+    # Orchestrate workers are checked by run_tasks.open_work instead.
     return any(
         isinstance(row, dict) and row.get("sourceRunId") == run_dir.name
+        and row.get("route") != "orchestration-worker"
         for row in store.get("children", [])
     )
 
@@ -170,8 +173,8 @@ def settle_no_diff(run_dir, meta, summary, config_dir, title=None):
         raise DeliveryError("answered question runs have nothing to deliver")
     if meta.get("outcome"):
         raise DeliveryError("runs with outcome=%s use their own completion helper" % meta.get("outcome"))
-    if meta.get("route") in NON_BUILD_ROUTES or meta.get("orchestration") is True:
-        raise DeliveryError("route %s uses its own completion workflow" % (meta.get("route") or "orchestration"))
+    if meta.get("route") in NON_BUILD_ROUTES:
+        raise DeliveryError("route %s uses its own completion workflow" % meta.get("route"))
     if run_relationships.retired_lifecycle(meta):
         raise DeliveryError("retired runs are read-only; start a fresh run")
     if title is not None:
@@ -196,6 +199,12 @@ def settle_no_diff(run_dir, meta, summary, config_dir, title=None):
             raise DeliveryError("run has %s; finish delivery instead of --no-diff" % rel)
     if has_child_runs(run_dir, meta, config_dir):
         raise DeliveryError("run has child runs; use orc-complete-parent when all children have merged")
+    try:
+        workers = run_tasks.open_work(config_dir, run_dir.name)
+    except ValueError as exc:
+        raise DeliveryError("cannot read Orchestrate tasks: %s" % exc) from exc
+    if workers:
+        raise DeliveryError(workers)
 
     meta = cleanup_untouched_branches(run_dir, meta)
     if meta.get("lifecycleVersion") is None:
