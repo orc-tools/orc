@@ -37,7 +37,8 @@ import headless_session
 import skill_commands
 from harness_compat import (COMMAND_SECONDS, DAEMON_PID, SANDBOX_PREFIX, SHORT_HOME_PREFIX,
                             TOOL_OUTPUT, TURN_SECONDS, ModelServer, base_env, flag_failures,
-                            item_failures, must_start, read_items, run_turn, sandbox, server_errors, turn_failure)
+                            item_failures, must_start, read_items, real_binary, run_turn, sandbox,
+                            server_errors, turn_failure)
 
 LABEL = "Codex"
 PACKAGE = "@openai/codex"
@@ -92,10 +93,11 @@ def probe(binary):
     """Every step below against one sandboxed ``CODEX_HOME``, plus the
     app-server methods Orc calls checked against the schema Codex generates."""
     with session(binary) as s:
-        must_start(binary, s.env)
-        failures = flag_failures(binary, ("exec",), s.argv(), s.env)
-        failures += flag_failures(binary, ("exec", "resume"), s.argv("00000000-0000-0000-0000-000000000000"), s.env)
-        failures += app_server_failures(binary, s.root, s.env)
+        must_start(s.binary, s.env, cwd=s.work)
+        failures = flag_failures(s.binary, ("exec",), s.argv(), s.env, cwd=s.work)
+        failures += flag_failures(s.binary, ("exec", "resume"), s.argv("00000000-0000-0000-0000-000000000000"),
+                                  s.env, cwd=s.work)
+        failures += app_server_failures(s.binary, s.root, s.env, cwd=s.work)
         for step in STEPS:
             failures += step(s)
             s.reset()
@@ -109,7 +111,7 @@ class Session:
     for its control socket's path, and the app server once a step starts it."""
 
     def __init__(self, binary, root, home, server):
-        self.binary, self.root, self.home, self.server = binary, root, home, server
+        self.binary, self.root, self.home, self.server = real_binary(binary), root, home, server
         self.work = root / "work"
         self.env = {**base_env(root), "CODEX_HOME": str(home)}
         self.flags = codex_flags(server)
@@ -558,7 +560,7 @@ def side_command_failures(s):
     failures += _model_failures(reads["models"], "over stdio")
     try:
         subprocess.run([s.binary, "login", "--with-api-key"], input=API_KEY, env={**s.env, "CODEX_HOME": str(login)},
-                       capture_output=True, text=True, timeout=COMMAND_SECONDS, check=True)
+                       cwd=str(s.work), capture_output=True, text=True, timeout=COMMAND_SECONDS, check=True)
     except (OSError, subprocess.SubprocessError) as error:
         failures.append("`codex login --with-api-key` failed, so the signed-in check went untested: %s" % error)
     else:
@@ -574,7 +576,8 @@ def side_command_failures(s):
 def _login_status(s, home):
     with contextlib.suppress(OSError, subprocess.SubprocessError):
         done = subprocess.run([s.binary, "login", "status"], env={**s.env, "CODEX_HOME": str(home)},
-                              capture_output=True, text=True, timeout=COMMAND_SECONDS, stdin=subprocess.DEVNULL)
+                              cwd=str(s.work), capture_output=True, text=True, timeout=COMMAND_SECONDS,
+                              stdin=subprocess.DEVNULL)
         return next((line.strip() for line in (done.stdout + "\n" + done.stderr).splitlines()
                      if line.strip() and not line.startswith("WARNING:")), "")
     return None
@@ -770,11 +773,12 @@ def schema_methods(schema):
     return found
 
 
-def app_server_failures(binary, root, env):
+def app_server_failures(binary, root, env, cwd=None):
     out = Path(root) / "app-server-schema"
     try:
         subprocess.run([binary, "app-server", "generate-json-schema", "--out", str(out)], env=env,
-                       capture_output=True, timeout=COMMAND_SECONDS, check=True, stdin=subprocess.DEVNULL)
+                       cwd=str(cwd or root), capture_output=True, timeout=COMMAND_SECONDS, check=True,
+                       stdin=subprocess.DEVNULL)
         requests = schema_methods(json.loads((out / "ClientRequest.json").read_text()))
         notifications = schema_methods(json.loads((out / "ClientNotification.json").read_text()))
     except (OSError, ValueError, subprocess.SubprocessError) as error:

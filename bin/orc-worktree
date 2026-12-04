@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "ui"))
 
-from run_lifecycle import Snapshot, state as lifecycle_state, write_meta
+from run_lifecycle import Snapshot, record_models, state as lifecycle_state, write_meta
 from state_transitions import RefusedTransition, refuse
 import clarification_files
 import project_setup
@@ -29,7 +29,38 @@ import worktree_monitor
 from worktree_checkout import (
     TERMINAL_RUN_STATUSES, WorktreeError, canonical_repo, command_mentions_path,
     expand_path, home, listed_worktrees, normalized, read_json, run_git,
+    stop_worktree_preview,
 )
+
+
+def cached_canonical_repo(
+    raw: str | Path, canonical_cache: dict[Path, Path] | None = None
+) -> Path:
+    if canonical_cache is None:
+        return canonical_repo(raw)
+    key = normalized(raw)
+    cached = canonical_cache.get(key)
+    if cached is not None:
+        return cached
+    resolved = canonical_repo(raw)
+    canonical_cache[key] = resolved
+    canonical_cache[resolved] = resolved
+    return resolved
+
+
+@cache
+def _decision_add():
+    path = Path(__file__).resolve().parent / "orc-decision"
+    namespace = {"__file__": str(path), "__name__": "orc_decision"}
+    exec(compile(path.read_text(encoding="utf-8"), str(path), "exec"), namespace)
+    return namespace["add"]
+
+
+def record_decision(run_dir: Path, phase: str, decision: str, why: str) -> None:
+    try:
+        _decision_add()(run_dir, phase, decision, why)
+    except (RuntimeError, OSError) as exc:
+        raise WorktreeError("orc-decision failed: %s" % exc) from exc
 
 
 @cache
@@ -100,7 +131,9 @@ def normalized_remote(raw: object) -> str | None:
     return "%s/%s" % (host.casefold(), path.strip("/").removesuffix(".git").casefold())
 
 
-def participant_selection(meta: dict, repo_id: str | None) -> tuple[dict, bool] | None:
+def participant_selection(
+    meta: dict, repo_id: str | None, *, canonical_cache: dict[Path, Path] | None = None
+) -> tuple[dict, bool] | None:
     """Validate and select a versioned participant; None means legacy root state."""
     repositories = meta.get("repositories")
     if repositories is None:
@@ -139,7 +172,7 @@ def participant_selection(meta: dict, repo_id: str | None) -> tuple[dict, bool] 
         raw_path = identity.get("path") or participant.get("mainRepoPath")
         if not isinstance(raw_path, str) or not raw_path.strip():
             raise WorktreeError("repository %s has no path identity" % item_id)
-        path_identity = canonical_repo(raw_path)
+        path_identity = cached_canonical_repo(raw_path, canonical_cache)
         if path_identity in paths:
             raise WorktreeError(
                 "duplicate repository path identity: %s and %s" %
@@ -752,16 +785,21 @@ def halt_server(worktree: dict, anchors: list[dict], save) -> dict:
             "port": server.get("port")}
 
 
-def resolve(run_dir: Path, repo_id: str | None = None) -> dict:
+def resolve(
+    run_dir: Path,
+    repo_id: str | None = None,
+    *,
+    canonical_cache: dict[Path, Path] | None = None,
+) -> dict:
     meta_path = run_dir / "meta.json"
     meta = read_json(meta_path)
-    selection = participant_selection(meta, repo_id)
+    selection = participant_selection(meta, repo_id, canonical_cache=canonical_cache)
     participant, primary = selection if selection else (None, True)
     raw_repo = (participant_value(meta, participant, "mainRepoPath")
                 or participant_value(meta, participant, "repoPath"))
     if not isinstance(raw_repo, str) or not raw_repo.strip():
         raise WorktreeError("meta.json has no mainRepoPath or repoPath")
-    repo = canonical_repo(raw_repo)
+    repo = cached_canonical_repo(raw_repo, canonical_cache)
     branch = participant_value(meta, participant, "branch")
     if not isinstance(branch, str) or not branch.strip():
         raise WorktreeError("meta.json has no branch")
@@ -1050,9 +1088,11 @@ def take_settled_tree(run_dir: Path, target: Path, adapter: str) -> dict:
 
 def setup_generic(run_dir: Path, repo_id: str | None = None,
                   expected: str = "generic", database: bool = False,
-                  require_worktree: bool = False, *, details: dict | None = None) -> dict:
+                  require_worktree: bool = False, *, details: dict | None = None,
+                  suggest_server: bool = True,
+                  canonical_cache: dict[Path, Path] | None = None) -> dict:
     if details is None:
-        details = resolve(run_dir, repo_id)
+        details = resolve(run_dir, repo_id, canonical_cache=canonical_cache)
     if require_worktree:
         # A repository added mid-run never takes over its main checkout.
         details["enabled"] = True
@@ -1084,7 +1124,7 @@ def setup_generic(run_dir: Path, repo_id: str | None = None,
         listed = listed_worktrees(repo)
     meta_path = run_dir / "meta.json"
     meta = read_run_meta(meta_path)
-    selection = participant_selection(meta, repo_id)
+    selection = participant_selection(meta, repo_id, canonical_cache=canonical_cache)
     participant, primary = selection if selection else (None, True)
     reused = False
     handed = None
@@ -1121,7 +1161,7 @@ def setup_generic(run_dir: Path, repo_id: str | None = None,
     original = (participant_value(meta, participant, "mainRepoPath")
                 or participant_value(meta, participant, "repoPath"))
     state = participant if participant is not None else meta
-    state["mainRepoPath"] = str(canonical_repo(original))
+    state["mainRepoPath"] = str(cached_canonical_repo(original, canonical_cache))
     state["repoPath"] = str(target.resolve())
     if "buildBaseCommit" not in state:
         state["buildBaseCommit"] = details["baseCommit"]
@@ -1171,7 +1211,8 @@ def setup_generic(run_dir: Path, repo_id: str | None = None,
             launched = [{"ok": False, "error": str(exc)}]
         if launched:
             details["scripts"] = launched
-    servers().setup(run_dir, repo_id, details)
+    if suggest_server or details.get("server") is not None:
+        servers().setup(run_dir, repo_id, details)
     return details
 
 
@@ -1196,6 +1237,10 @@ def teardown_generic(run_dir: Path, repo_id: str | None = None) -> dict:
             run_devd("stop", devd_id)
     else:
         stop_server(run_dir, repo_id)
+    if isinstance(worktree.get("path"), str) and worktree["path"].strip():
+        preview_ok, preview_err = stop_worktree_preview(worktree["path"])
+        if not preview_ok:
+            raise WorktreeError("could not stop preview server: %s" % preview_err)
     meta = read_run_meta(meta_path, expected=meta)
     selection = participant_selection(meta, repo_id)
     participant, primary = selection if selection else (None, True)
@@ -1297,13 +1342,6 @@ def default_minimal_source(run_dir: Path, meta: dict) -> str:
         if key in meta:
             payload[key] = meta[key]
     return json.dumps(payload, sort_keys=True)
-
-
-def run_helper_command(command: list[str], label: str) -> None:
-    proc = subprocess.run(command, capture_output=True, text=True, check=False)
-    if proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout).strip() or ("exit %d" % proc.returncode)
-        raise WorktreeError("%s failed: %s" % (label, detail))
 
 
 def checkout_in_place(repo: Path, branch: str, base_commit: str) -> None:
@@ -1448,7 +1486,8 @@ def start_minimal(
     raw_repo = meta.get("mainRepoPath") or meta.get("repoPath")
     if not isinstance(raw_repo, str) or not raw_repo.strip():
         raise WorktreeError("meta.json is missing mainRepoPath")
-    repo = canonical_repo(raw_repo)
+    canonical_cache: dict[Path, Path] = {}
+    repo = cached_canonical_repo(raw_repo, canonical_cache)
     pr_url = pr_base = None
     if pr is not None:
         # The PR's own branch keeps its name: a renamed copy would open a second PR.
@@ -1501,11 +1540,19 @@ def start_minimal(
     if (run_dir / clarification_files.BRIEF).is_file():
         clarification_files.remove_questions(run_dir)
 
-    bin_dir = Path(__file__).resolve().parent
-    project_targets = [str(repo)]
-    for item in meta.get("repositories") or []:
-        if isinstance(item, dict) and isinstance(item.get("mainRepoPath"), str) and item["mainRepoPath"].strip():
-            project_targets.append(item["mainRepoPath"])
+    seen_targets: set[str] = set()
+    project_targets: list[str] = []
+    canonical_map: dict[str, Path] = {}
+    for raw_target in [str(repo)] + [
+        item["mainRepoPath"]
+        for item in meta.get("repositories") or []
+        if isinstance(item, dict) and isinstance(item.get("mainRepoPath"), str) and item["mainRepoPath"].strip()
+    ]:
+        if raw_target in seen_targets:
+            continue
+        seen_targets.add(raw_target)
+        project_targets.append(raw_target)
+        canonical_map[raw_target] = cached_canonical_repo(raw_target, canonical_cache)
     try:
         project_setup.ensure_projects(
             project_targets,
@@ -1513,6 +1560,7 @@ def start_minimal(
             runs_dir=run_dir.parent,
             current_run_id=str(meta.get("runId") or run_dir.name),
             home=home(),
+            canonical_map=canonical_map,
         )
     except (OSError, ValueError) as exc:
         raise WorktreeError("project setup failed: %s" % exc) from exc
@@ -1524,34 +1572,31 @@ def start_minimal(
         recorded_model = meta["launchModel"].strip()
         recorded_source = "inherited"
     if recorded_model:
-        for phase_name in ("plan", "build"):
-            run_helper_command(
-                [str(bin_dir / "orc-record-model"), str(run_dir),
-                 phase_name, "orchestrator", recorded_model, recorded_source],
-                "orc-record-model",
+        try:
+            record_models(
+                run_dir,
+                [
+                    ("plan", "orchestrator", recorded_model, recorded_source),
+                    ("build", "orchestrator", recorded_model, recorded_source),
+                ],
             )
-    run_helper_command(
-        [
-            str(bin_dir / "orc-decision"),
-            str(run_dir),
-            "--phase", "plan",
-            "--decision", "Use lifecycle-v4 minimal-shell route",
-            "--why", "Request is concrete and ready to build directly to the Ship gate.",
-        ],
-        "orc-decision",
+        except (OSError, ValueError) as exc:
+            raise WorktreeError("orc-record-model failed: %s" % exc) from exc
+    record_decision(
+        run_dir,
+        "plan",
+        "Use lifecycle-v4 minimal-shell route",
+        "Request is concrete and ready to build directly to the Ship gate.",
     )
-    source_arg = source if source else default_minimal_source(run_dir, meta)
-    run_helper_command(
-        [
-            str(bin_dir / "orc-delivery-authority"),
-            "freeze-build-spec",
-            "--run-dir", str(run_dir),
-            "--source", source_arg,
-        ],
-        "orc-delivery-authority freeze-build-spec",
-    )
+    import build_spec
 
-    resolved = resolve(run_dir)
+    source_arg = source if source else default_minimal_source(run_dir, meta)
+    try:
+        build_spec.freeze_build_spec(run_dir, source=source_arg)
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        raise WorktreeError("orc-delivery-authority freeze-build-spec failed: %s" % exc) from exc
+
+    resolved = resolve(run_dir, canonical_cache=canonical_cache)
     adapter = resolved["adapter"]
     enabled = resolved["enabled"] is not False
     escalation = meta.get("escalation")
@@ -1573,7 +1618,9 @@ def start_minimal(
         }
 
     if enabled:
-        details = setup_generic(run_dir, details=resolved)
+        details = setup_generic(
+            run_dir, details=resolved, suggest_server=False, canonical_cache=canonical_cache
+        )
         meta["phase"] = "build"
         meta["status"] = "running"
         write_meta(meta_path, meta, caller="orc-worktree")
@@ -1687,12 +1734,12 @@ def add_repo(run_dir: Path, raw_repo: str, branch: str,
             record_setup_failure(run_dir, item_id, str(exc))
             raise
         details["adopted"] = False
-    run_helper_command(
-        [str(Path(__file__).resolve().parent / "orc-decision"), str(run_dir),
-         "--phase", "build",
-         "--decision", "Add repository %s (%s) on %s" % (item_id, repo, clean_branch),
-         "--why", "The change spans repositories; Ship delivers one PR per repository."],
-        "orc-decision")
+    record_decision(
+        run_dir,
+        "build",
+        "Add repository %s (%s) on %s" % (item_id, repo, clean_branch),
+        "The change spans repositories; Ship delivers one PR per repository.",
+    )
     return {"ok": True, "runDir": str(run_dir), "repoId": item_id,
             "mainRepoPath": str(repo), "branch": clean_branch,
             "repoPath": details["repoPath"], "adopted": details["adopted"],

@@ -121,6 +121,8 @@ def public_key_for_signing_key(key_path):
         result = subprocess.run(
             [ssh_keygen, '-y', '-f', str(path)],
             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15,
+            env={**os.environ, 'SSH_ASKPASS_REQUIRE': 'never'},
+            start_new_session=True,
         )
         if result.returncode == 0 and result.stdout.strip():
             return normalize_public_key(result.stdout.strip().splitlines()[0])

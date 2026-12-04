@@ -14,38 +14,101 @@ function browserSpeechRecognition() {
   return window.SpeechRecognition || window.webkitSpeechRecognition;
 }
 
+// How long a stopped browser recognition gets to hand over its last words.
+// Mobile Safari sometimes never ends at all, which would leave Send waiting.
+export const BROWSER_STOP_GRACE_MS = 4000;
+
+const BROWSER_ERROR_MESSAGES = {
+  'not-allowed': 'The browser blocked the microphone or speech recognition. Allow both for this site in the browser’s site settings, then try again.',
+  // Safari reports this when dictation is off, and in Home Screen apps and other iOS browsers, which expose but refuse the API.
+  'service-not-allowed': 'This browser won’t run speech recognition here. Turn on dictation in your device settings, or open Orc in a Safari, Chrome or Edge tab rather than a Home Screen app.',
+  'audio-capture': 'No microphone found. Connect one, or let the browser use it in your system’s privacy settings, then try again.',
+  'no-speech': 'No speech detected. Try again.',
+  network: 'The browser couldn’t reach its speech service. Check your connection, then try again.',
+  // A call, Siri or another app took the microphone.
+  aborted: 'Dictation stopped because something else took the microphone. Try again.',
+  'language-not-supported': 'This browser can’t recognise speech in your language.',
+};
+
+// Reads one result list into words. Android Chrome repeats the whole text so
+// far in each new result, so a result that starts with the one before it
+// replaces it rather than following it.
+function resultWords(results) {
+  const words = [];
+  for (const text of results) {
+    if (!text) continue;
+    const last = words.at(-1);
+    if (last && (text === last || text.startsWith(last + ' '))) words[words.length - 1] = text;
+    else words.push(text);
+  }
+  return words.join(' ');
+}
+
+export function browserTranscriber() {
+  // Safari can start a fresh result list after a pause, dropping the finished
+  // phrases from it; those are kept here so earlier words stay in the draft.
+  let kept = '';
+  let finals = [];
+  return results => {
+    const list = Array.from(results, result => ({ text: (result[0]?.transcript || '').trim(), final: Boolean(result.isFinal) }));
+    if (finals.some((text, index) => text !== undefined && list[index]?.text !== text)) {
+      kept = resultWords([kept, ...finals]);
+    }
+    finals = list.map(result => (result.final ? result.text : undefined));
+    return resultWords([kept, ...list.map(result => result.text)]);
+  };
+}
+
 function browserDictationBridge() {
-  let recognition;
-  return { postMessage({ action, id, locale }) {
-    if (action === 'cancel') return recognition?.abort();
-    if (action === 'stop') return recognition?.stop();
+  let recognition, heard = '', done = false, stopping = false, graceTimer;
+  let emit = () => {};
+  // Hands the words heard so far to the draft exactly once, whichever comes
+  // first: the browser ending, an error, the grace period, or a second press.
+  const finish = (endedByBrowser = false) => {
+    if (done) return;
+    done = true;
+    clearTimeout(graceTimer);
+    emit('transcribing');
+    emit('complete', { text: heard, ...(endedByBrowser && heard && { endedByBrowser: true }) });
+  };
+  return { browser: true, postMessage({ action, id, locale }) {
+    if (action === 'cancel') {
+      done = true;
+      clearTimeout(graceTimer);
+      return recognition?.abort();
+    }
+    if (action === 'stop') {
+      if (stopping) {
+        recognition?.abort();
+        return finish();
+      }
+      stopping = true;
+      graceTimer = setTimeout(() => { recognition?.abort(); finish(); }, BROWSER_STOP_GRACE_MS);
+      return recognition?.stop();
+    }
     const Recognition = browserSpeechRecognition();
     recognition = new Recognition();
     recognition.lang = locale;
     recognition.continuous = true;
     recognition.interimResults = true;
-    let heard = '';
-    const emit = (state, extra = {}) => receiveDictationEvent({ id, state, ...extra });
-    recognition.onstart = () => emit('recording');
+    const transcribe = browserTranscriber();
+    emit = (state, extra = {}) => receiveDictationEvent({ id, state, ...extra });
+    recognition.onstart = () => { if (!done) emit('recording'); };
     recognition.onresult = event => {
-      heard = Array.from(event.results, result => result[0].transcript.trim()).filter(Boolean).join(' ');
+      if (done) return;
+      heard = transcribe(event.results);
       emit('partial', { text: heard });
     };
     recognition.onerror = event => {
-      const messages = {
-        'not-allowed': 'The browser blocked the microphone or speech recognition. Allow both for this site in the browser’s site settings, then try again.',
-        // Safari reports this when dictation is off, and in Home Screen apps and other iOS browsers, which expose but refuse the API.
-        'service-not-allowed': 'This browser won’t run speech recognition here. Turn on dictation in your device settings, or open Orc in a Safari, Chrome or Edge tab rather than a Home Screen app.',
-        'audio-capture': 'No microphone found. Connect one, or let the browser use it in your system’s privacy settings, then try again.',
-        'no-speech': 'No speech detected. Try again.',
-      };
-      emit('error', { message: messages[event.error] || 'Browser dictation failed. Check your connection and microphone, then try again.' });
+      if (done) return;
+      // Words already heard stay in the draft; an error after them only ends the recording.
+      if (heard && event.error === 'no-speech') return finish(!stopping);
+      done = true;
+      clearTimeout(graceTimer);
+      emit('error', { message: BROWSER_ERROR_MESSAGES[event.error] || 'Browser dictation failed. Check your connection and microphone, then try again.' });
     };
-    recognition.onend = () => {
-      emit('transcribing');
-      // Keep the words already on screen when the browser ends before finalizing them.
-      emit('complete', { text: heard });
-    };
+    // Keep the words already on screen when the browser ends before finalizing them.
+    recognition.onend = () => finish(!stopping);
     recognition.start();
   } };
 }
@@ -55,10 +118,12 @@ function liveDraft(session) {
   return draftText.slice(0, start) + (inserted ?? draftText.slice(start, end)) + draftText.slice(end);
 }
 
+// Orc tidies the address in place (#run to #run/chat) without a hashchange,
+// so the draft's owner, not the address, decides whether the draft moved.
 function ownsDictationDraft(session) {
   const { area, owner } = session.binding;
   return area.isConnected && !area.disabled && !area.readOnly && area.getClientRects().length > 0
-    && location.hash === session.hash && owner() === session.owner && area.value === liveDraft(session);
+    && owner() === session.owner && area.value === liveDraft(session);
 }
 
 function writeDictation(session, text) {
@@ -112,7 +177,15 @@ export function settleDictation(area) {
   return Promise.resolve(true);
 }
 
+// In a browser, a press while dictation is still starting (Safari may be
+// asking for permission) cancels it, and a second press while it finishes takes
+// the words heard so far. On the Mac those presses wait for the speech model.
 function stopDictation(session) {
+  if (session.bridge.browser && session.phase === 'preparing') return cancelDictation(session.binding.area);
+  if (session.bridge.browser && session.phase === 'transcribing') {
+    try { session.bridge.postMessage({ action: 'stop', id: session.id }); } catch (_) {}
+    return;
+  }
   if (session.phase !== 'recording') return;
   session.phase = 'transcribing';
   session.binding.paint('transcribing', session.transcribingMessage);
@@ -133,7 +206,8 @@ function receiveDictationEvent(detail) {
     const text = typeof detail.text === 'string' ? detail.text.trim() : '';
     writeDictation(session, text);
     if (!text) return releaseDictation(session, 'No speech detected. Try again.');
-    releaseDictation(session, '', true);
+    releaseDictation(session, detail.endedByBrowser
+      ? 'The browser stopped listening. Press the microphone to keep dictating.' : '', true);
     binding.area.focus();
   } else if (detail.state === 'cancelled') {
     releaseDictation(session);
@@ -266,7 +340,7 @@ export function bindDictation(area, { owner = () => location.hash, changed = () 
     cancelDictation(null, 'Dictation cancelled.');
     const session = {
       binding, id: crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-'),
-      hash: location.hash, owner: owner(), draftText: area.value,
+      owner: owner(), draftText: area.value,
       start: area.selectionStart, end: area.selectionEnd, inserted: null, phase: 'preparing',
       bridge: dictationBridge() || browserDictationBridge(),
       transcribingMessage: dictationBridge() ? 'Transcribing on your Mac…' : 'Transcribing in your browser…',

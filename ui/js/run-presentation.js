@@ -172,6 +172,18 @@ export const waitingOnBackgroundTasks = meta => isHeadlessRun(meta)
   && !meta.headlessTurn.replied
   && Array.isArray(meta.headlessTurn.backgroundTasks)
   && meta.headlessTurn.backgroundTasks.length > 0;
+// A run that waits mid-run for other runs to merge (orc-escalate
+// --until-merged, ui/run_wait.py): Orc resumes it, so nobody needs to reply.
+export const runWait = meta => (meta?.status === 'running' && Array.isArray(meta.waitFor?.runs)
+  && meta.waitFor.runs.length ? meta.waitFor : null);
+// A run held for another run: to start (Start after) or to merge.
+export const waitsOnRun = meta => meta?.startAfter?.waiting === true || !!runWait(meta);
+// The runs a wait names, for a sentence: "A", "A or B", "A, B or C".
+export const waitRunNames = (wait, name = run => run.title || run.runId) => {
+  const names = wait.runs.map(name);
+  const last = names.pop();
+  return names.length ? `${names.join(', ')} ${wait.need === 'all' ? 'and' : 'or'} ${last}` : last;
+};
 // A v4 run that built a branch and went idle short of Ship has no delivery
 // path: the Yeet and Merge buttons render only at phase=ship,status=awaiting-gate.
 // Background work that resumes the run by itself is not that stop, and nor is
@@ -180,7 +192,7 @@ export const shipGateMissing = (meta, working) => !!meta && !working
   && meta.lifecycleVersion === 4 && !!meta.branch && meta.status === 'running'
   && meta.phase !== 'ship' && !meta.pendingQuestion && !tasksRunning(meta)
   && !waitingOnBackgroundTasks(meta)
-  && !meta.runPause && !meta.focusQueue?.paused && meta.startAfter?.waiting !== true;
+  && !meta.runPause && !meta.focusQueue?.paused && !waitsOnRun(meta);
 
 // Routes that build nothing, as ui/run_relationships.py names them
 // (tests/test-run-presentation.js compares the two).
@@ -204,8 +216,9 @@ export const externalReviewAuthor = meta => !isExternalReview(meta) ? ''
 // A readable name for a model id, such as "Claude Opus 5.5" for
 // claude-opus-5-5. Unrecognised ids come back as they are.
 export function modelLabel(model) {
-  if (typeof model !== 'string' || !model.trim() || model === 'unknown') return '';
+  if (typeof model !== 'string') return '';
   const slug = model.trim().replace(/^(?:anthropic|openai)\//, '');
+  if (!slug || slug === 'unknown' || slug === '<synthetic>') return '';
   if (slug === 'claude-code') return 'Claude Opus 5.5';
   const gpt = slug.match(/^gpt-(\d+(?:\.\d+)?)-(astra|sol|luna|terra)$/);
   if (gpt) return `GPT ${gpt[1]} ${gpt[2][0].toUpperCase()}${gpt[2].slice(1)}`;
@@ -226,10 +239,29 @@ export function modelLabel(model) {
 // plan, or the first step started. The build is the run Orc shows: one
 // sidebar row and one page, whose Chat opens with the plan's conversation and
 // whose Plan tab reads the plan. `list` is the run list both are in.
+const listByIdCache = new WeakMap();
+function findInRunList(list, id) {
+  if (!Array.isArray(list) || !id) return null;
+  const len = list.length;
+  if (len <= 16) return list.find(candidate => candidate.id === id) || null;
+  const first = list[0], last = list[len - 1];
+  let cached = listByIdCache.get(list);
+  if (!cached || cached.len !== len || cached.first !== first || cached.last !== last) {
+    const map = new Map();
+    for (let i = 0; i < len; i++) {
+      const item = list[i];
+      if (item?.id) map.set(item.id, item);
+    }
+    cached = { len, first, last, map };
+    listByIdCache.set(list, cached);
+  }
+  return cached.map.get(id) || null;
+}
+
 export function pairedPlanOf(run, list) {
   const meta = run?.meta || {};
   if (meta.planMerged !== true || !meta.planRunId) return null;
-  return list.find(candidate => candidate.id === meta.planRunId) || null;
+  return findInRunList(list, meta.planRunId);
 }
 // The plan a run came from, while Orc still lists it: the build Start work
 // launched, a step started from the plan, and runs nested under them such as
@@ -239,11 +271,11 @@ export function pairedPlanOf(run, list) {
 export function planOf(run, list) {
   const id = run?.meta?.planRunId;
   if (!id || id === run.id || isPlanningRun(run.meta)) return null;
-  return list.find(candidate => candidate.id === id) || null;
+  return findInRunList(list, id);
 }
 export function pairedBuildOf(run, list, byId = null) {
   const id = run?.meta?.planBuildRunId;
-  const build = id ? (byId ? byId.get(id) : list.find(candidate => candidate.id === id)) : null;
+  const build = id ? (byId ? byId.get(id) : findInRunList(list, id)) : null;
   return build?.meta?.planMerged === true && build.meta.planRunId === run.id ? build : null;
 }
 export const isLocalReviewClosed = meta => isLocalReviewRun(meta) && meta.outcome === 'review'
@@ -253,6 +285,11 @@ const reviewHasResult = meta => ['clean', 'flagged'].includes(meta.review?.state
 const isLocalReviewResultIn = meta => isLocalReviewRun(meta) && meta.status === 'awaiting-gate' && reviewHasResult(meta);
 const planningState = meta => (meta && meta.planning && typeof meta.planning === 'object') ? meta.planning : {};
 export const isPlanningComplete = meta => isPlanningRun(meta) && planningState(meta).state === 'complete';
+// Orc has taken notes on the finished plan and not answered them yet
+// (`planRevising` from the host, scan() in ui/serve.py).
+export const isPlanRevising = meta => isPlanningComplete(meta) && meta.planRevising === true
+  && !isPlanningClosed(meta) && meta.status !== 'cancelled';
+const PLAN_REVISING_LABEL = 'Revising plan';
 // A plan run that Start work carried on into its build, in place
 // (continue_plan in ui/run_relationships.py): a change run now, which keeps
 // its own plan in a Plan tab.
@@ -361,6 +398,7 @@ export const busyLabel = meta => (isDraftingPlan(meta) ? 'Planning' : RUN_STATE_
 const planningLabel = meta => {
   const state = planningState(meta);
   if (isPlanningClosed(meta)) return 'Plan closed';
+  if (isPlanRevising(meta)) return PLAN_REVISING_LABEL;
   if (state.state === 'complete') return 'Plan ready';
   return state.round ? `Planning round ${state.round}` : 'Planning';
 };
@@ -448,6 +486,14 @@ export const prHasUnpushedCommits = meta => prPushPending(meta)
 // (ui/pr_body_sync.py): Update PR body puts them on it.
 export const prBodyPending = meta => hasOpenPullRequest(meta) && meta.prBody?.pending === true
   && typeof meta.prBody.digest === 'string';
+// The open PR's screenshots predate UI commits on its branch
+// (ui/shots_freshness.py): the one line the round card and done bar show.
+// The server sets it only for an open PR, a round waiting on its push included.
+export function shotsStaleText(meta) {
+  const commits = meta.prState !== 'closed' && hasPrLink(meta) ? meta.shotsStale?.commits : 0;
+  if (!Number.isInteger(commits) || commits < 1) return '';
+  return `Screenshots predate ${commits} UI commit${commits === 1 ? '' : 's'}.`;
+}
 export const isOpenConversation = (meta, files = []) => isQuestionRun(meta, files)
   || hasOpenPullRequest(meta)
   || (meta.status === 'complete' && meta.parentCompletion?.schemaVersion === 1
@@ -486,6 +532,15 @@ export const mergeWrappingUp = (meta, now = Date.now()) => {
   const until = mergeWrappingUpUntil(meta);
   return until !== null && now < until;
 };
+// While a shipped run merges, and while its session wraps up after the merge,
+// the Ship slot keeps a disabled button saying so where Merge or Open PR sat.
+// The label, or '' when the run is not merging.
+export const shipMergingLabel = (meta, now = Date.now()) => {
+  if (meta?.lifecycleVersion !== 4 || isOrchestrationWorker(meta)) return '';
+  if (meta.status === 'merging-to-parent') return 'Merging to parent…';
+  return meta.status === 'merging' || mergeWrappingUp(meta, now) ? 'Merging…' : '';
+};
+export const shipMergingButtonHtml = label => `<orc-button class="ship-merging" variant="primary" size="compact" disabled>${label}</orc-button>`;
 export const showsMergedTerminalLabel = (meta, now = Date.now()) => meta.status === 'merged'
   && meta.sessionAlive === true && !mergeWrappingUp(meta, now);
 export const doneSettled = (meta, now = Date.now()) => meta.status === 'merged' && !mergeWrappingUp(meta, now);
@@ -596,7 +651,7 @@ const ACTIVE_PHASE_LABELS = {
 // longer "Reviewing" — the answers are being applied. gatedPhases is written
 // by bin/orc-ui + the gate-link hook at every awaiting-gate flip.
 const GATED_ACTIVE_LABELS = {
-  plan: 'Revising plan',
+  plan: PLAN_REVISING_LABEL,
   mvp: 'Applying MVP feedback', review: 'Applying review fixes',
   qa: 'Applying QA picks',
 };
@@ -638,50 +693,69 @@ export function prAddressBlocker(meta, sending = false) {
 export const prAddressRequest = item => `Address the review feedback from ${item.who} on PR #${item.number}`
   + `${/^https:\/\//.test(item.url || '') ? ` (${item.url})` : ''}. Take only ${item.who}’s comments.`;
 // Settings > Projects > Ship action > Push to a PR (serve.py pr_push_action):
-// one click pushes the commits and answers the review comments, or pushes the
-// commits alone and leaves the replies for Push comments. The setting is the
-// default; the push button's menu offers both for one click
-// (serve.py PR_PUSH_CHOICES says the same).
+// one click pushes the commits, answers the review comments and asks the PR's
+// review bot for a fresh review; pushes and answers; or pushes the commits
+// alone and leaves the replies for Push comments. The setting is the default;
+// the push button's menu picks any choice for its next press (serve.py
+// pr_push_choices says the same). The first needs a review bot that takes a
+// request comment: index.html's ORC_REVIEW_REQUEST holds its name and that
+// comment, and it leads when there is one. `{reviewer}` in a line is its name.
+export const PR_PUSH_REREVIEW = 'everything-and-rereview';
 export const PR_PUSH_ACTIONS = [
+  { value: PR_PUSH_REREVIEW, label: 'Push everything & re-review', line: 'Push, reply, then ask {reviewer} to review again' },
   { value: 'comments-and-commits', label: 'Push comments & commits', line: 'Push, then reply to the review comments' },
   { value: 'commits', label: 'Push commits', line: 'Push only; replies wait for Push comments' },
 ];
+// The default without a review bot to ask.
 export const DEFAULT_PR_PUSH_ACTION = 'comments-and-commits';
-export const knownPrPushAction = value => (PR_PUSH_ACTIONS.some(action => action.value === value) ? value : DEFAULT_PR_PUSH_ACTION);
+export const reviewRequestName = () => globalThis.ORC_REVIEW_REQUEST?.name || null;
+// The push choices on offer, the default first, each line naming the reviewer.
+export const prPushActions = (reviewer = reviewRequestName()) => PR_PUSH_ACTIONS
+  .filter(action => reviewer || action.value !== PR_PUSH_REREVIEW)
+  .map(action => ({ ...action, line: action.line.replace('{reviewer}', reviewer || 'the reviewer') }));
+export const defaultPrPushAction = () => prPushActions()[0].value;
+export const knownPrPushAction = value => (prPushActions().some(action => action.value === value) ? value : defaultPrPushAction());
 export const prPushActionLabel = value => PR_PUSH_ACTIONS.find(action => action.value === knownPrPushAction(value)).label;
-// Both push choices for the push button's menu, the Settings default ticked.
-export const prPushChoices = (choice = globalThis.ORC_PR_PUSH_ACTION) => PR_PUSH_ACTIONS.map(action =>
+// Every push choice on offer for the push button's menu, the Settings default ticked.
+export const prPushChoices = (choice = globalThis.ORC_PR_PUSH_ACTION) => prPushActions().map(action =>
   ({ ...action, isDefault: action.value === knownPrPushAction(choice) }));
 // The button that pushes this run's unpushed commits, for `choice` (the
-// Settings default unless a menu pick names the other): what it says, whether
-// it also posts the round's unposted replies, and whether its menu offers both
-// choices. A review round with no replies left pushes the same either way, so
-// it stays a plain Push to PR.
+// Settings default unless a menu pick names another): what it says, whether
+// it also posts the round's unposted replies, whether it then asks the review
+// bot for a fresh review, and whether its menu offers every choice. A review
+// round with no replies left pushes the same either way unless there is a
+// review bot to ask, so it stays a plain Push to PR.
 export function prPushButton(meta, choice = globalThis.ORC_PR_PUSH_ACTION) {
   const value = knownPrPushAction(choice);
   const hasReplies = prRoundHasReplies(meta);
-  if (prPushPending(meta) && !hasReplies) return { value, choosable: false, postReplies: false, label: 'Push to PR' };
-  return { value, choosable: true, postReplies: hasReplies && value === 'comments-and-commits', label: prPushActionLabel(value) };
+  if (prPushPending(meta) && !hasReplies && !reviewRequestName()) {
+    return { value, choosable: false, postReplies: false, requestReview: false, label: 'Push to PR' };
+  }
+  return { value, choosable: true, postReplies: hasReplies && value !== 'commits',
+    requestReview: value === PR_PUSH_REREVIEW, label: prPushActionLabel(value) };
 }
 // What the push button asks the session when Orc cannot push the round itself.
 // With no round on record, Push comments & commits still means answering the
 // review comments the commits fix. Push commits says so outright, since the
 // session's own hint follows the Settings default.
 export function prPushRequest(runId, meta, choice = globalThis.ORC_PR_PUSH_ACTION) {
-  const { value, postReplies } = prPushButton(meta, choice);
+  const { value, postReplies, requestReview } = prPushButton(meta, choice);
+  // serve.py pr_push_review_text says the same.
+  const review = requestReview
+    ? `, then ask ${reviewRequestName()} for a fresh review by posting \`${globalThis.ORC_REVIEW_REQUEST.comment}\` on the PR` : '';
   if (prPushPending(meta)) {
-    return `PR action (${runId}): push feedback fixes${postReplies ? ' and post replies' : ''}`;
+    return `PR action (${runId}): push feedback fixes${postReplies ? ' and post replies' : ''}${review}`;
   }
   const pr = meta.prUrl || meta.prUrls?.[0];
   const push = `Push ${meta.branch || 'this run\'s branch'} to its PR${pr ? ` (${pr})` : ''}`;
-  if (postReplies) return `${push}, then post the review round's replies.`;
+  if (postReplies) return `${push}, then post the review round's replies${review}.`;
   if (value === 'commits') return `${push}: commits only, leave the review comments for Push comments.`;
-  return `${push}, then reply to and react 👍 on the review comments those commits fix (Push comments & commits).`;
+  return `${push}, then reply to and react 👍 on the review comments those commits fix${review} (${prPushActionLabel(value)}).`;
 }
 export const isProjectRedirect = meta => meta?.status === 'cancelled'
   && /^redirected to standalone orc-init: \/\S/.test(meta.cancelReason || '');
 export function runPauseActions(meta) {
-  if (isReadOnlyRun(meta) || meta.route === 'orchestration-worker' || meta.startAfter?.waiting
+  if (isReadOnlyRun(meta) || meta.route === 'orchestration-worker' || waitsOnRun(meta)
       || meta.phase === 'done' || meta.mergeQueued || !['running', 'awaiting-gate', 'escalated'].includes(meta.status)) return [];
   return [
     ...(meta.runPause ? [{ key: 'resume', label: 'Resume run' }] : []),
@@ -719,7 +793,22 @@ const merging = (detail, want = '') => ({ ...state('working', detail, 'Merging',
 // What a run rests at between turns. While its agent works the run reads
 // Working instead, and goes back to this label when the turn ends.
 const RESTING_KEYS = ['ready', 'started', 'blocked', 'idle'];
-const restingDetail = own => (own.label === RUN_STATE_LABELS[own.key] && !own.want && own.detail) || stateText(own);
+// A run that rests at Needs you says nothing of it while it works: the ask may
+// be gone by the time the turn ends.
+const restingDetail = own => own.key === 'blocked' ? ''
+  : (own.label === RUN_STATE_LABELS[own.key] && !own.want && own.detail) || stateText(own);
+// How long the run list trusts a queued Needs you check (ui/needs_you_check.py)
+// to start and answer before it shows the old ask again.
+const NEEDS_YOU_CHECK_MS = 30 * 60 * 1000;
+// Orc asked this run's agent whether its old Needs you still stands, and it
+// has not answered yet.
+export function needsYouCheckPending(meta, now = Date.now()) {
+  const check = meta?.needsYouCheck;
+  if (meta?.status !== 'escalated' || !check || typeof check !== 'object' || check.checkedAt) return false;
+  if ((check.escalatedAt ?? null) !== (meta.escalation?.escalatedAt ?? null)) return false;
+  const queued = Date.parse(check.queuedAt);
+  return Number.isFinite(queued) && now - queued < NEEDS_YOU_CHECK_MS;
+}
 // The host's read of the reviews on a run's open PR (ui/pr_updates.py).
 export const prReview = meta => meta?.prReview || null;
 export const prNeedsAttention = meta => prReview(meta)?.attention === true;
@@ -829,6 +918,7 @@ function ownRunState(meta, files = [], now = Date.now(), { pending = false } = {
         'Started', `${meta.planProgress.started} of ${meta.planProgress.steps} steps`)
       : state('started', 'Work started');
   }
+  if (isPlanRevising(meta)) return state('working', 'Orc is revising the plan from your notes.', PLAN_REVISING_LABEL);
   if (isPlanningComplete(meta)) return state('ready', '', 'Plan ready');
   if (Object.prototype.hasOwnProperty.call(meta, 'outcome')) return state('done');
   // A live headless turn is still reporting the result, so the run is not done yet.
@@ -869,8 +959,8 @@ function ownRunState(meta, files = [], now = Date.now(), { pending = false } = {
     const files = Array.isArray(meta.mergeQueueConflict?.files) ? meta.mergeQueueConflict.files : [];
     const detail = meta.mergeQueueConflict
       ? (files.length
-        ? `Will conflict with main in ${files.slice(0, 3).join(', ')}. Orc resolves it at the front.`
-        : 'Will conflict with main. Orc resolves it at the front.')
+        ? `Will conflict with main in ${files.slice(0, 3).join(', ')}. Fixed before merging.`
+        : 'Will conflict with main. Fixed before merging.')
       : finalReadyLabel(meta);
     return merging(detail, want);
   }
@@ -878,6 +968,11 @@ function ownRunState(meta, files = [], now = Date.now(), { pending = false } = {
   if (meta.startAfter?.waiting === true && meta.status === 'running') {
     const targetTitle = meta.startAfter.title || meta.startAfter.runId || 'earlier run';
     return state('paused', `Starts after ${targetTitle}`, 'Waits for', targetTitle, { join: ' ' });
+  }
+  const wait = runWait(meta);
+  if (wait) {
+    const want = wait.runs.length === 1 ? (wait.runs[0].title || wait.runs[0].runId) : `${wait.runs.length} runs`;
+    return state('paused', `Waiting for ${waitRunNames(wait)} to merge. Orc continues it then.`, 'Waits for', want, { join: ' ' });
   }
   // orc-ship-hold: a reopened decision took the branch off Ship until it is ready again.
   // While the run is still building or working it is not waiting on you, so it reads like any other working run.
@@ -888,6 +983,9 @@ function ownRunState(meta, files = [], now = Date.now(), { pending = false } = {
   }
   if (isConflictResolutionPending(meta) && !meta.pendingQuestion && !showsWaitingOnYou(meta)) {
     return merging(conflictResolutionWaitingText(meta), meta.mergeWaitingOn?.title ? 'waiting' : 'resolving conflict');
+  }
+  if (needsYouCheckPending(meta, now)) {
+    return state('working', 'Orc is checking this still needs you before showing it again.', 'Checking', 'still needed?');
   }
   if (meta.status === 'escalated') {
     // bin/orc-escalate records what the run is waiting on.

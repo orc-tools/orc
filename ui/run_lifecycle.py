@@ -186,3 +186,29 @@ def write_locked(path, meta, *, caller, expected=None, original_bytes=None, rece
             if key not in meta or meta[key] != item:
                 meta[key] = item
         meta.original = copy.deepcopy(value)
+
+
+MODEL_SOURCES = {"self-report", "requested", "inherited"}
+
+
+def record_models(run_dir, entries):
+    """Append one or more (phase, role, model, source) rows to subagentModels."""
+    normalized = []
+    for phase, role, model, source in entries:
+        if not phase or not role or not model:
+            raise ValueError("phase, role, and model must be non-empty")
+        if source not in MODEL_SOURCES:
+            raise ValueError(f"source must be one of {sorted(MODEL_SOURCES)}, got: {source}")
+        normalized.append((phase, role, model, source))
+    meta_path = os.path.join(os.fspath(run_dir), "meta.json")
+    with open(meta_path) as handle:
+        value = json.load(handle)
+    if not isinstance(value, dict):
+        raise ValueError("expected a JSON object")
+    meta = Snapshot(value)
+    subagent_models = meta.setdefault("subagentModels", {})
+    for phase, role, model, source in normalized:
+        subagent_models.setdefault(phase, []).append(
+            {"role": role, "model": model, "source": source}
+        )
+    write_meta(meta_path, meta, caller="orc-record-model")

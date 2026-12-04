@@ -1,4 +1,5 @@
 import { launchToggleTooltip } from './control-tooltip.js';
+import { PHONE_MEDIA } from './layout-media.js';
 
 class OrcCloudToggle extends HTMLElement {
   constructor() {
@@ -17,7 +18,7 @@ class OrcCloudToggle extends HTMLElement {
         input:checked + label svg { stroke: var(--yellow); }
         input:focus-visible + label { outline: var(--orc-focus-ring, 2px solid var(--focus, var(--green))); outline-offset: 2px; }
         input[aria-disabled="true"] + label { opacity: .45; cursor: not-allowed; }
-        @media (max-width: 700px) { label { width: 44px; height: 44px; } }
+        @media ${PHONE_MEDIA} { label { width: 44px; height: 44px; } }
         label { transition: background-color .15s ease-out, border-color .15s ease-out, color .15s ease-out; }
         @media (forced-colors: active) {
           input:checked + label { border-color: Highlight; background: Highlight; }

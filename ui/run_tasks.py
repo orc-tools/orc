@@ -72,6 +72,32 @@ ARCHIVE_DIR = "tasks-archive"
 # misses tasks.json reads at most one archive. Not a valid run id, so it never
 # names a parent's archive.
 ARCHIVE_INDEX = ".index.json"
+_TERMINAL_POLICY_STATUSES = frozenset({"merged", "merged-to-parent", "cancelled", "failed", "complete"})
+_CLEANED_TEMP_DIRS = set()
+_CLEANED_TEMP_LOCK = threading.Lock()
+
+
+def _cleanup_stale_temps(config_dir):
+    """Remove orphaned .tasks.*.tmp files left by interrupted atomic writes.
+    Callers hold .tasks.lock so no active writer owns a temp file."""
+    key = os.path.realpath(str(config_dir))
+    with _CLEANED_TEMP_LOCK:
+        if key in _CLEANED_TEMP_DIRS:
+            return
+    try:
+        with os.scandir(config_dir) as entries:
+            for entry in entries:
+                if (entry.name.startswith(".tasks.") and entry.name.endswith(".tmp")
+                        and not entry.is_symlink()):
+                    try:
+                        if entry.is_file(follow_symlinks=False):
+                            os.unlink(entry.path)
+                    except OSError:
+                        pass
+    except OSError:
+        return
+    with _CLEANED_TEMP_LOCK:
+        _CLEANED_TEMP_DIRS.add(key)
 
 
 def _now():
@@ -345,7 +371,17 @@ def configure(config_dir, parent_id, enabled):
 
 def policy(config_dir, parent_id):
     _parent(parent_id)
-    return copy.deepcopy(_shared(config_dir)["policies"].get(parent_id, {"enabled": False}))
+    stored = _shared(config_dir)["policies"].get(parent_id)
+    if isinstance(stored, dict):
+        return copy.deepcopy(stored)
+    if _archive_path(config_dir, parent_id).is_file():
+        try:
+            archived = _archived(config_dir, parent_id).get("policy")
+            if isinstance(archived, dict):
+                return copy.deepcopy(archived)
+        except ValueError:
+            pass
+    return {"enabled": False}
 
 
 def list_tasks(config_dir, parent_id):
@@ -685,6 +721,7 @@ def reconcile(config_dir, runs_dir, valid_question, child_lookup, turn_lookup=No
     that failed, such as on a provider rate limit, can exit 0 and leave the
     child's meta running, so only the turn says the worker stopped."""
     with _locked(config_dir) as store:
+        _cleanup_stale_temps(config_dir)
         for row in store["tasks"]:
             delivery = row.get("delivery") or {}
             if _delivery_state(row) == "sending" and not _alive(delivery.get("pid")):
@@ -715,7 +752,7 @@ def reconcile(config_dir, runs_dir, valid_question, child_lookup, turn_lookup=No
                 _observe_child(store, row, meta, run_dir, valid_question, turn_lookup)
             except (OSError, ValueError, TypeError):
                 continue
-        _prune(config_dir, store)
+        _prune(config_dir, store, runs_dir=runs_dir)
         return copy.deepcopy(store["tasks"])
 
 
@@ -761,11 +798,57 @@ def _settled(row, store, by_parent):
                      and _has_live_descendants(store, row['childRunId'], by_parent)))
 
 
-def _prune(config_dir, store):
+def _prune_policies(config_dir, store, runs_dir):
+    policies = store.get("policies")
+    if not policies or runs_dir is None:
+        return
+    active_parents = (
+        {row.get("parentRunId") for row in store["tasks"]}
+        | {row.get("parentRunId") for row in store.get("sendReceipts", [])}
+    )
+    runs_path = Path(runs_dir)
+    policy_filed = {}
+    for parent_id in list(policies):
+        if parent_id in active_parents or not valid_run_id(parent_id):
+            continue
+        run_dir = runs_path / parent_id
+        if run_dir.is_symlink():
+            continue
+        meta_path = run_dir / "meta.json"
+        if meta_path.is_symlink():
+            continue
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(meta, dict) or meta.get("status") not in _TERMINAL_POLICY_STATUSES:
+            continue
+        policy_row = policies[parent_id]
+        arch_path = _archive_path(config_dir, parent_id)
+        if arch_path.is_file():
+            try:
+                archive = _read_archive(arch_path)
+                if archive.get("policy") != policy_row:
+                    archive["policy"] = policy_row
+                    _replace(arch_path, archive)
+                    policy_filed[parent_id] = _archive_signature(config_dir, parent_id)
+            except (OSError, ValueError):
+                continue
+        del policies[parent_id]
+    if policy_filed and _index_path(config_dir).is_file():
+        try:
+            index = copy.deepcopy(_indexed(config_dir, True))
+            index["signatures"].update(policy_filed)
+            _replace(_index_path(config_dir), index)
+        except (OSError, ValueError):
+            pass
+
+
+def _prune(config_dir, store, runs_dir=None):
     """Move settled tasks and acknowledged send receipts into their parents'
-    archives. The archives and then the index are written before anything
-    leaves the store, so a failed write leaves a row in both, and the
-    store's copy wins."""
+    archives, and prune policies for finished parents with no live tasks.
+    The archives and then the index are written before anything leaves the
+    store, so a failed write leaves a row in both, and the store's copy wins."""
     by_parent = _by_parent(store)
     moving = {}
     for row in store['tasks']:
@@ -795,24 +878,25 @@ def _prune(config_dir, store):
             continue
         filed.append((parent_id, tasks, receipts, signature))
         moved.update(id(row) for row in tasks + receipts)
-    if not moved:
-        return
-    try:
-        index = copy.deepcopy(_indexed(config_dir, True))
-        for parent_id, tasks, receipts, signature in filed:
-            index['signatures'][parent_id] = signature
-            for row in tasks:
-                if valid_run_id(row.get('childRunId')):
-                    index['children'][row['childRunId']] = parent_id
-            for key, rows in (('requests', tasks), ('sends', receipts)):
-                held = set(index[key].get(parent_id, ())) | {row['requestId'] for row in rows}
-                index[key][parent_id] = sorted(held)
-        _replace(_index_path(config_dir), index)
-    except (OSError, ValueError):
-        return
-    store['tasks'] = [row for row in store['tasks'] if id(row) not in moved]
-    if 'sendReceipts' in store:
-        store['sendReceipts'] = [row for row in store['sendReceipts'] if id(row) not in moved]
+    if moved:
+        try:
+            index = copy.deepcopy(_indexed(config_dir, True))
+            for parent_id, tasks, receipts, signature in filed:
+                index['signatures'][parent_id] = signature
+                for row in tasks:
+                    if valid_run_id(row.get('childRunId')):
+                        index['children'][row['childRunId']] = parent_id
+                for key, rows in (('requests', tasks), ('sends', receipts)):
+                    held = set(index[key].get(parent_id, ())) | {row['requestId'] for row in rows}
+                    index[key][parent_id] = sorted(held)
+            _replace(_index_path(config_dir), index)
+        except (OSError, ValueError):
+            _prune_policies(config_dir, store, runs_dir)
+            return
+        store['tasks'] = [row for row in store['tasks'] if id(row) not in moved]
+        if 'sendReceipts' in store:
+            store['sendReceipts'] = [row for row in store['sendReceipts'] if id(row) not in moved]
+    _prune_policies(config_dir, store, runs_dir)
 
 
 def _can_deliver(row):
@@ -844,10 +928,6 @@ def finish_delivery(config_dir, parent_id, task_id, attempt_id, error=None):
                         "finish_delivery", **details)
         row["updatedAt"] = _now()
         return copy.deepcopy(row)
-
-
-def all_tasks(config_dir):
-    return copy.deepcopy(_shared(config_dir)['tasks'])
 
 
 def task_by_child(config_dir, child_id):

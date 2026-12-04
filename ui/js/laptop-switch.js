@@ -72,7 +72,6 @@ export function laptopLookColour(computed) {
 
 const PULL_MS = 520;
 const PULL_EASE = 'cubic-bezier(.45, 0, .15, 1)';
-const LEAVE_SLOW_MS = 4000;
 // A navigation can end without replacing this page, which would leave the
 // cover up for good.
 const LEAVE_GIVE_UP_MS = 15000;
@@ -139,7 +138,6 @@ export function leaveForLaptop({ name, asleep, href, putBadgeBack }) {
     location.href = href;
     return;
   }
-  const cancelButton = $('laptop-switch-cancel');
   const cameFrom = document.activeElement;
   const ticket = { to: name, asleep: !!asleep, at: Date.now() };
   const timers = [];
@@ -148,7 +146,6 @@ export function leaveForLaptop({ name, asleep, href, putBadgeBack }) {
     const { transition } = departure;
     departure = null;
     timers.forEach(clearTimeout);
-    cancelButton.removeEventListener('click', onCancel);
     window.stop();
     transition?.skipTransition();
     window.orcLaptopCover.clear();
@@ -160,13 +157,11 @@ export function leaveForLaptop({ name, asleep, href, putBadgeBack }) {
   departure = { cancel };
   const look = coverLook();
   const raiseCover = () => {
-    window.orcLaptopCover.paint(ticket, onCancel);
+    window.orcLaptopCover.paint(ticket, { onEscape: onCancel, onCancel, since: ticket.at });
     cover.focus();
   };
   const waiting = () => { pageRoot.dataset.laptopSwitch = 'wait'; };
   const navigate = () => { location.href = laptopSwitchUrl(href, { ...ticket, look }); };
-  cancelButton.addEventListener('click', onCancel);
-  timers.push(setTimeout(() => cover.classList.add('is-slow'), LEAVE_SLOW_MS));
   timers.push(setTimeout(() => cancel(`Couldn’t open ${name}. Try again.`), LEAVE_GIVE_UP_MS));
   if (withoutMotion()) {
     raiseCover();

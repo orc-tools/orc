@@ -1,5 +1,5 @@
-import { LABELS, esc, externalizeLinks, fileUrl, highlightSeverity, resolveRelativeUrls, runState, runs, stateText, styleTldrs, versionedFileUrl } from './core.js';
-import { artifactHtml } from './diff.js';
+import { LABELS, esc, externalizeLinks, fileUrl, highlightSeverity, keepRecent, resolveRelativeUrls, runState, runs, stateText, styleTldrs, versionedFileUrl } from './core.js';
+import { artifactHtml } from './markdown-render.js';
 import { evalsParentOf } from './evals-family.js';
 
 export const EVALS_REPORT = 'evals-report.md';
@@ -339,6 +339,7 @@ export function evalsVerdictHtml(verdict, evals, runList) {
 }
 
 const DIMENSION_NAMES = { asked: 'Did what was asked', correctness: 'Correctness and proof', scope: 'Scope', quality: 'Code quality', ui: 'UI evidence' };
+const EVIDENCE_OPEN_MAX = 64;
 const evidenceOpen = new Map(); // parent run id -> "index:dimension"
 
 // The judge's 1 to 5 on each rubric dimension, in the board's order. Each
@@ -442,7 +443,7 @@ export function mountEvalsPage(run, host, onAction) {
     if (!score) return;
     const id = page.dataset.run;
     const key = score.dataset.evalsScore;
-    evidenceOpen.set(id, evidenceOpen.get(id) === key ? '' : key);
+    keepRecent(evidenceOpen, id, evidenceOpen.get(id) === key ? '' : key, EVIDENCE_OPEN_MAX);
     paintEvalsLead(lead, runs.find(entry => entry.id === id) || run);
   });
   return updateEvalsPage(run, page);
@@ -503,6 +504,8 @@ export async function updateEvalsPage(run, page) {
 // report starts.
 const COMPARE_PATCH_BYTES = 512 * 1024;
 const COMPARE_LINES = 400;
+const COMPARE_CHOICE_MAX = 64;
+const COMPARE_DATA_MAX = 32;
 const compareChoice = new Map(); // parent run id -> { child, view }
 const compareData = new Map(); // child run id -> { key, patch, shots, checks }
 
@@ -572,9 +575,12 @@ const fileKey = (run, path) => {
 function compareFacts(run, redraw) {
   const key = ['diff.patch', 'shots/manifest.json', 'delivery-authority.json'].map(path => fileKey(run, path)).join('|');
   const known = compareData.get(run.id);
-  if (known?.key === key) return known;
+  if (known?.key === key) {
+    keepRecent(compareData, run.id, known, COMPARE_DATA_MAX);
+    return known;
+  }
   const entry = { key, loading: true, patch: null, truncated: false, shots: [], checks: null };
-  compareData.set(run.id, entry);
+  keepRecent(compareData, run.id, entry, COMPARE_DATA_MAX);
   const has = path => (run.files || []).some(file => file.path === path);
   const read = (path, parse, headers) => (has(path)
     ? fetch(fileUrl(run.id, path), headers ? { headers } : undefined).then(response => (response.ok ? parse(response) : null)).catch(() => null)
@@ -664,7 +670,7 @@ function renderEvalsCompare(host, parent) {
       if (event.target.closest('.evals-compare-pick')) choice.child = value;
       else if (event.target.closest('.evals-compare-view')) choice.view = value;
       else return;
-      compareChoice.set(id, choice);
+      keepRecent(compareChoice, id, choice, COMPARE_CHOICE_MAX);
       host.paintCompare(true);
     });
   }

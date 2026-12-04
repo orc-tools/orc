@@ -114,7 +114,12 @@ def _trash_target(name: str) -> str:
 def delete(root: str, place: str, path) -> str:
     """Moves the asset to the Trash on a Mac and deletes it elsewhere. Answers
     "trash" or "deleted"."""
-    full = _changeable(root, place, path)
+    return trash(_changeable(root, place, path))
+
+
+def trash(full: str) -> str:
+    """Moves the file at `full` to the Trash on a Mac and deletes it
+    elsewhere. Answers "trash" or "deleted"."""
     try:
         if sys.platform == "darwin":
             if os.access(TRASH_TOOL, os.X_OK):

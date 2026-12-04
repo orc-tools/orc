@@ -10,6 +10,7 @@ import threading
 import time
 
 import integrations
+from github_cli import is_auth_error
 from settings_backup import gh_path
 
 ACCOUNT_TTL = 300
@@ -30,6 +31,9 @@ _REPO = re.compile(
 _LOCK = threading.Lock()
 _ACCOUNT = (0.0, None)
 _ACCOUNT_GEN = 0
+# True only while gh's last answer said it has no sign-in. A timeout or a
+# network error leaves it False: Orc does not know, so it warns of nothing.
+_SIGNED_OUT = False
 _REPOS = (0.0, None)
 _ORIGINS = {}
 
@@ -79,38 +83,55 @@ def cached_account_state():
 
 def set_account(login):
     """Record a known GitHub login (or ``None``) and advance the generation."""
-    global _ACCOUNT, _ACCOUNT_GEN
+    global _ACCOUNT, _ACCOUNT_GEN, _SIGNED_OUT
     normalized = login.strip() if isinstance(login, str) and login.strip() else None
     with _LOCK:
         _ACCOUNT = (time.monotonic(), normalized)
         _ACCOUNT_GEN += 1
+        _SIGNED_OUT = normalized is None
         return normalized
 
 
 def clear_account_cache():
     """Forget any cached GitHub login so the next check asks ``gh`` again."""
-    global _ACCOUNT, _ACCOUNT_GEN
+    global _ACCOUNT, _ACCOUNT_GEN, _SIGNED_OUT
     with _LOCK:
         _ACCOUNT = (0.0, None)
         _ACCOUNT_GEN += 1
+        _SIGNED_OUT = False
 
 
 def account(refresh=False):
     """The GitHub login gh is signed in as, or None. A sign-in made after the
-    last look shows up within SIGNED_OUT_TTL seconds."""
-    global _ACCOUNT, _ACCOUNT_GEN
+    last look shows up within SIGNED_OUT_TTL seconds. When GitHub cannot be
+    asked (a timeout, a network error) the last known login stands, and
+    signed_out() stays False."""
+    global _ACCOUNT, _ACCOUNT_GEN, _SIGNED_OUT
     with _LOCK:
         checked, login = _ACCOUNT
         if not refresh and checked and time.monotonic() - checked < (ACCOUNT_TTL if login else SIGNED_OUT_TTL):
             return login
+    signed_out = False
     try:
         login = _gh('api', 'user', '--jq', '.login', timeout=15).strip() or None
-    except GithubError:
-        login = None
+    except GithubError as error:
+        signed_out = is_auth_error(str(error)) or 'HTTP 401' in str(error)
+        if not signed_out:
+            with _LOCK:
+                login = _ACCOUNT[1]
     with _LOCK:
         _ACCOUNT = (time.monotonic(), login)
+        _SIGNED_OUT = signed_out
         _ACCOUNT_GEN += 1
     return login
+
+
+def signed_out(refresh=False):
+    """True only when gh itself says it has no GitHub sign-in. A check that
+    could not reach GitHub is not a sign-out."""
+    login = account(refresh=refresh)
+    with _LOCK:
+        return login is None and _SIGNED_OUT
 
 
 def _row(line):

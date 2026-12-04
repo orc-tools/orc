@@ -78,8 +78,7 @@ started service or deletes a worktree. Foreign command/skill files are refused.
 
 First launch offers the bundled catalog; Settings manages both that catalog and
 explicitly installed external packages. Swamp is required so there is always a
-real fallback, and Skills is required because it is part of Orc. A required
-package is switched on at startup even where an older Orc had it off. A fresh unattended installation can select optional packages with
+real fallback. A required package is switched on at startup even where an older Orc had it off. A fresh unattended installation can select optional packages with
 `./install.sh --plugins=ocean` (empty `--plugins=` selects only the fallback).
 Without that flag, a fresh shell install completes default plugin setup
 automatically (required packages plus any marked `onByDefault`), and optional
@@ -87,21 +86,26 @@ plugins stay available in Settings. Existing registry choices survive
 reruns. Upgrades from before this registry retain the previously available bundled
 themes, including browser-local preferences.
 
-After setup, newly added bundled plugins install and enable automatically when
-Orc starts or installs. The registry remembers catalog IDs in `catalogSeen`, so
-disabling or removing a plugin sticks, even if it disappears from a release and
-returns later. Explicit setup choices, including `--plugins`, take precedence.
-On the first upgrade from a registry without catalog history, Orc records the
-current catalog without installing previously omitted optional plugins. Later
-catalog additions install by default, along with their missing dependencies. A
-disabled dependency stays disabled and blocks adoption until enabled. Custom
-packages outside the bundled
-catalog still use the explicit install command above.
+After setup, a newly added bundled plugin is off: it shows in Settings and
+stays off until someone switches it on there, or names it in an explicit
+`--plugins` choice. Being new to the catalog never turns a plugin on for
+people who already have Orc. The registry remembers catalog IDs in
+`catalogSeen`. On the first upgrade from a registry without catalog history,
+Orc records the current catalog without installing previously omitted optional
+plugins. Custom packages outside the bundled catalog still use the explicit
+install command above.
+
+An older Orc did switch new bundled plugins on. Rex came on that way, so the
+registry switches it off once where that is how it came on (it is listed in
+`upgradeAdopted` but sets no adoption flag) and records it in
+`unaskedAdoptionsUndone`, so switching it back on sticks.
 
 A bundled package that takes over behaviour core used to have sets
 `"adoptOnUpgrade": true`. A registry that finished setup before the package
 existed installs and enables it once, the next time Orc starts or installs, so
-the behaviour keeps working without a manual step. The registry records each
+the behaviour keeps working without a manual step, along with any missing
+dependencies; a disabled dependency stays disabled and blocks adoption until
+enabled. The registry records each
 adopted id in `upgradeAdopted`, so a later disable or removal sticks. A fresh
 default setup and an explicit `--plugins` choice record every
 such package without enabling the ones left out.
@@ -116,8 +120,7 @@ turning it off afterwards sticks. A required package is always on and takes no
 `onByDefault`.
 
 A package that only some machines were using sets `"adoptOnUpgradeIf"` to a
-home-relative file under `.orc/` instead. It is off for a new install and is
-not installed just for being new to the catalog; a machine where that file
+home-relative file under `.orc/` instead. It is off for a new install; a machine where that file
 exists (and is not empty) gets it installed and enabled once, recorded in
 `upgradeAdopted` like the rest. Tailscale uses `.orc/tailscale.json`, where
 core kept its saved routes.
@@ -610,16 +613,8 @@ the **Use it for** switches; **Share** joins the plan page's top right through
 
 ### Skills
 
-The bundled **Skills** package (`skills-manager`) is part of Orc: it is
-`required`, so it is always on and has no row under Settings → Plugins (a
-required package that is not a theme is not listed there). It manages user and
-project agent skills from the Skills tab of Settings (`#settings/skills`; old
-`#skills` links land there), keeping one canonical copy in
-`~/.orc/skills-manager/store` and atomic symlinks across Carbon
-(`~/.gemini/config/skills`), Codex (`~/.codex/skills`), Shared
-(`~/.agents/skills`), every active Claude Code login (`~/.claude/skills` and
-`~/.claude-*/skills`), and attached Orc projects. Paste a GitHub, `skills.sh`,
-`npx skills add`, raw `SKILL.md` or local path anywhere on that tab to add a
-skill, remove one with its row's bin (Undo is in the toast), repair drift or diverged edits across logins, and check or pull upstream
-updates on a daily schedule. It contributes the `orc-skills` CLI and the
-`skills-manager` skill; see [its README](skills-manager/README.md).
+Skills (`ui/skills_api.py`, `ui/skills_store.py`, `bin/orc-skills`, `skills/orc-skills/`) is built into Orc. It manages user and project agent skills from the Skills tab of Settings (`#settings/skills`; old `#skills` and `#settings/plugin/skills-manager` links land there), keeping one canonical copy in `~/.orc/skills-manager/store` and atomic symlinks across Carbon (`~/.gemini/config/skills`), Codex (`~/.codex/skills`), Shared (`~/.agents/skills`), every active Claude Code login (`~/.claude/skills` and `~/.claude-*/skills`), and attached Orc projects. Paste a GitHub, `skills.sh`, `npx skills add`, raw `SKILL.md` or local path anywhere on that tab to add a skill, remove one with its row's bin (Undo is in the toast), repair drift or diverged edits across logins, and check or pull upstream updates on a daily schedule.
+
+### Files browser
+
+Files browser (`ui/files_browser_api.py`, `ui/file_actions.py`, `ui/js/files-panel.js`) is built into Orc. It backs the Files tab of the run side panel and configures editor and custom-script actions under Settings → General (`#settings/general/file-actions`).

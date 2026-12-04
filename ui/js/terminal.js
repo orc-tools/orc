@@ -1,9 +1,10 @@
 
 import { chatComposerReady, focusChatComposer } from './panel-navigation.js';
-import { $, runs, announce, holdInert, toast } from './core.js';
+import { $, runs, runById, announce, holdInert, toast } from './core.js';
 import { canChangeScreen, changeScreen } from './screen-change.js';
 import { bindContextMenu, hideContextMenu, placeContextMenu } from './context-menu.js';
 import { terminalTree, terminalTreeRows } from './terminal-tree.js';
+import { esc } from './dom-text.js';
 import { SHORTCUT_IS_MAC, shortcutMatches } from './shortcuts.js';
 
 // Phosphor terminal-window, light weight — the header chip's glyph.
@@ -31,6 +32,8 @@ export function toggleTerminal() { terminalToggle(); }
   // the browser fetches it only once a terminal measures it.
   const FONT = '"JetBrains Mono Nerd Font Mono"';
   const NO_SCOPE = 'Pick a project to use its terminal.';
+  const RECONNECT_DELAYS = [500, 1000, 2000, 3000, 5000];
+  const MAX_RECONNECT_ATTEMPTS = 10;
 
   let lib = null;
   let loading = null;
@@ -54,6 +57,11 @@ export function toggleTerminal() { terminalToggle(); }
   let herdrSessionTabs = 0;
   // Every workspace of the session, for the maximised terminal's sidebar.
   let herdrWorkspaces = [];
+  // What fills the daemon's terminal slot, herdr or a plugin's multiplexer
+  // such as Rex, and how its client draws: whether it puts its own tab row
+  // on the top line, runs its own mouse UI, ends its session with the last
+  // tab, and has an app of its own to open. herdr's ways until the daemon says.
+  let provider = null;
   // Bumped whenever the tabs are rebuilt, so a reply for the old ones is dropped.
   let generation = 0;
   // The maximised stage, and where focus returns when it closes.
@@ -134,7 +142,8 @@ export function toggleTerminal() { terminalToggle(); }
   // (#new, #settings, #tickets…) has no checkout to open a shell in.
   function currentRunId() {
     const id = decodeURIComponent(location.hash.slice(1).split('/')[0] || '');
-    return id && runs.some(run => run.id === id) ? id : null;
+    const found = id && (typeof runById === 'function' ? runById(id) : runs.find(r => r.id === id));
+    return found ? id : null;
   }
 
   // The page's scope: its run, or outside a run the root of the project the
@@ -157,6 +166,14 @@ export function toggleTerminal() { terminalToggle(); }
   // shell tabs Orc opened when herdr could not take a command.
   function herdrEntry() { return tabs.find(tab => tab.kind === 'herdr'); }
   function herdrMode() { return Boolean(herdrEntry()); }
+  function providerLabel() { return provider?.label || 'herdr'; }
+  function clientDrawsTabRow() { return provider?.drawsTabRow !== false; }
+  function clientOwnsMouse() { return provider?.ownsMouse !== false; }
+  function lastTabEndsSession() { return provider?.endsWithLastTab !== false; }
+  function opensApp() { return provider?.opensApp === true; }
+  function setProvider(next) {
+    if (next && typeof next === 'object') provider = next;
+  }
   function shownWorkspace() { return herdrWorkspaces.find(item => item.focused) || null; }
 
   function syncBar() {
@@ -541,10 +558,12 @@ export function toggleTerminal() { terminalToggle(); }
       if (event.button === 0 && !event.shiftKey) tab.pressedCell = cellAt(term, event);
       expectCopyOnRelease(tab);
     }, true);
-    // herdr runs its own mouse UI (pane focus, splits, tab drag, selection).
-    if (tab.kind !== 'herdr') tab.pane.addEventListener('mousedown', event => selectOnPress(term, event), true);
-    else {
-      tab.pane.classList.add('herdr');
+    // herdr runs its own mouse UI (pane focus, splits, tab drag, selection);
+    // a client that does not, such as Rex's, selects as a shell does.
+    if (tab.kind === 'herdr' && clientDrawsTabRow()) tab.pane.classList.add('herdr');
+    if (tab.kind !== 'herdr' || !clientOwnsMouse()) {
+      tab.pane.addEventListener('mousedown', event => selectOnPress(term, event), true);
+    } else {
       tab.pane.addEventListener('mousedown', event => openLinkOnPress(term, tab, event), true);
       for (const type of ['mouseup', 'click', 'contextmenu']) {
         tab.pane.addEventListener(type, event => swallowClick(tab, event), true);
@@ -566,7 +585,7 @@ export function toggleTerminal() { terminalToggle(); }
     term.attachCustomKeyEventHandler(event => {
       if (pasteKey(event)) return false;
       if (event.type === 'keydown') {
-        if (event.key === 'Enter' || (tab.kind === 'herdr' && event.key === 'y')) expectCopy();
+        if (event.key === 'Enter' || (tab.kind === 'herdr' && clientOwnsMouse() && event.key === 'y')) expectCopy();
         else noteGesture();
       }
       if (adjustSelection(term, tab, event) || sendLineEdit(term, event)) return false;
@@ -588,7 +607,7 @@ export function toggleTerminal() { terminalToggle(); }
   }
 
   function tabLabel(tab) {
-    if (tab.kind === 'herdr') return 'herdr';
+    if (tab.kind === 'herdr') return providerLabel();
     return tab.index === 1 ? 'Shell' : `Shell ${tab.index}`;
   }
 
@@ -798,7 +817,7 @@ export function toggleTerminal() { terminalToggle(); }
     if (!tab?.term) return;
     try {
       snapToPixels(tab.pane);
-      if (tab.kind !== 'herdr') { tab.fit.fit(); return; }
+      if (tab.kind !== 'herdr' || !clientDrawsTabRow()) { tab.fit.fit(); return; }
       // The CSS height divides the device rows back out, slightly off the
       // device grid, so the shift rounds to whole device pixels as well.
       const ratio = window.devicePixelRatio || 1;
@@ -828,7 +847,19 @@ export function toggleTerminal() { terminalToggle(); }
     resizeFrame = requestAnimationFrame(() => fitTab(active));
   }
 
-  function disconnect(tab) {
+  function clearReconnect(tab) {
+    if (!tab?.reconnectTimer) return;
+    if (typeof clearTimeout === 'function') clearTimeout(tab.reconnectTimer);
+    tab.reconnectTimer = 0;
+  }
+
+  function disconnect(tab, { keepReconnect = false } = {}) {
+    clearReconnect(tab);
+    if (!keepReconnect && tab) {
+      tab.autoReconnect = false;
+      tab.reconnectAttempts = 0;
+      tab.restoreWorkspaceId = null;
+    }
     if (!tab.socket) return;
     tab.closingOnPurpose = true;
     try { tab.socket.close(); } catch {}
@@ -841,13 +872,12 @@ export function toggleTerminal() { terminalToggle(); }
     tab.pane?.remove();
   }
 
-  function connect(tab) {
-    disconnect(tab);
+  function connect(tab, { silent = false } = {}) {
+    disconnect(tab, { keepReconnect: silent });
     tab.closingOnPurpose = false;
-    tab.term.reset();
     tab.live = false;
     tab.cwd = '';
-    setStatus(tab, 'Connecting…');
+    setStatus(tab, silent ? 'Reconnecting…' : 'Connecting…');
     fitTab(tab);
     const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
     const which = tab.kind === 'herdr' ? 'herdr' : String(tab.index);
@@ -865,14 +895,23 @@ export function toggleTerminal() { terminalToggle(); }
       let message;
       try { message = JSON.parse(event.data); } catch { return; }
       if (message.type === 'ready') {
+        tab.term.reset();
+        const restoreWorkspaceId = tab.restoreWorkspaceId;
+        tab.reconnectAttempts = 0;
+        tab.autoReconnect = false;
+        tab.restoreWorkspaceId = null;
         // A resize while the socket was still connecting never reached the
         // daemon, which sized the PTY from the URL; the stage opening right
         // after a connect is one.
         ws.send(JSON.stringify({ type: 'resize', cols: tab.term.cols, rows: tab.term.rows }));
         tab.cwd = message.cwd || '';
         tab.live = true;
+        if (tab.kind === 'herdr') setProvider(message.provider);
         setStatus(tab, '');
         renderStrip();
+        if (restoreWorkspaceId && staged && tab.kind === 'herdr') {
+          herdrAction({ action: 'focus-workspace', workspaceId: restoreWorkspaceId });
+        }
       } else if (message.type === 'tabs') {
         if (Array.isArray(message.tabs)) setHerdrState(message);
       } else if (message.type === 'error') {
@@ -888,10 +927,32 @@ export function toggleTerminal() { terminalToggle(); }
       renderStrip();
       if (tab.closingOnPurpose) return;
       const text = failure || (tab.kind === 'herdr'
-        ? (ended ? 'herdr exited.' : 'Disconnected from herdr.')
+        ? (ended ? `${providerLabel()} exited.` : `Disconnected from ${providerLabel()}.`)
         : (ended ? 'Shell exited.' : 'Disconnected from the shell.'));
-      setStatus(tab, text, { reconnect: true });
-      if (tab === active) announce(text);
+      if (!ended && !failure) {
+        const firstDrop = !tab.reconnectAttempts;
+        if (firstDrop && staged && tab.kind === 'herdr' && shownWorkspace()?.scope !== scope?.key) {
+          tab.restoreWorkspaceId = shownWorkspace()?.id || null;
+        }
+        tab.autoReconnect = true;
+        tab.reconnectAttempts = (tab.reconnectAttempts || 0) + 1;
+        setStatus(tab, text, { reconnect: true });
+        if (firstDrop && tab === active) announce(text);
+        if (tab.reconnectAttempts <= MAX_RECONNECT_ATTEMPTS && typeof setTimeout === 'function') {
+          const delay = RECONNECT_DELAYS[Math.min(tab.reconnectAttempts - 1, RECONNECT_DELAYS.length - 1)];
+          tab.reconnectTimer = setTimeout(() => {
+            tab.reconnectTimer = 0;
+            if (!tabs.includes(tab) || tab.socket || !tab.autoReconnect || !scope) return;
+            connect(tab, { silent: true });
+          }, delay);
+        }
+      } else {
+        tab.autoReconnect = false;
+        tab.reconnectAttempts = 0;
+        tab.restoreWorkspaceId = null;
+        setStatus(tab, text, { reconnect: true });
+        if (tab === active) announce(text);
+      }
     };
   }
 
@@ -903,7 +964,9 @@ export function toggleTerminal() { terminalToggle(); }
     renderStrip();
     syncBar();
     fitTab(tab);
-    if (!tab.socket && !tab.status && connectShell) connect(tab);
+    if (!tab.socket && (!tab.status || tab.autoReconnect) && connectShell) {
+      connect(tab, { silent: Boolean(tab.autoReconnect) });
+    }
   }
 
   // herdr leads once the scope has a workspace in it; until then a shell
@@ -936,7 +999,8 @@ export function toggleTerminal() { terminalToggle(); }
     try {
       const res = await fetch(scopeUrl(target, '/tabs'));
       if (res.ok) {
-        const { shells, herdr, scope: key } = await res.json();
+        const { shells, herdr, provider: slot, scope: key } = await res.json();
+        setProvider(slot);
         return { shells: Array.isArray(shells) ? shells : [], herdr: herdr || null, scope: key || null };
       }
     } catch {}
@@ -1003,7 +1067,7 @@ export function toggleTerminal() { terminalToggle(); }
     const data = res ? await res.json().catch(() => ({})) : {};
     if (built !== generation) return null;
     if (!res?.ok) {
-      announce(data.error || 'herdr did not answer.');
+      announce(data.error || `${providerLabel()} did not answer.`);
       return null;
     }
     if (Array.isArray(data.tabs)) setHerdrState(data);
@@ -1078,9 +1142,9 @@ export function toggleTerminal() { terminalToggle(); }
 
   async function closeHerdrTab(item) {
     if (!item) return;
-    const last = herdrSessionTabs <= 1;
+    const last = lastTabEndsSession() && herdrSessionTabs <= 1;
     const name = herdrTabName(item).split(',')[0];
-    const also = last ? ' It is the herdr session\'s last tab, so the session ends too.'
+    const also = last ? ` It is the ${providerLabel()} session's last tab, so the session ends too.`
       : herdrTabs.length <= 1 ? ' It is this workspace\'s last tab, so the workspace closes too.' : '';
     const built = generation;
     if (await stillRunning({ tabId: item.id })
@@ -1096,7 +1160,10 @@ export function toggleTerminal() { terminalToggle(); }
     const data = await reply;
     if (built !== generation) return;
     // herdr moves on to another workspace, which a docked terminal has no place for.
-    if (data?.workspaceClosed && !staged) {
+    // A provider whose session outlives its last tab, as Rex's does, leaves the
+    // stage nothing to show once the last workspace goes.
+    const emptied = data?.workspaceClosed && !lastTabEndsSession() && !data.workspaces?.length;
+    if (data?.workspaceClosed && (!staged || emptied)) {
       hide();
       announce('Terminal closed.');
       return;
@@ -1261,6 +1328,7 @@ export function toggleTerminal() { terminalToggle(); }
     const closingScope = scope || openingScope;
     openingScope = null;
     terminalOpen = false;
+    for (const tab of tabs) clearReconnect(tab);
     dockObserver.disconnect();
     if (remember) rememberOpen(closingScope?.runId || currentRunId(), false);
     const hadFocus = $('run-terminal').contains(document.activeElement);
@@ -1292,7 +1360,9 @@ export function toggleTerminal() { terminalToggle(); }
 
   function scopeTitle() {
     if (scope?.kind === 'project') return scope.path.replace(/\/+$/, '').split('/').pop() || scope.path;
-    const run = runs.find(item => item.id === scope?.runId);
+    const run = scope?.runId
+      ? (typeof runById === 'function' ? runById(scope.runId) : runs.find(r => r.id === scope.runId))
+      : null;
     return run?.meta?.title || scope?.runId || '';
   }
 
@@ -1366,7 +1436,14 @@ export function toggleTerminal() { terminalToggle(); }
     treeMenuKey = node.key;
     const tabCount = node.workspace?.tabCount || 0;
     const sub = !node.workspace ? 'No terminal open' : `${tabCount} tab${tabCount === 1 ? '' : 's'}`;
-    treeMenu.innerHTML = `<button type="button" role="menuitem" data-key="close-workspace" tabindex="-1"${
+    // A provider with an app of its own, such as Rex, can show the row there.
+    const where = node.kind === 'run' ? "this run's folder" : node.kind === 'project' ? "this project's folder" : null;
+    const app = opensApp() && (where || node.workspace)
+      ? `<button type="button" role="menuitem" data-key="open-app" tabindex="-1"><span class="run-menu-label">Open in ${
+        esc(providerLabel())}</span><span class="run-menu-sub">${where ? `A ${esc(providerLabel())} tab in ${where}`
+        : `Its tabs in ${esc(providerLabel())}`}</span></button><div role="separator"></div>`
+      : '';
+    treeMenu.innerHTML = `${app}<button type="button" role="menuitem" data-key="close-workspace" tabindex="-1"${
       node.workspace ? '' : ' aria-disabled="true"'}><span class="run-menu-label">Close terminal</span><span class="run-menu-sub">${sub}</span></button>`;
     placeContextMenu(treeMenu, row, x, y);
   }
@@ -1384,14 +1461,23 @@ export function toggleTerminal() { terminalToggle(); }
   async function closeWorkspace(node) {
     const workspace = node?.workspace;
     if (!workspace) return;
-    const last = herdrWorkspaces.every(item => item.id === workspace.id || !item.tabCount);
-    const also = last ? ' It is the herdr session\'s last workspace, so the session ends too.' : '';
+    const last = lastTabEndsSession() && herdrWorkspaces.every(item => item.id === workspace.id || !item.tabCount);
+    const also = last ? ` It is the ${providerLabel()} session's last workspace, so the session ends too.` : '';
     const built = generation;
     if (await stillRunning({ workspaceId: workspace.id })
       && !await askToClose(`Close the terminal for ${node.label}?`,
         `Something is still running in it, and closing the terminal stops it.${also}`)) return;
     if (built !== generation) return;
     return afterHerdrClose(herdrAction({ action: 'close-workspace', workspaceId: workspace.id }));
+  }
+
+  // Shows a row's workspace in the provider's own app, opening the
+  // workspace first when the run or project has none yet.
+  function openInApp(node) {
+    if (!node) return;
+    if (node.kind === 'run') herdrAction({ action: 'open-app' }, { kind: 'run', runId: node.runId });
+    else if (node.kind === 'project') herdrAction({ action: 'open-app' }, { kind: 'project', path: node.path });
+    else if (node.workspace) herdrAction({ action: 'open-app', workspaceId: node.workspace.id });
   }
 
   $('run-terminal-tree').addEventListener('contextmenu', event => {
@@ -1406,7 +1492,8 @@ export function toggleTerminal() { terminalToggle(); }
     if (!item || item.getAttribute('aria-disabled') === 'true') return;
     const node = treeNode(treeMenuKey);
     closeTreeMenu({ refocus: true });
-    closeWorkspace(node);
+    if (item.getAttribute('data-key') === 'open-app') openInApp(node);
+    else closeWorkspace(node);
   });
   bindContextMenu(treeMenu, closeTreeMenu);
 
@@ -1673,8 +1760,19 @@ export function toggleTerminal() { terminalToggle(); }
   });
   $('run-terminal-reconnect').addEventListener('click', () => {
     if (!active?.term) return;
+    active.reconnectAttempts = 0;
     connect(active);
     active.term.focus();
+  });
+  document.addEventListener('orc-viewer-reconnected', () => {
+    if (!terminalOpen || !scope) return;
+    for (const tab of tabs) {
+      if (!tab.socket && tab.autoReconnect) {
+        clearReconnect(tab);
+        tab.reconnectAttempts = 0;
+        connect(tab, { silent: true });
+      }
+    }
   });
 
   // Drag the top edge, or focus it and use the arrow keys, to resize.

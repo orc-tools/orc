@@ -1,5 +1,5 @@
 import { $, CHAT_KEY, announce, esc, externalizeLinks, fileUrl, runs } from '/js/core.js';
-import { stripFrontMatter } from '/js/diff.js';
+import { stripFrontMatter } from '/js/markdown-render.js';
 import { outsideMarkdownHtml } from '/js/user-markdown.js';
 import { CALENDAR_GLYPH, connectForm, connectSteps, mountConnections } from './connections.js';
 import {

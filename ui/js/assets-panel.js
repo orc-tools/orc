@@ -1,8 +1,10 @@
-import { $, esc, fileUrl } from './core.js';
+import { $, esc, fileUrl, keepRecent, PR_BODY_RE } from './core.js';
 import { diffFiles, isClip, mediaKind, runFolderClips } from './chat-timeline.js';
 import { clipError, clipPlayback, onClipChange, onClipTime, playClips, seekClip, setClipsPaused, stopClips } from './clip-player.js';
 import { revealDiffPanel } from './panel-navigation.js';
 import { assetsMenuAvailable, openAssetMenu } from './assets-menu.js';
+import { resolvePrUrls } from './pr-badge.js';
+import { assetsOnlyInPrBody, getRememberedGithubPrBody, getRememberedLocalPrBody, isDiffImageAsset, onPrBodyChange, prBodyDiffImagePaths, rememberGithubPrBody, rememberLocalPrBody } from './pr-body-assets.js';
 
 // serve.py's media route: one changed file, with Range so a player can seek.
 // With `blob` it is the version git holds under that id, not the checkout's.
@@ -15,32 +17,73 @@ const assetUrl = (runId, asset) => (asset.planRun ? fileUrl(asset.planRun, asset
   : mediaUrl(runId, asset.path, asset.removed ? asset.blob : null));
 export const clipUrl = (runId, path, runFolder) => assetUrl(runId, { path, runFolder });
 
-// A run's diff.patch per file, fetched once per patch size by the chat's
-// card. The Assets tab reads what the card fetched and redraws when it lands.
-const runPatches = new Map(); // runId -> { key, files }
+// A run's diff.patch per file, fetched once per patch size via the compact
+// /diff-summary endpoint (falling back to diff.patch when mocked or absent).
+// The Assets tab and Pull request panel share what this caches.
+const RUN_PATCHES_MAX = 64;
+const PR_BODY_LOADS_MAX = 128;
+const RUN_SHOT_PAIRS_MAX = 64;
+const runPatches = new Map(); // runId -> { key, files, promise }
 const runPatchListeners = new Set();
+const prBodyLoads = new Map(); // `local:${runId}:${path}:${size}` | `github:${runId}:${url}` -> 'pending' | 'done'
+onPrBodyChange(runId => runPatchListeners.forEach(fn => fn(runId)));
+const patchEntryOf = run => (run?.files || []).find(file => file.path === 'diff.patch') || null;
 const patchKey = run => {
-  const patch = (run?.files || []).find(file => file.path === 'diff.patch');
+  const patch = patchEntryOf(run);
   return patch ? `${run.id}:${patch.size}` : null;
 };
+
+function rememberRunPatch(runId, entry) {
+  keepRecent(runPatches, runId, entry, RUN_PATCHES_MAX);
+}
+
+async function fetchDiffFilesSummary(runId, expectedSize) {
+  const summaryResponse = await fetch(`/api/runs/${encodeURIComponent(runId)}/diff-summary`).catch(() => null);
+  if (summaryResponse?.ok) {
+    const data = await summaryResponse.json().catch(() => null);
+    if (Array.isArray(data?.files) && (expectedSize == null || data.size === expectedSize)) {
+      return data.files;
+    }
+  }
+  const text = await fetch(fileUrl(runId, 'diff.patch')).then(r => (r.ok ? r.text() : null)).catch(() => null);
+  return text === null ? null : diffFiles(text);
+}
 
 export function onRunDiffFiles(fn) {
   runPatchListeners.add(fn);
 }
 
+export function loadRunDiffFiles(run) {
+  const patch = patchEntryOf(run);
+  const key = patch ? `${run.id}:${patch.size}` : null;
+  const known = runPatches.get(run?.id);
+  if (known?.key === key) {
+    rememberRunPatch(run.id, known);
+    return known.promise || Promise.resolve(known.files);
+  }
+  if (!run) return Promise.resolve(null);
+  const entry = { key, files: null, promise: null };
+  rememberRunPatch(run.id, entry);
+  if (!key) return Promise.resolve(null);
+  entry.promise = fetchDiffFilesSummary(run.id, patch.size).then(files => {
+    entry.promise = null;
+    if (runPatches.get(run.id) !== entry || files === null) return null;
+    entry.files = files;
+    runPatchListeners.forEach(fn => fn(run.id));
+    return files;
+  });
+  return entry.promise;
+}
+
 export function runDiffFiles(run) {
   const key = patchKey(run);
   const known = runPatches.get(run?.id);
-  if (known?.key === key) return known.files;
+  if (known?.key === key) {
+    rememberRunPatch(run.id, known);
+    return known.files;
+  }
   if (!run) return null;
-  const entry = { key, files: null };
-  runPatches.set(run.id, entry);
-  if (!key) return null;
-  fetch(fileUrl(run.id, 'diff.patch')).then(r => (r.ok ? r.text() : null)).catch(() => null).then(text => {
-    if (runPatches.get(run.id) !== entry || text === null) return;
-    entry.files = diffFiles(text);
-    runPatchListeners.forEach(fn => fn(run.id));
-  });
+  loadRunDiffFiles(run);
   return null;
 }
 
@@ -55,9 +98,12 @@ const manifestKey = run => {
 function mockupPairs(run) {
   const key = manifestKey(run);
   const known = runShotPairs.get(run.id);
-  if (known?.key === key) return known.pairs;
+  if (known?.key === key) {
+    keepRecent(runShotPairs, run.id, known, RUN_SHOT_PAIRS_MAX);
+    return known.pairs;
+  }
   const entry = { key, pairs: new Map() };
-  runShotPairs.set(run.id, entry);
+  keepRecent(runShotPairs, run.id, entry, RUN_SHOT_PAIRS_MAX);
   if (!key) return entry.pairs;
   fetch(fileUrl(run.id, 'shots/manifest.json')).then(r => (r.ok ? r.json() : null)).catch(() => null).then(json => {
     const shots = Array.isArray(json) ? json : json?.shots;
@@ -149,9 +195,125 @@ function recordAssetMove(run, asset, to) {
   assetMoves.set(run.id, moves);
 }
 
+function prBodyFilesOf(run) {
+  return (run?.files || [])
+    .filter(file => file.path === 'pr-body.md' || PR_BODY_RE.test(file.path))
+    .sort((a, b) => (a.path === 'pr-body.md' ? -1 : b.path === 'pr-body.md' ? 1 : a.path.localeCompare(b.path)));
+}
+
+function repoBasename(path) {
+  if (typeof path !== 'string' || !path.trim()) return '';
+  return path.trim().replace(/[\\/]+$/, '').split(/[\\/]/).pop() || '';
+}
+
+function prBodyAssetState(run) {
+  const localFiles = prBodyFilesOf(run);
+  const { urls, groupedPrs } = resolvePrUrls(run?.meta);
+  if (!localFiles.length && !urls.length) return { pendingLocal: false, images: null };
+
+  let pendingLocal = false;
+  const localEntries = [];
+  for (const file of localFiles) {
+    const size = file.size ?? null;
+    const known = getRememberedLocalPrBody(run.id, file.path);
+    const needsFetch = !known || (size !== known.fetchedSize && size !== known.editedSize);
+    if (needsFetch) {
+      const key = `local:${run.id}:${file.path}:${size}`;
+      const state = prBodyLoads.get(key);
+      if (!state) {
+        keepRecent(prBodyLoads, key, 'pending', PR_BODY_LOADS_MAX);
+        fetch(fileUrl(run.id, file.path)).then(r => (r.ok ? r.text() : null)).catch(() => null).then(text => {
+          keepRecent(prBodyLoads, key, 'done', PR_BODY_LOADS_MAX);
+          if (text !== null) rememberLocalPrBody(run.id, file.path, text, size);
+          else runPatchListeners.forEach(fn => fn(run.id));
+        });
+        pendingLocal = true;
+      } else if (state === 'pending') {
+        pendingLocal = true;
+      }
+    }
+    if (known) localEntries.push(known);
+  }
+
+  const githubEntries = [];
+  for (const url of urls) {
+    const known = getRememberedGithubPrBody(run.id, url);
+    if (!known) {
+      const key = `github:${run.id}:${url}`;
+      if (!prBodyLoads.has(key)) {
+        keepRecent(prBodyLoads, key, 'pending', PR_BODY_LOADS_MAX);
+        fetch(`/api/runs/${encodeURIComponent(run.id)}/pull-request?${new URLSearchParams({ url })}`)
+          .then(r => (r.ok ? r.json().catch(() => null) : null))
+          .catch(() => null)
+          .then(data => {
+            keepRecent(prBodyLoads, key, 'done', PR_BODY_LOADS_MAX);
+            if (data) rememberGithubPrBody(run.id, url, data);
+            else runPatchListeners.forEach(fn => fn(run.id));
+          });
+      }
+    } else {
+      githubEntries.push(known);
+    }
+  }
+
+  let activeTexts;
+  if (urls.length > 0 && githubEntries.length === urls.length) {
+    activeTexts = githubEntries.map(entry => entry.body);
+  } else if (urls.length > 0 && githubEntries.length > 0) {
+    activeTexts = [...githubEntries.map(entry => entry.body), ...localEntries.map(entry => entry.text)];
+  } else {
+    if (pendingLocal && !localEntries.length) return { pendingLocal: true, images: null };
+    activeTexts = localEntries.map(entry => entry.text);
+  }
+
+  const repos = [];
+  for (const entry of githubEntries) {
+    if (entry.repository) repos.push(entry.repository);
+  }
+  const branches = [
+    run?.meta?.branch,
+    ...groupedPrs.map(group => group.branch),
+    ...githubEntries.flatMap(entry => [entry.headBranch, entry.baseBranch]),
+  ].filter(Boolean);
+  const repoPaths = [
+    run?.meta?.worktree?.path,
+    run?.meta?.repoPath,
+    run?.meta?.mainRepoPath,
+    ...(Array.isArray(run?.meta?.repositories)
+      ? run.meta.repositories.flatMap(repo => [repo?.worktree?.path, repo?.repoPath, repo?.mainRepoPath])
+      : []),
+  ].filter(Boolean);
+  const repoNames = [
+    repoBasename(run?.meta?.mainRepoPath),
+    repoBasename(run?.meta?.repoPath),
+    ...(Array.isArray(run?.meta?.repositories)
+      ? run.meta.repositories.flatMap(repo => [repoBasename(repo?.mainRepoPath), repoBasename(repo?.repoPath)])
+      : []),
+  ].filter(Boolean);
+
+  const images = new Set();
+  for (const text of activeTexts) {
+    for (const path of prBodyDiffImagePaths(text, { prUrls: urls, repos, branches, repoPaths, repoNames })) {
+      images.add(path);
+    }
+  }
+  return { pendingLocal: false, images };
+}
+
 export function hasAssets(run, { playableOnly = false } = {}) {
   const assets = runAssets(run);
-  return playableOnly ? assets.some(asset => isClip(asset) && !asset.removed) : assets.length > 0;
+  if (playableOnly) return assets.some(asset => isClip(asset) && !asset.removed);
+  if (!assets.length) return false;
+  if (!assets.every(isDiffImageAsset)) return true;
+  const { pendingLocal, images } = prBodyAssetState(run);
+  if (pendingLocal) return false;
+  return !assetsOnlyInPrBody(assets, images);
+}
+
+// How many rows the Assets tab lists for a run, 0 while the tab is hidden,
+// so a button that opens the tab names the same number.
+export function assetCount(run) {
+  return hasAssets(run) ? runAssets(run).length : 0;
 }
 
 const ASSET_ICON = (body, size = 16) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;

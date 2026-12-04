@@ -15,6 +15,7 @@ import token_usage
 
 # As much of a subagent's instructions as the Factory's job ticket shows.
 BRIEF_LIMIT = 240
+SYNTHETIC_MODEL = "<synthetic>"
 EFFORT_SET = re.compile(r"<local-command-stdout>\s*Set effort level to ([a-z]+)\s*</local-command-stdout>")
 GEMINI_CONVERSATION_IN_RESULT = re.compile(
     r'"conversationId"\s*:\s*"([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})"')
@@ -29,6 +30,13 @@ def _gemini_transcript():
 def effort_level(value):
     return value if isinstance(value, str) and value in (
         "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra") else None
+
+
+def _real_model(value):
+    if not isinstance(value, str):
+        return None
+    model = value.strip()
+    return model if model and model != SYNTHETIC_MODEL else None
 
 
 def number(value):
@@ -327,8 +335,8 @@ class Summary:
         # Some harness init records omit message.model and write agent_mode ("external-agent:<engine>") instead.
         if record.get("type") == "system" and record.get("subtype") == "init":
             mode = record.get("agent_mode") or record.get("model")
-            if isinstance(mode, str) and mode.strip():
-                self.model = mode.removeprefix("external-agent:").strip()
+            if isinstance(mode, str):
+                self.model = _real_model(mode.removeprefix("external-agent:")) or self.model
             self.effort = effort_level(record.get("effort")) or self.effort
         message = record.get("message") or {}
         if not isinstance(message, dict):
@@ -338,10 +346,11 @@ class Summary:
             blocks = []
         if record.get("type") == "assistant":
             self.started = self.started or at
-            self.model = message.get("model") or self.model
-            if message.get("model") != "<synthetic>":
+            model = message.get("model")
+            if not (isinstance(model, str) and model.strip() == SYNTHETIC_MODEL):
+                self.model = _real_model(model) or self.model
                 self.effort = effort_level(record.get("effort")) or self.effort
-            self._record_usage(message, record, at)
+                self._record_usage(message, record, at)
             if isinstance(blocks, list):
                 for block in blocks:
                     if not isinstance(block, dict) or block.get("type") != "tool_use":
@@ -360,7 +369,7 @@ class Summary:
                     if block.get("name") not in ("Agent", "Task"):
                         continue
                     self.calls[ident] = {"id": ident, "name": data.get("name") or data.get("description") or "Subagent",
-                        "role": data.get("subagent_type"), "model": data.get("model"),
+                        "role": data.get("subagent_type"), "model": _real_model(data.get("model")),
                         "effort": effort_level(data.get("effort")), "startedAt": at, "status": "running"}
                     prompt = data.get("prompt")
                     if isinstance(prompt, str) and prompt.strip():
@@ -385,7 +394,7 @@ class Summary:
                     if isinstance(ident, str):
                         self.agents[ident] = call
                         call["id"] = ident
-                    call["model"] = result.get("resolvedModel") or call.get("model")
+                    call["model"] = _real_model(result.get("resolvedModel")) or call.get("model")
                     if result.get("isAsync") or result.get("status") == "async_launched":
                         continue
                     for source, dest in (("totalTokens", "tokens"), ("totalDurationMs", "durationMs")):
@@ -538,7 +547,7 @@ def snapshot(harness, path, summary, reader_for, locate, active, billed=None):
                 continue
             row = rows.setdefault(ident, {"id": ident})
             row.update(name=row.get("name") or stats.name or "Subagent " + ident[:8],
-                       role=row.get("role") or stats.role, model=stats.model or row.get("model"),
+                       role=row.get("role") or stats.role, model=_real_model(stats.model) or _real_model(row.get("model")),
                        effort=stats.effort or row.get("effort"),
                        startedAt=row.get("startedAt") or stats.started, updatedAt=stats.updated)
             if stats.tokens is not None:

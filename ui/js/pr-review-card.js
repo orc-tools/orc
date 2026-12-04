@@ -8,14 +8,14 @@ import { emojiReady, emojifyHtml, loadGithubEmoji, wireEmojiSuggest } from './gi
 // (its pencil writes the note in place) and one for each comment, the review's one GitHub write (its three post
 // buttons) and Open review, which goes to the run's Your review tab
 // (pr-review-tab.js), where each comment sits under its code to edit. The card
+// is three parts: the heading with Open review, the rows, and a foot that says
+// what posts beside the buttons that post it. The card
 // shares the chat's #answer-card slot with Answer mode's invitation, which
 // shows while the draft is still drafting. The tab and the card share one
 // model per run, so a post from either shows on both.
 
 const DRAFT_FILE = 'pr-review-draft.json';
 const EVENTS = [['REQUEST_CHANGES', 'Request changes'], ['COMMENT', 'Comment'], ['APPROVE', 'Approve']];
-// With words to send, Request changes and Approve also post them, and say so.
-const WITH_WORDS = { REQUEST_CHANGES: 'Comment & request changes', COMMENT: 'Comment', APPROVE: 'Comment & approve' };
 export const REVIEW_KEY = '__review__';
 const POSTED = { REQUEST_CHANGES: 'Changes requested', COMMENT: 'Commented', APPROVE: 'Approved' };
 // GitHub's upload endpoint takes these (GITHUB_IMAGE_TYPES in ui/pr_review_draft.py).
@@ -215,12 +215,6 @@ export function repaintWithEmoji(paint) {
   if (!emojiReady()) loadGithubEmoji(paint);
 }
 
-// What a review with words to send calls each post button.
-export function postLabel(event, model) {
-  const plain = EVENTS.find(([key]) => key === event)?.[1] || event;
-  return reviewHasWords(model) ? WITH_WORDS[event] || plain : plain;
-}
-
 // GitHub takes a Comment or Request changes review only with words in it
 // (post_payload in ui/pr_review_draft.py); Approve can go bare.
 export const canPost = (event, model) => event === 'APPROVE' || reviewHasWords(model);
@@ -243,14 +237,19 @@ function noteRowHtml(model, entry) {
     return `<li class="prr-row is-editing" data-comment="note">${replyEditorHtml('note', 'Your note', model.note || '', box, 'Save')}</li>`;
   }
   const noteImages = model.noteImages?.length || 0;
-  const note = model.note
-    ? `<span class="prr-row-text">${emojifyHtml(model.note)}</span>`
-    : noteImages ? `<span class="prr-row-text">${imagesWord(noteImages)}</span>`
-    : '<span class="prr-row-text prr-empty">None. The review posts without a note.</span>';
-  const filled = model.note || noteImages;
-  const pencil = model.state === 'posted' || entry.posting ? ''
-    : `<orc-icon-button class="prr-row-edit" label="${filled ? 'Edit' : 'Add'} your note" size="compact" data-prr-card-edit>${EDIT_ICON}</orc-icon-button>`;
-  return `<li class="prr-row" data-comment="note"><span class="prr-row-what">Your note</span>${note}${pencil}</li>`;
+  const locked = model.state === 'posted' || !!entry.posting;
+  const what = '<span class="prr-row-what">Your note</span>';
+  // With no note, the row is the button that adds one; the pencil sits
+  // straight after a note that is there.
+  if (!model.note && !noteImages) {
+    const add = locked ? '<span class="prr-row-text prr-empty">None</span>'
+      : `<button type="button" class="prr-add-note" data-prr-card-edit>${EDIT_ICON}<span>Add a note</span></button>`;
+    return `<li class="prr-row" data-comment="note">${what}${add}</li>`;
+  }
+  const note = `<span class="prr-row-text">${model.note ? emojifyHtml(model.note) : imagesWord(noteImages)}</span>`;
+  const pencil = locked ? ''
+    : `<orc-icon-button class="prr-row-edit" label="Edit your note" size="compact" data-prr-card-edit>${EDIT_ICON}</orc-icon-button>`;
+  return `<li class="prr-row" data-comment="note">${what}${note}${pencil}</li>`;
 }
 
 function rowsHtml(model, entry) {
@@ -266,43 +265,49 @@ function rowsHtml(model, entry) {
   return `<ul class="prr-rows" aria-label="What the review holds">${rows.join('')}</ul>`;
 }
 
+// What the post buttons send, naming only what is there: the sentence says
+// the words go too, so the buttons keep GitHub's short names.
+export function postDetail(model) {
+  const kept = keptWithWords(model);
+  const images = (model.noteImages?.length || 0) + kept.reduce((sum, comment) => sum + (comment.images?.length || 0), 0);
+  const parts = [];
+  if (model.note || model.noteImages?.length) parts.push('your note');
+  if (kept.length) parts.push(kept.length === 1 ? '1 comment' : `${kept.length} comments`);
+  if (images) parts.push(imagesWord(images));
+  if (!parts.length) return 'Approve posts on its own, as you. Add a note to comment or request changes.';
+  return `Posts ${parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0]}, as you`;
+}
+
 // The review's three post buttons and what they post, or where it went once
-// posted. `extra` goes after the buttons (the card's Open review).
-export function footHtml(model, entry, extra = '') {
+// posted. The card puts the sentence first and the buttons together at the
+// right; the tab's bar keeps the buttons first.
+export function footHtml(model, entry, { card = false } = {}) {
   if (model.state === 'posted') {
     const posted = model.posted || {};
     const label = POSTED[posted.event] || 'Posted';
-    return `<div class="prr-foot"><span class="prr-posted">Your review is on GitHub: ${posted.url ? `<a class="prr-link" href="${esc(posted.url)}" target="_blank" rel="noopener">${label}</a>` : label}</span>${extra}</div>`;
+    return `<div class="prr-foot"><span class="prr-posted">Your review is on GitHub: ${posted.url ? `<a class="prr-link" href="${esc(posted.url)}" target="_blank" rel="noopener">${label}</a>` : label}</span></div>`;
   }
-  const kept = keptWithWords(model);
-  const lines = kept.length;
-  const images = (model.noteImages?.length || 0) + kept.reduce((sum, comment) => sum + (comment.images?.length || 0), 0);
   const posting = !!entry.posting;
-  const words = reviewHasWords(model);
-  const buttons = EVENTS.map(([event]) => {
+  const buttons = EVENTS.map(([event, name]) => {
     const primary = event === model.recommended;
     const off = posting || !canPost(event, model);
-    return `<orc-button variant="${primary ? 'primary' : 'secondary'}" size="compact" data-prr-post="${event}"${off ? ' disabled' : ''}>${entry.posting === event ? 'Posting…' : esc(postLabel(event, model))}</orc-button>`;
+    return `<orc-button variant="${primary ? 'primary' : 'secondary'}" size="compact" data-prr-post="${event}"${off ? ' disabled' : ''}>${entry.posting === event ? 'Posting…' : name}</orc-button>`;
   }).join('');
   const error = entry.postError || model.lastError?.message || '';
-  const parts = [lines === 1 ? '1 line comment' : `${lines} line comments`];
-  if (model.note || model.noteImages?.length) parts.push('your note');
-  if (images) parts.push(imagesWord(images));
-  const detail = words
-    ? `Posts ${parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0]} as one GitHub review, as you`
-    : 'Approve posts as one GitHub review, as you. Add a note to comment or request changes.';
+  const detail = `<span class="prr-detail">${postDetail(model)}</span>`;
   return `${error ? `<p class="prr-post-error" role="alert">${esc(error)}</p>` : ''}
-    <div class="prr-foot">${buttons}${extra}<span class="prr-detail">${detail}</span></div>`;
+    <div class="prr-foot">${card ? `${detail}<span class="prr-post">${buttons}</span>` : `${buttons}${detail}`}</div>`;
 }
 
 function cardHtml(model, entry, runId) {
   const posted = model.state === 'posted';
   const who = model.authorName || model.author;
   const open = `<orc-button variant="secondary" size="compact" class="prr-open" data-prr-open="${esc(reviewTabHref(runId))}">Open review</orc-button>`;
-  return `<div class="prr is-review is-compact" role="region" aria-label="Your review of PR #${model.number}">
-    <div class="prr-top"><span class="prr-dot${posted ? '' : ' is-ready'}" aria-hidden="true"></span><strong>Your review of PR #${model.number}${posted ? '' : ', ready to post'}</strong>${who ? `<span>to ${esc(who)}</span>` : ''}</div>
+  const meta = [who ? `for ${esc(who)}` : '', posted ? '' : 'ready to post'].filter(Boolean).join(' · ');
+  return `<div class="prr is-review" role="region" aria-label="Your review of PR #${model.number}">
+    <div class="prr-top"><span class="prr-dot${posted ? '' : ' is-ready'}" aria-hidden="true"></span><strong>Your review of PR #${model.number}</strong>${meta ? `<span class="prr-meta">${meta}</span>` : ''}${open}</div>
     ${rowsHtml(model, entry)}
-    ${footHtml(model, entry, open)}
+    ${footHtml(model, entry, { card: true })}
   </div>`;
 }
 
@@ -319,10 +324,11 @@ function paint(host, run, entry) {
   const repaint = () => { if (cards.get(run.id) === entry && entry.isCardCurrent?.()) paint(host, run, entry); };
   repaintWithEmoji(repaint);
   const scroller = host.closest('.chat-scroll');
-  const following = scroller && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
+  const following = scroller && !scroller._chatFollowEnd && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
   host.hidden = !model;
   host.innerHTML = model ? cardHtml(model, entry, run.id) : '';
-  if (following) scroller.scrollTop = scroller.scrollHeight;
+  if (scroller?._chatFollowEnd) scroller._chatFollowEnd();
+  else if (following) scroller.scrollTop = scroller.scrollHeight;
   wirePostButtons(host, run, entry, repaint);
   wireCardNote(host, run, entry, repaint, draft);
   if (pencilFocused) focusControl(host.querySelector('[data-prr-card-edit]'));

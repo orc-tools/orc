@@ -15,6 +15,7 @@ import tempfile
 import uuid
 
 import claude_accounts
+import claude_warm_worker
 import harness_context
 import harnesses
 import headless_session
@@ -106,12 +107,6 @@ def first_launch_failed(run, meta):
 def reserved_launch_args(run):
     brief = (run / 'inputs' / 'start-prompt.txt').read_text()
     return '--launch-run %s --quoted-prompt %s' % (run.name, shlex.quote(brief.removesuffix('\n')))
-
-
-def reserved_launch_prompt(run, agent):
-    """The exact line orc-ui first sent, so the launch hook adopts this stub
-    on the new agent instead of minting another run."""
-    return '%s %s' % (skill_commands.invocation(agent, 'orc'), reserved_launch_args(run))
 
 
 def owner(meta):
@@ -839,7 +834,9 @@ def rescue(run_dir, *, agent, extra_args, claude_account=None, expected_owner=No
                     prompt = turn_fn(meta, raw_prompt, rescue_checkpoint=saved, run_dir=str(run))
                 # Resuming carries on the user's turn; a fresh launch or typed prompt is a user turn.
                 headless_session.start_turn(run, agent=agent, argv=argv, prompt=prompt, cwd=cwd, env=env,
-                                            user_turn=bool(stub or cleaned_prompt), on_exit=on_exit)
+                                            user_turn=bool(stub or cleaned_prompt), on_exit=on_exit,
+                                            warm=(agent == 'claude' and claude_warm_worker.eligible_meta(meta)),
+                                            session_id=meta.get('sessionId'))
             # Release the queue only once the new turn owns the session, so a
             # flush waits for that turn to end instead of racing its start.
             paused = _release_follow_ups_locked(run)

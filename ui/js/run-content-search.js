@@ -1,5 +1,6 @@
 // Content search: runs found by what is inside them (their first prompt,
-// answer, plan, PR description, evals report and changed file paths), from
+// answer, plan, PR description, evals report, changed file paths and the
+// messages in their chat), from
 // the index orc-ui keeps on its own machine (ui/run_search.py). Sidebar search
 // and the palette's Search runs both read it here, below their own instant
 // title matches.
@@ -141,6 +142,7 @@ const WHERE_TEXT = {
   plan: 'in the plan',
   prompt: 'in the first prompt',
   'evals-report': 'in evals-report.md',
+  chat: 'in the chat',
 };
 
 // The one-line label that says where a run matched.

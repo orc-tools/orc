@@ -12,8 +12,10 @@ import { pullHostTheme } from './host-theme.js';
 import { animationsOff, factoryVisualsEnabled, onFactoryVisualsChange, onReducedMotionChange, setAnimationsOff, setFactoryVisualsEnabled } from './motion.js';
 import { showSidebarUsage } from './provider-usage.js';
 import { onSendOffsChange, sendOffsEnabled, setSendOffsEnabled } from './send-offs.js';
+import { liveEventsConnected, onLiveEvent } from './live-events.js';
 
 const POLL_MS = 4000;
+const POLL_SSE_MS = 30000;
 const BROWSER = {
   factoryVisuals: { read: factoryVisualsEnabled, write: setFactoryVisualsEnabled, fallback: () => true },
   animations: { read: () => !animationsOff(), write: on => setAnimationsOff(!on), fallback: () => window.ORC_HOST_ANIMATIONS_OFF !== true },
@@ -23,6 +25,9 @@ const BROWSER = {
 let rev = null;
 let following = false;
 let polling = false;
+let lastEtag = null;
+let settingsPushedByServer = false;
+let lastPollAt = 0;
 const sent = {};
 
 function followPrefs(prefs) {
@@ -68,12 +73,20 @@ export function followChatSettings(state) {
   followConfig().catch(() => {});
 }
 
-async function poll() {
-  if (polling || document.hidden) return;
+async function poll({ force = false } = {}) {
+  if (polling || (document.hidden && !force)) return;
   polling = true;
+  lastPollAt = Date.now();
   try {
-    const res = await fetch('/api/chat-settings/state', { cache: 'no-store' });
-    if (res.ok) followChatSettings(await res.json());
+    const headers = (!force && lastEtag) ? { 'If-None-Match': lastEtag } : undefined;
+    const res = await fetch('/api/chat-settings/state', { cache: 'no-store', ...(headers ? { headers } : {}) });
+    if (res.status === 304) return;
+    if (res.ok) {
+      const etag = res.headers?.get?.('ETag') || null;
+      if (etag) lastEtag = etag;
+      settingsPushedByServer = res.headers?.get?.('X-Orc-Live-Events') === '1';
+      followChatSettings(await res.json());
+    }
   } catch {
     // Unreachable host: keep what is on screen until the next poll.
   } finally {
@@ -86,6 +99,7 @@ function pushLocal(key) {
   const value = BROWSER[key].read();
   if (sent[key] === value) return;
   sent[key] = value;
+  lastEtag = null;
   fetch('/api/chat-settings/prefs', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -103,7 +117,8 @@ export async function undoSettingChange(id) {
   });
   const body = await res.json().catch(() => ({}));
   if (!res.ok) throw Object.assign(new Error(body.error || 'Could not undo that change.'), { status: res.status });
-  poll();
+  lastEtag = null;
+  poll({ force: true });
   return body.change;
 }
 
@@ -113,8 +128,14 @@ export function startChatSettings() {
   onFactoryVisualsChange(() => pushLocal('factoryVisuals'));
   onReducedMotionChange(() => pushLocal('animations'));
   onSendOffsChange(() => pushLocal('sendOffs'));
+  onLiveEvent('chat-settings', () => poll({ force: true }));
   poll();
-  setInterval(poll, POLL_MS);
-  window.addEventListener('focus', poll);
+  setInterval(() => {
+    if (document.hidden) return;
+    const interval = liveEventsConnected() && settingsPushedByServer ? POLL_SSE_MS : POLL_MS;
+    if (Date.now() - lastPollAt < interval) return;
+    poll();
+  }, POLL_MS);
+  window.addEventListener('focus', () => poll());
   document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
 }

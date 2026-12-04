@@ -288,7 +288,7 @@
   border-right-color: transparent;
   background: linear-gradient(var(--synthwave-pink), var(--synthwave-violet) 55%, var(--synthwave-neon)) right top / 1px 100% no-repeat border-box;
 }
-@media (max-width: 700px) {
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   :root[data-synthwave] #run-sidebar { background: var(--bg); }
 }
 /* The lockup: the wordmark leaning into the wind over a tube of light, and
@@ -312,7 +312,7 @@
   font: normal 600 8.5px/1 var(--synthwave-font); letter-spacing: .2em; text-transform: uppercase;
   color: var(--muted-strong); text-shadow: none;
 }
-@media (min-width: 701px) {
+@media (min-width: 701px) and (min-height: 501px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {
   :root[data-synthwave] .link-switch { max-width: 5.5rem; }
 }
 :root[data-synthwave] { --run-row-inset: 10px; --run-row-gap: 6px; }
@@ -431,7 +431,7 @@
    #content and .chat, which would hide the margins. */
 :root[data-synthwave] #content:has(> .chat) { background: none; }
 :root[data-synthwave] .chat { background: none; }
-@media not all and (max-width: 700px) {
+@media (min-width: 701px) and (min-height: 501px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {
   :root[data-synthwave] .chat { --chat-pane: min(100cqw - 30px, 982px); }
   :root[data-synthwave] .chat > :is(.chat-body, .chat-reviews, .chat-composer) {
     border-inline: 1px solid var(--synthwave-sheet-edge);
@@ -448,7 +448,7 @@
      box below it. Positioned as well, the lower pieces paint after it. */
   :root[data-synthwave] .chat > :is(.chat-reviews, .chat-composer) { position: relative; }
 }
-@media (max-width: 700px) {
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   :root[data-synthwave] #content:has(> .chat), :root[data-synthwave] .chat { background: var(--bg); }
 }
 :root[data-synthwave] .chat-md th { background: var(--chip); }
@@ -820,7 +820,7 @@
 :root[data-synthwave] textarea:not(.newconv-prompt textarea) { position: relative; z-index: 1; }
 /* The side panel rises too, so a stroke never lies over a PR body's
    screenshots. On a phone the panel is already a sheet over everything. */
-@media not all and (max-width: 900px) {
+@media (min-width: 901px) and (min-height: 501px), (min-width: 901px) and (pointer: fine), (min-width: 901px) and (pointer: none) {
   :root[data-synthwave] #run-diff { z-index: 1; }
 }
 @keyframes synthwave-ring {
@@ -833,7 +833,7 @@
   100% { translate: calc(-50% + var(--dx, 0px)) calc(-50% + var(--dy, -60px)); scale: 1.15 1; opacity: 0; }
 }
 /* A phone has no margins for scenery: the page is plain there. */
-@media (max-width: 700px) {
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   #synthwave-set { display: none; }
   :root[data-synthwave] body:has(> #run-sidebar) { background: var(--bg); }
   :root[data-synthwave] body:has(> #run-sidebar)::before { display: none; }

@@ -32,7 +32,7 @@ GITHUB_REPOSITORY = re.compile(r'[a-z0-9-]+/[a-z0-9_.-]+\Z')
 # worktreeServers is still accepted so a package an older Orc installed keeps
 # loading, but core runs its own dev servers and never loads one from a package.
 KINDS = {'theme', 'frontend', 'backend', 'commands', 'railsHelpers', 'skills', 'externalService', 'harness', 'worktreeServers', 'sendOffs', 'repositoryRules',
-         'verificationGuides', 'qaBrowser', 'qaSetupFixes', 'pullRequestReviewer'}
+         'verificationGuides', 'qaBrowser', 'qaSetupFixes', 'pullRequestReviewer', 'terminal'}
 # A QA browser host pattern: host labels, where `*` stands for one or more
 # characters of a single label (ui/js/qa-plugins.js matches them).
 QA_HOST = re.compile(r'(?:[a-z0-9*](?:[a-z0-9*-]{0,61}[a-z0-9*])?\.)+[a-z0-9*](?:[a-z0-9*-]{0,61}[a-z0-9*])?\Z')
@@ -92,8 +92,19 @@ REMOVED_PACKAGES = {
     # Built into core (ui/ship_when_done.py, ui/js/ship-when-done.js, Settings -> Projects):
     # a pinned or linked copy would run a second watch loop and show a duplicate toggle.
     'auto-merge': 'Auto merge',
+    # Built into core (ui/skills_api.py, ui/skills_store.py, bin/orc-skills, Settings -> Skills):
+    # a pinned or linked copy would keep plugin-owned orc-skills links over core's bin/orc-skills.
+    'skills-manager': 'Skills',
+    # Built into core (ui/files_browser_api.py, ui/file_actions.py, ui/js/files-panel.js, Settings -> General):
+    # a pinned or linked copy would duplicate file-action settings under Plugins.
+    'files-browser': 'Files browser',
 }
 AUTO_MERGE_OPT_OUT_PENDING = 'autoMergeOptOutPending'
+# Optional packages an older Orc switched on only for being new to the
+# catalog. Each is switched off once where that is how it came on (it is in
+# upgradeAdopted without an adoption flag); switching it back on sticks.
+UNASKED_ADOPTIONS = ('rex',)
+UNASKED_ADOPTIONS_UNDONE = 'unaskedAdoptionsUndone'
 # What a linked package may contribute: the browser reloads these from the
 # folder as it changes, while code core imports would keep a stale copy.
 LINKABLE = {'theme', 'frontend'}
@@ -454,7 +465,7 @@ def manifest(root):
     contributions = value.get('contributes', {})
     if not isinstance(contributions, dict) or contributions.keys() - KINDS:
         raise PluginError('Unknown contribution kind')
-    for key in ('frontend', 'backend', 'railsHelpers', 'worktreeServers', 'sendOffs'):
+    for key in ('frontend', 'backend', 'railsHelpers', 'worktreeServers', 'sendOffs', 'terminal'):
         if key in contributions:
             package_file(root, contributions[key])
     commands = contributions.get('commands', {})
@@ -669,6 +680,8 @@ def zip_adds(data):
         rows.append({'text': 'One skill:' if len(skills) == 1 else '%d skills:' % len(skills), 'code': skills})
     if contributes.get('railsHelpers'):
         rows.append({'text': 'Rails helpers for worktrees', 'code': []})
+    if contributes.get('terminal'):
+        rows.append({'text': "Runs Orc's terminals in place of herdr", 'code': []})
     if contributes.get('repositoryRules'):
         rows.append({'text': 'Review rules for repositories owned by:', 'code': sorted(contributes['repositoryRules'])})
     if contributes.get('verificationGuides'):
@@ -1261,6 +1274,11 @@ class Registry:
                            item['manifest'].get('contributes', {}).get('railsHelpers')
                            for key, item in state['installed'].items()):
             raise PluginError('Only one Rails helper provider can be enabled')
+        # The terminal slot holds one multiplexer (ui/terminal_provider.py).
+        if data.get('contributes', {}).get('terminal') and any(
+                key != identifier and item['enabled'] and item['manifest'].get('contributes', {}).get('terminal')
+                for key, item in state['installed'].items()):
+            raise PluginError("Only one plugin can run Orc's terminals")
 
     def _requirements_met(self, state, changed):
         """Every enabled package's ``requires`` are installed and enabled, so a
@@ -1587,15 +1605,24 @@ class Registry:
                     if self._policy and hasattr(self._policy, 'exclude_from_adoptions') else lambda _r, _d: False)
         tools = {identifier: data for identifier, (_, data) in catalog.items()
                  if 'theme' not in data.get('contributes', {}) and not excluded(self, data)}
+        # Being new to the catalog turns nothing on: an optional package
+        # starts off until someone switches it on in Settings. Only one that
+        # takes over behaviour core used to have (adoptOnUpgrade), or that
+        # this machine was already using (adoptOnUpgradeIf), comes on once.
         upgrade = {identifier for identifier, data in tools.items()
                    if data.get('adoptOnUpgrade') or self._adopt_marker(data)}
-        # A package that adopts only where its marker is is off for everyone
-        # else, so being new to the catalog does not install it.
-        unseen_excluded = (self._policy.exclude_unseen(self)
-                           if self._policy and hasattr(self._policy, 'exclude_unseen') else set())
-        unseen = {identifier for identifier in tools.keys() - set(state.get('catalogSeen', catalog))
-                  if 'adoptOnUpgradeIf' not in tools[identifier]} - unseen_excluded
-        return sorted((upgrade - set(state.get('upgradeAdopted', []))) | unseen)
+        return sorted(upgrade - set(state.get('upgradeAdopted', [])))
+
+    @staticmethod
+    def _unasked_adoptions(state, catalog):
+        """UNASKED_ADOPTIONS still installed from the time being new to the
+        catalog switched them on, and not yet switched off for that."""
+        done = set(state.get(UNASKED_ADOPTIONS_UNDONE, []))
+        adopted = set(state.get('upgradeAdopted', []))
+        return [identifier for identifier in UNASKED_ADOPTIONS
+                if identifier not in done and identifier in adopted and identifier in state.get('installed', {})
+                and identifier in catalog and not catalog[identifier][1].get('adoptOnUpgrade')
+                and 'adoptOnUpgradeIf' not in catalog[identifier][1]]
 
     @staticmethod
     def _settle_adoption(state, identifier, data):
@@ -1790,6 +1817,19 @@ class Registry:
             # optional adoptions below; list() still shows it enabled.
             print('application plugins: required package: %s' % error, file=sys.stderr)
         state = self._state()
+        if self._unasked_adoptions(state, catalog):
+            with self._lock(None) as before:
+                unasked = self._unasked_adoptions(before, catalog)
+                if unasked:
+                    after = json.loads(json.dumps(before))
+                    for identifier in unasked:
+                        if after['installed'][identifier].get('enabled'):
+                            after['installed'][identifier]['enabled'] = False
+                        undone = after.setdefault(UNASKED_ADOPTIONS_UNDONE, [])
+                        undone.append(identifier)
+                    self._requirements_met(after, None)
+                    self._commit(before, after)
+            state = self._state()
         if 'catalogSeen' in state and not self._pending_adoptions(state, catalog):
             return self.list()
         with self._lock(None) as before:

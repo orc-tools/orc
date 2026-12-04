@@ -43,12 +43,14 @@ _OPEN_STAGES = {"prepared", "claimed", "resolution-claimed", "git-merged"}
 _NO_JOURNAL = "no journal"
 MERGE_JOURNAL = {
     _NO_JOURNAL: {"prepare": "prepared"},
-    "prepared": {"claim": "claimed"},
-    "claimed": {"record-conflict": "conflicted", "record-git-merge": "git-merged"},
+    "prepared": {"claim": "claimed", "main-moved": "moved"},
+    "claimed": {"record-conflict": "conflicted", "record-git-merge": "git-merged",
+                "main-moved": "moved"},
     "conflicted": {
         "adopt-source": "conflicted",
         "claim-resolution": "resolution-claimed",
         "prepare": "prepared",
+        "supersede": "superseded",
     },
     "resolution-claimed": {
         "adopt-source": "resolution-claimed",
@@ -59,7 +61,19 @@ MERGE_JOURNAL = {
     },
     "git-merged": {"record-git-merge": "git-merged", "finish": "complete"},
     "complete": {},
+    # The run branch moved on and took the default branch in: the conflict is
+    # gone and its approval with it. Settling archives the journal.
+    "superseded": {"supersede": "superseded"},
+    # The default branch moved under a merge before anything landed: the claim
+    # goes back and the run returns to Ship review. Settling archives it.
+    "moved": {"main-moved": "moved"},
 }
+# Where a superseded conflict journal goes, beside the run's other records.
+SUPERSEDED_JOURNALS = "merge-main-superseded"
+# {from, to, at, shipAction}: the merge that gave way when the default branch
+# moved under it. The Ship bar reads it to offer Retry merge; the next claim
+# drops it.
+MAIN_MOVED = "mergeMainMoved"
 RETRY_SECONDS = 60
 # How long a session may hold a resolution it was sent before it must have
 # started working on it. Covers the gap between the paste and its turn starting.
@@ -72,8 +86,13 @@ RESOLUTION_START_SECONDS = 120
 RESOLUTION_SENDING = "resolutionSendingAt"
 RESOLUTION_SENT = "resolutionSentAt"
 RESOLUTION_LOST = "resolutionLostAt"
+# Why the last resolution gave up (`orc-merge-main --release-resolution`):
+# {at, reason, superseded}. The run's Ship bar reads it to offer Close run and
+# Remove from queue, and the next claim drops it.
+RESOLUTION_RELEASED = "released"
 RESOLUTION_TURN_FIELDS = ("resolutionPending", "resolutionRetryAt",
-                          RESOLUTION_SENDING, RESOLUTION_SENT, RESOLUTION_LOST)
+                          RESOLUTION_SENDING, RESOLUTION_SENT, RESOLUTION_LOST,
+                          RESOLUTION_RELEASED)
 
 
 def now():
@@ -437,7 +456,7 @@ class MergeQueue:
                 or tx.get("sourceBranch") != meta.get("branch")):
             raise ProtocolError("merge journal no longer matches run metadata")
         stage = tx.get("stage")
-        if stage == "complete":
+        if stage in ("complete", "moved"):
             return False
         if stage in _OPEN_STAGES:
             return True
@@ -502,6 +521,19 @@ class MergeQueue:
         if token is not None and token != recorded:
             raise ProtocolError("merge queue claim token does not match")
         return recorded
+
+    def drop_entry(self, run_id):
+        """Take a run out of the queue with its consent. A claim it still holds
+        is a resolution turn that never started (the run is escalated, so no
+        merge of its own runs): it goes with the entry."""
+        if not self.path.exists():
+            return
+        data = self.read()
+        index, entry = entry_for(data, run_id)
+        if entry is None:
+            return
+        del data["entries"][index]
+        self._save(data)
 
     def repin_head(self, run_id, old_head, new_head):
         data = self.read()
@@ -608,6 +640,10 @@ class MergeQueue:
                 and tx.get("stage") == "conflicted":
             self._settle_conflict(run_id, meta, tx)
             return Dispatch("pinned")
+        if self._owns_journal(entry, tx) and tx.get("stage") == "moved":
+            # A crash between the journal and the run left this half settled.
+            MergeTransaction(self, run_id).main_moved(meta)
+            return Dispatch("released")
         if self._resolution_unstarted(entry, tx, meta):
             if resolution_send_lost(meta):
                 # The steps never reached the session, usually because Orc
@@ -738,7 +774,7 @@ class MergeQueue:
                 and isinstance(tx, dict) and tx.get("stage") == "conflicted"
                 and tx.get("claimToken") != entry.get("claimToken"))
 
-    def _settle_conflict(self, run_id, meta, tx):
+    def _settle_conflict(self, run_id, meta, tx, released=None):
         """Journal first, then escalation, then release. Safe after every write."""
         attempt = MergeTransaction(self, run_id)
         attempt._require_phase(meta)
@@ -748,6 +784,8 @@ class MergeQueue:
             if not _main_conflict(meta):
                 meta["mergeConflict"] = {
                     "target": "main", "detail": tx.get("failure") or "merge conflicted"}
+            if released is not None:
+                meta["mergeConflict"][RESOLUTION_RELEASED] = released
             meta.pop("mergeMainTransaction", None)
             self._write_run(run_id, meta)
         if (meta.get("status") != "escalated" or not _main_conflict(meta)
@@ -785,6 +823,18 @@ class MergeTransaction:
     @property
     def resolving(self):
         return self._record is not None and self._record.get("stage") == "resolution-claimed"
+
+    @property
+    def stage(self):
+        return None if self._record is None else self._record.get("stage")
+
+    @property
+    def claim_token(self):
+        return None if self._record is None else self._record.get("claimToken")
+
+    @property
+    def moved(self):
+        return self.stage == "moved"
 
     def terminal(self, meta):
         return (meta.get("phase") == "done" and meta.get("status") == "merged"
@@ -861,6 +911,9 @@ class MergeTransaction:
 
     def begin(self, meta, source_branch, source_head, target_branch, target_head,
               contained, token=None):
+        if self.superseded:
+            # A crash left a retired conflict's journal behind: archive it.
+            self.supersede(meta, source_head)
         if self.open:
             self._require_phase(meta)
         else:
@@ -924,6 +977,7 @@ class MergeTransaction:
         self._next_stage("claim")
         if not isinstance(meta, run_lifecycle.Snapshot):
             meta = run_lifecycle.Snapshot(meta)
+        meta.pop(MAIN_MOVED, None)
         meta["status"] = "merging"
         meta["mergeMainTransaction"] = self._marker("claimed")
         self.queue._write_run(self.run_id, meta)
@@ -1002,8 +1056,93 @@ class MergeTransaction:
         self._save("adopt-source", sourceHead=source_head,
                    adoptedSourceHeads=[*tx.get("adoptedSourceHeads", []), old])
 
+    @property
+    def superseded(self):
+        return self._record is not None and self._record.get("stage") == "superseded"
+
+    def supersede(self, meta, source_head):
+        """Retire a conflict the run branch has since moved past.
+
+        The caller proves from Git that the branch contains the default branch
+        (or already landed on it). The approval that hit the conflict belonged
+        to the old commit, so its queue place goes too, and the run returns to
+        its Ship stop for a fresh one. Journal first, then the queue, then the
+        run, then the archive: a rerun after a crash at any point finishes it.
+        """
+        if not self.superseded:
+            self.require_resolution(meta)
+            if self.resolving or meta.get("status") != "escalated":
+                raise ProtocolError("a conflict resolution is under way; "
+                                    "finish or release it first")
+            if self._record["sourceHead"] == source_head:
+                raise ProtocolError("run branch has not moved since the merge conflict")
+            # Queue first: a retired journal must never sit beside a held slot.
+            self.queue.drop_entry(self.run_id)
+            self._next_stage("supersede")
+            self._save("supersede", supersededAt=now(), supersededBy=source_head)
+        self.queue.drop_entry(self.run_id)
+        if _main_conflict(meta) or meta.get("mergeMainTransaction"):
+            if not isinstance(meta, run_lifecycle.Snapshot):
+                meta = run_lifecycle.Snapshot(meta)
+            for key in ("mergeConflict", "mergeMainTransaction", "escalation"):
+                meta.pop(key, None)
+            if meta.get("phase") in run_lifecycle.SHIP_GATE_PHASES:
+                meta["phase"] = run_lifecycle.SHIP_REVIEW
+            meta["status"] = "awaiting-gate"
+            self.queue._write_run(self.run_id, meta)
+        archive = self.path.parent / SUPERSEDED_JOURNALS
+        archive.mkdir(exist_ok=True)
+        os.replace(self.path, archive / ("%s.json" % self._record.get("id", "journal")))
+        self._record = None
+
+    def main_moved(self, meta, current_head=None):
+        """Give way to a default branch that moved before this merge landed.
+
+        The caller holds the repository lock, has put the default checkout
+        back on the branch's real head and proves from Git that the run branch
+        is not in it. Nothing landed, so the claim goes back, the run returns
+        to Ship review with a Retry merge, and the next run in the queue goes.
+        Journal first, then the queue, then the run, then the archive: a rerun
+        after a crash at any point, by the helper or the queue, finishes it.
+        """
+        if not self.moved:
+            if self.stage not in ("prepared", "claimed"):
+                raise ProtocolError("only a merge that has not landed can give way "
+                                    "to a moved default branch")
+            if not current_head or current_head == self._record.get("targetHead"):
+                raise ProtocolError("default HEAD has not moved")
+            _, entry = entry_for(self.queue.read(), self.run_id)
+            ship_action = entry.get("shipAction") if entry else None
+            self._save("main-moved", movedTo=current_head, movedAt=now(),
+                       shipAction=ship_action)
+            _checkpoint("MOVED_JOURNAL")
+        tx = self._record
+        data = self.queue.read()
+        _, entry = entry_for(data, self.run_id)
+        if entry is not None and (entry.get("claimToken") is None
+                                  or entry.get("claimToken") == tx.get("claimToken")):
+            self.queue.drop_entry(self.run_id)
+        if not isinstance(meta, run_lifecycle.Snapshot):
+            meta = run_lifecycle.Snapshot(meta)
+        marker = meta.get("mergeMainTransaction")
+        if meta.get("status") == "merging" or (
+                isinstance(marker, dict) and marker.get("id") == tx.get("id")):
+            meta.pop("mergeMainTransaction", None)
+            meta.pop("escalation", None)
+            if meta.get("phase") in run_lifecycle.SHIP_GATE_PHASES:
+                meta["phase"] = run_lifecycle.SHIP_REVIEW
+            meta["status"] = "awaiting-gate"
+            meta[MAIN_MOVED] = {"from": tx.get("targetHead"), "to": tx.get("movedTo"),
+                                "branch": tx.get("targetBranch"),
+                                "at": tx.get("movedAt"), "shipAction": tx.get("shipAction")}
+            self.queue._write_run(self.run_id, meta)
+        archive = self.path.parent / SUPERSEDED_JOURNALS
+        archive.mkdir(exist_ok=True)
+        os.replace(self.path, archive / ("%s.json" % tx.get("id", "journal")))
+        self._record = None
+
     def resolution(self, meta, source_branch, source_head, target_branch, target_head,
-                   *, release=False, target_advanced=False):
+                   *, release=False, target_advanced=False, reason="", superseded=False):
         self.require_resolution(meta)
         tx = self._record
         self._validate_identity(source_branch, source_head, target_branch, conflict=True)
@@ -1039,8 +1178,11 @@ class MergeTransaction:
         if self.resolving and tx.get("claimToken") != recorded:
             raise ProtocolError("resolution claim token no longer matches queue")
         if release:
-            self._save(event, resolutionReleasedAt=now())
-            self.queue._settle_conflict(self.run_id, meta, self._record)
+            released_at = now()
+            self._save(event, resolutionReleasedAt=released_at)
+            self.queue._settle_conflict(self.run_id, meta, self._record, released={
+                "at": released_at, "reason": " ".join(str(reason or "").split())[:500],
+                "superseded": superseded is True})
         else:
             changes = {
                 "claimToken": recorded,
@@ -1051,6 +1193,8 @@ class MergeTransaction:
                                repinnedTargetHeads=[*tx.get("repinnedTargetHeads", []), repinned_from])
             self._save(event, **changes)
             meta["status"] = "merging"
+            if _main_conflict(meta):
+                meta["mergeConflict"].pop(RESOLUTION_RELEASED, None)
             meta["mergeMainTransaction"] = self._marker("resolution-claimed")
             self.queue._write_run(self.run_id, meta)
         return self

@@ -1,8 +1,10 @@
 // orc-ui: Saved filter views, the filter menu, search, and the run list.
 
-import { refresh, chatComposerReady, focusChatComposer, updateChatRun, orcRegisterOverlayCloser } from './panel-navigation.js';
+import { refresh, chatComposerReady, focusChatComposer, updateChatRun, orcRegisterOverlayCloser, prefetchChat, prefetchPlan } from './panel-navigation.js';
+import { chatTabAvailable } from './chat-timeline.js';
+import { landingTab } from './plan-reveal.js';
 import { prBadgeHtml } from './pr-badge.js';
-import { $, CHAT_KEY, EDIT_ICON, GEAR_ICON, focusControl, PLANNING_PAGE, absoluteStamp, deliveryTagHtml, focusTagHtml, serversTaskTagHtml, announce, canonicalPhase, captureFocus, collapsedGroups, esc, focusRunDestination, highlightSearchMatch, isOpenConversation, isSidebarDone, isMergeQueued, mergeWrappingUpUntil, needsAttention, isQuestionRun, labelMenuTrigger, lastActiveRunId, lastSearchSignature, nativeInput, powerMode, restoreFocus, reviewParent, reviewsForRun, runCreated, runStarted, runs, runsLoaded, runStateTagHtml, setFocusRunDestination, setLastActiveRunId, setLastSearchSignature, setSidebarGroupByState, setSidebarOpen, showToast, sidebarGroupBy, sidebarProjectOrder, sessionStatus, sessionStatusHtml, CONTROL_KEY } from './core.js';
+import { $, CHAT_KEY, EDIT_ICON, GEAR_ICON, focusControl, PLANNING_PAGE, absoluteStamp, deliveryTagHtml, focusTagHtml, serversTaskTagHtml, announce, canonicalPhase, captureFocus, collapsedGroups, esc, focusRunDestination, highlightSearchMatch, isOpenConversation, isSidebarDone, isMergeQueued, mergeWrappingUpUntil, needsAttention, isQuestionRun, labelMenuTrigger, lastActiveRunId, lastSearchSignature, nativeInput, powerMode, restoreFocus, reviewParent, reviewsForRun, runById, runCreated, runStarted, runs, runsLoaded, runStateTagHtml, setFocusRunDestination, setLastActiveRunId, setLastSearchSignature, setSidebarGroupByState, setSidebarOpen, showToast, sidebarGroupBy, sidebarProjectOrder, sessionStatus, sessionStatusHtml, CONTROL_KEY } from './core.js';
 import { harnessMark } from './agent-marks.js';
 import { cachedConfigData, normPath } from './config-data.js';
 import { effortLabel } from './launch-options.js';
@@ -17,6 +19,7 @@ import { flushManualSteps } from './manual-steps.js';
 import { paintedFunMode } from './fun-modes.js';
 import { mountRunRowSlot, mountSidebarHeadSlot, themeComponent } from './theme-components.js';
 import { SIDEBAR_INSIDE_ROWS, contentQuery, contentResult, insideHeading, insideHits, nextInsideHits, moreText, onContentResults, whereHtml } from './run-content-search.js';
+import { PHONE_MEDIA } from './layout-media.js';
 // [{ id, name, conds: [{ key, op: 'is'|'not'|'any', value }] }] —
 // persisted so filters survive a refresh. Single-value operators keep string
 // values; set operators use string arrays.
@@ -464,16 +467,20 @@ function syncRunWarnings(activeId) {
 }
 let settledQueue = Promise.resolve();
 let settledImported = false;
+let lastSidebarSettledEtag = null;
 function queueSettledRequest(task) {
   const result = settledQueue.then(task);
   settledQueue = result.catch(() => {});
   return result;
 }
 async function requestSettledState(data) {
+  const headers = !data && lastSidebarSettledEtag ? { 'If-None-Match': lastSidebarSettledEtag } : undefined;
   const response = await fetch('/api/sidebar-settled', {
     cache: 'no-store', signal: AbortSignal.timeout(5000),
+    ...(headers ? { headers } : {}),
     ...(data ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) } : {}),
   });
+  if (response.status === 304) return false;
   if (response.status === 409) {
     // The host refuses to settle a run whose steps for the user are not ticked.
     const refusal = new Error('Settle refused');
@@ -481,6 +488,8 @@ async function requestSettledState(data) {
     throw refusal;
   }
   if (!response.ok) throw new Error('Could not save settled runs');
+  const etag = response.headers?.get?.('ETag') || null;
+  if (etag) lastSidebarSettledEtag = etag;
   const state = await response.json();
   const next = Object.fromEntries(Object.entries(state).filter(([, at]) => Number.isFinite(at)));
   // Every poll lands here, and the stored copy names each settled run, so it
@@ -496,9 +505,10 @@ async function importSettledRuns() {
   settledImported = true;
   return changed;
 }
-export function syncSettledRuns() {
+export function syncSettledRuns(expectedEtag = null) {
   return queueSettledRequest(async () => {
     if (!settledImported) return importSettledRuns();
+    if (expectedEtag && expectedEtag === lastSidebarSettledEtag) return false;
     return requestSettledState();
   }).catch(() => false);
 }
@@ -654,6 +664,27 @@ async function settleRun(id, settled = true, { stepsTicked = false } = {}) {
   const allSettled = renderList();
   leavingRunId = null;
   return { allSettled };
+}
+
+// Settles a run, or puts a settled one back, from its row's button or from
+// elsewhere (the run menu, the command palette), then hands focus to where
+// the row went: the shelf when settled, back into the list when not.
+export async function toggleSettle(id, { unsettle = false, control = null } = {}) {
+  const open = id === decodeURIComponent(location.hash.slice(1).split('/')[0] || '');
+  const row = control?.closest('.run') || [...document.querySelectorAll('#list .run')].find(el => el.dataset.id === id) || null;
+  const startHash = location.hash;
+  const settled = unsettle ? settleRun(id, false) : settleWithScene(id, { row: open ? null : row });
+  if (!await settled) {
+    // a refresh while the confirm was open replaced the button it hands focus back to
+    if (control && !control.isConnected) [...document.querySelectorAll('.settle-run')].find(button => button.dataset.runId === id)?.focus();
+    return false;
+  }
+  if (location.hash !== startHash) return true;
+  const settledNow = id in settledAt;
+  const moved = [...document.querySelectorAll(settledNow ? '.unsettle-run' : '.settle-run:not(.unsettle-run)')]
+    .find(button => button.dataset.runId === id);
+  (moved || $('settled-head') || $('search')).focus();
+  return true;
 }
 
 export async function settleWithScene(id, { row = null, stepsTicked = false } = {}) {
@@ -1024,9 +1055,11 @@ function nextRowExpiryAt(r, now) {
 export function projectOrderKeys() {
   return (typeof sidebarProjectOrder === 'undefined' ? [] : sidebarProjectOrder).map(p => String(p).toLowerCase());
 }
-// Query tolerance: 0 = substring hit, 1 = loose (in-order characters) hit,
-// -1 = miss. Loose matching is what lets a half-remembered or mistyped query
-// ("cmk plt") still land on the run; substring hits stay ranked above it.
+// Query tolerance: 0 = substring hit, or every word of the query found in
+// any order ("search sidebar" for "Sidebar search"), 1 = loose (in-order
+// characters) hit, -1 = miss. Loose matching is what lets a half-remembered or
+// mistyped query ("cmk plt") still land on the run; word hits stay ranked above
+// it. (The Settings matcher's typo tolerance costs 200ms a key over 5,000 runs.)
 // ponytail: subsequence over a handful of short fields — no scoring library.
 function subsequenceOf(needle, hay) {
   let i = 0;
@@ -1046,9 +1079,13 @@ function searchFields(r) {
   if (r.meta) searchFieldCache.set(r.meta, { source, fields });
   return fields;
 }
+function hasEveryWord(fields, q) {
+  const words = q.split(/\s+/).filter(Boolean);
+  return words.length > 1 && words.every(word => fields.some(v => v && v.includes(word)));
+}
 export function queryRank(r, q) {
   const fields = searchFields(r);
-  if (fields.some(v => v && v.includes(q))) return 0;
+  if (fields.some(v => v && v.includes(q)) || hasEveryWord(fields, q)) return 0;
   return fields.some(v => v && subsequenceOf(q, v)) ? 1 : -1;
 }
 function matchesQuery(r, q) {
@@ -1061,7 +1098,8 @@ function searchTier(r, q) {
   const rank = queryRank(r, q);
   if (rank < 0) return Infinity;
   if (rank > 0) return 2;
-  return searchFields(r).slice(0, 3).some(v => v && v.includes(q)) ? 0 : 1;
+  const name = searchFields(r).slice(0, 3);
+  return name.some(v => v && v.includes(q)) || hasEveryWord(name, q) ? 0 : 1;
 }
 // ---- settled shelf ----
 // It shares the state tag's class, so a theme's lettering for row tags reaches it.
@@ -1482,7 +1520,8 @@ function restoreScrollAnchor(scroller, anchor) {
 export function activateSidebarRun(id) {
   // A theme's own row draws the open state itself, so it needs the draw.
   const themedRows = typeof themeComponent === 'function' && themeComponent('runRow');
-  if (clearTransientRunWarnings() || listFollowsOpenRun || themedRows || !runs.some(run => run.id === id)) return false;
+  const found = id && (typeof runById === 'function' ? runById(id) : runs.find(r => r.id === id));
+  if (clearTransientRunWarnings() || listFollowsOpenRun || themedRows || !found) return false;
 
   const rows = [...document.querySelectorAll('.run')];
   const destination = rows.find(row => row.dataset.id === id);
@@ -1512,16 +1551,28 @@ export function activateSidebarRun(id) {
   if (typeof setLastActiveRunId === 'function') setLastActiveRunId(id);
   return true;
 }
-// What the last render drew above the Settled shelf, and whether a search chose it.
-let listedCount = 0;
-let listSearched = false;
 // A render between a press in the list and its release replaces the row or
 // button that was pressed, and the browser then drops the click, so a run
 // takes a second click to open. Renders wait for the release instead.
 let listPressHeld = false;
 let listRenderPending = false;
+function prefetchSidebarRow(row) {
+  const id = row?.dataset?.opens || row?.dataset?.id;
+  if (!id) return;
+  const activeId = decodeURIComponent(location.hash.slice(1).split('/')[0] || '');
+  if (id === activeId) return;
+  const run = typeof runById === 'function' ? runById(id) : runs.find(r => r.id === id);
+  if (!run) return;
+  if (landingTab(run) === PLANNING_PAGE) prefetchPlan(run);
+  else if (chatTabAvailable(run)) prefetchChat(run.id);
+}
+
+let listHoverPrefetchTimer = 0;
+let listHoverRunId = '';
 function holdListForPress(event) {
   if (event.button !== 0 || event.isPrimary === false || listPressHeld) return;
+  const row = event.target?.closest?.('.run[data-id]');
+  if (row && !event.target?.closest?.('.run-actions, .fork-toggle')) prefetchSidebarRow(row);
   listPressHeld = true;
   // The click's own handlers render at once, so they can focus what they drew.
   const release = () => {
@@ -1544,6 +1595,24 @@ function holdListForPress(event) {
   window.addEventListener('blur', finish);
 }
 $('list')?.addEventListener?.('pointerdown', holdListForPress, true);
+$('list')?.addEventListener?.('pointerover', event => {
+  if (event.pointerType === 'touch') return;
+  const row = event.target?.closest?.('.run[data-id]');
+  if (!row || event.target?.closest?.('.run-actions, .fork-toggle')) return;
+  const id = row.dataset.opens || row.dataset.id || '';
+  if (!id || id === listHoverRunId) return;
+  listHoverRunId = id;
+  clearTimeout(listHoverPrefetchTimer);
+  listHoverPrefetchTimer = setTimeout(() => {
+    listHoverPrefetchTimer = 0;
+    prefetchSidebarRow(row);
+  }, 80);
+});
+$('list')?.addEventListener?.('pointerleave', () => {
+  listHoverRunId = '';
+  clearTimeout(listHoverPrefetchTimer);
+  listHoverPrefetchTimer = 0;
+});
 // A plan's step waiting on another run: its repository, its name and what it
 // waits on, in the plan's group until its own run starts and takes the row.
 function waitingStepRowHtml(r, last, withProject) {
@@ -1746,63 +1815,125 @@ export function renderList({ trustRunRefs = false } = {}) {
     }
   }
   shown = shown.filter(run => !rowless(run));
-  const shelved = new Map(settledRuns(shownIds, q, now, byId, inheritedIds)
-    .filter(run => !collapsedIds.has(run.id) && !rowless(run)).map(run => [run.id, run]));
-  for (const run of [...shelved.values()]) {
-    const family = [run];
-    const seen = new Set([run.id]);
-    let parent = byId.get(sidebarParentId(run));
-    while (parent && !seen.has(parent.id)) {
-      seen.add(parent.id);
-      family.push(parent);
-      parent = byId.get(sidebarParentId(parent));
-    }
-    const attachAt = family.findIndex(member => shownIds.has(member.id));
-    const detached = attachAt === -1 ? family : family.slice(0, attachAt);
-    // a run settled by hand stays on the shelf, with its descendants, even
-    // under a visible parent
-    if (attachAt !== -1 && !detached.some(member => settledIds.has(member.id))) {
-      for (const member of family) {
-        if (!shownIds.has(member.id) && !rowless(member)) {
-          shown.push(member);
-          shownIds.add(member.id);
-          if (heldOpen.has(family[attachAt].id)) heldOpen.add(member.id);
-        }
-        shelved.delete(member.id);
-      }
-    } else {
-      for (const member of detached) {
-        if (!rowless(member)) shelved.set(member.id, member);
-      }
-    }
-  }
-  // An open fork toggle lists the whole subtree in its run's own section,
-  // whatever the view would filter out or settle; the main list wins.
+  const shelfMotion = !q ? drawerMotionNow() : null;
+  const shelfDrawn = Boolean(!q && (settledExpanded || shelfMotion?.dir === 'close'));
   const forcedIds = new Set();
-  for (const id of q ? [] : expandedForkRuns) {
-    const inList = shownIds.has(id);
-    if (!inList && !shelved.has(id)) continue;
-    const seen = new Set([id]);
-    const force = parent => (childRuns.get(parent.id) || []).forEach(run => {
-      if (collapsedIds.has(run.id) || rowless(run) || seen.has(run.id)) return;
-      seen.add(run.id);
-      forcedIds.add(run.id);
-      if (inList) {
-        listedParent.delete(run.id);
-        shelved.delete(run.id);
-        if (!shownIds.has(run.id)) {
-          shown.push(run);
-          shownIds.add(run.id);
-          if (heldOpen.has(id)) heldOpen.add(run.id);
+  const applyExpandedForks = (hasTarget, addTarget, deleteTarget) => {
+    for (const id of expandedForkRuns) {
+      const inList = shownIds.has(id);
+      if (!inList && !hasTarget(id)) continue;
+      const seen = new Set([id]);
+      const force = parent => (childRuns.get(parent.id) || []).forEach(run => {
+        if (collapsedIds.has(run.id) || rowless(run) || seen.has(run.id)) return;
+        seen.add(run.id);
+        forcedIds.add(run.id);
+        if (inList) {
+          listedParent.delete(run.id);
+          deleteTarget(run.id);
+          if (!shownIds.has(run.id)) {
+            shown.push(run);
+            shownIds.add(run.id);
+            if (heldOpen.has(id)) heldOpen.add(run.id);
+          }
+        } else if (!shownIds.has(run.id)) {
+          addTarget(run);
         }
-      } else if (!shownIds.has(run.id)) {
-        shelved.set(run.id, run);
+        force(run);
+      });
+      force(byId.get(id));
+    }
+  };
+  let settled = [];
+  let settledCount = 0;
+  if (shelfDrawn) {
+    const shelved = new Map(settledRuns(shownIds, q, now, byId, inheritedIds)
+      .filter(run => !collapsedIds.has(run.id) && !rowless(run)).map(run => [run.id, run]));
+    for (const run of [...shelved.values()]) {
+      const family = [run];
+      const seen = new Set([run.id]);
+      let parent = byId.get(sidebarParentId(run));
+      while (parent && !seen.has(parent.id)) {
+        seen.add(parent.id);
+        family.push(parent);
+        parent = byId.get(sidebarParentId(parent));
       }
-      force(run);
-    });
-    force(byId.get(id));
+      const attachAt = family.findIndex(member => shownIds.has(member.id));
+      const detached = attachAt === -1 ? family : family.slice(0, attachAt);
+      // a run settled by hand stays on the shelf, with its descendants, even
+      // under a visible parent
+      if (attachAt !== -1 && !detached.some(member => settledIds.has(member.id))) {
+        for (const member of family) {
+          if (!shownIds.has(member.id) && !rowless(member)) {
+            shown.push(member);
+            shownIds.add(member.id);
+            if (heldOpen.has(family[attachAt].id)) heldOpen.add(member.id);
+          }
+          shelved.delete(member.id);
+        }
+      } else {
+        for (const member of detached) {
+          if (!rowless(member)) shelved.set(member.id, member);
+        }
+      }
+    }
+    // An open fork toggle lists the whole subtree in its run's own section,
+    // whatever the view would filter out or settle; the main list wins.
+    applyExpandedForks(id => shelved.has(id), run => shelved.set(run.id, run), id => shelved.delete(id));
+    settled = [...shelved.values()];
+    settledCount = settled.length;
+  } else if (!q) {
+    // While the Settled drawer is closed, only its total count is shown, so
+    // skip sorting and building trees across all settled runs.
+    const shelvedIds = new Set();
+    const unsettledShelved = [];
+    const settledShelvedWithParent = [];
+    for (const r of runs) {
+      if (shownIds.has(r.id) || collapsedIds.has(r.id) || rowless(r) || reviewParent(r, runs, byId)) continue;
+      if (!(r.id in settledAt || inheritedIds.has(r.id) || isSidebarDone(r.meta || {}, r.files || []))) continue;
+      shelvedIds.add(r.id);
+      if (!settledIds.has(r.id)) unsettledShelved.push(r);
+      else if (sidebarParentId(r)) settledShelvedWithParent.push(r);
+    }
+    for (const run of unsettledShelved) {
+      const family = [run];
+      const seen = new Set([run.id]);
+      let parent = byId.get(sidebarParentId(run));
+      while (parent && !seen.has(parent.id)) {
+        seen.add(parent.id);
+        family.push(parent);
+        parent = byId.get(sidebarParentId(parent));
+      }
+      const attachAt = family.findIndex(member => shownIds.has(member.id));
+      const detached = attachAt === -1 ? family : family.slice(0, attachAt);
+      if (attachAt !== -1 && !detached.some(member => settledIds.has(member.id))) {
+        for (const member of family) {
+          if (!shownIds.has(member.id) && !rowless(member)) {
+            shown.push(member);
+            shownIds.add(member.id);
+            if (heldOpen.has(family[attachAt].id)) heldOpen.add(member.id);
+          }
+          shelvedIds.delete(member.id);
+        }
+      } else {
+        for (const member of detached) {
+          if (!rowless(member)) shelvedIds.add(member.id);
+        }
+      }
+    }
+    for (const run of settledShelvedWithParent) {
+      const pid = sidebarParentId(run);
+      if (!pid || shownIds.has(pid) || shelvedIds.has(pid)) continue;
+      const seen = new Set([run.id]);
+      let parent = byId.get(pid);
+      while (parent && !seen.has(parent.id) && !shownIds.has(parent.id) && !shelvedIds.has(parent.id)) {
+        seen.add(parent.id);
+        if (!rowless(parent)) shelvedIds.add(parent.id);
+        parent = byId.get(sidebarParentId(parent));
+      }
+    }
+    applyExpandedForks(id => shelvedIds.has(id), run => shelvedIds.add(run.id), id => shelvedIds.delete(id));
+    settledCount = shelvedIds.size;
   }
-  const settled = [...shelved.values()];
   const heldCount = shown.filter(run => heldOpen.has(run.id)).length;
   const visibleCount = shown.length;
   // Below the title matches, the runs found by what is inside them. A run
@@ -1819,8 +1950,6 @@ export function renderList({ trustRunRefs = false } = {}) {
   const insideShown = !!insideResult && (insideResult.status === 'loading' || !!insideResult.indexing || inside.count > 0);
   const insideEntries = inside.hits.map(hit => [byId.get(hit.id), 0, false, hit]);
   const insideMore = Math.max(0, inside.count - insideEntries.length);
-  listedCount = visibleCount;
-  listSearched = !!q;
   const totalCount = runs.filter(run => !rowless(run)).length;
   $('count').textContent = !runsLoaded ? '' : q || tagged ? `${visibleCount}/${totalCount}` : totalCount;
   // A machine with no runs yet has nothing for a filter to hide.
@@ -1829,10 +1958,9 @@ export function renderList({ trustRunRefs = false } = {}) {
   const emptyMatch = runsLoaded && !visibleCount && (q || tagged) && !insideShown && !noRuns;
   // With every run settled or done, no filter is hiding one: the list is clear.
   // The open run's own rows are not work left in it.
-  const cleared = runsLoaded && !q && visibleCount === heldCount && settled.length + heldCount > 0
+  const cleared = runsLoaded && !q && visibleCount === heldCount && settledCount + heldCount > 0
     && runs.every(restsOnShelf);
   const allSettled = cleared && !visibleCount;
-  const visible = shown;
   // Sorting compares each run many times, and reading its start time parses
   // ids. A plan and the builds it starts sort by when the plan began, so
   // Start work and the build's launch leave the row where it was.
@@ -2134,7 +2262,7 @@ export function renderList({ trustRunRefs = false } = {}) {
   };
 
   if (!realDom) {
-    const shelf = settledShelfHtml(settled, shelfTrees, renderRun, settled.length + heldCount);
+    const shelf = settledShelfHtml(settled, shelfTrees, renderRun, settledCount + heldCount);
     const writeList = html => keepProjectIcons('#list', () => { listEl.innerHTML = html; });
     if (noRuns) {
       writeList(`<div id="filter-empty">${NO_RUNS_HTML}</div>${shelf}`);
@@ -2194,25 +2322,9 @@ export function renderList({ trustRunRefs = false } = {}) {
       if (!expandedForkRuns.delete(id)) expandedForkRuns.add(id);
       renderList();
     });
-    document.querySelectorAll('.settle-run').forEach(el => el.onclick = async event => {
+    document.querySelectorAll('.settle-run').forEach(el => el.onclick = event => {
       event.stopPropagation();
-      const id = el.dataset.runId;
-      const unsettle = el.classList.contains('unsettle-run');
-      const open = id === decodeURIComponent(location.hash.slice(1).split('/')[0] || '');
-      const row = el.closest('.run');
-      const startHash = location.hash;
-      const settled = unsettle ? settleRun(id, false) : settleWithScene(id, { row: open ? null : row });
-      if (!await settled) {
-        // a refresh while the confirm was open replaced the button it hands focus back to
-        if (!el.isConnected) [...document.querySelectorAll('.settle-run')].find(button => button.dataset.runId === id)?.focus();
-        return;
-      }
-      if (location.hash !== startHash) return;
-      const settledNow = id in settledAt;
-      // the row has moved: to the shelf when settled, back into the list when not
-      const moved = [...document.querySelectorAll(settledNow ? '.unsettle-run' : '.settle-run:not(.unsettle-run)')]
-        .find(button => button.dataset.runId === id);
-      (moved || $('settled-head') || $('search')).focus();
+      toggleSettle(el.dataset.runId, { unsettle: el.classList.contains('unsettle-run'), control: el });
     });
     const settledHead = $('settled-head');
     if (settledHead) settledHead.onclick = () => setSettledExpanded(!settledExpanded);
@@ -2400,13 +2512,12 @@ export function renderList({ trustRunRefs = false } = {}) {
   }
 
   // Settled shelf slots (reuses the same batched parser when rows change).
-  lastSettledTotal = settled.length;
-  const shelfTotalCount = settled.length + heldCount;
-  const shelfMotion = shelfTotalCount ? drawerMotionNow() : null;
-  const shelfDrawn = Boolean(shelfTotalCount && (settledExpanded || shelfMotion?.dir === 'close'));
+  lastSettledTotal = settledCount;
+  const shelfTotalCount = settledCount + heldCount;
+  const shelfActive = Boolean(shelfTotalCount && shelfDrawn);
   let shelfRowSlots = null;
   let shelfMoreCount = 0;
-  if (shelfDrawn) {
+  if (shelfActive) {
     const page = [];
     for (const tree of shelfTrees()) {
       if (page.length >= settledLimit) break;
@@ -2421,7 +2532,7 @@ export function renderList({ trustRunRefs = false } = {}) {
   const canAnchorList = !leavingRunId && !searchChanged && !queryChanged
     && lastListGroupBy === groupBy && lastListSortBy === sidebarSortBy;
   const listAnchor = canAnchorList ? captureScrollAnchor(listEl) : null;
-  const drawerAnchor = !leavingRunId && shelfDrawn && shelfDrawerBodyEl?.isConnected
+  const drawerAnchor = !leavingRunId && shelfActive && shelfDrawerBodyEl?.isConnected
     ? captureScrollAnchor(shelfDrawerBodyEl) : null;
   lastListGroupBy = groupBy;
   lastListSortBy = sidebarSortBy;
@@ -2521,7 +2632,7 @@ export function renderList({ trustRunRefs = false } = {}) {
     const countStr = `(${shelfTotalCount})`;
     if (countSpan && countSpan.textContent !== countStr) countSpan.textContent = countStr;
 
-    if (!shelfDrawn) {
+    if (!shelfActive) {
       if (!shelfClosedBodyEl) {
         shelfClosedBodyEl = htmlToElement('<div id="settled-body" role="group" aria-labelledby="settled-head" hidden></div>');
       }
@@ -2565,11 +2676,13 @@ export function renderList({ trustRunRefs = false } = {}) {
   }
 
   reconcileChildren(listEl, desiredListChildren);
-  if (shelfDrawn && drawerScroll && shelfDrawerBodyEl && shelfDrawerBodyEl.scrollTop !== drawerScroll) {
+  if (shelfActive && drawerScroll && shelfDrawerBodyEl && shelfDrawerBodyEl.scrollTop !== drawerScroll) {
     shelfDrawerBodyEl.scrollTop = drawerScroll;
   }
   restoreScrollAnchor(shelfDrawerBodyEl, drawerAnchor);
   restoreScrollAnchor(listEl, listAnchor);
+  // New search words list new results, so they start from the top.
+  if (queryChanged && listEl.scrollTop > 0) listEl.scrollTop = 0;
 
   for (const [key, entry] of rowDomCache) {
     if (!liveRowKeys.has(key)) {
@@ -2766,21 +2879,7 @@ $('list').addEventListener('click', async event => {
   const settleBtn = target.closest('.settle-run');
   if (settleBtn) {
     event.stopPropagation();
-    const id = settleBtn.dataset.runId;
-    const unsettle = settleBtn.classList.contains('unsettle-run');
-    const open = id === decodeURIComponent(location.hash.slice(1).split('/')[0] || '');
-    const row = settleBtn.closest('.run');
-    const startHash = location.hash;
-    const settled = unsettle ? settleRun(id, false) : settleWithScene(id, { row: open ? null : row });
-    if (!await settled) {
-      if (!settleBtn.isConnected) [...document.querySelectorAll('.settle-run')].find(button => button.dataset.runId === id)?.focus();
-      return;
-    }
-    if (location.hash !== startHash) return;
-    const settledNow = id in settledAt;
-    const moved = [...document.querySelectorAll(settledNow ? '.unsettle-run' : '.settle-run:not(.unsettle-run)')]
-      .find(button => button.dataset.runId === id);
-    (moved || $('settled-head') || $('search')).focus();
+    toggleSettle(settleBtn.dataset.runId, { unsettle: settleBtn.classList.contains('unsettle-run'), control: settleBtn });
     return;
   }
   const groupHead = target.closest('.run-group-head');
@@ -2942,15 +3041,19 @@ document.addEventListener('keydown', e => {
   const down = shortcutMatches('next-run', e);
   if (!down && !shortcutMatches('previous-run', e)) return;
   e.preventDefault();
+  openAdjacentRun(down);
+});
+export function openAdjacentRun(down) {
   flushSearchRender();
   const activeId = decodeURIComponent(location.hash.slice(1).split('/')[0] || '');
   const activeRow = [...$('list').querySelectorAll('.run')].find(row => row.dataset.id === activeId);
   const links = listRunLinks(activeRow?.closest('#settled-body') || $('list'));
   const at = links.findIndex(link => link.closest('.run') === activeRow);
   const next = at === -1 ? links.at(down ? 0 : -1) : links[at + (down ? 1 : -1)];
-  if (!next) return;
+  if (!next) return false;
   next.click();
-});
+  return true;
+}
 $('search-box').addEventListener('click', e => { if (e.target === e.currentTarget) $('search').focus(); });
 function setSidebarGroupBy(value) {
   setSidebarGroupByState(Object.hasOwn(GROUP_LABELS, value) ? value : 'none');
@@ -2995,28 +3098,11 @@ const CONDITION_FIELDS = [
   { key: 'queue', label: 'in merge queue' },
   { key: 'model', label: 'agent' },
 ];
-// The project-home board prints a lane's view as text under its heading. Same
-// vocabulary as the view dialog's own selects, joined with the operators the
-// predicate above actually applies: AND within a group, OR across groups.
-// TESTABLE: saved-view query text.
-export function viewQueryText(groups) {
-  const fieldLabel = key => (CONDITION_FIELDS.find(f => f.key === key) || {}).label || key;
-  const condText = c => {
-    const values = Array.isArray(c.value) ? c.value : [c.value];
-    const rendered = values.map(v => filterValueLabel(c.key, v) || 'none').join(' | ');
-    return `${fieldLabel(c.key)}${c.op === 'not' ? ' ≠ ' : ': '}${rendered}`;
-  };
-  return (Array.isArray(groups) ? groups : [])
-    .filter(group => Array.isArray(group) && group.length)
-    .map(group => group.map(condText).join(' AND '))
-    .join(' OR ');
-}
-// END TESTABLE: saved-view query text.
 export const VIEW_DELETE_ICON = '<svg width="13" height="13" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M205.66,194.34a8,8,0,0,1-11.32,11.32L128,139.31,61.66,205.66a8,8,0,0,1-11.32-11.32L116.69,128,50.34,61.66A8,8,0,0,1,61.66,50.34L128,116.69l66.34-66.35a8,8,0,0,1,11.32,11.32L139.31,128Z"/></svg>';
 
 const filterMenu = $('filter-menu');
 function fitPhoneFilterMenu() {
-  if (!window.matchMedia('(max-width: 700px)').matches) {
+  if (!window.matchMedia(PHONE_MEDIA).matches) {
     filterMenu.style.removeProperty('--orc-menu-max-height');
     return;
   }

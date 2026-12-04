@@ -54,17 +54,13 @@ TAB_EVENTS = ("tab.created", "tab.closed", "tab.focused", "tab.renamed", "tab.mo
               "workspace.metadata_updated", "pane.created", "pane.closed")
 
 
-class HerdrError(Exception):
+class HerdrError(run_terminal.ProviderError):
     pass
 
 
-class CommandUnconfirmed(HerdrError):
+class CommandUnconfirmed(HerdrError, run_terminal.CommandUnconfirmed):
     """The command's tab exists but herdr never confirmed it took the command,
     which it may already be running."""
-
-    def __init__(self, message, tab_id, pane_id):
-        super().__init__(message)
-        self.tab_id, self.pane_id = tab_id, pane_id
 
 
 def binary(environ=None):

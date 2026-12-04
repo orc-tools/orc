@@ -10,6 +10,7 @@ import subprocess
 from typing import Literal
 
 import claude_accounts
+import claude_warm_worker
 import harness_context
 import harnesses
 import headless_session
@@ -139,8 +140,10 @@ def _submit(run_dir: str | os.PathLike[str], text: str, *, user_turn: bool, on_e
     except (headless_session.HeadlessError, OSError, ValueError) as exc:
         return Delivery("definitely_unsent", (500, "could not start the agent's next turn: " + str(exc)))
     try:
+        warm = (agent == "claude" and claude_warm_worker.eligible_meta(meta, fork_from=fork_from))
         headless_session.start_turn(run_dir, agent=agent, argv=argv, prompt=text, cwd=cwd, env=env,
-                                    turn_base=turn_base, user_turn=user_turn, on_exit=on_exit)
+                                    turn_base=turn_base, user_turn=user_turn, on_exit=on_exit,
+                                    warm=warm, session_id=session_id)
     except headless_session.HeadlessBusy:
         if shell:
             # The command already ran; a busy retry would run it again.

@@ -26,13 +26,63 @@
 .plan-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex: none; margin-left: auto; }
 .plan-actions:empty { display: none; }
 .plan-share-menu [slot="trigger"] { display: inline-flex; align-items: center; gap: 6px; }
-.plan-export-dialog { --orc-dialog-max-width: 460px; }
+/* The plan's saved Claude artifact, at the top of the Share menu. */
+.plan-share-menu .plan-share-label {
+  display: flex; align-items: center; gap: 6px; padding: 6px 9px 2px;
+  color: var(--muted-strong); font-size: 12px; line-height: 1.4;
+}
+.plan-share-mark { width: 12px; height: 12px; flex: none; }
+.plan-share-menu [data-plan-artifact][role="menuitem"],
+.plan-share-menu [data-plan-export="auto"] { justify-content: space-between; text-decoration: none; }
+/* A switch, not one of a set: no chosen-row stripe, just the tick. */
+.plan-share-menu [data-plan-export="auto"] { border-inline-start-color: transparent; color: var(--text); font-weight: inherit; }
+.plan-share-menu [data-plan-export="auto"]:hover { color: var(--heading); }
+.plan-share-check { flex: none; color: var(--green-text); visibility: hidden; }
+.plan-share-menu [aria-checked="true"] .plan-share-check { visibility: visible; }
+.plan-share-note { color: var(--muted-strong); font-size: 12px; }
+.plan-share-note.is-warn { color: var(--yellow-text); }
+.plan-share-menu .plan-share-quiet { color: var(--muted-strong); font-size: 12px; }
+.plan-share-menu [role="separator"] { height: 1px; margin: 4px 6px; background: var(--border); }
+
+/* The export dialog: what Claude is doing, its log and Cancel. */
+.plan-export-dialog { --orc-dialog-max-width: 480px; --orc-dialog-body-padding: 12px 20px 16px; }
+.plan-export-dialog::part(header) { border-bottom: 0; padding: 14px 16px 0 20px; }
+.plan-export-dialog::part(heading) { display: flex; align-items: center; gap: 8px; }
+.plan-export-dialog::part(heading)::before {
+  content: ""; width: 16px; height: 16px; flex: none;
+  background: var(--plan-export-mark) center / contain no-repeat;
+}
 .plan-export-dialog p { margin: 0; }
 .plan-export-dialog a { color: var(--accent-text); text-underline-offset: 2px; }
+.plan-export-status { display: flex; align-items: center; gap: 8px; color: var(--text); font-size: 13px; line-height: 1.5; }
+.plan-export-status.is-error { display: block; color: var(--red-text); }
+.plan-export-time { margin-left: auto; color: var(--muted-strong); font-size: 12px; font-variant-numeric: tabular-nums; }
+.plan-export-ok { flex: none; color: var(--green-text); }
+.plan-export-spin {
+  width: 12px; height: 12px; flex: none; border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--accent) 30%, transparent); border-top-color: var(--accent);
+}
+:root:not([data-animations-off]) .plan-export-spin { animation: pending-spin 900ms linear infinite; }
+.plan-export-log {
+  display: grid; gap: 6px; margin: 12px 0 0; padding: 10px 12px; list-style: none;
+  background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
+  color: var(--muted-strong); font-size: 12.5px; line-height: 1.45;
+}
+.plan-export-log li { display: flex; gap: 8px; align-items: baseline; }
+.plan-export-log li.is-now { color: var(--text); }
+.plan-export-at { width: 34px; flex: none; color: var(--muted-strong); font-variant-numeric: tabular-nums; }
+.plan-export-hint { margin-top: 8px !important; color: var(--muted-strong); font-size: 13px; line-height: 1.5; }
+.plan-export-foot { display: flex; align-items: center; justify-content: flex-end; gap: 8px; width: 100%; }
+.plan-export-toggle { margin-right: auto; }
+.plan-export-dialog .plan-export-open {
+  display: inline-flex; align-items: center; padding: 6px 12px; border-radius: 8px;
+  background: var(--accent); color: var(--bg); font-size: 13px; font-weight: 500; text-decoration: none;
+}
+.plan-export-dialog .plan-export-open:hover { background: var(--orc-button-hover-strong, var(--accent)); }
+.plan-export-dialog .plan-export-open:focus-visible { outline: var(--orc-focus-ring); outline-offset: var(--orc-focus-offset); }
 .plan-export-row, .plan-export-result { display: flex; align-items: center; gap: 8px; }
-.plan-export-dialog .plan-export-note, .plan-export-result p { color: var(--muted-strong); font-size: 13px; line-height: 1.5; }
-.plan-export-dialog .plan-export-note:not(:empty), .plan-export-result:not(:empty) { margin-top: 10px; }
-.plan-export-result { flex-wrap: wrap; font-size: 13px; }
+.plan-export-result { flex-wrap: wrap; margin-top: 12px; font-size: 13px; }
+.plan-export-result p { flex-basis: 100%; color: var(--muted-strong); font-size: 13px; line-height: 1.5; }
 .plan-doc { grid-area: doc; min-width: 0; }
 .plan-work {
   grid-area: work; min-width: 0;
@@ -130,7 +180,9 @@
    each step's own Start, on its row, starts just that one. */
 .plan-work-go { display: grid; gap: 10px; min-width: 0; }
 .plan-work-go:empty { display: none; }
-.plan-start-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; justify-self: start; }
+.plan-start-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; justify-self: stretch; }
+/* Ship when done at the row's right end, the same place before and after Start. */
+.plan-ship { margin-left: auto; }
 /* A step's PR in Split, at the end of its name's line; a step that waits
    names the PR it stacks on. */
 .plan-step-pr {
@@ -345,6 +397,26 @@ orc-button.plan-chat-call[data-tone="ask"] { --orc-green: var(--orange); }
   margin-bottom: calc(-1 * var(--plan-notes-tuck)); border-bottom: 0; border-radius: 10px 10px 0 0;
 }
 .plan-notes[hidden] { display: none; }
+/* Maximized, the box drops its usual height limit: it is as tall as what it
+   holds, growing as revisions open, until it reaches just under the plan
+   column's top edge, where it scrolls. The chat box keeps its place at the
+   foot, the plan scrolls behind, and the side column stays where it is. A
+   column of flex rows lets the box give way under the lane's limit. */
+.plan-chat.is-maximized > .plan-chat-lane {
+  display: flex; flex-direction: column;
+  max-height: calc(var(--plan-view-h, 100vh) - var(--plan-edge-top) - 12px);
+}
+.plan-chat.is-maximized .plan-notes { flex: 0 1 auto; min-height: 0; max-height: none; }
+.plan-chat.is-maximized .plan-chat-lane > .newconv-prompt { flex: none; }
+/* The maximize button ends the box's first row, in the fold arrows' chip. */
+.plan-notes-maximize {
+  display: grid; place-items: center; flex: none; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 6px;
+  background: color-mix(in srgb, var(--muted-strong) 14%, transparent); color: var(--muted-strong);
+  cursor: var(--orc-cursor-pointer, pointer);
+}
+.plan-notes-maximize:hover { color: var(--heading); background: color-mix(in srgb, var(--muted-strong) 24%, transparent); }
+.plan-notes-maximize:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.plan-notes-earlier-head > .plan-notes-maximize { margin-left: auto; }
 .plan-notes-subtitle { margin: 0; color: var(--muted-strong); font-size: 12px; font-weight: 600; }
 .plan-notes-fold-meta { color: var(--muted-strong); font-size: 12px; }
 /* Orc's answers' heading row folds them wherever it is clicked, as the chat's
@@ -378,7 +450,7 @@ orc-button.plan-chat-call[data-tone="ask"] { --orc-green: var(--orange); }
 .plan-notes-revisions .plan-notes-answers { margin-left: 28px; }
 /* A revision keeps its name whole; its count and outcomes give way first. */
 .plan-notes-revision-head .plan-notes-subtitle { flex: none; }
-@media (max-width: 700px) {
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   .plan-notes-revisions { margin-left: 12px; }
   .plan-notes-revisions .plan-notes-answers { margin-left: 14px; }
 }
@@ -520,7 +592,7 @@ button.plan-notes-quote:hover { color: var(--accent-text); }
    run-content.css; sticky measures from inside that padding), so it starts stuck
    and never moves. */
 .plan-page { --plan-edge-top: 20px; --plan-edge-inline: 22px; }
-@media (max-width: 700px) {
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   .plan-page { --plan-edge-top: 16px; --plan-edge-inline: 16px; }
 }
 .plan-page[data-plan-revising]::before {

@@ -74,6 +74,9 @@ def model(run_dir: str, meta: dict[str, Any]) -> dict[str, Any] | None:
     return {
         "generation": current,
         "open": meta.get("status") == "awaiting-gate",
+        # The choices went in and the session is acting on them: the page
+        # says so loudly, since nothing else on this tab moves meanwhile.
+        "working": meta.get("status") == "running",
         "summary": shape.get("summary") or "",
         "authors": authors,
         "questions": questions,
@@ -154,7 +157,22 @@ PLAN_CSS = rb"""
     font-weight: 600; background: color-mix(in srgb, var(--accent) 16%, transparent); }
   .prp-choice input:disabled + span { cursor: default; }
   .prp-rec { font-size: 11px; font-weight: 600; color: var(--green-text); }
-  .prp-locked .prp-choice input:not(:checked) + span { opacity: .55; }
+  /* Once the choices are sent each card keeps only the one picked, as a
+     plain record rather than a pill that looks pressable. */
+  .prp-locked .prp-choice:not(.prp-picked), .prp-locked .prp-note-empty { display: none; }
+  .prp-chose { display: none; font-size: 13px; color: var(--muted-strong); line-height: 32px; }
+  .prp-locked .prp-chose { display: inline; }
+  .prp-locked .prp-choice input:checked + span { background: none; border-color: transparent;
+    padding-left: 0; cursor: default; }
+  .prp-working { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center;
+    gap: 6px 10px; margin: 0; font-size: 14px; color: var(--heading); font-weight: 600; }
+  .prp-working[hidden] { display: none; }
+  .prp-working a { font-weight: 500; color: var(--accent-text, var(--accent)); }
+  .prp-pulse { flex: none; width: 10px; height: 10px; border-radius: 50%;
+    background: var(--accent); animation: prp-pulse 1.4s ease-in-out infinite; }
+  @keyframes prp-pulse { 0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: .35; transform: scale(.7); } }
+  @media (prefers-reduced-motion: reduce) { .prp-pulse { animation: none; } }
   @media (max-width: 560px) {
     .prp-bar { position: static; }
     .prp-actions { margin-left: 0; width: 100%; }
@@ -207,9 +225,27 @@ PAGE_INJECT = run_pr_threads.THREAD_CSS + PLAN_CSS + rb"""
 
   var bar = el('div', 'prp-bar');
   bar.appendChild(el('h2', '', 'Plan for ' + count + (count === 1 ? ' comment' : ' comments')));
-  var sub = el('span', 'prp-sub', (data.authors.length ? data.authors.join(', ') + ' \u00b7 ' : '')
-    + (data.open ? 'nothing changed yet' : 'Orc is working on the fixes'));
+  var byline = data.authors.length ? data.authors.join(', ') + ' \u00b7 ' : '';
+  var sub = el('span', 'prp-sub', byline
+    + (data.open ? 'nothing changed yet' : data.working ? 'fixes running' : 'choices sent'));
   bar.appendChild(sub);
+  // The tab's only sign that the session is busy on these comments; Chat
+  // shows the work itself.
+  var working = el('p', 'prp-working');
+  working.setAttribute('role', 'status');
+  working.hidden = true;
+  var pulse = el('span', 'prp-pulse');
+  pulse.setAttribute('aria-hidden', 'true');
+  working.appendChild(pulse);
+  working.appendChild(el('span', '', 'Orc is fixing these now.'));
+  var follow = el('a', '', 'Follow along in Chat');
+  follow.href = '/#' + encodeURIComponent(data.runId) + '/__chat__';
+  follow.target = '_top';
+  working.appendChild(follow);
+  function showWorking() {
+    sub.textContent = byline + 'fixes running';
+    working.hidden = false;
+  }
   var status = el('p', 'prp-status');
   status.setAttribute('role', 'status');
   status.setAttribute('aria-live', 'polite');
@@ -276,7 +312,9 @@ PAGE_INJECT = run_pr_threads.THREAD_CSS + PLAN_CSS + rb"""
         .then(function () { askSend.disabled = false; });
     });
   }
+  bar.appendChild(working);
   bar.appendChild(status);
+  if (data.working) showWorking();
   section.appendChild(bar);
 
   if (data.summary) {
@@ -349,7 +387,13 @@ PAGE_INJECT = run_pr_threads.THREAD_CSS + PLAN_CSS + rb"""
     }
 
     var choices = el('fieldset', 'prp-choices');
-    choices.appendChild(el('legend', '', 'What should Orc do about comment ' + (index + 1)));
+    choices.appendChild(el('legend', '', data.open
+      ? 'What should Orc do about comment ' + (index + 1) : 'You chose'));
+    // Legends will not sit inline in WebKit, so the locked card's visible
+    // label is its own span; the legend still names the group.
+    var chose = el('span', 'prp-chose', 'You chose');
+    chose.setAttribute('aria-hidden', 'true');
+    choices.appendChild(chose);
     question.options.forEach(function (option, optionIndex) {
       var choice = el('label', 'prp-choice');
       var input = el('input');
@@ -358,8 +402,12 @@ PAGE_INJECT = run_pr_threads.THREAD_CSS + PLAN_CSS + rb"""
       input.value = option.label;
       input.checked = saved[question.id].picked === option.label;
       input.disabled = !data.open;
+      choice.classList.toggle('prp-picked', input.checked);
       if (option.description) choice.title = option.description;
       input.addEventListener('change', function () {
+        choices.querySelectorAll('.prp-choice').forEach(function (other) {
+          other.classList.toggle('prp-picked', other === choice);
+        });
         saved[question.id].picked = option.label;
         remember();
       });
@@ -382,6 +430,7 @@ PAGE_INJECT = run_pr_threads.THREAD_CSS + PLAN_CSS + rb"""
       note.placeholder = 'Add a note for Orc\u2026';
       note.value = saved[question.id].note || '';
       note.readOnly = !data.open;
+      if (!data.open && !note.value.trim()) note.classList.add('prp-note-empty');
       note.addEventListener('input', function () {
         saved[question.id].note = note.value;
         remember();
@@ -414,13 +463,19 @@ PAGE_INJECT = run_pr_threads.THREAD_CSS + PLAN_CSS + rb"""
             if (!response.ok) throw new Error(payload.error || 'Your choices were not sent.');
             forget();
             inputs.forEach(function (input) {
-              if (input.type === 'radio') input.disabled = true; else input.readOnly = true;
+              if (input.type === 'radio') input.disabled = true;
+              else {
+                input.readOnly = true;
+                if (!input.value.trim()) input.classList.add('prp-note-empty');
+              }
             });
             section.querySelectorAll('.prt').forEach(function (card) { card.classList.add('prp-locked'); });
+            section.querySelectorAll('.prp-choices legend').forEach(function (legend) {
+              legend.textContent = 'You chose';
+            });
             startButton.textContent = 'Started';
-            sub.textContent = (data.authors.length ? data.authors.join(', ') + ' \u00b7 ' : '')
-              + 'Orc is working on the fixes';
-            say('Sent. Orc is making the fixes; nothing goes to GitHub until you push.');
+            showWorking();
+            say('Nothing goes to GitHub until you push.');
           });
         })
         .catch(function (error) {

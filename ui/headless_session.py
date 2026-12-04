@@ -27,6 +27,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -34,9 +35,11 @@ from datetime import datetime, timezone
 
 import claude_accounts
 import claude_permissions
+import claude_warm_worker
 import codex_rpc
 import stat_cache
 import harnesses
+import run_checks
 
 STATE_DIR = ".headless"
 STATE_FILE = "state.json"
@@ -59,6 +62,7 @@ AWS_HOOK = os.path.join(ORC_ROOT, "hooks", "aws-allowlist.py")
 _TURN_FILE = re.compile(r"^turn-(\d+)\.(prompt|jsonl|err)$")
 # A finished turn's logs once archive_turn_logs has gzipped them.
 _PACKED_TURN_FILE = re.compile(r"^turn-(\d+)\.(jsonl|err)\.gz$")
+_WARM_FILE = re.compile(r"^warm-(\d+)\.(jsonl|err)$")
 
 
 
@@ -199,25 +203,24 @@ def merge_settings(extra, addition):
 
 
 def claude_hook_settings(run_dir, extra):
-    """``extra`` with per-turn PreToolUse guards (worktree check, settings
-    file check and optional AWS allowlist) plus the PostToolUse hook that hands the turn Chat messages
-    sent while it works. Merges into any existing JSON ``--settings`` value."""
+    """``extra`` with one combined per-turn PreToolUse guard (worktree check,
+    settings file check, and optional AWS allowlist) plus the PostToolUse hook
+    that hands the turn Chat messages sent while it works. Merges into any
+    existing JSON ``--settings`` value."""
     steer_command = "[ ! -e %s ] || exec %s %s" % (
         shlex.quote(os.path.join(run_dir, "follow-ups.json")),
         shlex.quote(STEER_HOOK), shlex.quote(run_dir))
     steer_hook = {"hooks": [{"type": "command", "command": steer_command}]}
-    pre_hooks = [{
-        "matcher": "Edit|Write|MultiEdit",
-        "hooks": [{"type": "command", "command": "%s worktree --harness claude" % shlex.quote(HOOK_POLICY)}],
-    }, {
-        "matcher": "Bash|Edit|Write|MultiEdit",
-        "hooks": [{"type": "command", "command": "%s settings --harness claude" % shlex.quote(HOOK_POLICY)}],
-    }]
+    pre_command = [
+        "exec", shlex.quote(sys.executable), "-S",
+        shlex.quote(HOOK_POLICY), "pre-tool", "--harness", "claude",
+    ]
     if _include_aws_hook():
-        pre_hooks.append({
-            "matcher": "Bash",
-            "hooks": [{"type": "command", "command": shlex.quote(AWS_HOOK)}],
-        })
+        pre_command.extend(["--aws-hook", shlex.quote(AWS_HOOK)])
+    pre_hooks = [{
+        "matcher": "Bash|Edit|Write|MultiEdit",
+        "hooks": [{"type": "command", "command": " ".join(pre_command)}],
+    }]
     return merge_settings(extra, {"hooks": {"PreToolUse": pre_hooks, "PostToolUse": [steer_hook]}})
 
 
@@ -225,7 +228,7 @@ steer_hook_settings = claude_hook_settings
 
 
 def turn_argv(agent, *, session_id=None, resume=False, cwd=None, extra_args=(),
-              claude_config_dir=None, run_dir=None, binary=None):
+              claude_config_dir=None, run_dir=None, binary=None, stream_input=False):
     """argv for one turn. The prompt always arrives on stdin. ``binary``
     replaces the agent's usual executable, as the compatibility probes do."""
     extra = list(extra_args or [])
@@ -243,7 +246,9 @@ def turn_argv(agent, *, session_id=None, resume=False, cwd=None, extra_args=(),
             extra = steer_hook_settings(os.fspath(run_dir), extra)
         # AskUserQuestion has nobody to answer it in print mode: the agent asks
         # in its reply instead and the answer arrives as the next turn.
-        return [binary, "-p", "--output-format", "stream-json", "--verbose",
+        return [binary, "-p",
+                *(["--input-format", "stream-json"] if stream_input else []),
+                "--output-format", "stream-json", "--verbose",
                 "--permission-prompts", "none",
                 "--disallowedTools", "AskUserQuestion",
                 *(["--resume", session_id] if resume else ["--session-id", session_id]),
@@ -280,16 +285,23 @@ CLAUDE_ENTRYPOINT = "orc"
 # layer it estimates past 8 and prints the --part commands that fit instead
 # of being cut off and polled from the background.
 TEST_BUDGET_SECONDS = "480"
+# Print mode waits for every MCP server's tool list before the first request,
+# so a slow remote server holds each cold turn for seconds. Claude's opt-in
+# discovery cache starts from the last list (refreshed in the background,
+# kept per account) and leaves the request byte-for-byte the same.
+MCP_DISCOVERY_CACHE = "1"
 
 
 def child_env(base, extra=None):
     """The turn's environment: orc-ui's own, without another agent session's
-    identity, plus Orc's Claude label, bin/test's per-command budget and the
-    run's (ORC_RUN_ID, the Claude account)."""
+    identity, plus Orc's Claude label, bin/test's per-command budget, Claude's
+    MCP discovery cache (unless orc-ui's environment chose) and the run's
+    (ORC_RUN_ID, the Claude account)."""
     env = {key: value for key, value in (base or {}).items()
            if not _SESSION_ENV.fullmatch(key)}
     env["CLAUDE_CODE_ENTRYPOINT"] = CLAUDE_ENTRYPOINT
     env.setdefault("ORC_TEST_BUDGET_SECONDS", TEST_BUDGET_SECONDS)
+    env.setdefault("MCP_DISCOVERY_CACHE", MCP_DISCOVERY_CACHE)
     env.update(extra or {})
     return env
 
@@ -642,9 +654,15 @@ def _prune(run_dir, current):
         names = os.listdir(_dir(run_dir))
     except OSError:
         return
+    active_warm = claude_warm_worker.active_warm_logs(run_dir)
     for name in names:
         match = _TURN_FILE.match(name) or _PACKED_TURN_FILE.match(name)
         if match and int(match.group(1)) <= current - KEEP_TURNS:
+            with contextlib.suppress(OSError):
+                os.unlink(_path(run_dir, name))
+            continue
+        warm_match = _WARM_FILE.match(name)
+        if warm_match and name not in active_warm and int(warm_match.group(1)) <= current - KEEP_TURNS:
             with contextlib.suppress(OSError):
                 os.unlink(_path(run_dir, name))
 
@@ -735,6 +753,11 @@ REPLIED_SETTLE_SECONDS = 120
 _BACKGROUND_SETTLE_STATUSES = frozenset({
     "awaiting-gate", "complete", "merged", "merged-to-parent", "cancelled", "failed",
 })
+# A run waiting at a gate whose agent is still running one of its checks
+# (`orc-check run`, such as rerunning them at Ship review) keeps that turn:
+# the check finishing wakes the agent back up. A check a killed helper left
+# "running" holds it no longer than this.
+RUNNING_CHECK_HOLD_SECONDS = 30 * 60
 # turn log -> ((size, mtime_ns), tasks). Every run-list scan asks each running
 # turn, and the answer only changes when its log grows.
 _REPLIED = {}
@@ -790,11 +813,28 @@ def _has_pending_question_file(run_dir, meta):
     return isinstance(questions, list) and len(questions) > 0
 
 
+def _check_running(run_dir):
+    """Whether one of the run's checks reported "running" recently enough to
+    still be running (see RUNNING_CHECK_HOLD_SECONDS)."""
+    now = time.time()
+    for item in run_checks.checks(run_dir):
+        if item.get("status") != "running":
+            continue
+        started = _parse_iso_ts(item.get("updatedAt"))
+        if started is not None and now - started <= RUNNING_CHECK_HOLD_SECONDS:
+            return True
+    return False
+
+
 def settles_background_tasks(run_dir, meta=None, *, pending_question=None):
     """Whether background tasks still running after a Claude reply are leftover
     work to settle rather than an active wait that will wake Claude back up."""
     if meta is None:
         meta = _read_run_meta(run_dir)
+    if (meta.get("status") == "awaiting-gate" and meta.get("phase") != "done"
+            and not meta.get("outcome") and not meta.get("pendingQuestion")
+            and _check_running(run_dir)):
+        return False
     if (meta.get("status") in _BACKGROUND_SETTLE_STATUSES
             or meta.get("phase") == "done"
             or bool(meta.get("outcome"))
@@ -865,8 +905,23 @@ def settle_replied_turn(run_dir, state, now, *, meta=None, pending_question=None
     return interrupt(run_dir, expect=(state["turn"], state["pid"]), settled=closing) == "stopped"
 
 
+def steer_turn(run_dir, text, item):
+    """Hand ``text`` to the run's running turn now, when that turn is on a
+    warm Claude worker this process owns, and return True. Otherwise send
+    nothing and return False: the caller queues it for bin/orc-chat-steer
+    and the end-of-turn flush. ``item`` is the follow-up queue entry the
+    message goes back to the queue as if the worker never takes it."""
+    with _locked(run_dir, ".turn.lock"), _locked(run_dir):
+        state = _read_state(run_dir)
+        if (not state or not state.get("warmWorker") or state.get("status") != "running"
+                or "cleanupMembers" in state or not isinstance(state.get("turn"), int)):
+            return False
+        return claude_warm_worker.steer(run_dir, turn=state["turn"], pid=state.get("pid"),
+                                        text=text, item=item)
+
+
 def start_turn(run_dir, *, agent, argv, prompt, cwd, env, popen=subprocess.Popen, turn_base=None,
-               user_turn=True, on_exit=None):
+               user_turn=True, on_exit=None, warm=False, session_id=None):
     """Start the run's next turn and return its state. Raises HeadlessBusy
     while the current turn is still running. The reaper calls ``on_exit(run_dir)``
     after saving the current turn's exit and diff, outside its state locks.
@@ -876,6 +931,10 @@ def start_turn(run_dir, *, agent, argv, prompt, cwd, env, popen=subprocess.Popen
     that turn's "Last code change" baseline and is recorded in ``orcTurns``."""
     if not os.path.isdir(cwd):
         raise HeadlessError("launch directory does not exist: " + cwd, "no_cwd")
+    use_warm = (agent == "claude" and warm and popen is subprocess.Popen
+                and claude_warm_worker.enabled())
+    if not use_warm:
+        claude_warm_worker.retire(run_dir, wait=True)
     with _locked(run_dir, ".turn.lock"), _locked(run_dir):
         with _IDLE_TURNS_LOCK:
             _IDLE_TURNS.pop(run_dir, None)
@@ -899,6 +958,49 @@ def start_turn(run_dir, *, agent, argv, prompt, cwd, env, popen=subprocess.Popen
         err_path = _path(run_dir, _turn_name(turn, "err"))
         with open(prompt_path, "w") as handle:
             handle.write(prompt)
+        if use_warm:
+            try:
+                open(log_path, "wb").close()
+                open(err_path, "wb").close()
+                warm_log_name = "warm-%03d.jsonl" % turn
+                warm_err_name = "warm-%03d.err" % turn
+                worker, log_offset, err_offset, reused = claude_warm_worker.dispatch(
+                    run_dir, turn=turn, argv=argv, prompt=prompt, cwd=cwd, env=env,
+                    session_id=session_id, popen=popen,
+                    warm_log_name=warm_log_name, warm_log_path=_path(run_dir, warm_log_name),
+                    warm_err_name=warm_err_name, warm_err_path=_path(run_dir, warm_err_name))
+            except Exception:
+                for path in (prompt_path, log_path, err_path):
+                    with contextlib.suppress(OSError):
+                        os.unlink(path)
+                raise
+            turn_started = time.time()
+            state = {"schemaVersion": 1, "runId": os.path.basename(os.path.normpath(run_dir)),
+                     "harness": agent, "turn": turn, "pid": worker.pid,
+                     "spawnedAt": worker.spawned_at, "startedAt": _now_iso(),
+                     "status": "running", "exitCode": None,
+                     "warmWorker": True, "warmLog": worker.warm_log_name,
+                     "warmOffset": log_offset, "warmErr": worker.warm_err_name,
+                     "warmErrOffset": err_offset}
+            idle_at = (previous or {}).get("endedAt") or (previous or {}).get("idleAt")
+            if isinstance(idle_at, str) and idle_at:
+                state["idleAt"] = idle_at
+            state.update(_turn_origin(previous, turn, turn_started, user_turn))
+            try:
+                _write_state(run_dir, state)
+            except OSError as error:
+                if not reused:
+                    claude_warm_worker.rollback_spawn(run_dir, worker)
+                else:
+                    claude_warm_worker.retire(run_dir, wait=False)
+                raise HeadlessError("could not record the turn: %s" % error, "state_failed")
+            if turn_base is not None:
+                with contextlib.suppress(Exception):
+                    import run_diff
+                    run_diff.commit_turn_base(run_dir, turn_base)
+            worker.activate_turn(turn=turn, turn_log_path=log_path, turn_err_path=err_path,
+                                 on_exit=on_exit)
+            return state
         spawned = time.time()
         try:
             with _prompt_input(prompt_path, module) as stdin, open(log_path, "wb") as stdout, \
@@ -1019,6 +1121,8 @@ def turn_state(run_dir, *, meta=None, pending_question=None):
         state = _read_state(run_dir)
         if state is None:
             return None
+        if state.get("warmLog") and claude_warm_worker.sync_warm_log(run_dir, state):
+            state_key = _stat_key(_path(run_dir, STATE_FILE), inode=True)
         turn = state["turn"]
         if "cleanupMembers" in state or (
                 state.get("status") == "running"
@@ -1043,6 +1147,15 @@ def turn_state(run_dir, *, meta=None, pending_question=None):
             now = _now_iso()
             state.update(status="exited", endedAt=now, idleAt=now)
             _write_state(run_dir, state)
+            if state.get("warmWorker"):
+                if state.get("harness") == "claude":
+                    with contextlib.suppress(Exception):
+                        claude_accounts.record_fast_turn(
+                            (read_launch(run_dir) or {}).get("claudeAccount"),
+                            _path(run_dir, _turn_name(turn, "jsonl")), now)
+                with contextlib.suppress(Exception):
+                    import run_diff
+                    run_diff.record_turn_diff(run_dir)
         else:
             signature = _idle_signature(run_dir, turn, state_key)
         code = state.get("exitCode")
@@ -1202,22 +1315,27 @@ def interrupt(run_dir, *, wait=INTERRUPT_GRACE_SECONDS, sig=signal.SIGINT, expec
     before the next turn can start, and the turn reads as completed."""
     state = _read_state(run_dir)
     if not state:
+        claude_warm_worker.retire(run_dir, wait=True)
         return "idle"
     # Completion reads and new turns wait for group cleanup, while the reaper
     # retains access to the state lock to record the leader's exit.
     with _locked(run_dir, ".turn.lock"):
         state = _read_state(run_dir)
         if not state:
+            result = "idle"
+        elif expect is not None and (state.get("turn"), state.get("pid")) != tuple(expect):
             return "idle"
-        if expect is not None and (state.get("turn"), state.get("pid")) != tuple(expect):
-            return "idle"
-        result = _stop_group(run_dir, state, wait, sig, "interruptedAt" if settled is None else "settledAt",
-                             {} if report is None else report)
-        if result in ("stopped", "idle"):
-            with _MATCHED_TURNS_LOCK:
-                _MATCHED_TURNS.pop((state.get("pid"), state.get("spawnedAt")), None)
-        if result == "stopped" and settled is not None:
-            _append_closing_line(run_dir, state["turn"], settled)
+        else:
+            claude_warm_worker.mark_stopping(run_dir)
+            result = _stop_group(run_dir, state, wait, sig, "interruptedAt" if settled is None else "settledAt",
+                                 {} if report is None else report)
+            if result in ("stopped", "idle"):
+                with _MATCHED_TURNS_LOCK:
+                    _MATCHED_TURNS.pop((state.get("pid"), state.get("spawnedAt")), None)
+            if result == "stopped" and settled is not None:
+                _append_closing_line(run_dir, state["turn"], settled)
+    if result in ("stopped", "idle"):
+        claude_warm_worker.retire(run_dir, wait=True)
     return result
 
 
@@ -1321,6 +1439,8 @@ def turn_output_started(run_dir):
     state = _read_state(run_dir)
     if not state:
         return False
+    if state.get("warmLog"):
+        claude_warm_worker.sync_warm_log(run_dir, state)
     try:
         return os.path.getsize(_path(run_dir, _turn_name(state["turn"], "jsonl"))) > 0
     except OSError:
@@ -1390,6 +1510,7 @@ def archive_turn_logs(run_dir, move=None, history_saved=False):
     Raises OSError when a log cannot be synced, moved or gzipped."""
     if not os.path.isdir(_dir(run_dir)):
         return 0
+    claude_warm_worker.retire(run_dir, wait=True)
     with _locked(run_dir, ".turn.lock"), _locked(run_dir):
         state = _read_state(run_dir)
         live = state["turn"] if state and ("cleanupMembers" in state or (
@@ -1413,6 +1534,12 @@ def archive_turn_logs(run_dir, move=None, history_saved=False):
                 move(name)
             elif _TURN_FILE.match(name) and not name.endswith(".prompt"):
                 saved += _gzip_in_place(_path(run_dir, name))
+        keep_warm = ({state.get("warmLog"), state.get("warmErr")}
+                     if live is not None and isinstance(state, dict) else set())
+        for name in os.listdir(_dir(run_dir)):
+            if _WARM_FILE.match(name) and name not in keep_warm:
+                with contextlib.suppress(OSError):
+                    os.unlink(_path(run_dir, name))
         with _IDLE_TURNS_LOCK:
             _IDLE_TURNS.pop(run_dir, None)
     return saved

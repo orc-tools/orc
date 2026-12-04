@@ -54,6 +54,9 @@ BRIEF_LIMIT = 240
 _BRAIN_CACHE_MAX = 64
 _BRAIN_CACHE = {}
 _BRAIN_LOCK = threading.Lock()
+_SYNC_CACHE_MAX = 64
+_SYNC_CACHE = {}
+_SYNC_LOCK = threading.Lock()
 
 
 def split_model(raw):
@@ -1612,9 +1615,52 @@ def _normalise(records, run_dir, previous):
     return [record for record in out if record is not None]
 
 
+def _sync_signature(run_dir, conv_id=None):
+    headless_dir = headless_session._dir(run_dir)
+    entries = []
+    try:
+        with os.scandir(headless_dir) as scan:
+            for entry in scan:
+                name = entry.name
+                if not name.endswith(('.jsonl', '.json', '.txt')):
+                    continue
+                try:
+                    st = entry.stat()
+                    entries.append((name, st.st_mtime_ns, st.st_size))
+                except OSError:
+                    continue
+    except OSError:
+        return None
+    entries.sort()
+    try:
+        meta_st = os.stat(os.path.join(run_dir, 'meta.json'))
+        meta_sig = (meta_st.st_mtime_ns, meta_st.st_size)
+    except OSError:
+        meta_sig = None
+    brain_sig = None
+    if conv_id:
+        blog = brain_log(conv_id)
+        if blog is not None:
+            try:
+                bst = os.stat(blog)
+                brain_sig = (str(blog), bst.st_mtime_ns, bst.st_size)
+            except OSError:
+                brain_sig = None
+    return (tuple(entries), meta_sig, brain_sig)
+
+
 def sync(run_dir, final=False, strict=False):
-    raw = raw_transcript(run_dir, final=final, strict=strict)
     target = Path(headless_session.harness_transcript(run_dir, 'gemini'))
+    cache_key = str(run_dir)
+    if not final and not strict and target.is_file():
+        with _SYNC_LOCK:
+            cached = _SYNC_CACHE.get(cache_key)
+        if cached is not None:
+            cached_sig, conv_id = cached
+            if cached_sig == _sync_signature(run_dir, conv_id):
+                return str(target)
+    raw = raw_transcript(run_dir, final=final, strict=strict)
+    conv_id = None
     with headless_session._locked(run_dir, '.gemini-transcript.lock'):
         try:
             with headless_session._locked(run_dir, '.transcript.lock'):
@@ -1622,7 +1668,10 @@ def sync(run_dir, final=False, strict=False):
         except FileNotFoundError:
             if target.exists():
                 target.unlink()
+            with _SYNC_LOCK:
+                _SYNC_CACHE.pop(cache_key, None)
             return str(target)
+        conv_id = _conversation_id(records)
         previous = {}
         if target.exists():
             for line in target.read_text().splitlines():
@@ -1632,6 +1681,13 @@ def sync(run_dir, final=False, strict=False):
                                                 'timestamp': record.get('timestamp')}
         data = ''.join(json.dumps(record) + '\n' for record in _normalise(records, run_dir, previous))
         if target.exists() and target.read_text() == data:
+            if not final and not strict:
+                sig = _sync_signature(run_dir, conv_id)
+                if sig is not None:
+                    with _SYNC_LOCK:
+                        if len(_SYNC_CACHE) >= _SYNC_CACHE_MAX:
+                            _SYNC_CACHE.pop(next(iter(_SYNC_CACHE)), None)
+                        _SYNC_CACHE[cache_key] = (sig, conv_id)
             return str(target)
         fd, temporary = tempfile.mkstemp(dir=target.parent, prefix='.gemini-')
         try:
@@ -1643,6 +1699,13 @@ def sync(run_dir, final=False, strict=False):
         finally:
             if os.path.exists(temporary):
                 os.unlink(temporary)
+    if not final and not strict and target.is_file():
+        sig = _sync_signature(run_dir, conv_id)
+        if sig is not None:
+            with _SYNC_LOCK:
+                if len(_SYNC_CACHE) >= _SYNC_CACHE_MAX:
+                    _SYNC_CACHE.pop(next(iter(_SYNC_CACHE)), None)
+                _SYNC_CACHE[cache_key] = (sig, conv_id)
     return str(target)
 
 

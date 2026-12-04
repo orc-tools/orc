@@ -413,7 +413,7 @@ button.cal-dayhead-btn:hover .cal-dom { background: color-mix(in srgb, var(--hea
   .cal-now, .cal-now::before { background: Highlight; }
 }
 
-@media (max-width: 700px) {
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   .cal-header { padding: 10px 16px; }
   .cal-legend { padding-inline: 16px; }
   .cal-tools { justify-content: flex-start; }

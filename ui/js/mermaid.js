@@ -148,7 +148,14 @@ function holdPlace(figure) {
   const scroller = scrollParent(figure);
   if (!scroller || figure.getBoundingClientRect().top >= scroller.getBoundingClientRect().top) return () => {};
   const height = scroller.scrollHeight;
-  return () => { scroller.scrollTop += scroller.scrollHeight - height; };
+  return () => {
+    const delta = scroller.scrollHeight - height;
+    if (!delta) return;
+    scroller.scrollTop += delta;
+    if ('_chatLastTop' in scroller) {
+      scroller._chatLastTop = Math.min(scroller.scrollTop, Math.max(0, scroller.scrollHeight - scroller.clientHeight));
+    }
+  };
 }
 
 // Mermaid draws each wrapped line of a label as its own positioned tspan with
@@ -323,6 +330,7 @@ function enhance(code) {
 
 function scan(root) {
   if (root.nodeType !== Node.ELEMENT_NODE && root.nodeType !== Node.DOCUMENT_NODE) return;
+  if (root.nodeType === Node.ELEMENT_NODE && !root.matches(selector) && root.getElementsByTagName('code').length === 0) return;
   if (root.matches?.(selector)) enhance(root);
   root.querySelectorAll(selector).forEach(enhance);
 }

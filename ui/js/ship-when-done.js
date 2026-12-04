@@ -7,7 +7,7 @@ import { cachedConfigData } from './config-data.js';
 import { SHIP_PATHS, extendChatComposer } from './chat.js';
 import { iconButtonTooltip } from './control-tooltip.js';
 import { defineLaunchIconToggle } from './launch-icon-toggle.js';
-import { projectShipAction } from './settings.js';
+import { projectShipAction } from './settings-state.js';
 import { shortcutHint, shortcutMatches } from './shortcuts.js';
 
 const SHIP_ICON = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${SHIP_PATHS}</svg>`;
@@ -27,7 +27,7 @@ const CHAT_ACTIONS = {
 };
 
 export const shipWhenDoneAbout = action =>
-  `builds without a plan, then ${COMPOSER_ACTIONS[action] || 'takes the project’s Ship action'} without stopping at Ship`;
+  `once the build is done, ${COMPOSER_ACTIONS[action] || 'takes the project’s Ship action'} without stopping at Ship`;
 
 defineLaunchIconToggle('orc-auto-merge-toggle', {
   label: 'Ship when done',
@@ -45,6 +45,11 @@ const saveLaunchChoice = on => {
 };
 
 const offered = () => globalThis.ORC_OFFER_SHIP_WHEN_DONE !== false;
+export const shipWhenDoneOffered = offered;
+
+// What a build does once done with Ship when done on, for a switch's tooltip.
+export const shipWhenDoneAction = action =>
+  `When the build is done, Orc ${COMPOSER_ACTIONS[action] || 'takes the project’s Ship action'} without stopping at Ship`;
 
 function selectedComposerAction(configOverride) {
   const project = document.getElementById('nc-project')?.value || '';
@@ -79,6 +84,34 @@ function syncLaunchToggle({ root = document, config = null } = {}) {
 const RECHECK_MS = 5000;
 
 const stateUrl = runId => `/api/ship-when-done/runs/${encodeURIComponent(runId)}`;
+
+// A run's Ship when done as the server holds it: `{available, enabled,
+// action, error}`, or null when Orc could not say.
+export async function loadShipWhenDone(runId) {
+  try {
+    const response = await fetch(stateUrl(runId), { cache: 'no-store' });
+    return response.ok ? await response.json() : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+// Turn a run's Ship when done on or off. `changeId` names the badge Chat drew
+// for the flip. Answers `{view, change}` or `{error}`.
+export async function saveShipWhenDone(runId, enabled, changeId) {
+  try {
+    const response = await fetch(stateUrl(runId), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled, ...changeId && { changeId } }),
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) return { error: body.error || 'Could not change Ship when done' };
+    const { change, ...view } = body;
+    return { view, change };
+  } catch (_) {
+    return { error: 'Could not reach Orc' };
+  }
+}
 
 // The Chat button's tooltip: what it does, then the ⌘S that presses it.
 const chatTooltipDetail = () => {
@@ -141,15 +174,10 @@ export function startShipWhenDone() {
   const load = async context => {
     if (!offered()) return;
     const version = ++loadVersion;
-    try {
-      const response = await fetch(stateUrl(context.runId), { cache: 'no-store' });
-      const body = response.ok ? await response.json() : null;
-      if (version !== loadVersion || latest?.runId !== context.runId || saving) return;
-      view = body;
-    } catch (_) {
-      return;
-    }
-    if (latest?.runId === context.runId) paint();
+    const body = await loadShipWhenDone(context.runId);
+    if (version !== loadVersion || latest?.runId !== context.runId || saving) return;
+    view = body;
+    paint();
   };
 
   const toggle = async () => {
@@ -162,22 +190,12 @@ export function startShipWhenDone() {
     view = { ...view, enabled, error: null };
     paint();
     const badge = context.showAutoMerge(enabled);
-    let error = null, body = {};
-    try {
-      const response = await fetch(stateUrl(context.runId), {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ enabled, changeId: badge.id }),
-      });
-      body = await response.json().catch(() => ({}));
-      if (!response.ok) error = body.error || 'Could not change Ship when done';
-    } catch (_) {
-      error = 'Could not reach Orc';
-    }
+    const { error, view: saved, change } = await saveShipWhenDone(context.runId, enabled, badge.id);
     saving = false;
     // Another window may already have set it: nothing changed, so no badge.
-    if (error || body.change === null) badge.takeBack();
+    if (error || change === null) badge.takeBack();
     if (latest?.runId !== context.runId) return;
-    view = error ? before : body;
+    view = error ? before : saved;
     paint();
     if (error) context.setStatus(error, 'error');
     else if (!view.enabled) announce('Ship when done off.');

@@ -76,7 +76,7 @@ main:has(#head:not([hidden])) {
 .orc-versions-summary { margin: 0 0 10px; color: var(--muted-strong); }
 .orc-machines { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 .orc-machine {
-  --tone: var(--green); display: grid; gap: 4px; padding: 10px 12px; border-radius: 8px;
+  --tone: var(--green); display: grid; gap: 4px; min-width: 0; padding: 10px 12px; border-radius: 8px;
   border: 1px solid color-mix(in srgb, var(--tone) 45%, var(--border));
   background: color-mix(in srgb, var(--tone) 8%, transparent);
 }
@@ -105,6 +105,9 @@ main:has(#head:not([hidden])) {
 
 .orc-machine-commit { margin-left: auto; font-size: 11.5px; color: var(--muted-strong); }
 .orc-machine p { margin: 0; }
+/* A warning can name a long path, which must wrap rather than widen the card
+   past its popover. */
+.orc-machine p, .orc-machine p code { overflow-wrap: anywhere; }
 .orc-machine-note { color: var(--red-text); }
 .orc-machine .settings-btn-inline { justify-self: start; margin-top: 2px; padding-block: 8px; }
 :where(.orc-machine) .settings-btn-inline { min-height: 32px; }
@@ -324,9 +327,9 @@ main:has(#head:not([hidden])) {
   border: 1px solid var(--border); background: color-mix(in srgb, var(--yellow) 12%, transparent);
   border-radius: 8px;
 }
-/* --run-tools-width is the run tools' measured width (artifact.js), which
-   grows when the side panel button carries a label such as "4 files". The
-   fallback is three bare buttons. */
+/* --run-tools-width is the run tools' measured width (artifact.js sets it
+   on main), which grows when the side panel button carries a label such as
+   "4 files". The fallback is three bare buttons. */
 #head {
   padding: 14px 22px 0; position: relative; --run-tool: 28px; --run-tool-gap: 4px;
   --run-tools-room: calc(var(--run-tools-width, calc(3 * var(--run-tool) + 2 * var(--run-tool-gap))) + 14px);
@@ -340,7 +343,7 @@ main:has(#head:not([hidden])) {
    line and ends in an ellipsis before the run tools. Only the words give
    way: the release and delivery tags after them keep their place. A phone
    keeps its title below the tools, where it has the full width. */
-@media (min-width: 701px) {
+@media (min-width: 701px) and (min-height: 501px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {
   #head:has(.side-panel-chip[aria-expanded="true"]) h2 {
     display: flex; align-items: center; padding-right: var(--run-tools-room);
   }
@@ -365,29 +368,24 @@ main:has(#head:not([hidden])) {
 #links a.harness-thread svg { width: 1em; height: 1em; flex-shrink: 0; }
 #links .worktree-app-chip, #links .qa-chip { display: inline-flex; align-items: center; gap: 4px; }
 #links .worktree-app-chip svg, #links .qa-chip svg { flex-shrink: 0; }
-/* App chips (ui/js/app-chips.js): a dot says up or down, and an offline
-   app's chip carries its play button as a second segment. */
+/* The Servers chip (ui/js/app-chips.js): a dot per server, green when it is
+   up and red when it is down, and a menu with what each one offers. */
 #links .worktree-app-chip { gap: 6px; }
-#links .app-dot { width: 7px; height: 7px; padding: 0; border: 0; border-radius: 50%; flex: none; background: var(--red); }
-#links [data-app-state="online"] .app-dot { background: var(--green); }
-#links .app-word { padding: 0; border: 0; background: none; color: var(--red-text); }
-#links .worktree-app-chip .status-spinner {
+#links .servers-chip-dots { display: inline-flex; align-items: center; gap: 3px; padding: 0; border: 0; background: none; }
+:is(#links, #servers-chip-menu) .app-dot { width: 7px; height: 7px; padding: 0; border: 0; border-radius: 50%; flex: none; background: var(--red); }
+:is(#links, #servers-chip-menu) .app-dot[data-app-state="online"] { background: var(--green); }
+:is(#links, #servers-chip-menu) .status-spinner {
   padding: 0; border: 1.5px solid var(--border); border-top-color: var(--accent); border-radius: 50%; background: none;
 }
-#links [data-app-state="starting"] { color: var(--muted-strong); cursor: default; }
-#links a[data-app-state="online"] { border-color: color-mix(in srgb, var(--green) 45%, var(--border)); }
-#links a.mcp-chip[data-app-state="offline"] { color: var(--muted-strong); }
-#links .app-chip-group { display: inline-flex; align-items: stretch; padding: 0; overflow: hidden; cursor: default; }
-#links .app-chip-group > .worktree-app-chip { border: 0; border-radius: 0; background: none; padding-right: 8px; cursor: default; }
-#links .app-chip-group > .app-play {
-  display: inline-flex; align-items: center; padding: 3px 9px; border: 0; border-left: 1px solid var(--border);
-  border-radius: 0; background: none; color: var(--heading);
-}
-#links .app-chip-group > .app-play:not(:disabled):hover {
-  background: color-mix(in srgb, var(--green) 18%, var(--chip)); border-color: var(--border); color: var(--green-text);
-}
-#links .app-chip-group > .app-play:focus-visible { outline: var(--orc-focus-ring); outline-offset: -2px; }
-#links .app-chip-group > .app-play:disabled { color: var(--muted-strong); cursor: default; }
+#links .servers-chip-button[data-app-state="online"] { border-color: color-mix(in srgb, var(--green) 45%, var(--border)); }
+#links .servers-chip-button[aria-expanded="true"] { border-color: var(--accent); }
+#links .servers-chip-chevron { color: var(--muted-strong); }
+#servers-chip-menu { min-width: 240px; }
+#servers-chip-menu.orc-menu :is(button, a)[role="menuitem"] { flex-direction: row; align-items: center; gap: 10px; }
+#servers-chip-menu [role="menuitem"] > svg { flex: none; color: var(--muted-strong); }
+#servers-chip-menu .servers-menu-label { flex: 1; min-width: 0; }
+#servers-chip-menu .servers-menu-state { font-size: 12px; color: var(--muted-strong); }
+#servers-chip-menu .servers-menu-state[data-app-state="offline"] { color: var(--red-text); }
 #links span.linear-ticket { cursor: default; }
 /* header link badges (related/blocked-by/superseded-by) — the icon is the
    subtle "this is a link" cue; the type label text carries the meaning, so
@@ -437,7 +435,7 @@ main:has(#head:not([hidden])) {
    an arrow after its label, so it reads as something to open rather than a tag
    about the run. The pointer turns it Signal Blue, as link chips do. Open,
    only the icon stays: the panel's own tabs say what it holds. */
-@media (min-width: 701px) {
+@media (min-width: 701px) and (min-height: 501px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {
   #head #links .side-panel-chip.labelled {
     padding: 0 7px; border: 1px solid var(--border); color: var(--heading);
   }
@@ -650,7 +648,7 @@ main:has(#head:not([hidden])) {
 #pending-q .pq-item:is([data-reply-state="sending"], [data-reply-state="unconfirmed"]) :is(.pq-options, .pq-reply, .pq-dismiss) { display: none; }
 #pending-q .pq-item[data-reply-state="unconfirmed"] .pq-feedback { color: var(--yellow-text); }
 #pending-q button:focus-visible, #pending-q input:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-@media (max-width: 700px) {
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   #pending-q { width: calc(100% - 32px); margin-top: 24px; }
   #pending-q .pq-heading { gap: 4px; margin-bottom: 16px; }
   #pending-q .pq-heading > div { flex-basis: 100%; }

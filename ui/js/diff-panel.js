@@ -1,8 +1,22 @@
 import { bindSidePanelNavigation, bindSidePanelSheetClose } from './panel-navigation.js';
 export { revealDiffPanel } from './panel-navigation.js';
 import { DIFF_PREVIEW_BYTES } from './text-preview.js';
-import { $, announce, esc, isQuestionRun, reviewsForRun, runs } from './core.js';
-import { clearDiffViews, loadDiffsModule, renderDiffPanel } from './diff.js';
+import { $, announce, esc, isQuestionRun, reviewsForRun, runById, runs, sessionActivity } from './core.js';
+import { liveEventsConnected, onLiveEvent } from './live-events.js';
+let diffMod = null;
+let diffModPromise = null;
+function ensureDiff() {
+  return diffMod ? Promise.resolve(diffMod) : (diffModPromise ??= import('./diff.js').then(mod => {
+    diffMod = mod;
+    return mod;
+  }, err => {
+    diffModPromise = null;
+    throw err;
+  }));
+}
+export function diffHiddenFindCounts(root, pattern) {
+  return diffMod ? diffMod.diffHiddenFindCounts(root, pattern) : new Map();
+}
 import { filesPanelAvailable, hideFilesPanel, showFilesPanel } from './files-panel.js';
 import { showReviewPanel } from './review-panel.js';
 import { showAnswerPanel } from './answer-panel.js';
@@ -11,7 +25,9 @@ import { pauseClipsOutsideRun } from './clip-player.js';
 import { hasAssets, onRunDiffFiles, runDiffFiles, showAssetsPanel } from './assets-panel.js';
 import { prBodyPaths, prPanelAvailable, retirePrPanelUnlessRun, showPrPanel } from './pr-panel.js';
 import { shortcutMatches } from './shortcuts.js';
+import { chatTabAvailable } from './chat-timeline.js';
 import { isFinalReady, isFlashcardRun, isLocalReviewRun, isPlanningComplete } from './run-presentation.js';
+import { PHONE_MEDIA, SHEET_MEDIA } from './layout-media.js';
 
 // panel-right, stroked like the other Run tools chips beside it. Its right
 // half fills in while the panel is open.
@@ -30,6 +46,14 @@ export function isDiffPanelOpen() { return diffPanelOpen; }
 export function syncDiffPanel() { diffPanelSync(); }
 export function toggleDiffPanel() { diffPanelToggle(); }
 // A settled plan only needs the panel when its Chat offers clips to play.
+// An answered question's reply is the Chat's last message, so the panel only
+// shows the answer when the Chat cannot: a flashcard's card, an interactive
+// view only the panel draws, or a run with no conversation to read.
+export function answerTabShown(run) {
+  if (!isQuestionRun(run)) return false;
+  return isFlashcardRun(run) || run.files.some(file => file.path === 'answer.ui.json') || !chatTabAvailable(run);
+}
+
 export function sidePanelAvailable(run) { return !!run && (!isPlanningComplete(run.meta) || hasAssets(run, { playableOnly: true })); }
 
 const diffPatchOf = run => run?.files.find(file => file.path === 'diff.patch') || null;
@@ -41,8 +65,14 @@ const diffUrl = (id, scope) => `/api/runs/${encodeURIComponent(id)}/diff?scope=$
 function diffPanelMaxWidth(windowWidth, sidebar, min = 360, minRun = 360) {
   return Math.max(min, Math.min(Math.round(windowWidth * 0.7), windowWidth - sidebar - minRun));
 }
+// With no width dragged, the panel takes what the window can spare beside
+// the chat's full reading column (832px and its gutters), and 540px at least.
+const CHAT_COLUMN_ROOM = 896;
+function diffPanelDefaultWidth(windowWidth, sidebar) {
+  return Math.max(540, windowWidth - sidebar - CHAT_COLUMN_ROOM);
+}
 function diffPanelClampWidth(width, windowWidth, sidebar, min = 360, minRun = 360) {
-  const value = typeof width === 'number' && !Number.isNaN(width) ? width : 540;
+  const value = typeof width === 'number' && !Number.isNaN(width) ? width : diffPanelDefaultWidth(windowWidth, sidebar);
   return Math.round(Math.min(diffPanelMaxWidth(windowWidth, sidebar, min, minRun), Math.max(min, value)));
 }
 // END TESTABLE: diff panel width
@@ -69,14 +99,25 @@ function diffLineTotals(files) {
 // Whether the panel opens on Pull request by itself. `body` names the PR
 // bodies as they stand ('' before one is written); `seen` is the body this
 // browser last showed, `live` while the turn that showed it still runs. A body
-// opens the panel as soon as it exists, but a sheet waits for Ship so it never
-// covers a working Chat. Revisions within that turn update in place, and only
-// a later turn's new or changed body opens a closed panel again.
-function prBodyReveal(seen, { body, running, ready, sheet, showing }) {
+// opens the panel as soon as it exists. A sheet never opens by itself, since
+// it would cover Chat: a phone lands on Chat and the PR body stays a tap away,
+// and the body still counts as unseen for when the window widens. Revisions
+// within that turn update in place, and only a later turn's new or changed
+// body opens a closed panel again.
+function prBodyReveal(seen, { body, running, sheet, showing }) {
   if (!body) return { open: false, seen };
   if (showing || seen?.live) return { open: false, seen: { body, live: running } };
-  if (seen?.body === body || (sheet && !ready)) return { open: false, seen };
+  if (seen?.body === body || sheet) return { open: false, seen };
   return { open: true, seen: { body, live: running } };
+}
+// The PR body this browser last showed, from the run's stored marker. '1' is
+// an answer read in the Chat, or a result shown at Ship before the body itself
+// was remembered. On a run that holds an answer it is the answer, so a
+// follow-up build's PR body still counts as new.
+function prBodySeen(stored, body, answered) {
+  if (stored === '1') return answered ? null : { body, live: false };
+  if (!stored) return null;
+  try { return JSON.parse(stored); } catch { return null; }
 }
 // END TESTABLE: PR body reveal
 
@@ -114,9 +155,8 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
   const RUNS_KEY = 'orcSidePanelRuns';
   const MAX_REMEMBERED_RUNS = 100;
   // Under this width the panel is a sheet over the run (ui/index.html).
-  const sheetQuery = matchMedia('(max-width: 900px)');
-  const phoneQuery = matchMedia('(max-width: 700px)');
-  const backdrop = $('run-diff-backdrop');
+  const sheetQuery = matchMedia(SHEET_MEDIA);
+  const phoneQuery = matchMedia(PHONE_MEDIA);
   const MIN_WIDTH = 360;
   const TAB_PAD = 3;
   const TAB_FADE_CLEARANCE = 36;
@@ -125,18 +165,31 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
   const handle = $('run-diff-resize');
   const body = $('run-diff-body');
   const scopeSelect = $('run-diff-scope');
-  const LIVE_POLL_MS = 2500;
+  const LIVE_POLL_ACTIVE_MS = 2500;
+  const LIVE_POLL_SSE_MS = 5000;
+  const LIVE_POLL_IDLE_MS = 10000;
   let loadedKey = null;
   let loadedRunId = null;
   let loadedScope = 'turn';
   let loadedEtag = null;
   let loadSeq = 0;
   let loadController = null;
+  let lastDiffPollAt = 0;
+  let liveDiffNudgeTimer = 0;
   let returnFocus = null;
   let revealedTabKey = null;
   let userScrolledTabs = false;
   // Deliberately not persisted: a tab picked on one run, or in an earlier
   // session, would otherwise hide the next run's PR body.
+  const DIFF_CACHE_MAX = 8;
+  const diffCache = new Map();
+  let lastAutoSyncState = '';
+  const autoSyncState = () => `${location.hash}|${$('head').hidden ? '1' : '0'}`;
+  function rememberDiffCache(cacheId, entry) {
+    diffCache.delete(cacheId);
+    diffCache.set(cacheId, entry);
+    while (diffCache.size > DIFF_CACHE_MAX) diffCache.delete(diffCache.keys().next().value);
+  }
   let chosenView = 'diff';
 
   // Maximized lays the panel over the chat. Not persisted, and dropped on a
@@ -150,6 +203,7 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
 
   const scopeFor = run => (run && scopeByRun.get(run.id)) || 'turn';
   const isLiveRun = run => !!run && (run.meta?.status === 'running' || run.activity === 'running');
+  const isWorkingRun = run => isLiveRun(run) && sessionActivity(run.meta) !== 'idle';
 
   // Every run opens on what the person opening it came for: its result (the
   // answer or the PR body), else the diff. Questions live in Answer mode.
@@ -158,7 +212,7 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
     if (id === openRunId) return;
     openRunId = id;
     maximized = false;
-    chosenView = isQuestionRun(run) ? 'answer'
+    chosenView = answerTabShown(run) ? 'answer'
       : prPanelAvailable(run) ? 'pr' : 'diff';
     returnFocus = null;
     if (id) rememberRun(id);
@@ -167,7 +221,9 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
       try { open = localStorage.getItem(OPEN_KEY + id) === '1'; } catch {}
       openByRun.set(id, open);
     }
-    diffPanelOpen = openByRun.get(id) || false;
+    // A sheet covers Chat, so on a phone or narrow window every run opens on
+    // Chat however its panel was left; the chip or a link opens it again.
+    diffPanelOpen = !sheetQuery.matches && (openByRun.get(id) || false);
   }
 
   // Moves a run to the newest end of the remembered list and drops the keys
@@ -195,13 +251,13 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
 
   function currentRun() {
     const id = decodeURIComponent(location.hash.slice(1).split('/')[0] || '');
-    return id && !$('head').hidden ? runs.find(run => run.id === id) || null : null;
+    return id && !$('head').hidden ? runById(id) : null;
   }
 
   function storedWidth() {
     let value = NaN;
     try { value = Number(localStorage.getItem(WIDTH_KEY)); } catch {}
-    return value || 540;
+    return value || NaN;
   }
   function sidebarWidth() {
     // the sidebar is an overlay on narrow screens, where the panel is too
@@ -216,11 +272,11 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
     if (persist) { try { localStorage.setItem(WIDTH_KEY, String(width)); } catch {} }
   }
 
-  // The maximized panel starts at the run list's right edge, wherever a
-  // collapse or a narrow window has left it.
+  // The maximized panel, and the sheet a narrow window shows, start at the
+  // run list's right edge, wherever a fold or a narrow window has left it.
   function syncMaximized() {
     const on = maximized && !panel.hidden;
-    if (on) {
+    if (!panel.hidden) {
       const left = sidebarWidth() ? $('run-sidebar').getBoundingClientRect().right : 0;
       panel.style.setProperty('--run-diff-left', `${Math.round(left)}px`);
     }
@@ -243,7 +299,7 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
       isLocalReviewRun(run?.meta)
         ? { view: 'pr', label: 'Review', shown: true, result: prPanelAvailable(run) }
         : { view: 'pr', label: 'Pull request', short: 'PR', shown: !isFlashcardRun(run), result: prPanelAvailable(run) },
-      { view: 'answer', label: card ? 'Flashcard' : 'Answer', shown: isQuestionRun(run), result: true },
+      { view: 'answer', label: card ? 'Flashcard' : 'Answer', shown: answerTabShown(run), result: true },
       { view: 'diagram', label: 'Diagram', shown: hasDiagram(run), result: true },
       { view: 'techdoc', label: 'Tech doc', shown: hasTechDoc(run), result: true },
       { view: 'assets', label: 'Assets', shown: hasAssets(run), result: true },
@@ -282,17 +338,8 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
       + (files ? `<span class="side-panel-chip-count" aria-hidden="true">${files}</span>` : '');
   }
 
-  // The sheet dims the run beside it, and a click there or Escape closes it.
-  // A phone's sheet covers the whole width, so only Escape is left.
-  const isSheet = () => !panel.hidden && !maximized && sheetQuery.matches;
-  function syncBackdrop() {
-    const on = !panel.hidden && !maximized;
-    backdrop.hidden = !on;
-    if (on) {
-      const left = sidebarWidth() ? $('run-sidebar').getBoundingClientRect().right : 0;
-      backdrop.style.setProperty('--run-diff-backdrop-left', `${Math.round(left)}px`);
-    }
-  }
+  // The sheet covers the whole run column, so Escape closes it.
+  const isSheet = () => !panel.hidden && sheetQuery.matches;
   function closeSheet() {
     setOpen(false);
     diffPanelSync();
@@ -307,7 +354,7 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
   function viewFor(run) {
     if (isFinishedCard(run) && ['diff', 'pr'].includes(chosenView)) return 'answer';
     if (chosenView === 'files' && !filesPanelAvailable()) return 'diff';
-    if (chosenView === 'answer' && !isQuestionRun(run)) return 'diff';
+    if (chosenView === 'answer' && !answerTabShown(run)) return 'diff';
     if (chosenView === 'diagram' && !hasDiagram(run)) return 'diff';
     if (chosenView === 'techdoc' && !hasTechDoc(run)) return 'diff';
     if (chosenView === 'assets' && !hasAssets(run)) return 'diff';
@@ -357,36 +404,63 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
   function note(text, { retry = false } = {}) {
     $('run-diff-summary').textContent = '';
     $('run-diff-tools').innerHTML = '';
-    clearDiffViews();
+    diffMod?.clearDiffViews();
     body.innerHTML = `<div class="run-diff-note" role="status"><p>${text}</p>` +
       (retry ? '<button type="button" data-diff-retry>Try again</button>' : '') + '</div>';
   }
 
-  async function load(run, scope, key, { revalidate = false } = {}) {
+  async function load(run, scope, key, { revalidate = false, poll = false } = {}) {
     const token = ++loadSeq;
+    lastDiffPollAt = Date.now();
     loadController?.abort();
     loadController = new AbortController();
     const sameRun = loadedRunId === run.id;
     const sameScope = sameRun && loadedScope === scope;
+    const cacheId = `${run.id}:${scope}`;
+    const cached = !poll ? diffCache.get(cacheId) : null;
     loadedKey = key;
     loadedRunId = run.id;
     loadedScope = scope;
     // a poll that saw the patch grow repaints in place; a new run or scope starts at the top
     const scrollTop = sameScope ? body.scrollTop : 0;
-    if (!sameScope && !revalidate) note('Loading diff…');
-    if (!revalidate) panel.setAttribute('aria-busy', 'true');
+    const downloadUrl = diffUrl(run.id, scope);
+    let paintedWarm = false;
+    if (!sameScope && cached) {
+      rememberDiffCache(cacheId, cached);
+      loadedEtag = cached.etag;
+      if (!cached.text.trim()) {
+        note('No changes yet.');
+      } else {
+        const [mod, api] = await Promise.all([
+          ensureDiff(),
+          ensureDiff().then(m => m.loadDiffsModule()).catch(() => null),
+        ]);
+        if (token !== loadSeq) return;
+        mod.renderDiffPanel(api, cached.text, run.id, {
+          truncated: cached.truncated,
+          downloadUrl,
+          proof: cached.proof,
+          downloadName: cached.downloadName,
+        });
+        body.scrollTop = scrollTop;
+      }
+      paintedWarm = true;
+    } else if (!sameScope && !revalidate) {
+      note('Loading diff…');
+    }
+    if (!revalidate && !paintedWarm) panel.setAttribute('aria-busy', 'true');
     const headers = { Range: `bytes=0-${DIFF_PREVIEW_BYTES - 1}` };
-    if (sameScope && loadedEtag) headers['If-None-Match'] = loadedEtag;
+    if ((sameScope || paintedWarm) && loadedEtag) headers['If-None-Match'] = loadedEtag;
     // The panel reads the patch with every file listed (run_diff.panel_patch);
     // the download is the whole one.
-    const downloadUrl = diffUrl(run.id, scope);
-    const url = `${downloadUrl}&view=panel`;
+    const url = `${downloadUrl}&view=panel${poll ? '&poll=1' : ''}`;
     // Start loading the bundle in parallel on a fresh scope; steady polls wait
     // so an empty run returning 304 or 416 never imports @pierre/diffs.
-    const prewarmedApi = !sameScope ? loadDiffsModule().catch(() => null) : null;
+    const prewarmedApi = !sameScope && !paintedWarm ? ensureDiff().then(mod => mod.loadDiffsModule()).catch(() => null) : null;
     const response = await fetch(url, { headers, signal: loadController.signal }).catch(() => null);
     if (token !== loadSeq) return;
     if (response?.status === 304) {
+      if (cached) rememberDiffCache(cacheId, { ...cached, key });
       panel.removeAttribute('aria-busy');
       return;
     }
@@ -395,31 +469,41 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
     const contentRange = response?.headers.get('Content-Range')?.match(/^bytes \d+-(\d+)\/(\d+)$/);
     const truncated = !!contentRange && Number(contentRange[1]) + 1 < Number(contentRange[2]);
     if (token !== loadSeq) return;
-    const api = text === null || !text.trim() ? null : await (prewarmedApi || loadDiffsModule().catch(() => null));
+    const [mod, api] = text === null || !text.trim()
+      ? [null, null]
+      : await Promise.all([
+        ensureDiff(),
+        prewarmedApi || ensureDiff().then(m => m.loadDiffsModule()).catch(() => null),
+      ]);
     if (token !== loadSeq) return;
     panel.removeAttribute('aria-busy');
     if (text === null) {
       // forget the key so the next poll retries on its own, too
       loadedKey = null;
       loadedEtag = null;
-      note("Couldn't load this run's diff.", { retry: true });
+      if (!paintedWarm) note("Couldn't load this run's diff.", { retry: true });
       return;
     }
     loadedEtag = response?.headers.get('ETag') || null;
+    const proof = response.headers.get('X-Orc-Ship-Proof');
+    const downloadName = scope === 'turn' ? 'turn-diff.patch' : 'diff.patch';
+    rememberDiffCache(cacheId, { key, text, truncated, etag: loadedEtag, proof, downloadUrl, downloadName });
     if (!text.trim()) {
       note('No changes yet.');
       return;
     }
-    renderDiffPanel(api, text, run.id, {
+    mod.renderDiffPanel(api, text, run.id, {
       truncated,
       downloadUrl,
-      proof: response.headers.get('X-Orc-Ship-Proof'),
-      downloadName: scope === 'turn' ? 'turn-diff.patch' : 'diff.patch',
+      proof,
+      downloadName,
     });
     body.scrollTop = scrollTop;
   }
 
   function cancelLoad() {
+    clearTimeout(liveDiffNudgeTimer);
+    liveDiffNudgeTimer = 0;
     if (!loadController) return;
     ++loadSeq;
     loadController.abort();
@@ -441,11 +525,12 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
   }
 
   // An answer is read in the Chat, where the reply already holds it, so it
-  // only picks the tab; a flashcard opens the panel, once it is final.
+  // only picks the tab when the panel has one; a flashcard opens the panel,
+  // once it is final.
   function revealAnswer(run, ready) {
     if (ready && resultSeenByRun.get(run.id) !== '1') {
       storeSeen(run, '1');
-      chosenView = 'answer';
+      if (answerTabShown(run)) chosenView = 'answer';
       if (isFinishedCard(run)) setOpen(true);
     } else if (!ready && run.meta.status === 'running') storeSeen(run, null);
   }
@@ -474,13 +559,10 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
 
   function revealPrBody(run, ready) {
     const body = prBodySignature(run, ready);
-    const stored = resultSeenByRun.get(run.id);
-    let seen = null;
-    // '1' is a result shown at Ship before the body itself was remembered.
-    if (stored === '1') seen = { body, live: false };
-    else if (stored) { try { seen = JSON.parse(stored); } catch {} }
+    const answered = run.files.some(file => file.path === 'answer.md');
+    const seen = prBodySeen(resultSeenByRun.get(run.id), body, answered);
     const showing = diffPanelOpen && sidePanelAvailable(run) && viewFor(run) === 'pr';
-    const next = prBodyReveal(seen, { body, running: isLiveRun(run), ready, sheet: sheetQuery.matches, showing });
+    const next = prBodyReveal(seen, { body, running: isLiveRun(run), sheet: sheetQuery.matches, showing });
     storeSeen(run, next.seen ? JSON.stringify(next.seen) : null);
     if (!next.open) return;
     chosenView = 'pr';
@@ -488,6 +570,7 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
   }
 
   diffPanelSync = () => {
+    lastAutoSyncState = autoSyncState();
     const run = currentRun();
     retirePrPanelUnlessRun(run?.id);
     if (loadedRunId && loadedRunId !== run?.id) {
@@ -498,6 +581,8 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
       note('');
     }
     syncOpen(run);
+    const hadAssetsFocus = $('run-panel-tab-assets') === document.activeElement
+      || $('run-panel-assets')?.contains(document.activeElement);
     const tabs = panelTabs(run);
     for (const tab of tabs) $(`run-panel-tab-${tab.view}`).hidden = !tab.shown;
     const answerTab = $('run-panel-tab-answer');
@@ -525,7 +610,6 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
     if (moved) document.dispatchEvent(new CustomEvent('orc:side-panel', { detail: { open: show } }));
     if (!show) maximized = false;
     syncMaximized();
-    syncBackdrop();
     syncChip(run, tabs);
     if (!show) {
       cancelLoad();
@@ -537,6 +621,9 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
     }
     setWidth(storedWidth(), false);
     paintTabs(view);
+    if (hadAssetsFocus && view !== 'assets') {
+      $(`run-panel-tab-${view}`)?.focus({ preventScroll: true });
+    }
     const visibleTabKey = tabs.filter(tab => tab.shown).map(tab => tab.view).join(',');
     const tabKey = `${run?.id || ''}:${view}:${visibleTabKey}`;
     if (tabKey !== revealedTabKey) {
@@ -679,7 +766,6 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
     syncTabsFade();
   });
   $('run-diff-close').addEventListener('click', () => toggleDiffPanel());
-  backdrop.addEventListener('click', () => { if (isSheet()) closeSheet(); });
   bindSidePanelSheetClose(() => { if (isSheet()) closeSheet(); });
   // Escape belongs to whatever handled it first: a menu, a dialog, the
   // composer, or the terminal's own programs.
@@ -693,13 +779,14 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
   $('run-diff-maximize').addEventListener('click', () => {
     maximized = !maximized;
     syncMaximized();
-    syncBackdrop();
     announce(maximized ? 'Side panel maximized.' : 'Side panel restored.');
   });
-  new ResizeObserver(() => { syncMaximized(); syncBackdrop(); }).observe($('run-sidebar'));
+  new ResizeObserver(() => { syncMaximized(); if (!panel.hidden) setWidth(storedWidth(), false); }).observe($('run-sidebar'));
   scopeSelect.addEventListener('change', () => setScope(scopeSelect.value));
   body.addEventListener('click', event => {
     if (!event.target.closest('[data-diff-retry]')) return;
+    const run = currentRun();
+    if (run) diffCache.delete(`${run.id}:${scopeFor(run)}`);
     loadedKey = null;
     loadedEtag = null;
     diffPanelSync();
@@ -709,13 +796,36 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
     if (document.hidden || panel.hidden || panel.hasAttribute('aria-busy')) return;
     const run = currentRun();
     if (!run || !isLiveRun(run) || viewFor(run) !== 'diff' || !loadedKey) return;
-    load(run, scopeFor(run), loadedKey, { revalidate: true });
-  }, LIVE_POLL_MS);
+    const interval = !isWorkingRun(run)
+      ? LIVE_POLL_IDLE_MS
+      : (liveEventsConnected() ? LIVE_POLL_SSE_MS : LIVE_POLL_ACTIVE_MS);
+    if (Date.now() - lastDiffPollAt < interval) return;
+    load(run, scopeFor(run), loadedKey, { revalidate: true, poll: true });
+  }, LIVE_POLL_ACTIVE_MS);
+
+  onLiveEvent('chat', ev => {
+    if (document.hidden || panel.hidden || panel.hasAttribute('aria-busy')) return;
+    const run = currentRun();
+    if (!run || (ev?.runId && ev.runId !== run.id) || !isLiveRun(run) || viewFor(run) !== 'diff' || !loadedKey) return;
+    if (liveDiffNudgeTimer) return;
+    liveDiffNudgeTimer = setTimeout(() => {
+      liveDiffNudgeTimer = 0;
+      if (document.hidden || panel.hidden || panel.hasAttribute('aria-busy')) return;
+      const latest = currentRun();
+      if (!latest || latest.id !== run.id || !isLiveRun(latest) || viewFor(latest) !== 'diff' || !loadedKey) return;
+      load(latest, scopeFor(latest), loadedKey, { revalidate: true, poll: true });
+    }, 1000);
+  });
 
   // Leaving the run for Settings, Tickets or any other view hides the panel;
   // coming back brings it back.
-  new MutationObserver(() => diffPanelSync()).observe($('head'), { attributes: true, attributeFilter: ['hidden'] });
-  window.addEventListener('hashchange', () => diffPanelSync());
+  const syncOnAutoEvent = () => {
+    const next = autoSyncState();
+    if (next === lastAutoSyncState) return;
+    diffPanelSync();
+  };
+  new MutationObserver(syncOnAutoEvent).observe($('head'), { attributes: true, attributeFilter: ['hidden'] });
+  window.addEventListener('hashchange', syncOnAutoEvent);
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) pauseClipsOutsideRun('assets', null);
   });

@@ -1,6 +1,7 @@
 import { availableThemes, defaultTheme, chooseFunMode, paintedFunMode, pendingFunMode, previewFunMode, savedFunMode, setThemeLoader } from './fun-modes.js';
 import { clearThemeComponents, registerThemeComponents, unregisterThemeComponents } from './theme-components.js';
 import { setBuiltinSignedIn, setClaudeSignedIn, setCodexSignedIn } from './harnesses.js';
+import { liveEventsConnected, onLiveEvent } from './live-events.js';
 
 const active = new Map();
 const commands = new Map();
@@ -19,7 +20,6 @@ let mountedNotes = null;
 let pendingRevealNoteId = null;
 export const pluginCommands = () => [...commands.values()].flatMap(read => read());
 export const pluginStatuses = () => [...statuses.values()];
-export const hasPluginSettings = id => settingsCards.has(id);
 // A package whose settings are an editor, not a form, asks for the page's full width.
 export const pluginSettingsWide = id => wideSettings.has(id);
 // This Mac opens every package's settings; a paired browser only those a
@@ -35,7 +35,6 @@ export const canOpenPluginSettings = (plugin, state = globalThis.ORC_APP_PLUGINS
   Boolean(plugin?.enabled && plugin.state === 'enabled' && settingsMount(plugin.id, state));
 export const configurablePlugins = (state = globalThis.ORC_APP_PLUGINS) =>
   (state?.plugins || []).filter(plugin => canOpenPluginSettings(plugin, state));
-export const hasPluginNotes = () => Boolean(mountedNotes || notesProviders.size);
 
 function syncNotesMount() {
   const entry = [...notesProviders.values()][0] || null;
@@ -74,8 +73,6 @@ export async function revealPluginNote(id) {
 }
 export function flashPluginNote(id) { return mountedNotes ? mountedNotes.flash(id) : false; }
 export function pluginNoteTicket(id) { return mountedNotes ? mountedNotes.ticket(id) : null; }
-export function nextPluginNotePlacement() { return mountedNotes?.nextPlacement?.(); }
-export function pluginNoteFiled(ticket) { mountedNotes?.filed?.(ticket); }
 export function holdPluginNotes(ids) { return mountedNotes?.hold?.(ids) || { restore() {} }; }
 
 const matchesView = (view, hash) => view.hash === hash || Boolean(view.subroutes && String(hash || '').startsWith(view.hash + '/'));
@@ -423,16 +420,32 @@ export function loadAppTheme(themeId) {
 
 // Opening Settings asks from several cards at once. Callers that ask while a
 // read is in flight share it, unless a change was posted after it started.
+const POLL_VISIBLE_MS = 5000;
+const POLL_SSE_MS = 15000;
+const POLL_HIDDEN_MS = 60000;
+
 let refreshing = null;
 let pluginChanges = 0;
-export const notePluginChange = () => { pluginChanges++; };
+let lastPluginsEtag = null;
+let pluginsPushedByServer = false;
+let lastPollAt = 0;
+export const notePluginChange = () => { pluginChanges++; lastPluginsEtag = null; };
 
-export function refreshAppPlugins() {
-  if (refreshing?.changes === pluginChanges) return refreshing.promise;
+export function refreshAppPlugins({ force = false } = {}) {
+  if (!force && refreshing?.changes === pluginChanges) return refreshing.promise;
   const entry = { changes: pluginChanges };
   entry.promise = (async () => {
-    const response = await fetch('/api/app-plugins', { cache: 'no-store' });
+    lastPollAt = Date.now();
+    const headers = (!force && lastPluginsEtag) ? { 'If-None-Match': lastPluginsEtag } : undefined;
+    const response = await fetch('/api/app-plugins', { cache: 'no-store', ...(headers ? { headers } : {}) });
+    if (response.status === 304) {
+      await applying;
+      return window.ORC_APP_PLUGINS;
+    }
     if (!response.ok) throw new Error('Could not read application plugins');
+    const etag = response.headers?.get?.('ETag') || null;
+    if (etag) lastPluginsEtag = etag;
+    pluginsPushedByServer = response.headers?.get?.('X-Orc-Live-Events') === '1';
     const { builtinHarnesses = [], claudeSignedIn: claudeReady, codexSignedIn: codexReady, ...state } = await response.json();
     for (const harness of builtinHarnesses) setBuiltinSignedIn(harness.id, harness.signedIn);
     if (typeof claudeReady === 'boolean') setClaudeSignedIn(claudeReady);
@@ -449,8 +462,20 @@ export const appPluginsSettled = () => startupSettled;
 
 export async function startAppPlugins() {
   await applyAppPlugins(window.ORC_APP_PLUGINS).finally(() => { startupSettled = true; startupDone(); });
+  lastPollAt = Date.now();
   window.addEventListener('focus', () => refreshAppPlugins().catch(() => {}));
-  const poll = () => setInterval(() => refreshAppPlugins().catch(() => {}), 5000);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) refreshAppPlugins().catch(() => {});
+  });
+  onLiveEvent('plugins', () => refreshAppPlugins({ force: true }).catch(() => {}));
+  const pollTick = () => {
+    const interval = document.hidden
+      ? POLL_HIDDEN_MS
+      : (liveEventsConnected() && pluginsPushedByServer ? POLL_SSE_MS : POLL_VISIBLE_MS);
+    if (Date.now() - lastPollAt < interval) return;
+    refreshAppPlugins().catch(() => {});
+  };
+  const poll = () => setInterval(pollTick, POLL_VISIBLE_MS);
   let timer = poll();
   window.addEventListener('pagehide', () => {
     const theme = paintedFunMode();

@@ -1,5 +1,5 @@
 import { $, externalizeLinks, fileUrl, resolveRelativeUrls } from './core.js';
-import { artifactHtml } from './diff.js';
+import { artifactHtml } from './markdown-render.js';
 
 // A side panel view of one Markdown file in the run directory. The agent
 // rewrites these in place (bin/orc-publish-diagram, /orc-docs techdoc), and

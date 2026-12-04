@@ -82,7 +82,7 @@ def _runs(repo: str, workflow: str, now: float) -> list[dict[str, Any]] | None:
         if _runs_cache and _runs_cache[1] == (repo, workflow) and now - _runs_cache[0] < CACHE_SECONDS:
             return _runs_cache[2]
     runs = _gh(["run", "list", "-R", repo, "--workflow", workflow, "--limit", str(RUN_LIMIT),
-                "--json", "databaseId,displayTitle,status,conclusion,createdAt,startedAt"])
+                "--json", "databaseId,displayTitle,status,conclusion,createdAt,startedAt,updatedAt"])
     runs = [run for run in runs if isinstance(run, dict)] if isinstance(runs, list) else None
     with _lock:
         _runs_cache = (now, (repo, workflow), runs)
@@ -171,9 +171,27 @@ def status(owner_repo: str, number: int | str, reviews: Any = None,
         return {**out, "state": "queued"}
     if state != "completed":
         return {**out, "state": "reviewing", "running": _running_reviewers(repo, run_id, now)}
+    # A finished run's last update is when it finished.
+    out["finishedAt"] = str(run.get("updatedAt") or "") or None
     if (run.get("conclusion") or "").lower() not in DONE:
         return {**out, "state": "failed"}
     return {**out, **_verdict(reviews, config["login"], started)}
+
+
+def request_comment(config: dict[str, str] | None = None) -> str:
+    """The reviewer's request comment (`/zerohands review`), or '' without one."""
+    config = reviewer() if config is None else config
+    return str((config or {}).get("requestComment") or "").strip()
+
+
+def request_name(config: dict[str, str] | None = None) -> str | None:
+    """The name of the reviewer a request comment asks, such as Zerohands,
+    or None when no enabled reviewer takes a request comment."""
+    config = reviewer() if config is None else config
+    if not request_comment(config):
+        return None
+    login = str(config.get("login") or "").strip()
+    return login[:1].upper() + login[1:] if login else "the reviewer"
 
 
 def request_model(meta: dict[str, Any], pr_url: str,
@@ -181,11 +199,10 @@ def request_model(meta: dict[str, Any], pr_url: str,
     """What the PR comments tab's Request review button shows for this PR, or
     None when there is no PR or the reviewer takes no request comment."""
     config = reviewer() if config is None else config
-    comment = str((config or {}).get("requestComment") or "").strip()
+    comment = request_comment(config)
     if not pr_url or not comment:
         return None
-    login = str(config.get("login") or "").strip()
-    name = login[:1].upper() + login[1:] if login else "the reviewer"
+    name = request_name(config)
     last = meta.get("reviewRequest")
     requested = (last.get("at") if isinstance(last, dict) and last.get("pr") == pr_url
                  and isinstance(last.get("at"), str) else None)
@@ -216,8 +233,7 @@ def recently_requested(meta: dict[str, Any], pr_url: str, now: float) -> bool:
 def request_review(pr_url: str, config: dict[str, str] | None = None) -> str | None:
     """Post the reviewer's request comment on `pr_url` as the signed-in
     person. Returns None once it posted, else why it did not."""
-    config = reviewer() if config is None else config
-    comment = str((config or {}).get("requestComment") or "").strip()
+    comment = request_comment(config)
     if not comment:
         return "No reviewer that takes a review request is enabled."
     if not pr_url.startswith("https://"):

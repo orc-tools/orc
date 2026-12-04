@@ -104,9 +104,9 @@
 .nc-ticket-badge-link:hover { text-decoration: underline; text-underline-offset: 3px; }
 .nc-ticket-badge-glyph { width: 13px; height: 13px; flex: none; }
 /* A meeting's or plan's badge names it in full; a long title ends in an ellipsis. */
-.nc-meeting-badge, .nc-plan-badge { max-width: 100%; }
-.nc-meeting-badge .nc-ticket-badge-link, .nc-plan-badge .nc-ticket-badge-link { min-width: 0; letter-spacing: .02em; }
-.nc-meeting-badge .nc-ticket-badge-link > span, .nc-plan-badge .nc-ticket-badge-link > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nc-meeting-badge, .nc-plan-badge, .nc-feedback-badge { max-width: 100%; }
+.nc-meeting-badge .nc-ticket-badge-link, .nc-plan-badge .nc-ticket-badge-link, .nc-feedback-badge .nc-ticket-badge-link { min-width: 0; letter-spacing: .02em; }
+.nc-meeting-badge .nc-ticket-badge-link > span, .nc-plan-badge .nc-ticket-badge-link > span, .nc-feedback-badge .nc-ticket-badge-link > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nc-ticket-badge-remove {
   display: inline-flex; align-items: center; justify-content: center; width: 24px; padding: 0;
   border: 0; border-left: 1px solid color-mix(in srgb, var(--tint) 34%, transparent);
@@ -154,6 +154,8 @@
 .nc-title.unplaced .nc-title-in, .nc-title:not(.unplaced) .nc-title-unplaced { display: none; }
 .nc-title:has(#nc-project-name:empty) { visibility: hidden; }
 #new-view[data-no-project] :is(.nc-startbar-evals, .nc-startbar-auto-merge, #nc-evals-panel) { display: none; }
+/* Ship when done goes with Build; a plan offers it beside Start work. */
+.nc-startbar-auto-merge[data-plans] { display: none; }
 .nc-project-switch {
   margin: 0 -2px; padding: 0 2px; border: 0; border-radius: 6px; background: none;
   color: inherit; font: inherit; letter-spacing: inherit; cursor: var(--orc-cursor-pointer, pointer);
@@ -216,7 +218,7 @@
 /* When every launch toggle has given up its name and the row still wraps,
    ui/js/launch-bar-fit.js marks it data-tight: it holds one line by
    narrowing the effort track first, then truncating the model's name. */
-@media (min-width: 701px) {
+@media (min-width: 701px) and (min-height: 501px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {
   .nc-startbar-config[data-tight] { flex-wrap: nowrap; }
   .nc-startbar-config[data-tight] > .nc-startbar-effort { flex: 0 3 238px; min-width: 190px; }
   .nc-startbar-config[data-tight] > .nc-startbar-model { flex: 0 1 auto; min-width: 96px; }
@@ -243,7 +245,7 @@
    straight sides show through as square corners. It stays beneath for a
    keyboard focus ring or an open skills list, which reach below the
    composer, and on a phone, where it sits too near the corners to clip. */
-@media (min-width: 701px) {
+@media (min-width: 701px) and (min-height: 501px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {
   .newconv-prompt:has(textarea:focus:not([aria-expanded="true"])) + .nc-tray {
     position: relative; z-index: 2; clip-path: inset(12px -100vmax -100vmax);
   }
@@ -429,7 +431,7 @@
 .nc-evals-add:hover:not(:disabled) { border-color: var(--orc-green, var(--border)); color: var(--heading); }
 .nc-evals-add:disabled { opacity: .45; cursor: not-allowed; }
 :is(.nc-evals-own, .nc-evals-remove, .nc-evals-add, .nc-evals-prompt):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-@media (max-width: 700px) {
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   .nc-evals-setup {
     grid-template-columns: 22px minmax(0, 1fr) auto 44px;
     grid-template-areas: "number model model remove" "effort effort effort effort" "flags flags own own";
@@ -663,7 +665,7 @@ orc-effort-slider { display: block; width: 100%; min-width: 210px; height: 34px;
    (the buttons' group grows from zero), so it never pushes them to wrap. */
 .nc-actions:has(> .prompt-dictation-progress:not([hidden])) { flex-wrap: nowrap; min-width: 0; }
 .nc-actions > :not(.prompt-dictation-progress) { flex: none; }
-@media (min-width: 701px) {
+@media (min-width: 701px) and (min-height: 501px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {
   .nc-startbar .newconv-prompt footer > .nc-actions:has(> .prompt-dictation-progress:not([hidden])) { flex: 1 1 0; }
 }
 /* The Plan button's menu: Plan first or Build now. The chosen row carries a
@@ -708,7 +710,7 @@ orc-effort-slider { display: block; width: 100%; min-width: 210px; height: 34px;
    about to do. Weight, hover, focus ring and the disabled treatment all come
    from the element. */
 
-@media (max-width: 700px) {
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   .nc-scroll { padding: 16px 16px max(24px, env(safe-area-inset-bottom)); }
   .nc-startbar { padding-top: 8px; }
   .nc-fireflies, .nc-mist { display: none; }

@@ -237,7 +237,7 @@
   .app-plugin-switch { min-width: 44px; min-height: 44px; box-sizing: border-box; justify-content: center; }
   .app-plugin-search, .app-plugin-foot .settings-btn-inline, .app-plugin-git-actions .settings-btn-inline, .app-plugin-tab-jump { min-height: 44px; }
 }
-@media (max-width: 700px) {
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   .app-plugin-tools .app-plugin-search-box { max-width: none; flex-basis: 100%; }
   .app-plugin-hub .app-plugin-list { grid-template-columns: minmax(0, 1fr); }
 }

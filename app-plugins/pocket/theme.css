@@ -157,7 +157,7 @@
 }
 /* On a phone the sidebar is a sheet over the page, so it carries the shell
    itself. */
-@media (max-width: 700px) {
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   :root[data-pocket] #run-sidebar { background: var(--pocket-shell); border-right: 0; }
 }
 
@@ -167,7 +167,7 @@
    element's border, drawn by a background layer under it, so the screen
    needs no wrapper and its corners follow the bezel's. */
 :root[data-pocket] #run-sidebar ~ main { background: var(--bg); }
-@media not all and (max-width: 700px) {
+@media (min-width: 701px) and (min-height: 501px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {
   :root[data-pocket] #run-sidebar ~ main {
     margin: 14px 16px 14px 14px;
     border: solid transparent; border-width: 30px 12px 12px;
@@ -184,7 +184,7 @@
    a shadow, so the panel keeps the width it was dragged to. It rises over
    the effects layer, so a spark never shows over a PR body. On a phone the
    panel is already a sheet over everything. */
-@media not all and (max-width: 900px) {
+@media (min-width: 901px) and (min-height: 501px), (min-width: 901px) and (pointer: fine), (min-width: 901px) and (pointer: none) {
   :root[data-pocket] #run-diff {
     z-index: 1;
     margin: 24px 26px 24px 0; border-left: 0; border-radius: 6px;
@@ -204,7 +204,7 @@
 :root[data-pocket] :is(#sidebar-usage, #radio-now, #sidebar-footer) { margin: 6px 12px 0; }
 :root[data-pocket] #sidebar-footer { margin-bottom: 12px; }
 /* A tile stops above a phone's home indicator, not under it. */
-@media (max-width: 700px) {
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   :root[data-pocket] #run-sidebar > #sidebar-footer { margin-bottom: max(12px, env(safe-area-inset-bottom)); padding-bottom: 6px; }
 }
 /* The wordmark, as it is printed under a handheld's screen. */
@@ -341,7 +341,7 @@
   font: 700 9.5px/1.6 var(--pocket-sans); letter-spacing: .15em; text-transform: uppercase;
 }
 :root[data-pocket] .chat-composer-info > span { font-size: inherit; }
-@media not all and (max-width: 900px) {
+@media (min-width: 901px) and (min-height: 501px), (min-width: 901px) and (pointer: fine), (min-width: 901px) and (pointer: none) {
   :root[data-pocket] .chat .newconv-prompt footer::before,
   :root[data-pocket] .chat .newconv-prompt footer::after {
     order: -1; flex: none; padding-left: 40px;
@@ -563,7 +563,7 @@
 :root[data-pocket] .nc-note-curl { bottom: 2px; }
 
 /* The hidden sidebar's strip keeps its buttons clear of the corner screws. */
-@media (min-width: 701px) {
+@media (min-width: 701px) and (min-height: 501px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {
   :root[data-pocket][data-sidebar-collapsed] #run-sidebar #sidebar-head { padding-top: 28px; }
   :root[data-pocket][data-sidebar-collapsed] #run-sidebar #sidebar-footer { padding-bottom: 28px; }
 }

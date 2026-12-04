@@ -92,6 +92,3 @@ export function formatWholeCost(cost, { currency = 'usd', rate = null } = {}) {
 
 export const formatWholeCostNow = cost => formatWholeCost(cost,
   { currency: costCurrency(), rate: usdToGbpRate?.usdToGbp ?? null });
-
-// Whether costs show in pounds right now (chosen or by region, with a rate).
-export const showsPounds = () => costCurrency() === 'gbp' && Boolean(usdToGbpRate);

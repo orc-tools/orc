@@ -1,5 +1,5 @@
 import { artifactLoadCanWrite, commitArtifactRender, saveScroll } from './artifact-load.js';
-import { artifactHtml, markdownHtml } from './diff.js';
+import { artifactHtml, markdownHtml } from './markdown-render.js';
 import { mountPlanPage, planPageShows, unmountPlanPage } from './plan-page.js';
 import { EVALS_REPORT, mountEvalsPage } from './evals-panel.js';
 import { onEvalsAction } from './dialogs.js';

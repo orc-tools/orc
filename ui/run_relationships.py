@@ -37,6 +37,9 @@ QUESTION_META_KEYS = frozenset({
     "launchModel", "launchEffort", "launchFast", "launchPermissionMode",
     "orchestration", "orchestrationPreset", "orchestrationProfile", "powerMode",
     "subagentModels", "runtimeCommit",
+    # A No project run's answer stays No project, so a follow-up that asks
+    # for work continues it with no project rather than looking for one.
+    "noProject", "workspace",
 })
 # A question run's route survives publication only when the run's output is
 # the answer itself: a finished flashcard still needs its route for its
@@ -363,6 +366,20 @@ def question_project_context(store, run_id):
         if isinstance(row, dict) and row.get("runId") == run_id])
 
 
+def question_has_no_project(store, run_id, meta):
+    """Whether an answered question belongs to no project: its answer says
+    so, or, published before answers kept that mark, it records no project
+    anywhere. An answer whose project was later removed still names it."""
+    if not isinstance(meta, dict):
+        return False
+    if meta.get("noProject") is True:
+        return True
+    if meta.get("mainRepoPath") or meta.get("repoPath"):
+        return False
+    rows = store.get("questionProjects", []) if isinstance(store, dict) else []
+    return not any(isinstance(row, dict) and row.get("runId") == run_id for row in rows)
+
+
 def question_project_from_rows(rows):
     if len(rows) != 1:
         return None
@@ -657,6 +674,12 @@ def add_question_media(config_dir, run_dir, media):
 
 
 FOLLOW_UP_BRIEF = "inputs/follow-up-brief.md"
+# A No project run works in this empty folder inside its run folder.
+RUN_WORKSPACE = "workspace"
+
+
+def run_workspace(run_dir):
+    return os.path.join(run_dir, RUN_WORKSPACE)
 LAUNCH_DELIVERY = "inputs/launch-delivery.json"
 
 
@@ -711,7 +734,8 @@ _REOPEN_CLEAR_KEYS = (
     "mergeConflict", "mergeHookWarning", "broughtToMainAt", "prUrl", "prUrls",
     "prState", "prFeedback", "prReview", "slackReviewPosts", "releaseVersion",
     "desktopUpdate", "deploy", "participantMerges", "shipReadyAt", "shipClaim",
-    "shipHold", "shipFeedback", "noDiffCompletion", "escalation",
+    "shipHold", "shipFeedback", "shipReverify", "noDiffCompletion", "escalation",
+    "waitFor",
     "revalidationRequired", "parentBranch", "gitProvenance", "sourcePrUrl",
 )
 
@@ -977,7 +1001,7 @@ def _continue_plan_locked(run_dir, request):
     run_lifecycle.write_locked(Path(meta_path), meta, expected=original, caller="continue plan")
     return {"runId": run_id, "state": "continued", "project": meta.get("mainRepoPath")}
 
-def continue_question(config_dir, run_dir, project, message):
+def continue_question(config_dir, run_dir, project, message, *, no_project=False):
     """Turn an answered question into the change run its follow-up asks for,
     in place, so the conversation that wrote the answer builds the work.
 
@@ -989,8 +1013,10 @@ def continue_question(config_dir, run_dir, project, message):
     """
     if not isinstance(message, str) or not message.strip():
         raise ValueError("follow-up text is empty")
-    canonical = _canonical_project(project)
-    if canonical is None:
+    # A No project answer continues as a No project run: it names no
+    # repository and works in its own folder, as a fresh one does.
+    canonical = None if no_project else _canonical_project(project)
+    if canonical is None and not no_project:
         raise ValueError("invalid project")
     resolved = os.path.realpath(run_dir)
     with run_lifecycle.locked_run(resolved):
@@ -1042,8 +1068,13 @@ def _continue_question_locked(config_dir, resolved, canonical, message):
     if os.path.lexists(consent):
         os.replace(consent, set_aside)
     meta.pop("outcome", None)
-    meta.update({"phase": "launching", "status": "running",
-                 "mainRepoPath": canonical, "repoPath": canonical,
+    if canonical is None:
+        workspace = run_workspace(run_dir)
+        os.makedirs(workspace, exist_ok=True)
+        place = {"noProject": True, "workspace": workspace}
+    else:
+        place = {"mainRepoPath": canonical, "repoPath": canonical}
+    meta.update({"phase": "launching", "status": "running", **place,
                  "answerContinuedAt": utc_now()})
     # A launch stub is gated or quick; anything else reads as retired history.
     if meta.get("mode") not in ("gated", "quick"):
@@ -1234,10 +1265,16 @@ def group_view(root_id, rows, metas):
              or any(plan_group_spans_repos(row) for row in rows))
     members = []
     if not plan:
+        # A root with no branch of its own handed its work to the runs it
+        # opened: members name it as where they came from, not as a peer
+        # building in its repository.
+        handed_off = not (root.get("branch") or root.get("repositories"))
         members.append({"runId": root_id, "title": root.get("title") or root_id,
                         "repo": _repo_name(root.get("mainRepoPath") or root.get("repoPath")),
                         "state": "launched", "status": root.get("status"),
-                        "phase": root.get("phase"), "prUrl": root.get("prUrl")})
+                        "phase": root.get("phase"), "prUrl": root.get("prUrl"),
+                        "opener": True, "handedOff": handed_off,
+                        "planBuilt": plan_built_in_run(root)})
     rows = sorted(rows, key=lambda row: (row.get("planStep") or 1000, row.get("requestedAt") or ""))
     for row in rows:
         state = row.get("state")

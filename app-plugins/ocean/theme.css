@@ -207,12 +207,12 @@
 /* Only the shell has water behind it: a plan or a PR body reads on plain
    --bg. The sidebar is a pane of sea glass over the same water. */
 :root[data-ocean] body:has(> #run-sidebar) { background-image: var(--ocean-water); }
-@media (min-width: 701px) {
+@media (min-width: 701px) and (min-height: 501px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {
   :root[data-ocean] { --sidebar-bg: var(--ocean-veil); --sidebar-border-color: var(--ocean-rule); }
   /* Collapsed, the sidebar is a 44px strip, and the scenery stands at its edge. */
   :root[data-ocean][data-sidebar-collapsed] { --ocean-rail: 44px; }
 }
-@media (max-width: 700px) {
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   :root[data-ocean] { --ocean-rail: 0px; }
 }
 /* Only a run's page, project home and the empty state stand in open water.
@@ -255,7 +255,7 @@
   display: block; margin-top: 3px; white-space: nowrap;
   font: 500 9.5px/1 var(--ocean-font); letter-spacing: .09em; text-transform: uppercase; color: var(--muted-strong);
 }
-@media (min-width: 701px) {
+@media (min-width: 701px) and (min-height: 501px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {
   :root[data-ocean] .link-switch { max-width: 5.5rem; }
 }
 
@@ -350,7 +350,7 @@
 :root[data-ocean] main > :has(> #content > .chat) { background: none; }
 :root[data-ocean] #content:has(> .chat) { background: none; }
 :root[data-ocean] .chat { background: none; }
-@media not all and (max-width: 700px) {
+@media (min-width: 701px) and (min-height: 501px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {
   :root[data-ocean] .chat { --chat-pane: min(100cqw - 30px, 982px); }
   :root[data-ocean] .chat > :is(.chat-body, .chat-reviews, .chat-composer) {
     border-inline: 1px solid var(--ocean-edge);
@@ -367,7 +367,7 @@
     border-radius: 0 0 var(--ocean-radius) var(--ocean-radius);
   }
 }
-@media (max-width: 700px) {
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   :root[data-ocean] .chat { background: var(--panel); }
 }
 /* What you said is a bubble, with its tail towards you. */
@@ -627,7 +627,7 @@
 :root[data-ocean] textarea:not(.newconv-prompt textarea) { position: relative; z-index: 1; }
 /* The side panel rises too, so no bubble crosses a PR body. On a phone the
    panel is already a sheet over everything. */
-@media not all and (max-width: 900px) {
+@media (min-width: 901px) and (min-height: 501px), (min-width: 901px) and (pointer: fine), (min-width: 901px) and (pointer: none) {
   :root[data-ocean] #run-diff { z-index: 1; }
 }
 /* Project home's fireflies are plankton here, and its mist is gone. */

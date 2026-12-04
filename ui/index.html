@@ -27,6 +27,7 @@ window.ORC_CLAUDE_FAST_UNAVAILABLE = [];
 window.ORC_SHOW_USAGE = true;
 window.ORC_COLLECT_USAGE = false;
 window.ORC_PR_PUSH_ACTION = "comments-and-commits";
+window.ORC_REVIEW_REQUEST = null; // the PR review bot a push can ask for a fresh review (serve.py)
 window.ORC_OFFER_SHIP_WHEN_DONE = true;
 window.ORC_HOST_ANIMATIONS_OFF = false;
 window.ORC_SHOW_ANIMATIONS_GALLERY = false;
@@ -55,7 +56,9 @@ window.ORC_OFFER_PERMISSIONS = false; window.ORC_PERMISSION_DEFAULT = "auto";
     // This browser's own Reduce animations choice, else the one made for the whole Mac in the installer.
     const animationsOff = localStorage.getItem('orcAnimationsOff');
     if (animationsOff === '1' || (animationsOff === null && window.ORC_HOST_ANIMATIONS_OFF)) document.documentElement.setAttribute('data-animations-off', '');
-    if (localStorage.getItem('orcSidebarCollapsed') === '1') document.documentElement.setAttribute('data-sidebar-collapsed', '');
+    // Folded by choice, or by a narrow window when no choice is saved (core.js).
+    const fold = localStorage.getItem('orcSidebarCollapsed');
+    if (fold === '1' || (fold !== '0' && matchMedia('(max-width: 900px)').matches)) document.documentElement.setAttribute('data-sidebar-collapsed', '');
   } catch (e) {}
   try {
     const themes = (window.ORC_APP_PLUGINS?.plugins || []).filter(plugin => plugin.enabled && !plugin.error && plugin.contributes?.theme);
@@ -97,6 +100,7 @@ window.ORC_OFFER_PERMISSIONS = false; window.ORC_PERMISSION_DEFAULT = "auto";
 <link rel="stylesheet" href="/run-terminal.css">
 <link rel="stylesheet" href="/run-content.css">
 <link rel="stylesheet" href="/diff-panel.css">
+<link rel="stylesheet" href="/files-browser.css">
 <link rel="stylesheet" href="/sidebar-footer.css">
 <link rel="stylesheet" href="/project-home.css">
 <link rel="stylesheet" href="/markdown-editor.css">
@@ -109,6 +113,7 @@ window.ORC_OFFER_PERMISSIONS = false; window.ORC_PERMISSION_DEFAULT = "auto";
 <link rel="stylesheet" href="/settings.css">
 <link rel="stylesheet" href="/control.css">
 <link rel="stylesheet" href="/orchestrate.css">
+<link rel="stylesheet" href="/skills.css">
 <!-- After settings.css: its compact buttons tie .settings-btn-inline and win by order. -->
 <link rel="stylesheet" href="/provider-usage.css">
 <!-- ui/serve.py lists every enabled theme's stylesheet here. The template
@@ -275,7 +280,6 @@ window.ORC_OFFER_PERMISSIONS = false; window.ORC_PERMISSION_DEFAULT = "auto";
   </div>
 </main>
 <section id="answer-mode" role="region" aria-labelledby="answer-mode-title" hidden></section>
-<button type="button" id="run-diff-backdrop" aria-label="Close side panel" tabindex="-1" hidden></button>
 <section id="run-diff" data-part="side-panel" aria-label="Side panel" hidden>
   <div id="run-diff-resize" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="run-diff" aria-label="Resize side panel" aria-valuemin="360" aria-valuemax="900" aria-valuenow="540"></div>
   <div id="run-panel-head">
@@ -331,6 +335,10 @@ window.ORC_OFFER_PERMISSIONS = false; window.ORC_PERMISSION_DEFAULT = "auto";
   <p id="release-update-progress" class="pending-status" role="status" tabindex="-1" hidden>Downloading and installing the update. Orc restarts by itself when it is done.</p>
   <p id="release-update-error" class="release-update-error" role="alert"></p>
   <p><a id="release-update-notes" class="release-update-notes" target="_blank" rel="noopener"></a></p>
+  <div id="release-update-auto-row" class="release-update-auto">
+    <orc-checkbox id="release-update-auto" label="Update automatically from now on" description="Orc installs new versions by itself while no run is working, then tells you what changed. Turn it off in Settings."></orc-checkbox>
+    <p class="release-update-auto-hint" aria-hidden="true">Orc installs new versions by itself while no run is working, then tells you what changed. Turn it off in Settings.</p>
+  </div>
   <p id="release-update-hint" class="release-update-hint">Ignore for now hides the update banner for this version. The badge stays in Settings, so you can update later.</p>
   <orc-button id="release-update-cancel" slot="footer" variant="ghost" size="compact">Cancel</orc-button>
   <orc-button id="release-update-ignore" slot="footer" variant="ghost" size="compact">Ignore for now</orc-button>
@@ -454,6 +462,25 @@ window.ORC_OFFER_PERMISSIONS = false; window.ORC_PERMISSION_DEFAULT = "auto";
     <orc-button id="settle-confirm-cancel" autofocus variant="ghost" size="compact">Cancel</orc-button>
     <orc-button id="settle-confirm-ok" variant="ghost" size="compact">Settle</orc-button>
     <orc-button id="settle-confirm-all" hidden variant="ghost" size="compact">Settle with child runs</orc-button>
+  </div>
+</orc-dialog>
+<orc-dialog id="feedback-dialog" heading="Give feedback">
+  <form id="feedback-form" novalidate>
+    <p id="feedback-hint">Tell Orc’s maker what works, what breaks or what you wish it did. Paste or drop screenshots straight in.</p>
+    <div class="feedback-box">
+      <textarea id="feedback-message" rows="5" maxlength="5000" aria-label="Your feedback" aria-describedby="feedback-hint"
+        placeholder="What’s on your mind?"></textarea>
+      <button type="button" id="feedback-attach" aria-label="Attach screenshots or a video" title="Attach screenshots or a video"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m21.4 11.1-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l8.6-8.6a3.7 3.7 0 0 1 5.2 5.2l-8.6 8.6a1.8 1.8 0 0 1-2.6-2.6l7.9-7.9"/></svg></button>
+      <input id="feedback-attach-input" type="file" accept="image/png,image/jpeg,image/gif,image/webp,video/mp4,video/quicktime,video/webm" multiple hidden>
+    </div>
+    <input id="feedback-email" type="email" maxlength="254" autocomplete="email" aria-label="Email for a reply (optional)"
+      placeholder="Email for a reply (optional)">
+    <p id="feedback-sent">Sends your message, anything pasted or attached, your email if given and your Orc version. Nothing else, and only when you press Send.</p>
+    <p id="feedback-status" role="status" aria-live="polite"></p>
+  </form>
+  <div id="feedback-actions" slot="footer">
+    <orc-button id="feedback-cancel" variant="ghost" size="compact">Cancel</orc-button>
+    <orc-button id="feedback-send" variant="primary" size="compact">Send feedback</orc-button>
   </div>
 </orc-dialog>
 <orc-dialog id="cancel-dialog" heading="Cancel run">

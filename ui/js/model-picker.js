@@ -7,6 +7,7 @@ import { numberPickIndex, numberPickLabel } from './shortcuts.js';
 import { harnessFor } from './harnesses.js';
 import { effortLabel, fastLabel, knownAgentLabel, launchFastChoice, launchTakesEffort, ncAgentOptions } from './launch-options.js';
 import { knownLaunchModel, launchModelSelection, launchModels } from './launch-selection.js';
+import { DESKTOP_MEDIA, PHONE_MEDIA } from './layout-media.js';
 
 const STAR = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.2 2.7 5.5 6 .9-4.35 4.25 1.03 6L12 17l-5.38 2.85 1.03-6L3.3 9.6l6-.9Z"/></svg>';
 const EYE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>';
@@ -79,8 +80,8 @@ class OrcModelPicker extends HTMLElement {
         .mark svg { width: 100%; height: 100%; }
         .panel { --panel-max-height: var(--float-max-height, min(360px, calc(100dvh - 32px))); position: absolute; z-index: 50; top: calc(100% + 8px); left: var(--panel-left, 0px); display: flex; align-items: stretch; width: min(440px, calc(100vw - 32px)); height: auto; min-height: 0; max-height: var(--panel-max-height); background: var(--panel); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--float-shadow); overflow: hidden; }
         .panel:focus { outline: none; }
-        /* Inside a scrolling list the panel would be clipped, so above 700px it opens in the top layer; below 700px the mobile sheet owns .panel[popover]. */
-        @media (min-width: 701px) {
+        /* Inside a scrolling list the panel would be clipped, so on a desktop it opens in the top layer; on a phone the mobile sheet owns .panel[popover]. */
+        @media ${DESKTOP_MEDIA} {
           :host(:not([floating])) .panel[data-side="above"] { top: auto; bottom: calc(100% + 8px); }
           :host([floating]) .panel[popover] { position: fixed; inset: auto; margin: 0; padding: 0; top: var(--float-top); left: var(--float-left); width: min(440px, calc(100vw - 32px)); height: auto; max-height: var(--panel-max-height); color: inherit; }
           :host([floating]) .panel[popover]:not(:popover-open) { display: none; }
@@ -148,9 +149,12 @@ class OrcModelPicker extends HTMLElement {
         .empty { margin: 18px 16px; color: var(--muted-strong); font-size: 12px; line-height: 1.5; text-align: center; }
         summary:focus-visible { outline: var(--orc-focus-ring, 1px solid #9dc76b); outline-offset: 1px; }
         .tab:focus-visible, .visibility:focus-visible, li:has(> .row:focus-visible), .star:focus-visible, .hide-model:focus-visible, .configure:focus-visible, .add-preset:focus-visible, .close:focus-visible { outline: var(--orc-focus-ring, 2px solid #9dc76b); outline-offset: -2px; }
+        /* WebKit leaves a row that arrow keys focus by script without :focus-visible,
+           so while the keyboard moves focus the panel says so and draws the ring itself. */
+        .panel[data-keyboard] :is(li:has(> .row:focus), .configure:focus) { outline: var(--orc-focus-ring, 2px solid #9dc76b); outline-offset: -2px; }
         .row:focus-visible { outline: none; }
         .chevron { transition: transform .15s ease-out; }
-        @media (max-width: 700px) {
+        @media ${PHONE_MEDIA} {
           summary { min-height: 44px; }
           .panel { --top-gap: max(8px, env(safe-area-inset-top)); --bottom-gap: max(8px, env(safe-area-inset-bottom)); --left-gap: max(8px, env(safe-area-inset-left)); --right-gap: max(8px, env(safe-area-inset-right)); position: fixed; inset: auto; top: calc(var(--picker-viewport-top, 0px) + var(--top-gap)); left: var(--left-gap); margin: 0; display: grid; width: calc(100vw - var(--left-gap) - var(--right-gap)); height: min(520px, calc(var(--picker-viewport-height, 100dvh) - var(--top-gap) - var(--bottom-gap))); min-height: 0; max-height: none; grid-template-columns: 60px minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); color: inherit; }
           .panel[popover]:not(:popover-open) { display: none; }
@@ -194,7 +198,7 @@ class OrcModelPicker extends HTMLElement {
       </details>`;
     this.details = this.shadowRoot.querySelector('details');
     this.panel = this.shadowRoot.querySelector('.panel');
-    this.mobileMedia = matchMedia('(max-width: 700px)');
+    this.mobileMedia = matchMedia(PHONE_MEDIA);
     this.floatSide = null;
     this.updatePresentation = () => {
       if (!this.details.open) return;
@@ -423,6 +427,7 @@ class OrcModelPicker extends HTMLElement {
     this.cancelDrag?.();
     this.preparedOpen = false;
     this.resetPresentation();
+    delete this.panel.dataset.keyboard;
     this.details.open = false;
     if (restoreFocus) this.shadowRoot.querySelector('summary').focus({ preventScroll: true });
   }
@@ -652,6 +657,7 @@ class OrcModelPicker extends HTMLElement {
 
   onPointerDown(event) {
     this.dropClick = false;
+    delete this.panel.dataset.keyboard;
     const held = event.target.closest?.('li[data-preset][data-reorder]');
     if (!held || event.target.closest?.('.configure') || event.button !== 0 || !event.isPrimary || this.dragging) return;
     const ul = held.closest('ul');
@@ -874,6 +880,7 @@ class OrcModelPicker extends HTMLElement {
       const li = active?.closest?.('li[data-preset][data-reorder]');
       if (!li) return;
       event.preventDefault();
+      this.panel.dataset.keyboard = '';
       const ids = this.presets().map(preset => preset.id);
       const from = ids.indexOf(li.dataset.preset);
       const to = from + (event.key === 'ArrowUp' ? -1 : 1);
@@ -892,6 +899,7 @@ class OrcModelPicker extends HTMLElement {
       const at = rows.indexOf(active?.closest('li')?.querySelector('.row'));
       const next = event.key === 'ArrowDown' ? at + 1 : at - 1;
       event.preventDefault();
+      this.panel.dataset.keyboard = '';
       if (next < 0) this.searchInput.focus();
       else rows[Math.min(next, rows.length - 1)]?.focus();
     }

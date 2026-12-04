@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import pathlib
-import re
 import sys
 import time
 
@@ -19,11 +17,20 @@ OWNER_KEYS = {
     "claude": "sessionId",
     "codex": "codexThreadId",
 }
-RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$")
+_RUN_ID_HEAD = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
+_RUN_ID_CHARS = _RUN_ID_HEAD | frozenset("._-")
 # Keep retired UserPromptSubmit/Stop actions (`run-init`, `idle`, `gate`) as
 # exit-0 no-ops so sessions started before upgrade or turns inside the
 # post-switch retirement window never fail with exit 2 and drop user prompts.
-ACTIONS = ("normalize", "worktree", "settings", "run-init", "idle", "gate")
+ACTIONS = ("normalize", "worktree", "settings", "pre-tool", "run-init", "idle", "gate")
+
+
+def _valid_run_id(value: str) -> bool:
+    return (
+        1 <= len(value) <= 201
+        and value[0] in _RUN_ID_HEAD
+        and all(ch in _RUN_ID_CHARS for ch in value[1:])
+    )
 
 
 def emit(code: int = 0, message: str = "", payload: dict[str, Any] | None = None) -> None:
@@ -34,12 +41,14 @@ def emit(code: int = 0, message: str = "", payload: dict[str, Any] | None = None
     raise SystemExit(code)
 
 
-def read_input() -> dict[str, Any]:
+def read_input_result() -> tuple[dict[str, Any], Exception | None]:
     try:
         value = json.load(sys.stdin)
-    except (ValueError, OSError):
-        return {}
-    return value if isinstance(value, dict) else {}
+    except (ValueError, OSError) as exc:
+        return {}, exc
+    if not isinstance(value, dict):
+        return {}, ValueError("payload is not a JSON object")
+    return value, None
 
 
 def normalize(raw: dict[str, Any], harness: str | None = None) -> dict[str, Any]:
@@ -72,13 +81,13 @@ def normalize(raw: dict[str, Any], harness: str | None = None) -> dict[str, Any]
     }
 
 
-def config_dir() -> pathlib.Path:
+def config_dir() -> str:
     override = os.environ.get("ORC_CONFIG_DIR")
-    return pathlib.Path(override) if override else pathlib.Path.home() / ".orc"
+    return override if override else os.path.join(os.path.expanduser("~"), ".orc")
 
 
-def runs_dir() -> pathlib.Path:
-    return config_dir() / "runs"
+def runs_dir() -> str:
+    return os.path.join(config_dir(), "runs")
 
 
 def real(path: str) -> str:
@@ -106,16 +115,17 @@ def find_run(
     *,
     states: set[str] | None = ACTIVE,
     where: Callable[[dict[str, Any]], bool] | None = None,
-) -> tuple[str, pathlib.Path, dict[str, Any]] | None:
+) -> tuple[str, str, dict[str, Any]] | None:
     """Locate the matching run for this hook invocation."""
     root = runs_dir()
-    if not root.is_dir():
+    if not os.path.isdir(root):
         return None
     env_rid = os.environ.get("ORC_RUN_ID", "").strip()
-    if env_rid and RUN_ID_RE.fullmatch(env_rid):
-        env_path = root / env_rid / "meta.json"
+    if env_rid and _valid_run_id(env_rid):
+        env_path = os.path.join(root, env_rid, "meta.json")
         try:
-            env_meta = json.loads(env_path.read_text())
+            with open(env_path) as handle:
+                env_meta = json.load(handle)
         except (OSError, ValueError):
             env_meta = None
         if isinstance(env_meta, dict) and (
@@ -134,18 +144,17 @@ def find_run(
     # mtime window with raw `os.scandir`/`os.stat` strings instead of `Path`
     # allocations on every PreToolUse call.
     cutoff = time.time() - 2 * 86400
-    exact: list[tuple[float, str, pathlib.Path, dict[str, Any]]] = []
-    fallback: list[tuple[float, str, pathlib.Path, dict[str, Any]]] = []
-    base = os.fspath(root)
+    exact: list[tuple[float, str, str, dict[str, Any]]] = []
+    fallback: list[tuple[float, str, str, dict[str, Any]]] = []
     sep = os.sep
     stat = os.stat
     try:
-        with os.scandir(base) as entries:
+        with os.scandir(root) as entries:
             names = [entry.name for entry in entries]
     except OSError:
         return None
     for rid in names:
-        meta_file = f"{base}{sep}{rid}{sep}meta.json"
+        meta_file = f"{root}{sep}{rid}{sep}meta.json"
         try:
             mtime = stat(meta_file).st_mtime
             if mtime < cutoff:
@@ -160,17 +169,16 @@ def find_run(
             where is not None and not where(meta)
         ):
             continue
-        path = pathlib.Path(meta_file)
         recorded = owner(meta)
         if event["sessionId"]:
             if recorded == (event["harness"], event["sessionId"]):
-                exact.append((mtime, rid, path, meta))
+                exact.append((mtime, rid, meta_file, meta))
             continue
         if recorded:
             continue
         repo = str(meta.get("repoPath") or "")
         if repo and (within(event["cwd"], repo) or within(repo, event["cwd"])):
-            fallback.append((mtime, rid, path, meta))
+            fallback.append((mtime, rid, meta_file, meta))
     candidates = exact or fallback
     if not candidates:
         return None
@@ -178,28 +186,39 @@ def find_run(
     return rid, path, meta
 
 
-def repo_config(main_repo: str) -> dict[str, Any]:
+def _read_config() -> dict[str, Any]:
     try:
-        config = json.loads((config_dir() / "config.json").read_text())
+        with open(os.path.join(config_dir(), "config.json")) as handle:
+            config = json.load(handle)
     except (OSError, ValueError):
         return {}
+    return config if isinstance(config, dict) else {}
+
+
+def _repo_worktree_setting(config: dict[str, Any], main_repo: str) -> Any:
+    target = real(main_repo)
     merged: dict[str, Any] = {}
     for key, value in (config.get("repos") or {}).items():
-        if real(str(key)) == real(main_repo) and isinstance(value, dict):
+        if real(str(key)) == target and isinstance(value, dict):
             merged.update(value)
-    return merged
+    setting = merged.get("worktree")
+    if setting is None:
+        for key, value in ((config.get("worktree") or {}).get("repos") or {}).items():
+            if real(str(key)) == target:
+                setting = value.get("worktree") if isinstance(value, dict) else value
+    return setting
 
 
-def worktree(event: dict[str, Any]) -> None:
+def check_worktree(event: dict[str, Any]) -> None:
     if not event["sessionId"] and not os.environ.get("ORC_RUN_ID", "").strip():
-        emit()
+        return
     file_path = event["toolInput"].get("file_path") or event["toolInput"].get("filePath") or ""
     if not isinstance(file_path, str) or not file_path:
-        emit()
+        return
     target = real(file_path if os.path.isabs(file_path) else os.path.join(event["cwd"], file_path))
     found = find_run(event)
     if not found:
-        emit()
+        return
     rid, meta_path, meta = found
     repositories = meta.get("repositories")
     if meta.get("repositoriesVersion") == 1 and isinstance(repositories, list):
@@ -212,7 +231,7 @@ def worktree(event: dict[str, Any]) -> None:
         for item in participants
     )
     if not targets_participant:
-        emit()
+        return
     if meta.get("repositoriesVersion") == 1:
         blocked = [
             str(item.get("id") or "unknown")
@@ -225,6 +244,7 @@ def worktree(event: dict[str, Any]) -> None:
                 "orc worktree guard — all repositories must be ready before edits; "
                 f"prepare: {', '.join(blocked)} (run: {rid})",
             )
+    config: dict[str, Any] | None = None
     for participant in participants:
         main_repo = str(participant.get("mainRepoPath") or participant.get("repoPath") or "")
         repo_path = str(participant.get("repoPath") or "")
@@ -237,140 +257,291 @@ def worktree(event: dict[str, Any]) -> None:
         label = str(participant.get("id") or "primary")
         if active:
             if within(target, repo_path) or not within(target, main_repo):
-                emit()
+                return
             emit(
                 2,
                 f"orc worktree guard — edit targets shared checkout for {label}; "
                 f"edit {real(repo_path)} instead (run: {rid})",
             )
-        setting = repo_config(main_repo).get("worktree")
-        if setting is None:
-            try:
-                config = json.loads((config_dir() / "config.json").read_text())
-                for key, value in ((config.get("worktree") or {}).get("repos") or {}).items():
-                    if real(str(key)) == real(main_repo):
-                        setting = value.get("worktree") if isinstance(value, dict) else value
-            except (OSError, ValueError):
-                pass
         # A v1 repositories roster or an explicit `worktree.enabled` flag means
         # worktree setup already ran and recorded its decision.
         decided = (
             meta.get("repositoriesVersion") == 1
             or "enabled" in (participant.get("worktree") or {})
         )
-        if setting is True and not decided:
+        if decided:
+            continue
+        if config is None:
+            config = _read_config()
+        if _repo_worktree_setting(config, main_repo) is True:
             emit(
                 2,
                 f"orc worktree guard — worktree=true but setup has not run for {label} "
-                f"(run: {rid}); run orc-worktree setup --run-dir {meta_path.parent} --repo-id {label}",
+                f"(run: {rid}); run orc-worktree setup --run-dir {os.path.dirname(meta_path)} --repo-id {label}",
             )
+
+
+def worktree(event: dict[str, Any]) -> None:
+    check_worktree(event)
     emit()
 
 
 SETTINGS_PATH = r"(?:~|\$\{?HOME\}?|/Users/[^/\s\"']+|/home/[^/\s\"']+)/\.orc/config\.json"
-SETTINGS_WRITES = [re.compile(pattern) for pattern in (
-    r">\|?\s*[\"']?" + SETTINGS_PATH,
-    r"\b(?:tee|truncate|rm|unlink|shred)\b[^;|&\n]*" + SETTINGS_PATH,
-    r"\bsed\b[^;|&\n]*\s-i[^;|&\n]*" + SETTINGS_PATH,
-    r"\b(?:cp|mv|ln|install|rsync)\b[^;|&\n]*\s[\"']?" + SETTINGS_PATH + r"[\"']?\s*(?:$|[;|&\n])",
-    r"\bmv\b[^;|&\n]*" + SETTINGS_PATH,
-    r"\brm\b[^;|&\n]*\s-\w*r\w*[^;|&\n]*(?:~|\$\{?HOME\}?|/Users/[^/\s\"']+)/\.orc/?[\"']?\s*(?:$|[;|&\n])",
-)]
-TEST_RUN = re.compile(
-    r"^\s*(?P<env>(?:(?:env|command|exec|time)\s+|-u\s+\S+\s+|[A-Za-z_]\w*=\S*\s+)*)"
-    r"(?:\S*python[\d.]*\s+(?:-\w+\s+)*?(?:-m\s*(?:unittest|pytest)\b|\S*tests/test_\w+\.py)|\S*pytest\b)")
-CHANGE_DIRECTORY = re.compile(r"^\s*cd\s+([\"']?)([^\"'\s]+)\1\s*$")
+_SETTINGS_WRITES = None
+_TEST_RUN = None
+_CHANGE_DIRECTORY = None
+
+
+def _settings_writes():
+    global _SETTINGS_WRITES
+    if _SETTINGS_WRITES is None:
+        import re
+        _SETTINGS_WRITES = [re.compile(pattern) for pattern in (
+            r">\|?\s*[\"']?" + SETTINGS_PATH,
+            r"\b(?:tee|truncate|rm|unlink|shred)\b[^;|&\n]*" + SETTINGS_PATH,
+            r"\bsed\b[^;|&\n]*\s-i[^;|&\n]*" + SETTINGS_PATH,
+            r"\b(?:cp|mv|ln|install|rsync)\b[^;|&\n]*\s[\"']?" + SETTINGS_PATH + r"[\"']?\s*(?:$|[;|&\n])",
+            r"\bmv\b[^;|&\n]*" + SETTINGS_PATH,
+            r"\brm\b[^;|&\n]*\s-\w*r\w*[^;|&\n]*(?:~|\$\{?HOME\}?|/Users/[^/\s\"']+)/\.orc/?[\"']?\s*(?:$|[;|&\n])",
+        )]
+    return _SETTINGS_WRITES
+
+
+def _test_patterns():
+    global _TEST_RUN, _CHANGE_DIRECTORY
+    if _TEST_RUN is None:
+        import re
+        _TEST_RUN = re.compile(
+            r"^\s*(?P<env>(?:(?:env|command|exec|time)\s+|-u\s+\S+\s+|[A-Za-z_]\w*=\S*\s+)*)"
+            r"(?:\S*python[\d.]*\s+(?:-\w+\s+)*?(?:-m\s*(?:unittest|pytest)\b|\S*tests/test_\w+\.py)|\S*pytest\b)")
+        _CHANGE_DIRECTORY = re.compile(r"^\s*cd\s+([\"']?)([^\"'\s]+)\1\s*$")
+    return _TEST_RUN, _CHANGE_DIRECTORY
 
 
 def orc_checkout(path: str) -> bool:
-    directory = pathlib.Path(real(path))
-    return any((parent / "ui" / "serve.py").is_file() and (parent / "bin" / "test").is_file()
-               for parent in (directory, *directory.parents))
+    directory = real(path)
+    while directory:
+        if (
+            os.path.isfile(os.path.join(directory, "ui", "serve.py"))
+            and os.path.isfile(os.path.join(directory, "bin", "test"))
+        ):
+            return True
+        parent = os.path.dirname(directory)
+        if parent == directory:
+            break
+        directory = parent
+    return False
 
 
-def settings(event: dict[str, Any]) -> None:
+def check_settings(event: dict[str, Any]) -> None:
     """Keep an agent's commands off ~/.orc/config.json, the user's settings:
     no direct write, and no Orc test run that still has the real HOME."""
     tool_input = event["toolInput"]
-    file_path = tool_input.get("file_path")
+    file_path = tool_input.get("file_path") or tool_input.get("filePath")
     if isinstance(file_path, str) and file_path:
         target = os.path.join(event["cwd"], os.path.expanduser(file_path))
         if real(target) == real("~/.orc/config.json"):
             emit(2, "orc settings guard - config.json holds all the user's settings, and agents do not "
                     "edit it; use `orc-setting` when the user asks for a change")
-        emit()
     command = tool_input.get("command")
     if not isinstance(command, str):
-        emit()
-    if any(pattern.search(command) for pattern in SETTINGS_WRITES):
+        return
+    if ".orc" in command and any(pattern.search(command) for pattern in _settings_writes()):
         emit(2, "orc settings guard - this command writes ~/.orc/config.json, which holds all the user's "
                 "settings; use `orc-setting` when the user asks for a change")
+    if "python" not in command and "pytest" not in command:
+        return
+    import re
+    test_run, change_directory = _test_patterns()
     directory, sandboxed = event["cwd"], False
     for part in re.split(r"&&|\|\||[;|&\n]", command):
-        moved = CHANGE_DIRECTORY.match(part)
+        moved = change_directory.match(part)
         if moved:
             directory = os.path.join(directory, os.path.expanduser(moved.group(2)))
         sandboxed = sandboxed or re.match(r"\s*export\s+(?:\S+\s+)*HOME=", part) is not None
-        run = TEST_RUN.match(part)
+        run = test_run.match(part)
         if not run or sandboxed or re.search(r"(?:^|\s)HOME=", run.group("env")):
             continue
         if orc_checkout(directory):
             emit(2, "orc settings guard - Orc's tests share the user's real ~/.orc when Python runs them "
                     "directly, and one wiped their settings. Run `bin/test <test-file>`, or for a single "
                     'test `HOME="$(mktemp -d)" python3 -m unittest <test>`')
+
+
+def settings(event: dict[str, Any]) -> None:
+    check_settings(event)
+    emit()
+
+
+def _may_mention_aws(command: str) -> bool:
+    if "aws" in command:
+        return True
+    # POSIX shell quotes or backslashes can split "aws" (e.g. a"w"s, a\ws).
+    if (
+        ("'" in command or '"' in command or "\\" in command)
+        and "a" in command and "w" in command and "s" in command
+    ):
+        return "aws" in command.replace("'", "").replace('"', "").replace("\\", "")
+    return False
+
+
+def check_aws_allowlist(
+    raw: dict[str, Any],
+    parse_error: Exception | None,
+    aws_hook_path: str,
+) -> None:
+    if parse_error is not None:
+        emit(2, f"BLOCKED: the aws allowlist hook could not read this command ({parse_error}).")
+    raw_ti = raw.get("tool_input") if "tool_input" in raw else raw.get("toolInput")
+    if raw_ti is not None and not isinstance(raw_ti, dict):
+        emit(2, "BLOCKED: the aws allowlist hook could not read this command (tool_input is not an object).")
+    raw_cmd = (raw_ti or {}).get("command")
+    if raw_cmd is not None and not isinstance(raw_cmd, str):
+        emit(2, "BLOCKED: the aws allowlist hook could not read this command (command is not a string).")
+    command = raw_cmd or ""
+    if not _may_mention_aws(command):
+        return
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("orc_aws_allowlist", aws_hook_path)
+        if spec is None or spec.loader is None:
+            raise RuntimeError("could not load aws allowlist hook")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        blocked, approved = mod.scan(command)
+    except Exception as exc:  # noqa: BLE001 - fail closed
+        emit(2, f"BLOCKED: the aws allowlist hook could not read this command ({exc}).")
+    if blocked:
+        emit(2, f"{mod.MESSAGE} Refused: {mod.refused(blocked)}")
+    if approved:
+        emit(
+            0,
+            payload={
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "allow",
+                    "permissionDecisionReason": "read-only aws call",
+                }
+            },
+        )
+
+
+def check_retired_session(event: dict[str, Any]) -> None:
+    session_id = event["sessionId"]
+    if not session_id:
+        return
+    retired_dir = os.path.join(config_dir(), "retired-sessions")
+    if not os.path.isdir(retired_dir):
+        return
+    import hashlib
+    # Keep identical to ui/session_paths.retired_session_path without importing pathlib.
+    digest = hashlib.sha256(f"{event['harness']}:{session_id}".encode()).hexdigest()
+    retired_path = os.path.join(retired_dir, f"{digest}.json")
+    if not os.path.isfile(retired_path):
+        return
+    try:
+        with open(retired_path) as handle:
+            retired = json.load(handle)
+    except (OSError, ValueError):
+        emit(2, "This session is retired. Open its run in Orc before continuing.")
+    emit(
+        2,
+        "This session was superseded by a rescue. Stop work and open "
+        f"http://127.0.0.1:4173/#{retired.get('runId', '')}. "
+        "Do not resume or commit from this session.",
+    )
+
+
+def pre_tool(
+    event: dict[str, Any],
+    raw: dict[str, Any],
+    parse_error: Exception | None,
+    aws_hook_path: str | None,
+) -> None:
+    if parse_error is not None:
+        if aws_hook_path:
+            check_aws_allowlist(raw, parse_error, aws_hook_path)
+        emit()
+    tool_name = event["toolName"]
+    if tool_name in ("Edit", "Write", "MultiEdit"):
+        check_settings(event)
+        check_worktree(event)
+        emit()
+    if tool_name == "Bash":
+        # Run settings check first so a settings-blocked command is never approved by AWS allowlist.
+        check_settings(event)
+        if aws_hook_path:
+            check_aws_allowlist(raw, None, aws_hook_path)
+        emit()
+    if not tool_name:
+        raw_ti = raw.get("tool_input") if "tool_input" in raw else raw.get("toolInput")
+        if aws_hook_path and raw_ti is not None and not isinstance(raw_ti, dict):
+            check_aws_allowlist(raw, None, aws_hook_path)
+        check_settings(event)
+        if event["toolInput"].get("file_path") or event["toolInput"].get("filePath"):
+            check_worktree(event)
+        if aws_hook_path and "command" in event["toolInput"]:
+            check_aws_allowlist(raw, None, aws_hook_path)
+        emit()
     emit()
 
 
 class Args:
-    def __init__(self, action: str, harness: str | None) -> None:
+    def __init__(self, action: str, harness: str | None, aws_hook: str | None = None) -> None:
         self.action = action
         self.harness = harness
+        self.aws_hook = aws_hook
 
 
 def parse_args(argv: list[str]) -> Args:
     # Importing `argparse` adds ~8 ms to every PreToolUse invocation; hooks
-    # pass only `<action>` or `<action> --harness <name>`, so match them first.
+    # pass `<action>` with optional `--harness <name>` and `--aws-hook <path>`.
     if argv and argv[0] in ACTIONS:
-        if len(argv) == 1:
-            return Args(argv[0], None)
-        if len(argv) == 3 and argv[1] == "--harness" and argv[2] in OWNER_KEYS:
-            return Args(argv[0], argv[2])
-        if len(argv) == 2 and argv[1].startswith("--harness=") and argv[1][10:] in OWNER_KEYS:
-            return Args(argv[0], argv[1][10:])
+        action = argv[0]
+        harness: str | None = None
+        aws_hook: str | None = None
+        idx = 1
+        matched = True
+        while idx < len(argv):
+            flag = argv[idx]
+            if flag == "--harness" and idx + 1 < len(argv) and argv[idx + 1] in OWNER_KEYS:
+                harness = argv[idx + 1]
+                idx += 2
+            elif flag.startswith("--harness=") and flag[10:] in OWNER_KEYS:
+                harness = flag[10:]
+                idx += 1
+            elif flag == "--aws-hook" and idx + 1 < len(argv) and argv[idx + 1]:
+                aws_hook = argv[idx + 1]
+                idx += 2
+            elif flag.startswith("--aws-hook=") and flag[11:]:
+                aws_hook = flag[11:]
+                idx += 1
+            else:
+                matched = False
+                break
+        if matched:
+            return Args(action, harness, aws_hook)
     import argparse
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=ACTIONS)
     parser.add_argument("--harness", choices=tuple(OWNER_KEYS))
+    parser.add_argument("--aws-hook")
     return parser.parse_args(argv)
 
 
 def main() -> None:
     args = parse_args(sys.argv[1:])
-    raw = read_input()
+    raw, parse_error = read_input_result()
     event = normalize(raw, args.harness)
     if args.action == "normalize":
         emit(payload=event)
-    if event["sessionId"]:
-        sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "ui"))
-        import session_paths
-        retired_path = session_paths.retired_session_path(
-            config_dir(), event["harness"], event["sessionId"]
-        )
-        if retired_path.exists():
-            try:
-                retired = json.loads(retired_path.read_text())
-            except (OSError, ValueError):
-                emit(2, "This session is retired. Open its run in Orc before continuing.")
-            emit(
-                2,
-                "This session was superseded by a rescue. Stop work and open "
-                f"http://127.0.0.1:4173/#{retired.get('runId', '')}. "
-                "Do not resume or commit from this session.",
-            )
+    check_retired_session(event)
     if args.action == "worktree":
         worktree(event)
     elif args.action == "settings":
         settings(event)
+    elif args.action == "pre-tool":
+        pre_tool(event, raw, parse_error, args.aws_hook)
 
 
 if __name__ == "__main__":

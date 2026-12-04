@@ -408,7 +408,7 @@ a.prs-link-btn { color: var(--heading); text-decoration: none; }
   .prs-meta { column-gap: 12px; }
   .prs-meta > span + span::before { display: none; }
 }
-@media (max-width: 700px) {
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   #pr-manager-view { padding: 18px 16px 80px; }
   .prs-header { flex-direction: column; align-items: stretch; gap: 12px; }
   .prs-heading { flex: none; }

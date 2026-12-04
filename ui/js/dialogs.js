@@ -542,6 +542,12 @@ function setQueueProject(project) {
   else queueProjectChip.remove();
 }
 
+// A queued run's Ship line (a frame drawn by serve.py) asks for this window with Open queue.
+window.addEventListener('message', event => {
+  if (event.origin !== location.origin || event.data?.type !== 'orc-open-merge-queue') return;
+  if (typeof event.data.runId === 'string' && event.data.runId) openQueueDialog(event.data.runId);
+});
+
 export function openQueueDialog(id) {
   queueDialogRun = id;
   $('queue-error').hidden = true;

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 
 from project_setup import git_env
@@ -96,3 +98,66 @@ def command_mentions_path(command: str, path: str) -> bool:
     """Match one argv path, not a sibling that merely shares its prefix."""
     return re.search(
         re.escape(path) + r"""(?=$|[/\s'",;)\]])""", command) is not None
+
+
+def preview_id_for(worktree_path: str | Path) -> str:
+    """Compute the preview state directory name matching `bin/orc-ui preview_id`."""
+    resolved = os.path.realpath(os.path.abspath(str(expand_path(worktree_path))))
+    name = re.sub(r"[^a-z0-9]+", "-", os.path.basename(resolved).lower()).strip("-") or "preview"
+    return "%s-%s" % (name[:32], hashlib.sha256(resolved.encode()).hexdigest()[:10])
+
+
+def stop_worktree_preview(
+    worktree_path: str | Path,
+    *,
+    home_dir: str | Path | None = None,
+    orc_ui: str | Path | None = None,
+) -> tuple[bool, str | None]:
+    """Stop any Orc UI preview server for `worktree_path` and prune its state dir."""
+    base_home = Path(home_dir).resolve() if home_dir is not None else home()
+    previews_dir = base_home / ".orc" / "previews"
+    if not previews_dir.is_dir():
+        return True, None
+    target = os.path.realpath(os.path.abspath(str(expand_path(worktree_path))))
+    by_id = previews_dir / preview_id_for(target)
+    matched: list[Path] = [by_id] if by_id.is_dir() else []
+    seen = set(matched)
+    try:
+        entries = sorted(previews_dir.iterdir())
+    except OSError:
+        entries = []
+    for entry in entries:
+        if entry in seen or not entry.is_dir():
+            continue
+        wt_file = entry / "worktree"
+        try:
+            raw = wt_file.read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        if raw and os.path.realpath(os.path.abspath(os.path.expanduser(raw))) == target:
+            matched.append(entry)
+            seen.add(entry)
+    if not matched:
+        return True, None
+    orc_ui_bin = Path(orc_ui) if orc_ui else (
+        Path(__file__).resolve().parent.parent / "bin" / "orc-ui"
+    )
+    env = {
+        k: v for k, v in os.environ.items()
+        if not k.startswith("ORC_UI_") or k == "ORC_UI_STOP_WAIT_TENTHS"
+    }
+    if home_dir is not None:
+        env["HOME"] = str(base_home)
+    for state_dir in matched:
+        try:
+            res = subprocess.run(
+                [str(orc_ui_bin), "preview", "stop", state_dir.name],
+                capture_output=True, text=True, timeout=30, env=env,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            return False, str(exc)
+        if res.returncode != 0:
+            detail = (res.stderr or res.stdout).strip()
+            return False, detail or "could not stop preview server"
+        shutil.rmtree(state_dir, ignore_errors=True)
+    return True, None

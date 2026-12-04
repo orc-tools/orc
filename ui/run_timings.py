@@ -185,7 +185,7 @@ def _recorded_model(meta):
     for entries in reversed(list(recorded.values())):
         for entry in reversed(entries if isinstance(entries, list) else []):
             if (isinstance(entry, dict) and entry.get("role") == "orchestrator"
-                    and isinstance(entry.get("model"), str) and entry["model"] not in ("", "unknown")):
+                    and isinstance(entry.get("model"), str) and entry["model"] not in ("", "unknown", "<synthetic>")):
                 return entry["model"]
     return None
 

@@ -253,7 +253,7 @@
 }
 /* A phone keeps the wall it had: one small tile of spores on two sheets,
    which move as the window's do. */
-@media (max-width: 700px) {
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   :root[data-upside-down] body:has(> #run-sidebar)::before,
   :root[data-upside-down] body:has(> #run-sidebar)::after {
     bottom: calc(-480px - var(--upside-down-spill));
@@ -307,7 +307,7 @@
 /* The sidebar is the wall, and each run is a card on it. */
 :root[data-upside-down] #run-sidebar { background: var(--upside-down-world); }
 /* On a phone the sidebar is a drawer over the run, so it brings the wall. */
-@media (max-width: 700px) {
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   :root[data-upside-down] #run-sidebar { background: var(--upside-down-world), var(--upside-down-pattern), var(--bg); }
 }
 :root[data-upside-down] #logo { gap: 9px; }
@@ -484,7 +484,7 @@
 :root[data-upside-down] .chat { background: var(--upside-down-world); }
 /* The shell paints #content, which would hide the spores from the margins. */
 :root[data-upside-down] #content:has(> .chat) { background: var(--upside-down-chat-wall); }
-@media not all and (max-width: 700px) {
+@media (min-width: 701px) and (min-height: 501px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {
   :root[data-upside-down] .chat { --chat-pane: min(100cqw - 30px, 982px); }
   :root[data-upside-down] .chat > :is(.chat-body, .chat-reviews, .chat-composer) {
     border-inline: 1px solid var(--border);
@@ -506,7 +506,7 @@
     border-radius: 0 0 var(--upside-down-radius) var(--upside-down-radius);
   }
 }
-@media (max-width: 700px) {
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   :root[data-upside-down] .chat { background: var(--panel); }
 }
 :root[data-upside-down] .chat-bubble {
@@ -746,7 +746,7 @@
 :root[data-upside-down] textarea:not(.newconv-prompt textarea) { position: relative; z-index: 1; }
 /* The side panel rises too, so the spores never show over a PR body. On a
    phone the panel is already a sheet over everything. */
-@media not all and (max-width: 900px) {
+@media (min-width: 901px) and (min-height: 501px), (min-width: 901px) and (pointer: fine), (min-width: 901px) and (pointer: none) {
   :root[data-upside-down] #run-diff { z-index: 1; }
 }
 /* The spores drift up the window's right edge, which is where the Factory
@@ -781,7 +781,7 @@
 }
 /* On a phone the notes run to the bottom edge and would cover all but the
    crack's ends, so it is left out where the shell leaves out its mist. */
-@media (max-width: 700px) {
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   :root[data-upside-down] #new-view::before, :root[data-upside-down] #new-view::after { display: none; }
   .upside-down-light, .upside-down-ember, .upside-down-bolt, #upside-down-wall { display: none; }
 }

@@ -14,7 +14,8 @@ continuing work. Keep the same run and conversation, and refresh any unfrozen
 research or draft against the corrected repository.
 
 The helper updates saved project paths while preserving session identity and
-context lineage. It accepts active runs before repository authority is frozen.
+context lineage. It accepts active runs, Build included, until a branch, worktree or frozen
+Build exists.
 If it refuses because inherited Git, Build, or delivery authority already
 exists, preserve that authority, report the refusal, and start a context child
 via `POST /runs/<run-id>/fork` (`runs.fork`) with `project` set to the

@@ -22,14 +22,19 @@ DEFAULT_SHIP_ACTION = "pr"
 # config's `SHIP_ACTION_SWITCHED` key keeps a later choice from moving again.
 LEGACY_SHIP_ACTION = "merge-and-push"
 SHIP_ACTION_SWITCHED = "shipActionSwitchedToPr"
-# What a PR review round's push button does when the round has replies to
-# post: push the fixes and post the replies in one click, or push only the
-# fixes and leave the replies for their own Push comments click.
-PR_PUSH_ACTIONS = ("comments-and-commits", "commits")
+# What the push button does on a run's open PR: push the fixes, post the
+# replies and ask the PR's review bot for a fresh review; push the fixes and
+# post the replies; or push only the fixes and leave the replies for their
+# own Push comments click. The first needs an enabled reviewer that takes a
+# request comment (zerohands_review.request_name), and leads when there is one.
+PR_PUSH_REREVIEW = "everything-and-rereview"
+PR_PUSH_ACTIONS = (PR_PUSH_REREVIEW, "comments-and-commits", "commits")
 DEFAULT_PR_PUSH_ACTION = "comments-and-commits"
 # Each push choice's label and one line on what it does, for the push
 # button's menu (ui/js/run-presentation.js PR_PUSH_ACTIONS says the same).
+# `{reviewer}` is the review bot's name.
 PR_PUSH_CHOICES = {
+    PR_PUSH_REREVIEW: ("Push everything & re-review", "Push, reply, then ask {reviewer} to review again"),
     "comments-and-commits": ("Push comments & commits", "Push, then reply to the review comments"),
     "commits": ("Push commits", "Push only; replies wait for Push comments"),
 }
@@ -149,13 +154,35 @@ def default_ship_action(config):
     return known_ship_action(value) or DEFAULT_SHIP_ACTION
 
 
-def pr_push_action(config):
-    """The config's top-level `prPushAction`, else Push comments & commits."""
+def pr_push_actions(reviewer=None):
+    """The push choices on offer, first the default: Push everything &
+    re-review only with a reviewer (its name) to ask."""
+    return PR_PUSH_ACTIONS if reviewer else PR_PUSH_ACTIONS[1:]
+
+
+def pr_push_action(config, reviewer=None):
+    """The config's top-level `prPushAction` while it is on offer, else the
+    first choice: Push everything & re-review with a reviewer to ask, Push
+    comments & commits without one."""
     value = config.get("prPushAction") if isinstance(config, dict) else None
-    return value if value in PR_PUSH_ACTIONS else DEFAULT_PR_PUSH_ACTION
+    offered = pr_push_actions(reviewer)
+    return value if value in offered else offered[0]
+
+
+def pr_push_choice(value, reviewer=None):
+    """A push choice's label and line, naming the reviewer."""
+    label, line = PR_PUSH_CHOICES[value]
+    return label, line.format(reviewer=reviewer or "the reviewer")
 
 
 PR_PUSH_HINTS = {
+    PR_PUSH_REREVIEW: (
+        "Push to a PR (Settings) is Push everything & re-review. When the user asks in this chat to push this "
+        "run's open PR (\"push\", \"push it\"), do what that button does: push the commits, answer the PR's "
+        "review comments those commits fix as Push comments & commits does, then ask {reviewer} for a fresh "
+        "review by posting `{comment}` on the PR (\"Ask for the re-review\" in orc-pr's references/pr-feedback-and-ci.md). With a review "
+        "round waiting (`prFeedback`), push it with `--post-replies` first; with none, follow \"Push with no "
+        "review round\" in orc-pr's references/pr-feedback-and-ci.md. Ask only once the push is on GitHub."),
     "comments-and-commits": (
         "Push to a PR (Settings) is Push comments & commits. When the user asks in this chat to push this "
         "run's open PR (\"push\", \"push it\"), do what that button does: push the commits, then answer the "
@@ -186,12 +213,38 @@ def has_open_pr(meta):
     return any(isinstance(url, str) and "/pull/" in url for url in urls)
 
 
+def deploy_command_hook_context(meta, config_dir=None):
+    """The turn context that tells a run its project runs Deploy after merge
+    automatically, so the agent does not record a duplicate manual step."""
+    if (not isinstance(meta, dict) or meta.get("noProject") is True
+            or meta.get("route") == "orchestration-worker"):
+        return ""
+    repo = meta.get("mainRepoPath") or meta.get("repoPath")
+    command = deploy_command(entry(repo, config_dir))
+    if not command:
+        return ""
+    return (
+        "Deploy after merge is set for this project: `%s`. Orc runs it automatically "
+        "in the project's checkout once a merge reaches origin (Merge and push, Yeet it, "
+        "or a merged PR). Do not add an `orc-manual-step` for a deploy or migration "
+        "that this command already runs; record manual steps only for actions it does "
+        "not cover." % command
+    )
+
+
 def pr_push_hook_context(meta, config_dir=None):
     """The turn context that tells a run with an open PR what a chat "push"
     does, so it matches the Push button and Settings > Push to a PR."""
     if not has_open_pr(meta) or meta.get("route") == "orchestration-worker":
         return ""
-    return PR_PUSH_HINTS[pr_push_action(read_config(config_dir))] + PR_ROUND_HINT
+    # Imported here: it loads the package registry, which the bin scripts
+    # that import this module never need.
+    import zerohands_review
+    reviewer = zerohands_review.request_name()
+    hint = PR_PUSH_HINTS[pr_push_action(read_config(config_dir), reviewer)]
+    if reviewer:
+        hint = hint.format(reviewer=reviewer, comment=zerohands_review.request_comment())
+    return hint + PR_ROUND_HINT
 
 
 def offer_other_ship_actions(config):

@@ -14,9 +14,11 @@ import { LINEAR_MARK_SVG } from './agent-marks.js';
 import { $, artifactUrl, esc, externalizeLinks, fileUrl, mediaSignature, prPushPending, resolveRelativeUrls, PR_BODY_RE, prBodySlug } from './core.js';
 import { openRunFile, fileReferenceLines, fileReferencePath } from './files-panel.js';
 import { checksSectionHtml } from './run-checks.js';
-import { agentWorking, isLocalReviewRun } from './run-presentation.js';
+import { agentWorking, isLocalReviewRun, shipMergingButtonHtml, shipMergingLabel } from './run-presentation.js';
 import { loadReviewRecap, openYourReview, reviewRecapParts } from './review-recap-panel.js';
 import { loadPrReview, prDraftFile } from './pr-review-card.js';
+import { rememberGithubPrBody, rememberLocalPrBody } from './pr-body-assets.js';
+import { loadRunDiffFiles } from './assets-panel.js';
 
 let prPanelShow = () => {};
 export function showPrPanel(run) { return prPanelShow(run); }
@@ -74,20 +76,18 @@ function bodyBarHtml(title, value, saveStatus = false) {
     (saveStatus ? '<span class="pr-body-save" role="status" aria-live="polite"></span>' : '') +
     `${copyMarkdownButton('pr-copy', value)}</div>`;
 }
-function prDiffStat(patch) {
-  let files = 0, additions = 0, deletions = 0;
-  for (const line of patch.split('\n')) {
-    if (line.startsWith('diff --git ')) files++;
-    else if (line.startsWith('+') && !line.startsWith('+++')) additions++;
-    else if (line.startsWith('-') && !line.startsWith('---')) deletions++;
+function prDiffStatFromFiles(files) {
+  let additions = 0, deletions = 0;
+  for (const file of files) {
+    additions += file.additions || 0;
+    deletions += file.deletions || 0;
   }
-  return { files, additions, deletions };
+  return { files: files.length, additions, deletions };
 }
 
 // A private repository's attachments only load for a signed-in github.com
 // session, so the server reads them with gh's token instead.
 const GITHUB_ASSET_URL_RE = /^https:\/\/github\.com\/user-attachments\/assets\/[0-9a-fA-F-]{36}$/;
-const GITHUB_ASSET_SRC_RE = /(<img\b[^>]*?\bsrc=")(https:\/\/github\.com\/user-attachments\/assets\/[0-9a-fA-F-]{36})"/g;
 const RAW_HTML_IMG_RE = /^<img\b([^>]*)\/?>$/i;
 const HTML_ATTR_RE = /\b([a-zA-Z_:][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
@@ -139,11 +139,6 @@ export function safePrImageSrc(url, { allowRelative = false } = {}) {
 function proxyAssetUrl(src, runId, prUrl) {
   if (!runId || !prUrl || !GITHUB_ASSET_URL_RE.test(src)) return src;
   return `/api/runs/${encodeURIComponent(runId)}/pull-request/asset?${new URLSearchParams({ url: prUrl, src }).toString()}`;
-}
-
-export function proxyPrAssets(html, runId, prUrl) {
-  return html.replace(GITHUB_ASSET_SRC_RE, (_, head, src) =>
-    `${head}${esc(proxyAssetUrl(src, runId, prUrl))}"`);
 }
 
 function decodeHtmlAttr(value) {
@@ -408,6 +403,7 @@ function newPrBodySave(runId, path, text, size, onChange) {
         const data = await savePrBody(runId, path, text);
         save.size = data.size;
         save.savedText = text;
+        rememberLocalPrBody(runId, path, text, data.size, { edited: true });
         if (save.request === request) save.message = 'Saved';
       } catch (error) {
         if (error.status === 409) save.locked = true;
@@ -892,6 +888,7 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
       if (signal.aborted) return;
       host.removeAttribute('aria-busy');
       if (text === null) { host.innerHTML = '<p class="pr-error" role="status">Couldn\'t load this body.</p>'; continue; }
+      rememberLocalPrBody(run.id, path, text, save ? save.size : size);
       if (editable) {
         save ??= newPrBodySave(run.id, path, text, size, updateDelivery);
         const handle = mountPrBodyEditor(host, run.id, path, save, updateDelivery);
@@ -917,9 +914,9 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
     state.statKey = key;
     state.stat = null;
     if (!patch) return true;
-    const text = await fetch(fileUrl(run.id, 'diff.patch'), { signal: state.loads.signal }).then(r => (r.ok ? r.text() : null)).catch(() => null);
-    if (shownState !== state || state.statKey !== key) return false;
-    state.stat = text === null ? null : prDiffStat(text);
+    const files = await loadRunDiffFiles(run);
+    if (state.loads.signal.aborted || shownState !== state || state.statKey !== key) return false;
+    state.stat = files === null ? null : prDiffStatFromFiles(files);
     return true;
   }
 
@@ -932,7 +929,7 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
     const data = response ? await response.json().catch(() => null) : null;
     if (shownState !== state || !resolvePrUrls(shownRun.meta).urls.includes(url) || state.url !== url) return false;
     state.switching = false;
-    if (response?.ok && data) { state.detail = data; state.error = null; }
+    if (response?.ok && data) { state.detail = data; state.error = null; rememberGithubPrBody(run.id, url, data); }
     else { state.detail = null; state.error = data?.error || "Orc couldn't reach the host"; }
     return true;
   }
@@ -955,8 +952,10 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
       body.innerHTML = `<div class="run-diff-note" role="status"><p>${note}</p></div>${history ? `<div class="pr-content">${history}</div>` : ''}`;
       return;
     }
-    const actions = ready && !chatTabAvailable(run)
-      ? `<div class="pr-delivery-bar"><iframe class="pr-delivery" title="Delivery actions" src="/runs/${encodeURIComponent(run.id)}/pr-delivery"></iframe></div>` : '';
+    const merging = chatTabAvailable(run) ? '' : shipMergingLabel(run.meta);
+    const actions = merging ? `<div class="pr-delivery-bar">${shipMergingButtonHtml(merging)}</div>`
+      : ready && !chatTabAvailable(run)
+        ? `<div class="pr-delivery-bar"><iframe class="pr-delivery" title="Delivery actions" src="/runs/${encodeURIComponent(run.id)}/pr-delivery"></iframe></div>` : '';
     const urls = resolvePrUrls(run.meta).urls;
     const url = prUrlFor(run, urls);
     const switcher = switcherHtml(urls, url);
@@ -1044,7 +1043,7 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
     const slackBy = (run.meta?.slackReviewPosts || []).map(post => post.by || []);
     const url = urls.length ? prUrlFor(run, urls) : null;
     const historyKey = (run.meta?.deliveryHistory || []).map(item => `${item?.round || ''}:${item?.mergeCommit || ''}:${item?.prUrl || ''}`);
-    const signature = JSON.stringify([run.id, paths, urls, url, editable, run.meta?.phase, run.meta?.status, reviewKey, slackBy, historyKey, recapKey]);
+    const signature = JSON.stringify([run.id, paths, urls, url, editable, run.meta?.phase, run.meta?.status, shipMergingLabel(run.meta), reviewKey, slackBy, historyKey, recapKey]);
     const fresh = signature !== paintedSignature;
     shownRun = run;
     paintedSignature = signature;

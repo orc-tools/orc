@@ -112,8 +112,8 @@ export function mountPresets(slot, { signal, saved, saveRules, changed, shown, s
   // A newly added preset while its first name is being typed, before it is saved.
   let draft = null;
   let saving = Promise.resolve();
-  // A drag in progress, and whether a repaint waits for it to end.
-  let dragging = null, paintAfterDrag = false;
+  // A drag in progress.
+  let dragging = null;
   // Swallows the click that ends a drag, so dropping a tab does not show it.
   let dropClick = false;
 
@@ -177,7 +177,8 @@ export function mountPresets(slot, { signal, saved, saveRules, changed, shown, s
   // Replacing an uploaded image can be undone.
   function saveIcon(icon) {
     const preset = current();
-    const { icon: _old, ...rest } = preset;
+    const rest = { ...preset };
+    delete rest.icon;
     const replaced = Boolean(savedIcon(preset.icon)?.image) && icon?.image !== preset.icon.image;
     trackUsage('orchestrate.preset', 'Orchestrate presets › Icon', { kind: icon?.image ? 'image' : icon?.agent ? 'agent' : 'lead' });
     return save(saved.presets.map(entry => entry === preset ? { ...rest, ...icon && { icon } } : entry), { undo: replaced });
@@ -214,10 +215,7 @@ export function mountPresets(slot, { signal, saved, saveRules, changed, shown, s
   function paint() {
     const preset = current();
     if (!preset) return;
-    if (dragging) {
-      paintAfterDrag = true;
-      return;
-    }
+    if (dragging) return;
     const presets = listed();
     const currentRacks = racks();
     const statuses = new Map(presets.map(entry => [entry.id, presetAvailability(currentRacks, entry.routes)]));
@@ -417,7 +415,6 @@ export function mountPresets(slot, { signal, saved, saveRules, changed, shown, s
       const ids = [...list.querySelectorAll('[data-preset]')].map(other => other.dataset.preset);
       const saving = e.type === 'pointerup' ? reorder(ids) : null;
       // Saving repaints; a cancelled drag repaints the tabs where they were.
-      paintAfterDrag = false;
       if (!saving) paint();
     };
     window.addEventListener('pointermove', move, { signal });

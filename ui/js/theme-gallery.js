@@ -188,9 +188,6 @@ export const themeGalleryCardHtml = () => `<section class="settings-card app-plu
     <h3 id="theme-gallery-title" class="settings-label">Themes</h3><p role="status">Loading themes…</p>
   </section>`;
 
-export const themeGalleryHtml = () => `${motionVisualsCardHtml()}
-  ${themeGalleryCardHtml()}`;
-
 export function mountThemeGallery() {
   const card = $('theme-gallery');
   if (!card) return;

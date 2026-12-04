@@ -574,7 +574,8 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
     // Its prompt stays behind: an own prompt belongs to the row it was written for.
     addCandidate() {
       if (candidates.length >= EVALS_MAX_CANDIDATES) return snapshot();
-      const { prompt, ...last } = candidates.at(-1) || {};
+      const last = { ...(candidates.at(-1) || {}) };
+      delete last.prompt;
       const next = (candidates.length && newCandidate(last)) || newCandidate(composerCandidate());
       if (!next) return snapshot();
       candidates = [...candidates, next];

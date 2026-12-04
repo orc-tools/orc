@@ -7,15 +7,16 @@
 // (skills/_shared/planning-session.md) lists its runs under `## Work`; a plan
 // run's (skills/orc-plan/SKILL.md) says what will change, shows a mockup,
 // and names what Orc assumed and left out. A plan with no `## Work` is one step.
-import { refresh, reportSeen } from './panel-navigation.js';
+import { bindPlanNavigation, refresh, reportSeen } from './panel-navigation.js';
 import { harnessMark } from './agent-marks.js';
-import { CHAT_KEY, PLANNING_PAGE, announce, dotHtml, esc, externalizeLinks, fileUrl, markMockupLinks, mediaSignature, queueMode, resolveRelativeUrls, runs, startWorkLabel } from './core.js';
-import { markdownHtml, stripFrontMatter } from './diff.js';
+import { CHAT_KEY, PLANNING_PAGE, announce, dotHtml, esc, externalizeLinks, fileUrl, markMockupLinks, mediaSignature, queueMode, resolveRelativeUrls, runById, runs, startWorkLabel } from './core.js';
+import { markdownHtml, stripFrontMatter } from './markdown-render.js';
 import { mountPlanBuilds } from './plan-builds.js';
 import { mountPlanNotes } from './plan-notes.js';
-import { planShareMenu, sharePlan } from './plan-share.js';
+import { paintShareArtifact, planShareMenu, refreshShareArtifact, sharePlan } from './plan-share.js';
 import { runModelLabel } from './launch-options.js';
 import { holdPlanStart, planStartAccepted, planStartFailed } from './plan-starts.js';
+import { loadShipWhenDone, saveShipWhenDone, shipWhenDoneAction, shipWhenDoneOffered } from './ship-when-done.js';
 import { compactAge, groupedPlanBuild, projectMonogramHtml } from './filters.js';
 import { groupWaitLabel, isPlanBuiltInRun, isPlanningClosed, isPlanningComplete, pairedBuildOf, planOf, presentRun, stateText } from './run-presentation.js';
 
@@ -424,8 +425,8 @@ const planStepFailure = (step, view) => (step.state === 'failed' || view.failure
 function planOneStepGo(step, view) {
   const busy = view.posting !== null || view.revising;
   const startable = (view.canStart || view.revising) && (step.state === 'todo' || step.state === 'failed');
-  const start = step.state === 'starting' ? planStartingButton()
-    : startable ? `<div class="plan-start-row"><orc-button class="plan-start-all" variant="primary" data-plan-start="${step.number}"${busy ? ' disabled' : ''}>${startWorkLabel()}</orc-button>${planStartNowHtml(step.number, busy ? ' disabled' : '')}</div>` : '';
+  const start = step.state === 'starting' ? planStartRow(view, planStartingButton(), true)
+    : startable ? planStartRow(view, `<orc-button class="plan-start-all" variant="primary" data-plan-start="${step.number}"${busy ? ' disabled' : ''}>${startWorkLabel()}</orc-button>${planStartNowHtml(step.number, busy ? ' disabled' : '')}`) : '';
   return `${start}${planStepFailure(step, view)}`;
 }
 
@@ -439,6 +440,69 @@ const planStartNowHtml = (number, held) => (queueMode()
 const planStartingButton = (attrs = 'variant="primary"') =>
   `<orc-button ${attrs} disabled data-plan-starting><span class="plan-start-ring" aria-hidden="true"></span>Starting…</orc-button>`;
 
+// Start's row: Start (and Start now) on the left, Ship when done on the
+// right. The switch keeps its place from Start through Starting… to the
+// build's Open Chat, so nothing moves when it is flipped or Start is pressed.
+const planStartRow = (view, buttons, starting = false) =>
+  `<div class="plan-start-row">${buttons}${planShipHtml(view, starting)}</div>`;
+
+// Ship when done (ship-when-done.js). Until the build is listed it is the
+// page's own choice, sent with Start work; then it is the build's, saved as
+// its Chat button saves it. Hidden while Offer Ship when done is off, and
+// for a run that cannot ship.
+function planShipHtml(view, held = false) {
+  const ship = view.ship;
+  if (!shipWhenDoneOffered() || !ship.view || ship.view.available === false) return '';
+  return `<orc-switch class="plan-ship" data-plan-ship label="Ship when done" title="${esc(shipWhenDoneAction(ship.view.action))}"${ship.on ? ' checked' : ''}${held ? ' disabled' : ''}></orc-switch>`;
+}
+
+// Point the switch at `runId`: the plan before Start, the build after.
+// `live` says the build is listed, so a flip is saved at once.
+function planShipBind(view, runId, live) {
+  const ship = view.ship;
+  const key = `${runId}:${live}`;
+  if (ship.key === key) return;
+  const local = ship.view && !ship.live ? ship.on : null;
+  Object.assign(ship, { key, runId, live, view: null });
+  const asked = ++ship.loads;
+  loadShipWhenDone(runId).then(found => {
+    if (!view.alive || ship.loads !== asked) return;
+    ship.view = found;
+    // A build picks up what Start sent; the plan starts from its Chat's choice.
+    ship.on = !!found?.enabled || (!live && local === true);
+    view.repaint();
+  });
+}
+
+async function planShipFlip(view, on) {
+  const ship = view.ship;
+  if (!ship.view || ship.saving || on === ship.on) return;
+  ship.on = on;
+  if (!ship.live) {
+    announce(on ? 'Ship when done on for this build.' : 'Ship when done off for this build.');
+    return view.repaint();
+  }
+  ship.saving = true;
+  view.repaint();
+  const { error, view: saved } = await saveShipWhenDone(ship.runId, on);
+  ship.saving = false;
+  if (!view.alive) return;
+  if (error) {
+    ship.on = !on;
+    announce(`Could not change Ship when done${planFailure(error)}`);
+  } else {
+    ship.view = saved;
+    ship.on = !!saved.enabled;
+    announce(on ? 'Ship when done on.' : 'Ship when done off.');
+  }
+  view.repaint();
+}
+
+// What Start work sends for the switch: nothing when it is not shown, so the
+// plan's own choice from Chat carries on.
+const planShipChoice = view => (shipWhenDoneOffered() && view.ship.view && view.ship.view.available !== false
+  && !view.ship.live ? { autoMerge: view.ship.on } : {});
+
 const planFailure = reason => (reason ? `: ${String(reason).replace(/[.\s]+$/, '')}.` : '.');
 
 // Once the build paired with the plan starts, the start panel says how it is
@@ -446,7 +510,7 @@ const planFailure = reason => (reason ? `: ${String(reason).replace(/[.\s]+$/, '
 // Start work was, so the section links below stay where they were. Once the
 // build is done or waiting on you, its Open Chat becomes the call to go there.
 const agentOf = meta => harnessMark(meta.harness)?.[0] || 'Claude';
-function planBuildingHtml(build) {
+function planBuildingHtml(build, view) {
   const meta = build.meta || {};
   const shown = presentRun(build).state;
   const call = planChatCall(shown);
@@ -454,8 +518,8 @@ function planBuildingHtml(build) {
     title: call ? call.title : 'Building',
     html: `<div class="plan-building"${call ? ` data-tone="${call.tone}"` : ''}>
     <p class="plan-building-state">${dotHtml(meta)}<span class="plan-building-label state-${esc(shown.key)}">${esc(call?.label || stateText(shown))}</span><span class="plan-building-model">· ${esc(runModelLabel(meta, agentOf(meta)))}</span></p>
-    ${call ? `<p class="plan-building-call">${esc(call.text)}</p>${planChatButtonHtml(call, build.id)}`
-      : `<orc-button variant="ghost" data-plan-open-chat="${esc(build.id)}">Open Chat</orc-button>`}
+    ${call ? `<p class="plan-building-call">${esc(call.text)}</p>` : ''}${planStartRow(view, call ? planChatButtonHtml(call, build.id)
+      : `<orc-button variant="ghost" data-plan-open-chat="${esc(build.id)}">Open Chat</orc-button>`)}
   </div>`,
   };
 }
@@ -500,6 +564,7 @@ function planWorkHtml(view, planRun) {
   const build = paired && (paired.id === view.viewerId
     || (view.viewerId === planRun.id && groupedPlanBuild(planRun)?.id === paired.id)) ? paired : null;
   const buildOnly = !!build && steps.length === 1;
+  planShipBind(view, build ? build.id : planRun.id, !!build);
   if (view.buildsHost) {
     view.buildsHost.hidden = !chosen || buildOnly;
     view.buildsHost.inert = launching;
@@ -525,17 +590,17 @@ function planWorkHtml(view, planRun) {
   const split = choice && view.split;
   const toggle = choice
     ? `<orc-segmented class="plan-start-choice" label="How the plan is built" value="${split ? 'split' : 'one'}"${opening || wholeStarting ? ' inert' : ''}><button type="button" value="one">One PR</button><button type="button" value="split">Split · ${steps.length} PRs</button></orc-segmented>` : '';
-  const start = wholeStarting ? planStartingButton('class="plan-start-all" variant="primary"')
+  const start = wholeStarting ? planStartRow(view, planStartingButton('class="plan-start-all" variant="primary"'), true)
     : split
       // Each step's own Start starts just its PR (planStepHtml).
-      ? `<div class="plan-start-row"><orc-button class="plan-start-all" variant="primary" data-plan-start-each${held || (opening ? ' disabled' : '')}>${startWorkLabel(steps.length)}</orc-button></div>`
+      ? planStartRow(view, `<orc-button class="plan-start-all" variant="primary" data-plan-start-each${held || (opening ? ' disabled' : '')}>${startWorkLabel(steps.length)}</orc-button>`, opening)
       : offerWhole
-        ? `<div class="plan-start-row"><orc-button class="plan-start-all" variant="primary" data-plan-start="0"${held}>${startWorkLabel(perRepo ? steps.length : 1)}</orc-button>${planStartNowHtml(0, held)}</div>` : '';
+        ? planStartRow(view, `<orc-button class="plan-start-all" variant="primary" data-plan-start="0"${held}>${startWorkLabel(perRepo ? steps.length : 1)}</orc-button>${planStartNowHtml(0, held)}`) : '';
   const failure = whole && (view.failures.has(0) || wholeError)
     ? `<p class="plan-step-error" role="alert">Could not start a run${esc(planFailure((view.failures.get(0) || wholeError).trim()))}</p>` : '';
   const others = loose.length
     ? `<div class="plan-loose"><h3>Also started from this plan</h3>${loose.map(entry => planRunLine(entry, entry.id === view.viewerId)).join('')}</div>` : '';
-  const building = build ? planBuildingHtml(build) : null;
+  const building = build ? planBuildingHtml(build, view) : null;
   const foot = build ? planBuildingFoot(planRun) : '';
   if (buildOnly) {
     return { steps: `<h2 class="plan-work-title" tabindex="-1">${esc(building.title)}</h2>`, go: building.html, foot };
@@ -638,6 +703,7 @@ function planFinish(view, planRun) {
   });
   view.notes.paint();
   planRunExtensions(view, planRun);
+  paintShareArtifact(view);
   planSpy(view);
 }
 
@@ -700,12 +766,14 @@ function planRepaintWork(view, planRun) {
   const held = host.contains(active) || go.contains(active) ? active : null;
   const wasStart = !!held?.matches('[data-plan-start], [data-plan-start-each]');
   const wasChoice = !!held?.matches('.plan-start-choice');
+  const wasShip = !!held?.matches('[data-plan-ship]');
   const step = held?.closest('.plan-step')?.dataset.planStep;
   const kind = held && Object.keys(PLAN_FOCUS).find(key => held.matches(PLAN_FOCUS[key].replace(':not([disabled])', '')));
   view.workHtml = key;
   host.innerHTML = work.steps;
   go.innerHTML = work.go;
   if (foot) foot.innerHTML = work.foot;
+  if (wasShip) return void go.querySelector('[data-plan-ship]')?.focus({ preventScroll: true });
   // <orc-segmented> keeps its radios in a shadow root: focus goes back to the
   // option now picked.
   if (wasChoice) {
@@ -750,7 +818,7 @@ async function planStart(view, number, each = false, now = false) {
     const response = await fetch(`/runs/${encodeURIComponent(view.planId)}/planning-start`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...(sent ? { step: sent } : each ? { each: true } : {}), ...(now ? { now: true } : {}),
-        ...view.builds?.choices() }),
+        ...view.builds?.choices(), ...planShipChoice(view) }),
     });
     reply = await response.json().catch(() => null);
     if (!response.ok) failure = reply?.error || `the server answered ${response.status}`;
@@ -812,7 +880,7 @@ async function planMerge(view, runId) {
 const planHasWork = planRun => (planRun.meta?.relationshipChildren || []).some(row => {
   if (!row || row.mode === 'orc-plan-session' || row.held) return false;
   if (row.state === 'launching') return true;
-  const child = row.state === 'launched' && row.childRunId ? runs.find(candidate => candidate.id === row.childRunId) : null;
+  const child = row.state === 'launched' && row.childRunId ? runById(row.childRunId) : null;
   return Boolean(child) && child.meta?.status !== 'cancelled';
 });
 
@@ -820,6 +888,45 @@ const planSourceKey = planRun => {
   const file = (planRun.files || []).find(entry => entry.path === PLAN_SOURCE);
   return `${planRun.id}:${file?.size}:${file?.mtime ?? planRun.mtime ?? ''}:${mediaSignature(planRun)}`;
 };
+
+const PLAN_CACHE_MAX = 12;
+const planCache = new Map();
+let activePlanPrefetch = null;
+
+function rememberPlanCache(planId, entry) {
+  planCache.delete(planId);
+  planCache.set(planId, entry);
+  while (planCache.size > PLAN_CACHE_MAX) planCache.delete(planCache.keys().next().value);
+}
+
+export function prefetchPlan(run) {
+  const target = run && (planOf(run, runs) || run);
+  if (!target?.id) return;
+  const key = planSourceKey(target);
+  const cached = planCache.get(target.id);
+  if (cached && cached.sourceKey === key) return;
+  if (activePlanPrefetch?.runId === target.id && activePlanPrefetch?.sourceKey === key) return;
+  activePlanPrefetch?.controller.abort();
+  const controller = new AbortController();
+  const entry = { runId: target.id, sourceKey: key, controller, promise: null };
+  entry.promise = (async () => {
+    try {
+      const response = await fetch(fileUrl(target.id, PLAN_SOURCE), { cache: 'no-store', signal: controller.signal });
+      if (!response.ok) return null;
+      const text = await response.text();
+      if (controller.signal.aborted || !text.trim()) return null;
+      const model = planModel(stripFrontMatter(text));
+      const stored = { sourceKey: key, source: text, mediaSig: mediaSignature(target), model };
+      rememberPlanCache(target.id, stored);
+      return stored;
+    } catch {
+      return null;
+    } finally {
+      if (activePlanPrefetch === entry) activePlanPrefetch = null;
+    }
+  })();
+  activePlanPrefetch = entry;
+}
 
 // One plan drawn into `root`. `viewer` is the run whose page or Plan tab
 // this is: the plan itself, or a run the plan started.
@@ -830,10 +937,12 @@ export function planMount(root, { planRun, viewer, layout, scroller, onPainted }
     posting: null, failures: new Map(), merging: new Map(), canStart: false, planRun, jumped: '',
     // One PR or Split: every plan opens on One PR.
     split: false,
+    // Ship when done beside Start (planShipBind).
+    ship: { key: '', runId: '', live: false, view: null, on: false, saving: false, loads: 0 },
     repaint: () => planRepaintWork(view, view.planRun),
     // Repaint from the listed plan, which carries a held Start (plan-starts.js).
     sync: () => {
-      view.planRun = runs.find(candidate => candidate.id === view.planId) || view.planRun;
+      view.planRun = runById(view.planId) || view.planRun;
       view.repaint();
     },
   };
@@ -883,9 +992,14 @@ export function planMount(root, { planRun, viewer, layout, scroller, onPainted }
   window.addEventListener('focus', markPlanRead);
   document.addEventListener('visibilitychange', markPlanRead);
   for (const type of ['wheel', 'touchmove', 'keydown']) scroller.addEventListener(type, onReaderScroll, { passive: true });
+  root.addEventListener('change', event => {
+    if (event.target.matches?.('[data-plan-ship]')) planShipFlip(view, event.target.checked === true);
+  });
   root.addEventListener('click', event => {
     const share = event.target.closest?.('[data-plan-export]');
     if (share) return sharePlan(view, share);
+    // An update may have finished, or started, since the page last asked.
+    if (event.target.closest?.('.plan-share-menu')) refreshShareArtifact(view);
     const start = event.target.closest?.('[data-plan-start]');
     if (start && !start.hasAttribute('disabled')) {
       return void planStart(view, Number(start.dataset.planStart), false, start.hasAttribute('data-plan-start-now'));
@@ -923,11 +1037,34 @@ export function planMount(root, { planRun, viewer, layout, scroller, onPainted }
     if (!force) emptyRetries = 0;
     clearRetry();
     view.sourceKey = key;
+    const nextMedia = mediaSignature(run);
+    if (!force) {
+      const cached = planCache.get(run.id);
+      if (cached && cached.sourceKey === key && cached.mediaSig === nextMedia) {
+        rememberPlanCache(run.id, cached);
+        view.source = cached.source;
+        view.mediaSig = cached.mediaSig;
+        view.model = cached.model;
+        root.innerHTML = planHtml(view, view.planRun);
+        setSizes();
+        planFinish(view, view.planRun);
+        refreshShareArtifact(view);
+        onPainted?.();
+        return;
+      }
+    }
     const turn = ++view.loading;
     if (!view.model) root.innerHTML = '<p class="plan-loading" role="status">Loading plan…</p>';
     root.setAttribute('aria-busy', 'true');
-    const text = await fetch(fileUrl(run.id, PLAN_SOURCE), { cache: 'no-store' })
-      .then(response => (response.ok ? response.text() : null)).catch(() => null);
+    let text = null;
+    if (!force && activePlanPrefetch?.runId === run.id && activePlanPrefetch?.sourceKey === key) {
+      const prefetched = await activePlanPrefetch.promise;
+      if (prefetched) text = prefetched.source;
+    }
+    if (text === null) {
+      text = await fetch(fileUrl(run.id, PLAN_SOURCE), { cache: 'no-store' })
+        .then(response => (response.ok ? response.text() : null)).catch(() => null);
+    }
     if (!view.alive || turn !== view.loading) return;
     root.removeAttribute('aria-busy');
     // An empty body is either a transient mid-write read or a missing source:
@@ -943,14 +1080,17 @@ export function planMount(root, { planRun, viewer, layout, scroller, onPainted }
       return;
     }
     emptyRetries = 0;
-    const nextMedia = mediaSignature(view.planRun);
-    if (text === view.source && nextMedia === view.mediaSig && view.model) return;
+    const latestMedia = mediaSignature(view.planRun);
+    if (text === view.source && latestMedia === view.mediaSig && view.model) return;
     view.source = text;
-    view.mediaSig = nextMedia;
+    view.mediaSig = latestMedia;
     view.model = planModel(stripFrontMatter(text));
+    rememberPlanCache(run.id, { sourceKey: key, source: text, mediaSig: latestMedia, model: view.model });
     root.innerHTML = planHtml(view, view.planRun);
     setSizes();
     planFinish(view, view.planRun);
+    // A new revision may have started the saved artifact's update.
+    refreshShareArtifact(view);
     onPainted?.();
   }
 
@@ -978,6 +1118,7 @@ export function planMount(root, { planRun, viewer, layout, scroller, onPainted }
     update,
     destroy() {
       view.alive = false;
+      clearTimeout(view.shareExportPoll);
       view.shareDialog?.close();
       clearRetry();
       planViews.delete(view);
@@ -1038,3 +1179,5 @@ export function unmountPlanPage() {
   planPage?.destroy();
   planPage = null;
 }
+
+if (typeof bindPlanNavigation === 'function') bindPlanNavigation({ prefetchPlan });

@@ -215,14 +215,14 @@ def version_number(text):
     return found.group(0) if found else None
 
 
-def run_help(binary, command, env=None):
+def run_help(binary, command, env=None, cwd=None):
     """The finished ``<binary> <command> --help``."""
     return subprocess.run([binary, *command, "--help"], capture_output=True, text=True,
-                          timeout=COMMAND_SECONDS, stdin=subprocess.DEVNULL, env=env)
+                          timeout=COMMAND_SECONDS, stdin=subprocess.DEVNULL, env=env, cwd=cwd)
 
 
-def help_text(binary, *command, env=None):
-    done = run_help(binary, command, env)
+def help_text(binary, *command, env=None, cwd=None):
+    done = run_help(binary, command, env, cwd=cwd)
     return done.stdout + done.stderr
 
 
@@ -238,10 +238,10 @@ def missing_flags(text, argv):
     return [flag for flag in flags if not re.search(r"(?<![\w-])%s(?![\w-])" % re.escape(flag), text)]
 
 
-def flag_failures(binary, command, argv, env=None):
+def flag_failures(binary, command, argv, env=None, cwd=None):
     named = " ".join([Path(binary).name, *command])
     try:
-        done = run_help(binary, command, env)
+        done = run_help(binary, command, env, cwd=cwd)
     except (OSError, subprocess.SubprocessError) as error:
         return ["`%s --help` did not run: %s" % (named, error)]
     missing = missing_flags(done.stdout + done.stderr, argv)
@@ -257,12 +257,12 @@ class NotStarted(Exception):
     probe has nothing to say about it: the release is not checked."""
 
 
-def must_start(binary, env):
+def must_start(binary, env, cwd=None):
     """Raise NotStarted unless ``<binary> --version`` runs in a probe's
     ``env``. ``check`` has already run it in the user's own environment."""
     try:
         done = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=COMMAND_SECONDS,
-                              stdin=subprocess.DEVNULL, env=env)
+                              stdin=subprocess.DEVNULL, env=env, cwd=cwd)
     except (OSError, subprocess.SubprocessError) as error:
         raise NotStarted("`%s --version` did not run in the check's sandbox: %s" % (Path(binary).name, error))
     if done.returncode:
@@ -336,6 +336,64 @@ def sweep(now=None, parents=None):
                 finally:
                     if folder.is_dir() and now - folder.stat().st_mtime >= LEFTOVER_SECONDS:
                         shutil.rmtree(folder, ignore_errors=True)
+
+
+def _shim_manager(path, resolved):
+    """``(manager_exe, tool_name)`` when ``path`` is a mise, asdf or volta
+    shim, else None."""
+    if resolved.name in ("mise", "mise.exe") and path.stem != "mise":
+        return str(resolved), path.name
+    if resolved.name in ("volta-shim", "volta-shim.exe") and path.stem != "volta-shim":
+        volta = shutil.which("volta")
+        return (volta, path.name) if volta else None
+    in_shims = "shims" in path.parts
+    if not in_shims and path.is_symlink():
+        with contextlib.suppress(OSError):
+            in_shims = "shims" in Path(os.readlink(path)).parts
+    if in_shims:
+        try:
+            with open(path, "rb") as handle:
+                head = handle.read(512)
+        except OSError:
+            return None
+        if head.startswith(b"#!"):
+            match = re.search(r"\b(mise|asdf)\b", head.decode("utf-8", errors="ignore"))
+            if match:
+                found = shutil.which(match.group(1))
+                return (found, path.name) if found else None
+    return None
+
+
+def real_binary(binary):
+    """The underlying executable for a version-manager shim (mise, asdf, volta),
+    resolved in the caller's environment before entering an empty-HOME sandbox,
+    or ``binary`` when it is already a direct executable."""
+    try:
+        path = Path(binary)
+        resolved = path.resolve()
+    except OSError:
+        return binary
+    manager = _shim_manager(path, resolved)
+    if manager is None:
+        return binary
+    exe, tool = manager
+    try:
+        done = subprocess.run([exe, "which", tool], capture_output=True, text=True,
+                              timeout=COMMAND_SECONDS, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return binary
+    if done.returncode:
+        return binary
+    line = next((item.strip() for item in done.stdout.splitlines() if item.strip()), "")
+    if not line:
+        return binary
+    target = Path(line)
+    try:
+        if target.is_file() and target.resolve() != resolved:
+            return str(target)
+    except OSError:
+        return binary
+    return binary
 
 
 def real_node_folder(path):
@@ -421,11 +479,15 @@ def latest_version(package):
     return version_number(done.stdout) if done.returncode == 0 else None
 
 
+def release_folder(cache, cli, release):
+    return Path(cache) / cli / release
+
+
 def install_release(cache, cli, package, release):
     """The executable of ``package@release`` installed under ``cache``, which
     keeps one release per CLI. None when npm cannot install it."""
     npm = shutil.which("npm")
-    folder = Path(cache) / cli / release
+    folder = release_folder(cache, cli, release)
     binary = folder / "node_modules" / ".bin" / cli
     if binary.exists():
         return str(binary)
@@ -474,6 +536,16 @@ def newest_release(cache, cli, label, package, current):
     binary = install_release(cache, cli, package, newest)
     if not binary:
         return unchecked(cli, label, "latest", INSTALL_FAILED, "npm could not install %s@%s." % (package, newest))
+    if version(binary) is None:
+        # npm can leave a placeholder that never starts: Claude Code's package
+        # ships a stub its install script swaps for the real program, and
+        # npm set to skip install scripts keeps the stub. That is Orc's copy
+        # failing, not the release, so it is not checked, and the copy goes so
+        # the next check installs it again.
+        shutil.rmtree(release_folder(cache, cli, newest), ignore_errors=True)
+        return unchecked(cli, label, "latest", INSTALL_FAILED,
+                         "npm installed %s, but `%s --version` did not run, so its install did not finish."
+                         % (newest, binary))
     return {**check(cli, binary), "release": "latest"}
 
 

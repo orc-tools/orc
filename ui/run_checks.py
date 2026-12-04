@@ -7,8 +7,11 @@ lists them under Self-verification at every stage, while Chat shows a
 failed-checks card above the chat box only once the run reaches Ship (and after
 delivery), never during Build, Verify, or a Ship hold.
 
-The list is the agent's own report. Orc reruns nothing and never holds Ship
-for a check, so a failed or missing check stops nothing. A check the agent ran
+The list is the agent's own report. Orc never holds Ship for a check, so a
+failed or missing check stops nothing. The one rerun is Ship review's
+re-verify (``orc-delivery-authority reverify``): when the branch moves after
+Ship review was published, the session reruns each command check that
+ran at an older commit or failed (``rerunnable``). A check the agent ran
 through ``orc-check run`` also keeps its command, exit code and, when it ran
 in one of the run's checkouts, that checkout's commit (``proof``); Ship's
 template fills its build proof from the ones that passed at the current commit
@@ -27,6 +30,7 @@ import json
 import os
 import posixpath
 import re
+import shlex
 import subprocess
 from datetime import datetime, timezone
 
@@ -316,6 +320,58 @@ def proven_commands(run_dir, heads):
             "command": item["command"], "status": "pass", "exitCode": 0,
             "result": detail.strip() or "exit 0"})
     return filled, stale
+
+
+def command_line(argv, cwd=None):
+    """How `orc-check run` records a command: the command, after a `cd` into
+    the folder it was given with --cwd. `split_command_line` reads it back."""
+    command = shlex.join(argv)
+    return "cd %s && %s" % (shlex.quote(cwd), command) if cwd else command
+
+
+def split_command_line(command):
+    """(folder or None, argv) from a recorded `command_line`, or None when
+    it does not read back as one."""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return None
+    cwd = None
+    if len(words) >= 4 and words[0] == "cd" and words[2] == "&&":
+        cwd, words = words[1], words[3:]
+    return (cwd, words) if words else None
+
+
+def running(run_dir):
+    """Whether any check is still listed as running."""
+    return any(item["status"] == "running" for item in _items(run_dir))
+
+
+def rerunnable(run_dir, heads):
+    """The `orc-check run` checks to run again at the participants' current
+    commits (`heads`): each as its id, label, command, folder and argv. That
+    is every command check that passed, and every one that failed but not on
+    main too, so a check a re-verify failed runs again on the next one. A
+    check that already passed at the current commit needs no rerun; `done`
+    counts those."""
+    plan, done = [], 0
+    for item in _items(run_dir):
+        if not isinstance(item.get("command"), str):
+            continue
+        if not (item["status"] == "pass" and item.get("exitCode") == 0
+                or item["status"] == "fail" and item.get("onMain") is not True):
+            continue
+        if (item["status"] == "pass" and item.get("participantId") in heads
+                and item.get("head") == heads[item["participantId"]]):
+            done += 1
+            continue
+        parsed = split_command_line(item["command"])
+        if parsed is None:
+            continue
+        cwd, argv = parsed
+        plan.append({"id": item["id"], "label": item["label"], "command": item["command"],
+                     "cwd": cwd, "argv": argv})
+    return plan, done
 
 
 def _devd_id(state):

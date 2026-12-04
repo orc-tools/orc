@@ -29,6 +29,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 
 import collision_radar
 import session_identity
@@ -49,6 +50,10 @@ TREE_CACHE_MAX = 64
 DIFF_CACHE_MAX = 16
 DIFF_CACHE_MAX_ENTRY_BYTES = 16 * 1024 * 1024
 DIFF_CACHE_MAX_TOTAL_BYTES = 64 * 1024 * 1024
+LIVE_PROBE_CACHE_MAX = 32
+LIVE_PROBE_MAX_STAT_PATHS = 256
+LIVE_PROBE_THROTTLE_ACTIVE = 2.0
+LIVE_PROBE_THROTTLE_IDLE = 10.0
 
 GIT_IDENTITY_ENV = {
     "GIT_AUTHOR_NAME": "Orc",
@@ -77,6 +82,7 @@ class _RepoInfo:
     common_id: tuple[str, int, int]
     common_dir: str
     index_path: str
+    git_dir: str
 
 
 @dataclass(frozen=True)
@@ -87,10 +93,20 @@ class _LiveProbe:
     head: str | None
     clean: bool
     sig: tuple[object, ...] | None
+    dirty_paths: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class _CachedProbe:
+    at: float
+    meta_sig: tuple[object, ...]
+    fast_sig: tuple[object, ...] | None
+    probe: _LiveProbe
 
 
 _CACHE_LOCK = threading.Lock()
 _REPO_INFO_CACHE: collections.OrderedDict[tuple[str, int, int], _RepoInfo | None] = collections.OrderedDict()
+_LIVE_PROBE_CACHE: collections.OrderedDict[tuple[str, int, int], _CachedProbe] = collections.OrderedDict()
 _COMMIT_TREE_CACHE: collections.OrderedDict[tuple[object, ...], tuple[str, str]] = collections.OrderedDict()
 _TREE_CACHE: collections.OrderedDict[tuple[str, int, int], tuple[object, str]] = collections.OrderedDict()
 # What a head took in from the branches it builds on, and baselines with that
@@ -98,6 +114,173 @@ _TREE_CACHE: collections.OrderedDict[tuple[str, int, int], tuple[object, str]] =
 _BASE_SYNC_CACHE: collections.OrderedDict[tuple[object, ...], object] = collections.OrderedDict()
 _DIFF_CACHE: collections.OrderedDict[tuple[object, ...], tuple[bytes, str]] = collections.OrderedDict()
 _DIFF_CACHE_BYTES = 0
+_PATCH_SUMMARY_CACHE: collections.OrderedDict[tuple[object, ...], tuple[list[dict], int, str]] = collections.OrderedDict()
+_PATCH_SUMMARY_MAX = 128
+
+_SUMMARY_MEDIA_FILES = (
+    ("audio", re.compile(rb"\.(?:mp3|wav|ogg|oga|opus|m4a|aac|flac)$", re.I)),
+    ("video", re.compile(rb"\.(?:mp4|m4v|webm|mov|ogv)$", re.I)),
+    ("image", re.compile(rb"\.(?:png|jpe?g|webp|gif|bmp|avif)$", re.I)),
+)
+_SUMMARY_DIFF_HEAD = re.compile(rb"^diff --git a/.* b/(.*)$")
+_SUMMARY_DELETED_MODE = re.compile(rb"^deleted file mode 100(?:644|755)$")
+_SUMMARY_INDEX_BLOB = re.compile(rb"^index ([0-9a-f]{40}|[0-9a-f]{64})\.\.")
+
+
+def _summary_media_kind(path_bytes: bytes) -> str | None:
+    for kind, pattern in _SUMMARY_MEDIA_FILES:
+        if pattern.search(path_bytes):
+            return kind
+    return None
+
+
+def summarize_patch_file(patch_path: str) -> tuple[list[dict], int, str] | None:
+    """Return ``(files, size, etag)`` for ``patch_path`` matching frontend
+    ``diffFiles()``, streamed in constant memory and cached by stat signature."""
+    try:
+        st = os.stat(patch_path)
+    except OSError:
+        return None
+    cache_key = (patch_path, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+    cached = _cached(_PATCH_SUMMARY_CACHE, cache_key)
+    if cached is not None:
+        return cached
+    files: list[dict] = []
+    current: dict | None = None
+    in_hunk = False
+    try:
+        with open(patch_path, "rb") as handle:
+            for raw_line in handle:
+                line = raw_line[:-1] if raw_line.endswith(b"\n") else raw_line
+                head = _SUMMARY_DIFF_HEAD.match(line)
+                if head:
+                    path_bytes = head.group(1)
+                    current = {
+                        "path": path_bytes.decode("utf-8", errors="replace"),
+                        "additions": 0,
+                        "deletions": 0,
+                    }
+                    media = _summary_media_kind(path_bytes)
+                    if media:
+                        current["media"] = media
+                    files.append(current)
+                    in_hunk = False
+                elif current is None:
+                    continue
+                elif not in_hunk and line.startswith(b"deleted file mode"):
+                    if "media" in current and _SUMMARY_DELETED_MODE.match(line):
+                        current["removed"] = True
+                    else:
+                        current.pop("media", None)
+                elif not in_hunk and current.get("removed") and line.startswith(b"index "):
+                    blob = _SUMMARY_INDEX_BLOB.match(line)
+                    if blob:
+                        current["blob"] = blob.group(1).decode("ascii")
+                elif line.startswith(b"@@"):
+                    in_hunk = True
+                elif in_hunk and line.startswith(b"+"):
+                    current["additions"] += 1
+                elif in_hunk and line.startswith(b"-"):
+                    current["deletions"] += 1
+    except OSError:
+        return None
+    for entry in files:
+        if entry.get("removed") and not entry.get("blob"):
+            entry.pop("media", None)
+            entry.pop("removed", None)
+    etag = f'W/"{st.st_size}-{st.st_mtime_ns}"'
+    result = (files, st.st_size, etag)
+    _remember(_PATCH_SUMMARY_CACHE, _PATCH_SUMMARY_MAX, cache_key, result)
+    return result
+
+
+def patch_summary(run_dir: str) -> tuple[list[dict], int, str] | None:
+    """Summary of ``<run_dir>/diff.patch`` as ``(files, size, etag)``, or None."""
+    return summarize_patch_file(os.path.join(run_dir, "diff.patch"))
+
+
+_HTML_DOC = re.compile(r"\.html?$", re.I)
+_TEST_FILE = re.compile(r"(?:^|/)(?:tests?|__tests__|spec)/|(?:^|/)test_[^/]*$|[._-](?:test|spec)\.[^/]+$", re.I)
+_DOCUMENT_HEAD = re.compile(rb"^[+ ]\s*<(?:!doctype\s+html|html[\s>])", re.I)
+_HTML_DOCS_CACHE: collections.OrderedDict[tuple[object, ...], list[str]] = collections.OrderedDict()
+
+
+def _whole_documents(patch_path: str) -> set[str]:
+    """Paths whose diff shows a document's opening ``<!doctype html>`` or
+    ``<html>`` line, which a template or partial never has."""
+    found, current = set(), None
+    with open(patch_path, "rb") as handle:
+        for raw_line in handle:
+            head = _SUMMARY_DIFF_HEAD.match(raw_line.rstrip(b"\n"))
+            if head:
+                current = head.group(1).decode("utf-8", errors="replace")
+            elif current and current not in found and _DOCUMENT_HEAD.match(raw_line):
+                found.add(current)
+    return found
+
+
+def _new_files(patch_path: str) -> set[str]:
+    """Paths the patch adds (``new file mode``), not ones the base had."""
+    found, current = set(), None
+    with open(patch_path, "rb") as handle:
+        for raw_line in handle:
+            head = _SUMMARY_DIFF_HEAD.match(raw_line.rstrip(b"\n"))
+            if head:
+                current = head.group(1).decode("utf-8", errors="replace")
+            elif current and raw_line.startswith(b"new file mode"):
+                found.add(current)
+    return found
+
+
+def new_html_docs(run_dir: str) -> list[str]:
+    """The run's HTML documents (``html_docs``) that its branch added. Only
+    these may be renamed or deleted from the run header: the base already
+    had the others, and a rename or deletion of one makes the diff an edit
+    of the base, which ``html_docs`` no longer counts as documents."""
+    docs = html_docs(run_dir)
+    if not docs:
+        return []
+    try:
+        added = _new_files(os.path.join(run_dir, "diff.patch"))
+    except OSError:
+        return []
+    return [path for path in docs if path in added]
+
+
+def html_docs(run_dir: str) -> list[str]:
+    """The HTML documents a run made: its diff's paths when, tests aside,
+    every file it changed is a whole ``.html`` document it wrote into (none
+    deleted) and none is an ``index.html``, which is an app's page and wants
+    QA. A diff that also touches code, styles, templates or anything else is
+    an app change, so this is empty for it."""
+    summary = patch_summary(run_dir)
+    if summary is None:
+        return []
+    files, _size, etag = summary
+    patch_path = os.path.join(run_dir, "diff.patch")
+    key = (patch_path, etag)
+    cached = _cached(_HTML_DOCS_CACHE, key)
+    if cached is not None:
+        return list(cached)
+    docs = []
+    for entry in files:
+        path = entry.get("path") or ""
+        if _TEST_FILE.search(path):
+            continue
+        name = path.rsplit("/", 1)[-1].lower()
+        if not _HTML_DOC.search(path) or name in ("index.html", "index.htm") or not entry.get("additions"):
+            docs = []
+            break
+        docs.append(path)
+    if docs:
+        try:
+            whole = _whole_documents(patch_path)
+        except OSError:
+            whole = set()
+        if not whole.issuperset(docs):
+            docs = []
+    _remember(_HTML_DOCS_CACHE, _PATCH_SUMMARY_MAX, key, docs)
+    return list(docs)
 
 
 def _cached(cache: collections.OrderedDict, key):
@@ -179,16 +362,19 @@ def _repo_info(real_cwd: str) -> _RepoInfo | None:
             if cached is None or _path_id(cached.common_dir) == cached.common_id:
                 return cached
 
-    out = _git_text(real_cwd, ["rev-parse", "--show-toplevel", "--git-common-dir", "--git-path", "index"])
+    out = _git_text(real_cwd, ["rev-parse", "--show-toplevel", "--git-common-dir", "--git-path", "index", "--git-dir"])
     lines = out.splitlines() if out else []
     info: _RepoInfo | None = None
-    if len(lines) == 3 and os.path.realpath(lines[0]) == real_cwd:
-        raw_common, raw_index = lines[1], lines[2]
+    if len(lines) == 4 and os.path.realpath(lines[0]) == real_cwd:
+        raw_common, raw_index, raw_git_dir = lines[1], lines[2], lines[3]
         common_dir = os.path.realpath(
             raw_common if os.path.isabs(raw_common) else os.path.join(real_cwd, raw_common)
         )
         index_path = (
             raw_index if os.path.isabs(raw_index) else os.path.normpath(os.path.join(real_cwd, raw_index))
+        )
+        git_dir = os.path.realpath(
+            raw_git_dir if os.path.isabs(raw_git_dir) else os.path.join(real_cwd, raw_git_dir)
         )
         common_id = _path_id(common_dir) or repo_id
         info = _RepoInfo(
@@ -196,6 +382,7 @@ def _repo_info(real_cwd: str) -> _RepoInfo | None:
             common_id=common_id,
             common_dir=common_dir,
             index_path=index_path,
+            git_dir=git_dir,
         )
 
     _remember(_REPO_INFO_CACHE, REPO_INFO_CACHE_MAX, repo_id, info)
@@ -302,7 +489,56 @@ def _checkout_claim(meta: dict) -> tuple[str | None, str | None]:
             path if isinstance(path, str) and path else None)
 
 
-def _probe_live_checkout(meta: dict) -> _LiveProbe | None:
+def _stat_sig(path: str, *, lstat: bool = False) -> tuple[int, int, int] | None:
+    try:
+        st = os.lstat(path) if lstat else os.stat(path)
+    except OSError:
+        return None
+    return (st.st_ino, st.st_mtime_ns, st.st_size)
+
+
+def _live_probe_fast_sig(cwd: str, info: _RepoInfo, branch: str | None,
+                         dirty_paths: tuple[str, ...]) -> tuple[object, ...] | None:
+    if len(dirty_paths) > LIVE_PROBE_MAX_STAT_PATHS:
+        return None
+    branch_ref = (
+        _stat_sig(os.path.join(info.common_dir, "refs", "heads", branch))
+        if branch else None
+    )
+    return (
+        _stat_sig(info.index_path),
+        _stat_sig(os.path.join(info.git_dir, "HEAD")),
+        branch_ref,
+        _stat_sig(os.path.join(info.common_dir, "packed-refs")),
+        _stat_sig(cwd),
+        tuple((rel, _stat_sig(os.path.join(cwd, rel), lstat=True)) for rel in dirty_paths),
+    )
+
+
+def invalidate_live_probe(meta_or_cwd: dict | str | None) -> None:
+    """Drop any cached live checkout probe for ``meta_or_cwd``."""
+    candidates: list[str] = []
+    if isinstance(meta_or_cwd, dict):
+        _, wt_path = _checkout_claim(meta_or_cwd)
+        if wt_path:
+            candidates.append(wt_path)
+        for key in ("repoPath", "mainRepoPath"):
+            val = meta_or_cwd.get(key)
+            if isinstance(val, str) and val:
+                candidates.append(val)
+    elif isinstance(meta_or_cwd, str) and meta_or_cwd:
+        candidates.append(meta_or_cwd)
+    for candidate in candidates:
+        expanded = os.path.expanduser(candidate)
+        if not os.path.isdir(expanded):
+            continue
+        repo_id = _path_id(os.path.join(os.path.realpath(expanded), ".git"))
+        if repo_id is not None:
+            with _CACHE_LOCK:
+                _LIVE_PROBE_CACHE.pop(repo_id, None)
+
+
+def _probe_live_checkout(meta: dict, *, max_age: float = 0.0) -> _LiveProbe | None:
     if not isinstance(meta, dict) or meta.get("status") in TERMINAL_NO_LIVE_STATUSES:
         return None
     wanted, wt_path = _checkout_claim(meta)
@@ -320,6 +556,16 @@ def _probe_live_checkout(meta: dict) -> _LiveProbe | None:
     if info is None:
         return None
 
+    meta_sig = (wanted, dedicated, real_cwd)
+    if max_age > 0.0:
+        cached = _cached(_LIVE_PROBE_CACHE, info.repo_id)
+        if (cached is not None and cached.meta_sig == meta_sig
+                and cached.fast_sig is not None
+                and (time.monotonic() - cached.at) < max_age):
+            now_sig = _live_probe_fast_sig(real_cwd, info, cached.probe.branch, cached.probe.dirty_paths)
+            if now_sig == cached.fast_sig:
+                return cached.probe
+
     # --porcelain=v2 --branch --untracked-files=all folds branch verification,
     # HEAD resolution, and per-file untracked fingerprinting (including files
     # inside newly created untracked directories) into a single git subprocess.
@@ -332,22 +578,20 @@ def _probe_live_checkout(meta: dict) -> _LiveProbe | None:
             return None
     elif current != wanted:
         return None
-    return _LiveProbe(
+    dirty_paths = tuple(dict.fromkeys(item[0] for item in sig_items if isinstance(item, tuple)))
+    probe = _LiveProbe(
         cwd=real_cwd,
         info=info,
         branch=current,
         head=head,
         clean=clean,
         sig=(head, sig_items) if head else None,
+        dirty_paths=dirty_paths,
     )
-
-
-def _live_checkout(meta: dict) -> tuple[str, str | None] | None:
-    """Return ``(real_cwd, current_branch)`` when the run owns a live git
-    working tree for its branch, or ``None`` when its working tree is absent or
-    shared with another checked-out branch."""
-    probe = _probe_live_checkout(meta)
-    return (probe.cwd, probe.branch) if probe is not None else None
+    fast_sig = _live_probe_fast_sig(real_cwd, info, current, dirty_paths)
+    _remember(_LIVE_PROBE_CACHE, LIVE_PROBE_CACHE_MAX, info.repo_id,
+              _CachedProbe(at=time.monotonic(), meta_sig=meta_sig, fast_sig=fast_sig, probe=probe))
+    return probe
 
 
 def _repo_branch_tip(meta: dict) -> tuple[str, _RepoInfo, str] | None:
@@ -465,26 +709,6 @@ def _working_tree_from_probe(probe: _LiveProbe, *, pin_ref: str | None = None) -
     if sig is not None:
         _remember(_TREE_CACHE, TREE_CACHE_MAX, cache_key, (sig, tree))
     return head, tree
-
-
-def _working_tree(cwd: str, *, pin_ref: str | None = None) -> tuple[str, str] | None:
-    real_cwd = os.path.realpath(cwd)
-    info = _repo_info(real_cwd)
-    if info is None:
-        return None
-    porcelain = _git_bytes(real_cwd, ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"])
-    if porcelain is None:
-        return None
-    branch, head, clean, sig_items = _parse_porcelain_v2(real_cwd, porcelain)
-    probe = _LiveProbe(
-        cwd=real_cwd,
-        info=info,
-        branch=branch,
-        head=head,
-        clean=clean,
-        sig=(head, sig_items) if head else None,
-    )
-    return _working_tree_from_probe(probe, pin_ref=pin_ref)
 
 
 def _git_diff_trees(cwd: str, base_tree: str, target_tree: str) -> bytes:
@@ -930,8 +1154,9 @@ def _settled_last_change(run_dir: str, meta: dict) -> DiffSnapshot:
 
 def _read_diff_resolved(run_dir: str, resolved: dict, *, scope: str,
                         live_probe: _LiveProbe | None = None,
-                        working: tuple[str, str] | None = None) -> DiffSnapshot:
-    probe = live_probe if live_probe is not None else _probe_live_checkout(resolved)
+                        working: tuple[str, str] | None = None,
+                        max_age: float = 0.0) -> DiffSnapshot:
+    probe = live_probe if live_probe is not None else _probe_live_checkout(resolved, max_age=max_age)
     if probe is not None:
         if working is None:
             working = _working_tree_from_probe(probe)
@@ -1011,11 +1236,11 @@ def panel_patch(snapshot: DiffSnapshot) -> DiffSnapshot:
     return DiffSnapshot(patch=b"".join(sections), etag=panel_etag(snapshot))
 
 
-def read_diff(run_dir: str, meta: dict | None = None, *, scope: str = "turn") -> DiffSnapshot:
+def read_diff(run_dir: str, meta: dict | None = None, *, scope: str = "turn", max_age: float = 0.0) -> DiffSnapshot:
     """Resolve ``scope`` (``"turn"`` or ``"branch"``) for ``run_dir`` without
     mutating ``run_dir``."""
     resolved = _read_meta(run_dir) if meta is None else meta
-    return _read_diff_resolved(run_dir, resolved, scope=scope)
+    return _read_diff_resolved(run_dir, resolved, scope=scope, max_age=max_age)
 
 
 def branch_has_changes(run_dir: str, meta: dict | None = None) -> bool | None:

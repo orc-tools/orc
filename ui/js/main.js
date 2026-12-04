@@ -7,19 +7,15 @@ import './filters.js';
 import './dialogs.js';
 import './control.js';
 import './artifact.js';
-import './diff.js';
-import './settings.js';
-import './scenes.js';
 import './activity.js';
-import './palette.js';
-import { bindSettingsSearch } from './secondary-screens.js';
+import './app-shell.js';
+import { bindCommandPalette, bindSettingsSearch, bindTerminal } from './secondary-screens.js';
 import './run-menu.js';
 import './project-order.js';
 import './sidebar-footer.js';
 // Paints the sidebar logo's face. Nothing else in core imports it now the
 // assistant, which also draws faces, is a plugin.
 import './persona.js';
-import './terminal.js';
 import './diff-panel.js';
 import './swipe-nav.js';
 
@@ -33,6 +29,8 @@ import { startAppPlugins } from './app-plugins.js';
 import { startProviderUsage } from './provider-usage.js';
 import { startTypingFx } from './typing-fx.js';
 import { startOrchestrate } from './orchestrate.js';
+import { startSkillsManager } from './skills-manager.js';
+import { startFilesBrowser } from './files-panel.js';
 import { startShipWhenDone } from './ship-when-done.js';
 import { startStorageWarning } from './storage-usage.js';
 import { arriveFromLaptop } from './laptop-switch.js';
@@ -49,6 +47,8 @@ const hostScenes = {
 };
 window.orcSceneHost = hostScenes;
 bindSettingsSearch();
+bindCommandPalette();
+bindTerminal();
 startUsageTracking();
 startImageMenu();
 startMeetingMute();
@@ -57,12 +57,19 @@ startTypingFx();
 // Orchestrate's presets load beside the plugins; a model picker opened
 // before they arrive moves to its Presets tab when they do.
 startOrchestrate();
+startSkillsManager();
+startFilesBrowser();
 startShipWhenDone();
 startStorageWarning();
-await startAppPlugins();
-// After plugins, so the first usage check already knows which plugin rows to expect.
-startProviderUsage();
 startHostTheme();
 startChatSettings();
-window.orcScenes = hostScenes;
-arriveFromLaptop(() => lastRunsStr !== null && linkChecked());
+// Avoid top-level await in main.js: app plugins imported by startAppPlugins()
+// re-import core modules via /dist/bridge/* -> /dist/main.js, which deadlocks
+// ES module evaluation if main.js is still suspended at top level.
+(async () => {
+  await startAppPlugins();
+  // After plugins, so the first usage check already knows which plugin rows to expect.
+  startProviderUsage();
+  window.orcScenes = hostScenes;
+  arriveFromLaptop(() => lastRunsStr !== null && linkChecked());
+})();

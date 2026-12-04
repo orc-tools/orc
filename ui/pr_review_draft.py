@@ -59,7 +59,7 @@ import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Callable
+from typing import Callable
 
 import integrations
 import local_review

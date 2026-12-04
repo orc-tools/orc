@@ -106,7 +106,7 @@
 }
 :root[data-grand-theft-orc] #search-wrap { padding: 9px 10px 8px 14px; }
 
-@media (min-width: 701px) {
+@media (min-width: 701px) and (min-height: 501px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {
   :root[data-grand-theft-orc][data-sidebar-collapsed] #sidebar-head { display: flex; }
   :root[data-grand-theft-orc][data-sidebar-collapsed] #sidebar-collapse { margin: 0; }
   :root[data-grand-theft-orc][data-sidebar-collapsed] #sidebar-head::before,
@@ -186,7 +186,7 @@
   position: relative; isolation: isolate;
   background: linear-gradient(to bottom, var(--bg) 24%, light-dark(#f6e7d8, #2f2234) 64%, light-dark(#e9cdbd, #533b50));
 }
-@media (min-width: 701px) and (forced-colors: none) {
+@media (min-width: 701px) and (min-height: 501px) and (forced-colors: none), (min-width: 701px) and (pointer: fine) and (forced-colors: none), (min-width: 701px) and (pointer: none) and (forced-colors: none) {
   :root[data-grand-theft-orc] #new-view:not([data-evals])::before {
     content: ""; position: absolute; z-index: -1; inset: auto 0 0;
     aspect-ratio: 3 / 1; min-width: 100%; max-height: 52%; pointer-events: none;
@@ -202,7 +202,7 @@
    (docs/grand-theft-orc-art/layers.mjs), so it is shown by its opacity alone, with no
    blend mode or filter. Every piece rests where reduced motion leaves it. */
 :root[data-grand-theft-orc] #grand-theft-orc-scene { display: none; }
-@media (min-width: 701px) and (forced-colors: none) {
+@media (min-width: 701px) and (min-height: 501px) and (forced-colors: none), (min-width: 701px) and (pointer: fine) and (forced-colors: none), (min-width: 701px) and (pointer: none) and (forced-colors: none) {
   :root[data-grand-theft-orc] #new-view:not([data-evals]) > #grand-theft-orc-scene {
     display: block; position: absolute; z-index: -1; inset: 0; overflow: hidden; pointer-events: none;
   }

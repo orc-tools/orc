@@ -2,10 +2,10 @@
 
 import { prefillNewConversation, refresh, openRun } from './panel-navigation.js';
 import { readScroll } from './artifact-load.js';
-import { $, DECISION_FILES, LINK_TYPE_INVERSE_LABELS, LINK_TYPE_LABELS, announce, applyStatusPatch, esc, externalAppHref, externalizeLinks, fileUrl, isDone, isLocalReviewClosed, isMergedToParent, isQuestionRun, isReadOnlyRun, runState, runs, stateWantHtml, statusSetLocked, strandedQuestionKeys, CONTROL_KEY } from './core.js';
+import { $, DECISION_FILES, LINK_TYPE_INVERSE_LABELS, LINK_TYPE_LABELS, announce, applyStatusPatch, esc, externalAppHref, externalizeLinks, fileUrl, isDone, isLocalReviewClosed, isMergedToParent, isQuestionRun, isReadOnlyRun, keepRecent, runState, runs, stateWantHtml, statusSetLocked, strandedQuestionKeys, CONTROL_KEY } from './core.js';
 import { changeRunPause, deleteRun, openCancel, patchRun, postLinkAction, postProjectScript, resumeId } from './dialogs.js';
 import { focusControl, renderList } from './filters.js';
-import { markdownHtml } from './diff.js';
+import { markdownHtml } from './markdown-render.js';
 import { waitForPaneClosed } from './session-close.js';
 import { bindControlTasks } from './control-tasks.js';
 import { reducedMotion } from './motion.js';
@@ -15,6 +15,8 @@ import { rescueSectionHtml, bindRunRescue } from './run-rescue.js';
 import { mountWaterfall, waterfallSectionHtml } from './waterfall.js';
 import { costTokens, costUsd } from './waterfall-model.js';
 export const STATUS_VALUES = ['running', 'escalated', 'complete', 'merged', 'cancelled'];
+const CONTROL_DECISIONS_MAX = 40;
+const CONTROL_COST_MAX = 64;
 const controlSessionWarnings = new Map();
 const controlDecisionsCache = new Map();
 const controlCostCache = new Map();
@@ -45,9 +47,6 @@ export function terminalResumeCommand(meta) {
   const id = resumeId(meta);
   if (!id) return '';
   return parentAgent(meta) === 'codex' ? `codex resume ${id}` : `claude --resume ${id}`;
-}
-export function controlForkLocked(meta, resumable = false) {
-  return false;
 }
 // The composer draft a fork starts from: the run named by `@` and its title,
 // as a pick from the `@` menu writes it, which the composer sends as the run's
@@ -556,7 +555,7 @@ async function postWorktreeAction(id, action, busyMsg) {
 export function forkIntoComposer(id, task = '', followUp = null) {
   const run = runs.find(r => r.id === id);
   if (!run) return;
-  prefillNewConversation(forkDraft(run) + task, followUp, id);
+  prefillNewConversation(forkDraft(run) + task, followUp);
   location.hash = `new/${encodeURIComponent(id)}`;
 }
 
@@ -634,11 +633,11 @@ function decisionsMarkupFor(run, text) {
 async function loadControlDecisions(run) {
   const path = decisionsPath(run);
   if (!path) return;
-  controlDecisionsCache.set(run.id, { state: 'loading' });
+  keepRecent(controlDecisionsCache, run.id, { state: 'loading' }, CONTROL_DECISIONS_MAX);
   let res = null;
   try { res = await fetch(fileUrl(run.id, path), { cache: 'no-store' }); } catch {}
   const entry = res?.ok ? { state: 'loaded', text: await res.text() } : { state: 'unavailable' };
-  controlDecisionsCache.set(run.id, entry);
+  keepRecent(controlDecisionsCache, run.id, entry, CONTROL_DECISIONS_MAX);
   if (decodeURIComponent(location.hash.slice(1).split('/')[0] || '') !== run.id || !location.hash.endsWith('/' + CONTROL_KEY)) return;
   const status = $('control-decisions-status');
   if (status) status.textContent = controlDecisionsStatus(run);
@@ -650,14 +649,14 @@ async function loadControlDecisions(run) {
 }
 
 async function loadControlCost(run) {
-  controlCostCache.set(run.id, { state: 'loading' });
+  keepRecent(controlCostCache, run.id, { state: 'loading' }, CONTROL_COST_MAX);
   let res = null;
   try { res = await fetch(`/api/runs/${encodeURIComponent(run.id)}/cost`, { cache: 'no-store' }); } catch {}
   let entry = { state: 'unavailable' };
   if (res?.ok) {
     try { entry = { state: 'loaded', data: await res.json() }; } catch {}
   }
-  controlCostCache.set(run.id, entry);
+  keepRecent(controlCostCache, run.id, entry, CONTROL_COST_MAX);
   if (decodeURIComponent(location.hash.slice(1).split('/')[0] || '') !== run.id || !location.hash.endsWith('/' + CONTROL_KEY)) return;
   const status = $('control-cost-status');
   if (status) status.textContent = controlCostStatus(run);

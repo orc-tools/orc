@@ -7,6 +7,40 @@ Each release is a `## v<version>` section, newest first, written and reviewed
 by the publisher before it goes out. A release bundles every change since the
 one before.
 
+## v3.276.0 (2026-12-04)
+
+- Orc now fits tablets, phones held sideways and big monitors.
+- Orc is faster: it starts up, loads and switches runs more quickly, Claude replies and mid-turn messages get going sooner, and it does less background work while keeping the screen up to date live.
+- Chat now scrolls more smoothly and holds your reading place.
+- A run can now wait for another run to merge and then resume by itself.
+- You can now choose to let Orc install new releases by itself.
+- New Give feedback button in the sidebar lets you send feedback, with screenshots and recordings.
+- Each dev server's logs can now be read live, including from a stopped server's panel, and one Servers chip in the run header gathers apps, MCP and logs.
+- The plan page has a new Ship when done switch beside Start work.
+- You can now find runs by what was said in their chat and by title words in any order, and a run keeps each session's chat when it switches model or account.
+- Open a run's HTML document in place of QA, and right-click one the run added to rename or delete it before it merges.
+- The ⌘K command palette now covers more actions, including Show phone QR code for pairing your phone, and matches settings more precisely.
+- Push everything & re-review now leads the push button on pull requests, and Chat shows each review round's push and the re-review that follows.
+- Stale screenshots are now retaken and the pull request body updated with each push.
+- A local review waiting to ship can now be checked again after its branch moves, and failed checks run again the next time.
+- Merging is more reliable: the queue no longer gets stuck when the main branch moves or a conflict comes up, and you can close a run or remove it from the queue after a conflict fix is released.
+- A failed deploy now has a Fix it button that asks the run's agent to fix it, and the Deploy card says when a deploy finished.
+- You can now skip a step left for you without marking it done, and steps for after delivery now line up with Deploy after merge.
+- A run started in the wrong project now moves itself instead of opening a second run.
+- Active terminals now stay alive and reconnect when Orc restarts.
+- Review comments in Chat now display as formatted Markdown, and the ready-to-post review card has a cleaner three-line layout with tidier spacing and wrapping.
+- Follow-ups and forks now let you pick Plan or Build.
+- Following up on an answered run with no project now continues it as a run that changes no project.
+- Activity now shows the last 7 days by default.
+- Running fixes for pull request comments are now clearly shown, and the "You chose" label displays properly in WebKit.
+- The Answer tab no longer appears when Chat already shows the answer, and the Assets tab is hidden when a pull request only changes images in its description.
+- Update PR body is now hidden when the live pull request already matches, and Orc checks the pull request again soon if it couldn't read it.
+- Orc now suggests running gh auth login only when GitHub's command-line tool says you're signed out.
+- On phones, runs now open on Chat, and browser dictation no longer hangs or loses words.
+- The Account tab in Settings now packs its cards more neatly, and the Upside Down theme's characters have a fresh look and livelier animation.
+- Pressing Plan with an empty message box now asks you for a task, and a started run's prompt no longer reappears there after Orc restarts.
+- Fixed assorted smaller problems, including new bundled plugins turning on after an upgrade, leftover background processes, Convert to Claude artifact being unable to publish a plan, long turns cutting off during checks, and various display glitches in Chat, Settings and the run list.
+
 ## v3.243.0 (2026-12-01)
 
 - Review a pull request from its card in Chat: write your note there and post it, with posting turned off where GitHub would refuse it. A short Your review card and a GitHub-style Your review tab show what you wrote, and the recap now opens in the side panel.
@@ -20,7 +54,6 @@ one before.
 - Developer tools now open Web Inspector in its own window in the QA window.
 - Queue numbers now appear only on runs that are in line for a turn, and a queued message's bubble stays in place when Orc sends it.
 - Plan step names keep their full label when short, and long repository labels shorten first. Setting and pull request cards show their times in the left gutter.
-- Gary stays in his corner when left unanswered instead of walking to the middle.
 - Smoother drawing and idle performance across the bundled themes, and a split button's arrow now uses the theme's primary colour.
 - Small fixes: right-clicking a run no longer selects its title, right-click menus lose the empty gap before labels, and the chat can be shrunk by clicking its header in vaults.
 - The pushed review card drops the commit hash and matches the padding and corners of the cards around it.

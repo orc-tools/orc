@@ -1,5 +1,5 @@
 import { $, esc, externalizeLinks, fileUrl, flashcardMeeting, flashcardWhen, markMockupLinks, mediaSignature, resolveRelativeUrls } from './core.js';
-import { artifactHtml } from './diff.js';
+import { artifactHtml } from './markdown-render.js';
 
 let answerPanelKey = null;
 let answerPanelSequence = 0;

@@ -432,7 +432,3 @@ export function resetQaTerminal(stepId) {
   entries.delete(stepId);
   disposeEntry(entry);
 }
-
-export function disposeQaTerminals() {
-  for (const stepId of [...entries.keys()]) resetQaTerminal(stepId);
-}

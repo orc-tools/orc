@@ -1,0 +1,180 @@
+// Live UI push channel over Server-Sent Events (GET /api/live-events).
+// Falls back cleanly to polling when EventSource is unavailable, when viewing
+// an offline/linked laptop copy, or when a fixture server returns 404.
+
+const BACKOFF_MS = [3000, 6000, 12000, 30000];
+const RUN_SWITCH_DEBOUNCE_MS = 100;
+
+const listeners = new Map();
+let source = null;
+let started = false;
+let connected = false;
+let backoffIndex = 0;
+let reconnectTimer = 0;
+let switchTimer = 0;
+let watchedRunId = null;
+let connectedRunId = null;
+let hadError = false;
+
+function notify(type, payload) {
+  const handlers = listeners.get(type);
+  if (!handlers) return;
+  for (const handler of [...handlers]) {
+    try { handler(payload); } catch {}
+  }
+}
+
+function setConnected(next) {
+  if (connected === next) return;
+  connected = next;
+  notify('state', { connected });
+}
+
+function canConnect() {
+  return started
+    && typeof EventSource === 'function'
+    && !document.hidden
+    && globalThis.ORC_DISABLE_LIVE_EVENTS !== true
+    && globalThis.ORC_LINK_VIEW !== true;
+}
+
+function closeSource() {
+  clearTimeout(switchTimer);
+  switchTimer = 0;
+  if (source) {
+    source.close();
+    source = null;
+  }
+  connectedRunId = null;
+  setConnected(false);
+}
+
+function scheduleReconnect() {
+  clearTimeout(reconnectTimer);
+  if (!canConnect()) return;
+  const delay = BACKOFF_MS[Math.min(backoffIndex, BACKOFF_MS.length - 1)];
+  backoffIndex = Math.min(backoffIndex + 1, BACKOFF_MS.length - 1);
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = 0;
+    connect();
+  }, delay);
+}
+
+function connect() {
+  clearTimeout(reconnectTimer);
+  reconnectTimer = 0;
+  if (!canConnect()) {
+    closeSource();
+    return;
+  }
+  if (source && connectedRunId === watchedRunId) return;
+  closeSource();
+  const targetRun = watchedRunId;
+  const url = targetRun
+    ? `/api/live-events?run=${encodeURIComponent(targetRun)}`
+    : '/api/live-events';
+  let es;
+  try {
+    es = new EventSource(url);
+  } catch {
+    scheduleReconnect();
+    return;
+  }
+  source = es;
+  connectedRunId = targetRun;
+  es.addEventListener('open', () => {
+    if (source !== es) return;
+    backoffIndex = 0;
+    const recovered = hadError;
+    hadError = false;
+    setConnected(true);
+    if (recovered && typeof CustomEvent === 'function' && typeof document.dispatchEvent === 'function') {
+      document.dispatchEvent(new CustomEvent('orc-viewer-reconnected'));
+    }
+  });
+  es.addEventListener('message', event => {
+    if (source !== es) return;
+    let msg;
+    try { msg = JSON.parse(event.data); } catch { return; }
+    if (msg && typeof msg.type === 'string') notify(msg.type, msg);
+  });
+  es.addEventListener('error', () => {
+    if (source !== es) return;
+    hadError = true;
+    closeSource();
+    scheduleReconnect();
+  });
+}
+
+export function liveEventsConnected() {
+  return connected;
+}
+
+// Whether the open stream watches this run's Chat. The server pushes a run's
+// chat changes only to a stream opened for it, and Chat opens one only for a
+// live run, so a merged or completed run's Chat polls at its own pace.
+export function liveEventsWatchRun(runId) {
+  return connected && !!runId && connectedRunId === runId;
+}
+
+export function onLiveEvent(type, handler) {
+  let set = listeners.get(type);
+  if (!set) {
+    set = new Set();
+    listeners.set(type, set);
+  }
+  set.add(handler);
+  return () => {
+    set.delete(handler);
+    if (!set.size) listeners.delete(type);
+  };
+}
+
+export function setLiveChatRun(runId, { live = true } = {}) {
+  const next = live && runId ? runId : null;
+  if (watchedRunId === next) return;
+  watchedRunId = next;
+  if (!canConnect()) return;
+  if (!source && !reconnectTimer) {
+    connect();
+    return;
+  }
+  if (!source) return;
+  clearTimeout(switchTimer);
+  switchTimer = setTimeout(() => {
+    switchTimer = 0;
+    if (canConnect() && connectedRunId !== watchedRunId) connect();
+  }, RUN_SWITCH_DEBOUNCE_MS);
+}
+
+export function startLiveEvents() {
+  if (started) return;
+  started = true;
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = 0;
+      closeSource();
+    } else {
+      backoffIndex = 0;
+      connect();
+    }
+  });
+  window.addEventListener('focus', () => {
+    if (!document.hidden && !source) {
+      backoffIndex = 0;
+      connect();
+    }
+  });
+  window.addEventListener('pagehide', () => {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = 0;
+    closeSource();
+  });
+  window.addEventListener('pageshow', event => {
+    if (!event.persisted) return;
+    backoffIndex = 0;
+    connect();
+  });
+  connect();
+}

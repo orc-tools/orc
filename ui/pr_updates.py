@@ -24,6 +24,13 @@ REVIEW_RANK = {"waiting": 0, "picked-up": 1, "approved": 2}
 CLOSED_STATUSES = ("cancelled", "merged", "merged-to-parent")
 # The cards that bring review comments a round can address.
 FEEDBACK_KINDS = ("comment", "changes")
+# The cards a review round's own push leaves in Chat: it pushed (and maybe
+# posted replies and asked the review bot), posted replies alone, or failed.
+PUSH_KINDS = ("pushed", "replies-posted", "push-failed")
+# What a push card keeps: the short commit, how many replies posted, whether
+# the click left replies for Push comments, whether the review bot was asked
+# (``reviewer`` names it) or why not, and why a failed push failed.
+PUSH_FIELDS = ("commit", "replies", "repliesLeft", "already", "reviewer", "reviewError", "error")
 
 
 def _now():
@@ -143,15 +150,18 @@ def record(run_dir, rows, channel=None, now=None):
         return True, cards
 
 
-def note(run_dir, kind, url=None, now=None):
+def note(run_dir, kind, url=None, now=None, push=None):
     """Add a card for something Orc did to the PR itself, such as updating its
-    body. It is your own click, so it never raises Needs attention."""
+    body or pushing a review round (``push`` holds what the push did, see
+    PUSH_FIELDS). It is your own click, so it never raises Needs attention."""
     with _locked(run_dir, LOCK_FILE):
         data = _read(run_dir)
         items = [item for item in data.get("items") or [] if isinstance(item, dict)]
         number = re.search(r"/pull/(\d+)", url or "")
         card = {"kind": kind, "who": None, "bot": False, "at": now or _now(), "url": url,
                 "number": int(number[1]) if number else None, "id": secrets.token_hex(4)}
+        if push:
+            card["push"] = {key: push[key] for key in PUSH_FIELDS if push.get(key) not in (None, "", False, 0)}
         data["items"] = (items + [card])[-ITEMS_MAX:]
         _write_json(os.path.join(run_dir, UPDATES_FILE), data)
         return card
@@ -218,6 +228,9 @@ def text(card):
         "slack-picked-up": "%s has picked this up in %s" % (who or "Someone", place),
         "slack-approved": "%s has approved this in %s" % (who or "Someone", place),
         "body-updated": "PR body updated",
+        "pushed": "Review fixes pushed",
+        "replies-posted": "Replies posted",
+        "push-failed": "Push failed",
     }.get(card.get("kind"), "The pull request changed")
 
 
@@ -250,6 +263,8 @@ def view(run_dir, meta=None):
                 "source": "slack" if str(card.get("kind")).startswith("slack-") else "github"}
         if card.get("id") in addressable:
             item.update(address=True, who=_name(card))
+        if card.get("kind") in PUSH_KINDS and isinstance(card.get("push"), dict):
+            item["push"] = {key: value for key, value in card["push"].items() if key in PUSH_FIELDS}
         result.append(item)
     return result
 

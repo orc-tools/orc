@@ -27,7 +27,6 @@ import argparse
 import json
 import os
 import re
-import shlex
 import signal
 import subprocess
 import sys
@@ -240,9 +239,9 @@ def run(args, argv):
     cwd = os.path.abspath(os.path.expanduser(args.cwd)) if args.cwd else os.getcwd()
     if not os.path.isdir(cwd):
         raise run_checks.CheckError("--cwd %s is not a folder." % args.cwd)
-    command = shlex.join(argv)
-    if args.cwd:
-        command = "cd %s && %s" % (shlex.quote(args.cwd), command)
+    # The folder as an absolute path, so a later rerun (Ship review's re-verify)
+    # runs it in the same place whatever folder it starts from.
+    command = run_checks.command_line(argv, cwd if args.cwd else None)
     run_checks.report(str(run_dir), args.id, "running", label=args.label,
                       detail=clip("`%s`" % command))
     checkout = run_checks.checkout(str(run_dir), cwd, argv)

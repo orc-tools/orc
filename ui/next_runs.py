@@ -26,9 +26,9 @@ _PLACEHOLDERS = {"none", "n/a", "na", "-", "tbd", "nothing", "no"}
 
 
 def bodies(run_dir):
-    """The run's PR bodies, the single body first, then grouped deliveries."""
+    """The run's PR bodies, the single body first, then grouped deliveries.
+    A root `pr-body-<anything>.md` is a stray draft, never a body."""
     paths = [os.path.join(run_dir, "pr-body.md")]
-    paths += sorted(glob.glob(os.path.join(run_dir, "pr-body-*.md")))
     paths += sorted(glob.glob(os.path.join(run_dir, "delivery", "*", "pr-body.md")))
     return [path for path in paths if os.path.isfile(path)]
 

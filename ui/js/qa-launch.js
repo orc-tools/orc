@@ -1,6 +1,7 @@
 // Opening a run's QA window (ui/qa.html at /qa/<run-id>): its own window in
 // Orc.app, which gives it a browser beside the steps, and a popup anywhere
 // else.
+import { showToast } from './toast.js';
 import { pluginEnabled } from './harnesses.js';
 import { isDone, isFinalReady, isOrchestrationWorker, isQaRun } from './run-presentation.js';
 
@@ -28,8 +29,30 @@ export function qaAvailable(run) {
   if (window.ORC_INSTANCE?.remote) return false;
   const meta = run?.meta;
   if (isQaRun(meta) || isPullRequestReview(meta)) return true;
-  if (!hasReachedShip(meta)) return false;
+  if (!hasReachedShip(meta) || runDocs(run).length) return false;
   return (run?.files || []).some(file => file?.path === 'qa/steps.json' || file?.path === 'pr-body.md');
+}
+
+// A run whose diff only made HTML documents (serve.py's `htmlDocs`, such as
+// a slide deck) has nothing to walk in the QA window: its header offers each
+// document, which opens in the default browser on the host, instead. Steps
+// its agent published still mean QA.
+export function runDocs(run) {
+  if (window.ORC_INSTANCE?.remote) return [];
+  const meta = run?.meta;
+  if (isQaRun(meta) || isPullRequestReview(meta) || !hasReachedShip(meta)) return [];
+  if ((run?.files || []).some(file => file?.path === 'qa/steps.json')) return [];
+  return Array.isArray(meta.htmlDocs) ? meta.htmlDocs.filter(path => typeof path === 'string' && path) : [];
+}
+
+async function openRunDoc(runId, path) {
+  const response = await fetch(`/api/runs/${encodeURIComponent(runId)}/asset`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'open-doc', place: 'checkout', path }),
+  }).catch(() => null);
+  if (response?.ok) return;
+  const result = await response?.json().catch(() => ({}));
+  showToast(result?.error || 'Orc is not answering, so the document did not open.');
 }
 
 // A run that only answered about a PR (sourcePrUrl) has no checkout or app to
@@ -61,10 +84,17 @@ export function openQaWindow(runId) {
 
 // Every link to a QA window opens that window, wherever the link is: the run
 // header's QA button, or the "Open QA" link a QA run's agent ends its reply
-// with. Following it in place would swap Orc itself for the QA page.
+// with. Following it in place would swap Orc itself for the QA page. A
+// document's button, shown in QA's place, opens it on the host.
 document.addEventListener('click', event => {
-  if (event.defaultPrevented || event.button !== 0
-    || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  if (event.defaultPrevented || event.button !== 0) return;
+  const doc = event.target.closest?.('[data-open-doc]');
+  if (doc) {
+    event.preventDefault();
+    openRunDoc(doc.dataset.runId, doc.dataset.openDoc);
+    return;
+  }
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   const link = event.target.closest?.('a[href]');
   if (!link) return;
   let url;

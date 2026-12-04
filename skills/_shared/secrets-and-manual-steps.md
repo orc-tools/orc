@@ -25,7 +25,10 @@ orc-manual-step add --run-dir "$RUN_DIR" --title "<instruction>" \
 ```
 
 Orc lists recorded steps above the composer and blocks settling the run until
-every step is ticked. Commands must target `<main checkout>` (never the
-ephemeral worktree); omit `--command` when none applies. Name the steps in the
-reply too, and never record agent-owned work or optional checks. Use
-`orc-manual-step done <id>`, `remove <id>`, and `list` to manage steps.
+every step is ticked or skipped. A step `list` shows as `skipped` was dropped
+by the user, not done: never report it as done. Commands must target `<main checkout>` (never the
+ephemeral worktree); omit `--command` when none applies. Never record a deploy
+or migration step when `<orc-context>` shows **Deploy after merge** already
+runs that command; record manual steps only for actions it does not cover (and
+never agent-owned work or optional checks). Name the steps in the reply too.
+Use `orc-manual-step done <id>`, `remove <id>`, and `list` to manage steps.

@@ -503,6 +503,7 @@ function setupStoppedHtml(app, problem, startButton = '') {
       ${others.map(other => `<p class="qa-error">${escapeHtml(other.detail)}</p>`).join('')}
       <div class="qa-fix-actions">
         <button type="button" class="qa-btn" data-act="fix-terminal"${busy || terminalOpen ? ' disabled' : ''}>Open a terminal here</button>
+        <button type="button" class="qa-btn quiet" data-act="open-run" data-hash="${escapeHtml(`servers/logs/run/${encodeURIComponent(runId)}`)}">View server logs</button>
         ${startButton}
       </div>
     </div>`;
@@ -1171,6 +1172,7 @@ pageView.addEventListener('click', event => {
   else if (what === 'setup-fix') act({ action: 'setup-fix', do: 'run', fix: control.dataset.fix }, 'fix');
   else if (what === 'fix-terminal') act({ action: 'setup-fix', do: 'terminal' }, 'fix');
   else if (what === 'reveal-log') revealLog(control.dataset.path);
+  else if (what === 'open-run') openRun(control.dataset.hash);
 });
 pageView.addEventListener('toggle', event => {
   if (event.target.matches?.('.qa-fix-log')) fixLogOpen = event.target.open;

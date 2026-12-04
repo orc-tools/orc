@@ -48,6 +48,7 @@ READ_BUDGET = 32 * 1024 * 1024
 # Claude writes pasted images inline as base64, so a prompt line can run to
 # megabytes. Anything longer than this is skipped rather than buffered.
 LINE_LIMIT = 16 * 1024 * 1024
+NO_MESSAGE = re.compile(rb'"type":"(?:tool_result|progress)"')
 TEXT_LIMIT = 24000
 OUTPUT_LIMIT = 4000
 DETAIL_LIMIT = 4000
@@ -56,7 +57,7 @@ DETAIL_LIMIT = 4000
 MCP_ARGUMENTS_LIMIT = 32 * 1024
 DIFF_LIMIT = 12000
 PLAN_LIMIT = 24000
-READERS_MAX = 48
+READERS_MAX = 96
 # A conversation can start dozens of subagents, each with its own transcript.
 # Their readers keep only a summary and live in their own cache, so they never
 # push the conversation's reader out and force its next poll to start over.
@@ -429,8 +430,10 @@ _NOTE_VERBS = {"ask": "Asked", "tell": "Told", "answer": "Answered"}
 def sent_note(command):
     """The note an `orc-note ask|tell|answer` command sends, so the sender's
     Chat reads it as a note to that run rather than a shell line."""
+    if not command or "orc-note" not in command:
+        return None
     try:
-        words = shlex.split(command or "")
+        words = shlex.split(command)
     except ValueError:
         return None
     at = next((index for index, word in enumerate(words)
@@ -560,12 +563,14 @@ def _patch_lines(result):
 
 class Reader:
     """Incremental chat items for one transcript file. With ``summary_only``
-    it keeps the file's Summary and builds no items."""
+    it keeps the file's Summary and builds no items; with ``text_only`` it
+    builds the message items alone, skipping the Summary, tools and thinking."""
 
-    def __init__(self, harness, path, summary_only=False):
+    def __init__(self, harness, path, summary_only=False, text_only=False):
         self.harness = harness
         self.path = path
         self.summary_only = summary_only
+        self.text_only = text_only
         self.lock = threading.Lock()
         self._reset(None)
 
@@ -584,6 +589,9 @@ class Reader:
         self.last_notice = None
         self.pending_bash = None
         self.last_turn_start = None
+        # Messages Claude Code queued, oldest first: [text, waited], where
+        # waited means the agent replied while it sat in the queue.
+        self.claude_enqueued = []
         self.codex_legacy = False
         self.packed_read = False
         self.summary_stamp = None
@@ -666,13 +674,21 @@ class Reader:
                     if self.discard_line:
                         self.discard_line = False
                         continue
+                    # A tool's result or progress holds no message: skipped
+                    # unparsed. Quotes inside a string are escaped, so text
+                    # that only mentions one cannot match; an agent's record is
+                    # always parsed, since a tool's input there could.
+                    if (self.text_only and self.harness != "codex" and NO_MESSAGE.search(line)
+                            and b'"role":"assistant"' not in line):
+                        continue
                     try:
                         record = json.loads(line)
                     except (ValueError, UnicodeDecodeError):
                         continue
                     if isinstance(record, dict):
                         try:
-                            self.summary.feed(self.harness, record)
+                            if not self.text_only:
+                                self.summary.feed(self.harness, record)
                             if self.summary_only:
                                 continue
                             if self.harness == "codex":
@@ -725,7 +741,11 @@ class Reader:
         if isinstance(record.get("cwd"), str):
             self.cwd = record["cwd"]
         if kind == "assistant":
+            for entry in self.claude_enqueued:
+                entry[1] = True
             self._claude_assistant(record)
+        elif kind == "queue-operation":
+            self._claude_queue_operation(record)
         elif kind == "user":
             self._claude_user(record)
         elif kind == "system":
@@ -757,6 +777,8 @@ class Reader:
                 if text and text != "(no content)":
                     self._add({"id": block_id, "kind": "assistant", "at": at,
                                "text": clip(text, TEXT_LIMIT)})
+            elif self.text_only:
+                continue
             elif block_type in ("thinking", "redacted_thinking"):
                 item = {"id": block_id, "kind": "thinking", "at": at,
                         "text": clip((block.get("thinking") or "").strip(), DETAIL_LIMIT)}
@@ -807,13 +829,16 @@ class Reader:
         if isinstance(content, list):
             results = [block for block in content
                        if isinstance(block, dict) and block.get("type") == "tool_result"]
-            for block in results:
+            for block in results if not self.text_only else ():
                 self._claude_tool_result(block, record.get("toolUseResult"), at)
             if results:
                 return
         if record.get("isCompactSummary"):
             return
         text = unwrap_pasted_content(_flatten(content).strip())
+        # A message sent while the agent worked that it answered as a turn of
+        # its own once its reply ended: part of the turn it was sent in.
+        late = self._claude_dequeued(_flatten(content).strip())
         if origin == "peer":
             sender = AGENT_FROM.search(text)
             self._turn_notice(uid, at, "Message from another agent"
@@ -885,7 +910,25 @@ class Reader:
             return
         if not text and not images:
             return
-        self._user_prompt(uid, at, text, None, images, origin)
+        self._user_prompt(uid, at, text, None, images, origin, steer=late)
+
+    def _claude_queue_operation(self, record):
+        operation, content = record.get("operation"), record.get("content")
+        if operation == "enqueue" and isinstance(content, str) and content.strip():
+            self.claude_enqueued = self.claude_enqueued[-49:] + [[content.strip(), False]]
+        elif operation == "remove" and isinstance(content, str):
+            self._claude_dequeued(content.strip())
+        elif operation == "popAll":
+            self.claude_enqueued = []
+
+    def _claude_dequeued(self, text):
+        """Take ``text`` off the queued messages; whether the agent replied
+        while it waited there."""
+        for index, (queued, waited) in enumerate(self.claude_enqueued):
+            if queued == text:
+                del self.claude_enqueued[index]
+                return waited
+        return False
 
     def _claude_queued(self, record):
         """A message that reached the agent mid-turn. Claude Code records it
@@ -895,6 +938,7 @@ class Reader:
         if not isinstance(attachment, dict) or attachment.get("type") != "queued_command":
             return
         prompt = attachment.get("prompt")
+        self._claude_dequeued((prompt if isinstance(prompt, str) else _flatten(prompt)).strip())
         text = unwrap_pasted_content((prompt if isinstance(prompt, str) else _flatten(prompt)).strip())
         if not text:
             return
@@ -948,7 +992,7 @@ class Reader:
         view = note_view(text)
         return {"id": uid, "kind": "user", "at": at, **view, **extra} if view else None
 
-    def _user_prompt(self, uid, at, text, command, images, origin):
+    def _user_prompt(self, uid, at, text, command, images, origin, steer=False):
         args = text
         if command is not None:
             text = unwrap_launch(args)
@@ -976,6 +1020,10 @@ class Reader:
             item["imageCount"] = images
         if origin not in (None, "human"):
             item["source"] = origin
+        if steer:
+            item["steer"] = True
+            self._add(item)
+            return
         self.last_turn_start = self._add(item)
 
     def _turn_notice(self, uid, at, text, detail=None):
@@ -1107,7 +1155,8 @@ class Reader:
         # Codex 0.150) only have the raw calls, announced by legacy
         # user_message events, so those are read only after one of them.
         if kind == "response_item":
-            if payload.get("type") in ("custom_tool_call_output", "function_call_output"):
+            if payload.get("type") in ("custom_tool_call_output", "function_call_output") \
+                    and not self.text_only:
                 images = self._record_images(record)
                 if images:
                     self._add({"id": "images:" + str(payload.get("call_id")), "kind": "tool",
@@ -1197,6 +1246,8 @@ class Reader:
                 if questions:
                     entry["questions"] = questions[:3]
                 self._add(entry)
+        elif self.text_only:
+            return
         elif item_type == "Reasoning":
             text = "\n\n".join(part for part in item.get("summary_text") or []
                                if isinstance(part, str)).strip()
@@ -1377,14 +1428,181 @@ def _open_transcript(path):
     return gzip.open(path, "rb") if str(path).endswith(".gz") else open(path, "rb")
 
 
+_CLAUDE_TRANSCRIPT_INDEX = {}
+_CLAUDE_TRANSCRIPT_INDEX_LOCK = threading.Lock()
+_CLAUDE_INDEX_MISS_TTL = 1.0
+_CLAUDE_INDEX_SMALL_DIR_LIMIT = 16
+_CLAUDE_INDEX_MAX_ROOTS = 32
+
+
+def _scan_claude_project_dir(proj_path):
+    sids = set()
+    try:
+        with os.scandir(proj_path) as it:
+            for item in it:
+                name = item.name
+                if name.endswith(".jsonl"):
+                    stem = name[:-6]
+                    if SESSION_ID.fullmatch(stem):
+                        sids.add(stem)
+    except OSError:
+        return set()
+    return sids
+
+
+def _drop_claude_subdir(entry, proj_path):
+    old = entry["subdirs"].pop(proj_path, None)
+    if not old:
+        return
+    by_sid = entry["by_sid"]
+    for sid in old[1]:
+        projs = by_sid.get(sid)
+        if projs is not None:
+            projs.discard(proj_path)
+            if not projs:
+                del by_sid[sid]
+
+
+def _set_claude_subdir(entry, proj_path, mtime_ns, sids):
+    old = entry["subdirs"].get(proj_path)
+    by_sid = entry["by_sid"]
+    if old is not None:
+        for sid in old[1] - sids:
+            projs = by_sid.get(sid)
+            if projs is not None:
+                projs.discard(proj_path)
+                if not projs:
+                    del by_sid[sid]
+        for sid in sids - old[1]:
+            by_sid.setdefault(sid, set()).add(proj_path)
+    else:
+        for sid in sids:
+            by_sid.setdefault(sid, set()).add(proj_path)
+    entry["subdirs"][proj_path] = (mtime_ns, sids)
+
+
+def _refresh_claude_root(root, session_id):
+    root_key = str(root)
+    try:
+        root_st = os.stat(root)
+    except OSError:
+        with _CLAUDE_TRANSCRIPT_INDEX_LOCK:
+            _CLAUDE_TRANSCRIPT_INDEX.pop(root_key, None)
+        return None
+    if not stat.S_ISDIR(root_st.st_mode):
+        with _CLAUDE_TRANSCRIPT_INDEX_LOCK:
+            _CLAUDE_TRANSCRIPT_INDEX.pop(root_key, None)
+        return None
+
+    now = time.monotonic()
+    with _CLAUDE_TRANSCRIPT_INDEX_LOCK:
+        entry = _CLAUDE_TRANSCRIPT_INDEX.get(root_key)
+        root_changed = entry is None or entry["root_mtime_ns"] != root_st.st_mtime_ns
+        known_subdirs = dict(entry["subdirs"]) if entry is not None else {}
+        last_sweep = entry["last_subdir_sweep"] if entry is not None else 0.0
+
+    current_subdirs = None
+    if root_changed:
+        current_subdirs = []
+        try:
+            with os.scandir(root) as it:
+                for item in it:
+                    try:
+                        if item.is_dir(follow_symlinks=True):
+                            current_subdirs.append(item.path)
+                    except OSError:
+                        continue
+        except OSError:
+            return None
+
+    subdir_paths = current_subdirs if current_subdirs is not None else list(known_subdirs)
+    should_sweep = (
+        root_changed
+        or len(subdir_paths) <= _CLAUDE_INDEX_SMALL_DIR_LIMIT
+        or (now - last_sweep) >= _CLAUDE_INDEX_MISS_TTL
+    )
+    gone_subdirs = []
+    updated_subdirs = []
+    if should_sweep:
+        if current_subdirs is not None:
+            current_set = set(current_subdirs)
+            gone_subdirs = [p for p in known_subdirs if p not in current_set]
+        for proj_path in subdir_paths:
+            try:
+                st = os.stat(proj_path)
+            except OSError:
+                gone_subdirs.append(proj_path)
+                continue
+            if not stat.S_ISDIR(st.st_mode):
+                gone_subdirs.append(proj_path)
+                continue
+            prev = known_subdirs.get(proj_path)
+            if prev is None or prev[0] != st.st_mtime_ns:
+                updated_subdirs.append((proj_path, st.st_mtime_ns, _scan_claude_project_dir(proj_path)))
+
+    with _CLAUDE_TRANSCRIPT_INDEX_LOCK:
+        entry = _CLAUDE_TRANSCRIPT_INDEX.get(root_key)
+        if entry is None:
+            if len(_CLAUDE_TRANSCRIPT_INDEX) >= _CLAUDE_INDEX_MAX_ROOTS:
+                _CLAUDE_TRANSCRIPT_INDEX.pop(next(iter(_CLAUDE_TRANSCRIPT_INDEX)))
+            entry = {
+                "root_mtime_ns": root_st.st_mtime_ns,
+                "last_subdir_sweep": now,
+                "subdirs": {},
+                "by_sid": {},
+            }
+            _CLAUDE_TRANSCRIPT_INDEX[root_key] = entry
+        else:
+            entry["root_mtime_ns"] = root_st.st_mtime_ns
+            if should_sweep:
+                entry["last_subdir_sweep"] = now
+        for proj_path in gone_subdirs:
+            _drop_claude_subdir(entry, proj_path)
+        for proj_path, mtime_ns, sids in updated_subdirs:
+            _set_claude_subdir(entry, proj_path, mtime_ns, sids)
+        projs = entry["by_sid"].get(session_id)
+        if not projs:
+            return None
+        chosen = Path(min(projs)) / (session_id + ".jsonl")
+
+    if chosen.is_file():
+        return chosen
+    with _CLAUDE_TRANSCRIPT_INDEX_LOCK:
+        entry = _CLAUDE_TRANSCRIPT_INDEX.get(root_key)
+        if entry is not None:
+            entry["last_subdir_sweep"] = 0.0
+            old = entry["subdirs"].get(str(chosen.parent))
+            if old is not None:
+                entry["subdirs"][str(chosen.parent)] = (-1, old[1])
+    return None
+
+
 def claude_transcript(session_id):
     """The Claude Code transcript for a session id, or None."""
     if not isinstance(session_id, str) or not SESSION_ID.fullmatch(session_id):
         return None
     for root in claude_accounts.transcript_roots():
-        matches = sorted(root.glob("*/" + session_id + ".jsonl"))
-        if matches:
-            return matches[0]
+        root_key = str(root)
+        chosen = None
+        with _CLAUDE_TRANSCRIPT_INDEX_LOCK:
+            entry = _CLAUDE_TRANSCRIPT_INDEX.get(root_key)
+            if entry is not None:
+                projs = entry["by_sid"].get(session_id)
+                if projs:
+                    chosen = Path(min(projs)) / (session_id + ".jsonl")
+        if chosen is not None:
+            if chosen.is_file():
+                return chosen
+            with _CLAUDE_TRANSCRIPT_INDEX_LOCK:
+                entry = _CLAUDE_TRANSCRIPT_INDEX.get(root_key)
+                if entry is not None:
+                    entry["last_subdir_sweep"] = 0.0
+                    old = entry["subdirs"].get(str(chosen.parent))
+                    if old is not None:
+                        entry["subdirs"][str(chosen.parent)] = (-1, old[1])
+        found = _refresh_claude_root(root, session_id)
+        if found is not None:
+            return found
     return None
 
 
@@ -1535,6 +1753,53 @@ def session_transcript(meta):
         return harness, _harness_transcript(meta)
     owner = _owner(harness, meta) if harness else None
     return harness, ((locate(harness, owner) or saved_conversation(meta)) if owner else None)
+
+
+def search_transcripts(meta, run_dir):
+    """[(key, harness, path)] for every conversation run search indexes for
+    the run in ``run_dir``: the sessions a switch superseded, then the
+    current one. ``key`` names the session, so its transcript moving to an
+    archived copy reads as the same conversation. Unlike
+    ``session_transcript`` it never gathers a harness package's turns: the
+    index reads what Chat already gathered."""
+    found = []
+
+    def add(key, harness, path):
+        if path is not None and all(key != k and str(path) != p for k, _, p in found):
+            found.append((key, harness, str(path)))
+
+    for entry in _superseded_history(meta):
+        harness, path = _history_transcript(entry, run_dir=run_dir)
+        owner = entry.get("sessionId") if harness == "claude" else entry.get("codexThreadId")
+        add(owner if isinstance(owner, str) and owner else str(path), harness, path)
+    harness = harness_of(meta)
+    if harness is not None and harness not in harnesses.CORE_AGENTS:
+        path = headless_session.harness_transcript(run_dir, harness)
+        add(path, harness, path if os.path.isfile(path) else None)
+    elif harness is not None:
+        owner = _saved_owner(meta)
+        if owner is not None:
+            add(owner, harness, locate(harness, owner) or kept_conversation(
+                Path(run_dir) / (SAVED_LINK % owner), Path(run_dir) / (SAVED_TRANSCRIPT % owner)))
+    return found
+
+
+def message_texts(harness, path, resume=None):
+    """(texts, resume) for a transcript: the text of each message the user
+    and the agent wrote, as Chat shows them, read from ``resume`` (what the
+    last call returned) to the end. A different file under the same path
+    reads from its start, so a caller compares ``resume[0]`` to tell."""
+    reader = Reader(harness, path, text_only=True)
+    if resume:
+        reader.identity, reader.offset = tuple(resume[0]), int(resume[1])
+    while reader.poll() and reader.behind:
+        pass
+    texts = []
+    for item in reader.items:
+        if item.get("kind") in ("user", "assistant"):
+            texts.extend(text for text in (item.get("text"), (item.get("promptFile") or {}).get("body"))
+                         if isinstance(text, str) and text.strip())
+    return texts, [list(reader.identity or ()), reader.offset]
 
 
 effort_level = run_subagents.effort_level

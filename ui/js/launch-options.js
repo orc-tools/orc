@@ -140,19 +140,6 @@ export function ncSupportsUltra(capabilities, agent, model) {
   return Array.isArray(support?.ultraModels)
     && support.ultraModels.includes(model || support.defaultModel);
 }
-export const NC_MODE_OPTIONS = [
-  ['orc', '/orc'],
-  // skills/orc-plan/SKILL.md: a short plan to read before anything is built.
-  // The composer's Start and Enter launch it; Auto merge or a typed /orc:run launches /orc.
-  ['orc-plan', 'Plan'],
-  // skills/_shared/planning-session.md: question rounds that settle what to
-  // build. The value is the slash command the launch types; it has no button,
-  // and starts when /orc:plan-session is typed or an agent is asked to quiz.
-  ['orc-plan-session', 'Planning session'],
-  ['orc-review', 'PR review'],
-];
-export const NC_MODES = NC_MODE_OPTIONS.map(([value]) => value);
-
 export const browserLaunchStorage = {
   getItem: key => localStorage.getItem(key),
   setItem: (key, value) => localStorage.setItem(key, value),
@@ -174,16 +161,8 @@ export function ncSavedAgent(storage = browserLaunchStorage) {
   return savedLaunchChoice('orcNewConvAgent', ncAgents(), ncDefaultAgent(), storage);
 }
 
-export function ncSavedMode() {
-  return savedLaunchChoice('orcNewConvMode', NC_MODES, 'orc');
-}
-
 export function rememberLaunchAgent(agent, storage = browserLaunchStorage) {
   return rememberLaunchChoice('orcNewConvAgent', ncAgents(), agent, storage);
-}
-
-export function rememberLaunchMode(mode) {
-  return rememberLaunchChoice('orcNewConvMode', NC_MODES, mode);
 }
 
 // The ticket page has no account control, so its launches reuse the account

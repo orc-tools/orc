@@ -302,7 +302,7 @@ a.control-task-title:hover { text-decoration: underline; }
 .control-link-row button { margin-left: auto; flex: 0 0 auto; }
 .control-link-missing { color: var(--muted-strong); cursor: default; }
 .control-section > a { width: fit-content; color: var(--accent-text); font-size: 13px; }
-@media (max-width: 700px) {
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   .control-center { padding-bottom: 56px; }
   .control-center .wf { padding-inline: 12px; }
 }

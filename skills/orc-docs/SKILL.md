@@ -53,9 +53,9 @@ orc-pr-body-lint <run-dir>/pr-body.md --repo <checkout> --print-instructions
 ```
 
 For grouped delivery, pass each group's body path and checkout separately.
-Follow the printed instructions for the description's content, structure, tone and length.
+Follow the printed instructions for content, structure, tone and length.
 They are editable under Settings → Projects → project → Delivery. With the
-default, use the headline as the first heading when there is no repo template.
+default and no repo template, the headline is the first heading.
 Write visible notes, keep QA host-free, and omit AI attribution footers.
 Keep required review limitations and screenshots as described below.
 
@@ -66,7 +66,7 @@ orc-pr-body-lint <run-dir>/pr-body.md --repo <checkout>
 ```
 
 Add `--shots <run-dir>/shots/manifest.json` when captures exist. Never hand-author
-`pr-body.md` outside `/orc-docs pr`.
+`pr-body.md` outside `/orc-docs pr`; drafts go in `scratch/`.
 
 The run's QA button walks these QA steps in a window beside the worktree app,
 each on the page `worktree.relevantLinks` gives it. Base the QA steps on the

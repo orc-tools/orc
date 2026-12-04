@@ -285,7 +285,7 @@
   display: block; margin-top: 3px; white-space: nowrap;
   font: 400 9px/1 var(--orbit-mono); letter-spacing: .1em; color: var(--muted-strong);
 }
-@media (min-width: 701px) {
+@media (min-width: 701px) and (min-height: 501px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {
   :root[data-orbit] .link-switch { max-width: 5.5rem; }
 }
 :root[data-orbit] { --run-row-inset: 10px; --run-row-gap: 6px; }
@@ -431,7 +431,7 @@
    of it: a layer behind them would need .chat to be a stacking context, and
    that would trap the composer under the twinkling stars. */
 :root[data-orbit] .chat { background: var(--orbit-stars); }
-@media not all and (max-width: 700px) {
+@media (min-width: 701px) and (min-height: 501px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {
   :root[data-orbit] .chat { --chat-pane: min(100cqw - 30px, 982px); }
   :root[data-orbit] .chat > :is(.chat-body, .chat-reviews, .chat-composer) {
     border-inline: 1px solid var(--border);
@@ -453,7 +453,7 @@
     border-radius: 0 0 var(--orbit-radius) var(--orbit-radius);
   }
 }
-@media (max-width: 700px) {
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   :root[data-orbit] .chat { background: var(--panel); }
 }
 :root[data-orbit] .chat-bubble {
@@ -706,7 +706,7 @@
 :root[data-orbit] textarea:not(.newconv-prompt textarea) { position: relative; z-index: 1; }
 /* The side panel rises too, so the sky never shows over a PR body. On a
    phone the panel is already a sheet over everything. */
-@media not all and (max-width: 900px) {
+@media (min-width: 901px) and (min-height: 501px), (min-width: 901px) and (pointer: fine), (min-width: 901px) and (pointer: none) {
   :root[data-orbit] #run-diff { z-index: 1; }
 }
 /* The stars run down the window's right edge, which is where the Factory
@@ -833,7 +833,7 @@
   .orbit-star:nth-child(n + 8), .orbit-satellite, .orbit-comet { display: none; }
 }
 /* A phone keeps the new galaxy but not project home's planet or motion. */
-@media (max-width: 700px) {
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   .orbit-home { display: none; }
 }
 @media (forced-colors: active), print {
@@ -990,7 +990,7 @@
 :root[data-orbit] .nc-note-key { border-radius: 0; font-family: var(--orbit-mono); }
 
 /* The hidden sidebar's strip keeps its buttons clear of the corner marks. */
-@media (min-width: 701px) {
+@media (min-width: 701px) and (min-height: 501px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {
   :root[data-orbit][data-sidebar-collapsed] #run-sidebar #sidebar-head { padding-top: 32px; }
   :root[data-orbit][data-sidebar-collapsed] #run-sidebar #sidebar-footer { padding-bottom: 28px; }
 }

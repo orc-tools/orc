@@ -1,6 +1,7 @@
 import { launchToggleTooltip } from './control-tooltip.js';
 import { boltIcon, fastLabel, launchTakesUltrafast } from './launch-options.js';
 import { launchToggleNameCss } from './launch-icon-toggle.js';
+import { PHONE_MEDIA } from './layout-media.js';
 
 const NEXT_SPEED = new Map([[false, true], [true, 'ultrafast'], ['ultrafast', false]]);
 const FAST_HINT = 'quicker responses, billed at a higher rate';
@@ -28,7 +29,7 @@ class OrcFastToggle extends HTMLElement {
         :is(input:focus-visible + label, button:focus-visible) { outline: var(--orc-focus-ring, 2px solid var(--focus, var(--green))); outline-offset: 2px; }
         :is(input:disabled + label, button:disabled) { opacity: .45; cursor: not-allowed; }
         :is(input:disabled + label, button:disabled):hover { border-color: var(--orc-control-border, var(--border)); color: var(--muted-strong); }
-        @media (max-width: 700px) { :is(label, button) { width: 44px; height: 44px; } }
+        @media ${PHONE_MEDIA} { :is(label, button) { width: 44px; height: 44px; } }
         :is(label, button) { transition: background-color .15s ease-out, border-color .15s ease-out, color .15s ease-out; }
         @media (forced-colors: active) {
           :is(input:disabled + label, button:disabled) { border-color: GrayText; color: GrayText; opacity: 1; }

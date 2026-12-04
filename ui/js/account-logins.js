@@ -12,6 +12,7 @@ import { accountDetailText, accountFactsHtml, accountFolderHtml, accountInstallH
 import { checkCliCompatNow, cliCompatCheckError, cliCompatCheckedText, cliCompatHeadingHtml, cliCompatLines, cliCompatStatus, cliCompatTextHtml, refreshCliCompat } from './cli-compat.js';
 import { allowanceHtml, isPluginUsage, mountUsageSettings, refreshProviderUsage, showSidebarUsage, usageExhausted, usageLoginKey, usageMeterHtml, usageName, usageSnapshot, usageStripHtml, usageWindowsHtml } from './provider-usage.js';
 import { settingsAnchorFromHash } from './settings.js';
+import { settingsViewActive } from './settings-state.js';
 
 // Where each agent's three checks meet: `accounts` is its provider in
 // /api/agent-accounts, `usage` its provider in /api/provider-usage and `cli`
@@ -56,9 +57,12 @@ function setHtml(element, html) {
   element.innerHTML = html;
 }
 
+// An agent with several logins (Claude, Codex) takes two masonry columns, so
+// its login rows keep their room; Gemini has one login and takes one.
 function moduleShellHtml(agent, hidden = false) {
-  return `<div class="settings-card login-module" data-login-agent="${agent.id}"${agent.id === 'claude' ? ' data-settings-anchor="cli-compat"' : ''}${hidden ? ' hidden' : ''}>
-    <fieldset class="settings-fieldset">
+  const first = agent.id === 'claude';
+  return `<div class="settings-card login-module" data-login-agent="${agent.id}"${agent.whileSignedIn ? '' : ' data-masonry-span="2"'}${first ? ' data-settings-anchor="cli-compat"' : ''}${hidden ? ' hidden' : ''}>
+    <fieldset class="settings-fieldset"${first ? ' data-settings-anchor="agents"' : ''}>
       <legend class="settings-label">${esc(agent.label)}</legend>
       <p class="login-module-cli" data-login-cli data-cli-compat-cli="${agent.cli}"></p>
       <div class="login-module-body" data-login-body><p class="settings-note">Checking…</p></div>
@@ -80,7 +84,9 @@ export function accountLoginsHtml(inSidebar) {
     </div>
     <p class="settings-note" data-accounts-status role="status" aria-live="polite"></p>
     <p class="settings-note" data-cli-compat-status role="status"></p>
-    <div class="account-agents" data-settings-anchor="agents">
+    <p class="settings-hint" data-login-signed-out-hint hidden></p>
+    <ul class="login-other-clis" data-login-other-clis aria-label="Other agent CLIs"></ul>
+    <div class="account-agents">
       ${AGENTS.filter(agent => !agent.whileSignedIn).map(agent => moduleShellHtml(agent)).join('')}
       <div class="login-pair">
         ${moduleShellHtml(gemini, true)}
@@ -89,14 +95,12 @@ export function accountLoginsHtml(inSidebar) {
           ${otherAllowancesHtml()}
         </div>
       </div>
-      <p class="settings-hint" data-login-signed-out-hint hidden></p>
-      <ul class="login-other-clis" data-login-other-clis aria-label="Other agent CLIs"></ul>
     </div>
   </div>`;
 }
 
-// A plugin's allowance sits under the agent a package adds, filling the space
-// a taller Gemini card leaves beside it.
+// A plugin's allowance follows the agent a package adds, and the masonry
+// packs it into whichever column is shortest.
 function otherAllowancesHtml() {
   return `<div class="settings-card" id="other-allowances-card" hidden>
     <fieldset class="settings-fieldset">
@@ -425,4 +429,6 @@ document.addEventListener('orc:agent-accounts', render);
 document.addEventListener('orc:provider-usage', render);
 document.addEventListener('orc:plugin-accounts', render);
 window.addEventListener('orc-cli-compat-status', render);
-window.addEventListener('hashchange', render);
+window.addEventListener('hashchange', () => {
+  if (settingsViewActive && root && !root.closest('[hidden]')) render();
+});

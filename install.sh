@@ -711,7 +711,7 @@ trap 'on_error $LINENO' ERR
 
 # Skills invoke these helpers through PATH; missing links encourage agents to
 # invent replacements. tests/test_installer_bins.py binds this list to skills/.
-BINS=(orc-app-plugin orc-browser-failures orc-ui orc-init orc-why orc-record-model orc-phase-handoff orc-run-project orc-publish-question orc-publish-diagram orc-qa-steps orc-secret orc-push-setup orc-manual-step orc-check orc-verification-guides orc-cloud orc-settings-backup orc-setting orc-merge-main orc-merge-watch orc-sync-main orc-worktree orc-validate-shots orc-mockup-scaffold orc-design-check orc-plan-lint orc-plan-ready orc-plan-start orc-start-run orc-sibling orc-note orc-pr orc-pr-body-lint orc-pr-replies orc-pr-review orc-test-select orc-ticket-evidence orc-local-review orc-bring-to-main orc-hook-policy orc-delivery-authority orc-split-children orc-decision orc-record-delivery orc-ship-hold orc-escalate orc-clarification-done orc-complete-parent orc-evals-report orc-theme orc-agent-browser orc-task orc-orchestrator orc-routes)
+BINS=(orc-app-plugin orc-browser-failures orc-ui orc-init orc-why orc-record-model orc-phase-handoff orc-run-project orc-publish-question orc-publish-diagram orc-qa-steps orc-secret orc-skills orc-push-setup orc-manual-step orc-check orc-verification-guides orc-cloud orc-settings-backup orc-setting orc-merge-main orc-merge-watch orc-sync-main orc-worktree orc-validate-shots orc-shots-stale orc-mockup-scaffold orc-design-check orc-plan-lint orc-plan-ready orc-plan-start orc-start-run orc-sibling orc-note orc-pr orc-pr-body-lint orc-pr-replies orc-pr-review orc-test-select orc-ticket-evidence orc-local-review orc-bring-to-main orc-hook-policy orc-delivery-authority orc-split-children orc-decision orc-record-delivery orc-ship-hold orc-escalate orc-clarification-done orc-complete-parent orc-evals-report orc-theme orc-agent-browser orc-task orc-orchestrator orc-routes)
 available_bins=()
 for b in "${BINS[@]}"; do
   [ ! -f "$REPO_DIR/bin/$b" ] || available_bins+=("$b")
@@ -1922,12 +1922,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(sys.argv[1]) / 'ui'))
 from app_plugins import Registry
 registry = Registry()
-policy = getattr(registry, '_policy', None)
-excluded = policy.exclude_unseen(registry) if policy and hasattr(policy, 'exclude_unseen') else set()
 registry.setup([item for item, (_, data) in registry.catalog().items()
-                if item not in excluded
-                or data.get('adoptOnUpgrade')
-                or 'theme' in data.get('contributes', {})])
+                if data.get('adoptOnUpgrade') or 'theme' in data.get('contributes', {})])
 print('Preserved previously available application plugins; manage them in Settings.')
 PY
 elif [ -z "$AUTOMATIC_INSTALL" ] && [ ! -f "$ORC_HOME/app-plugins.json" ]; then

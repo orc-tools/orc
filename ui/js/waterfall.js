@@ -5,7 +5,7 @@
 // opens its time, tokens and estimated cost. The figures come from
 // waterfall-model.js; this file draws.
 
-import { $, announce, esc } from './core.js';
+import { $, announce, esc, keepRecent } from './core.js';
 import { modelLabel } from './run-presentation.js';
 import { ACTIVITIES, IDLE_NOTE_SECONDS, costTokens, costUsd, crewRows, defaultExpanded, isWorker, layout, rowDetail, rowInCrew, rowSeconds, rows, shareText, spanText, tokenTotal, workerTotals } from './waterfall-model.js';
 
@@ -18,6 +18,7 @@ const MIN_BAR_PERCENT = 0.35;
 
 // Per run: what was last read and how the reader left the chart, so the
 // page's redraw on every poll puts both back.
+const WATERFALL_CACHE_MAX = 24;
 const cache = new Map();
 let view = null;
 
@@ -440,7 +441,7 @@ export function mountWaterfall(run, root, { fresh = true } = {}) {
   clearTimeout(view?.timer);
   if (!root) { view = null; return; }
   const entry = cache.get(run.id) || { state: 'idle', data: null, expanded: null, pinned: null, activity: null, crew: null, focusKey: null };
-  cache.set(run.id, entry);
+  keepRecent(cache, run.id, entry, WATERFALL_CACHE_MAX);
   view = { runId: run.id, root, entry, rows: [], hovered: null, focused: null, timer: 0 };
   bind(root);
   paint({ animate: fresh && Boolean(entry.data) });

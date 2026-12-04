@@ -8,8 +8,7 @@
 // longer model name or a new package toggle cannot bring the wrap back.
 // On a phone the toggles share the model's row as round icons, so every one
 // is compact there, before a press, and none grows when pressed.
-
-const PHONE = '(max-width: 700px)';
+import { PHONE_MEDIA } from './layout-media.js';
 
 const showsName = toggle => [...toggle.shadowRoot.querySelectorAll('[part~="name"]')]
   .some(name => name.getClientRects().length);
@@ -22,7 +21,7 @@ const wraps = row => {
 
 function fit(row) {
   const toggles = [...row.querySelectorAll(':scope > .newconv-field > *')].filter(el => el.shadowRoot);
-  const phone = matchMedia(PHONE).matches;
+  const phone = matchMedia(PHONE_MEDIA).matches;
   row.removeAttribute('data-tight');
   for (const toggle of toggles) toggle.toggleAttribute('compact', phone);
   if (!row.isConnected || phone) return;

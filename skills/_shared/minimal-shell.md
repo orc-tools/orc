@@ -35,8 +35,10 @@ or child runs, log one `bin/orc-decision` row, settle via
 ## 2. Freeze and branch
 
 For complex requests, apply [engineering-workflows.md](engineering-workflows.md).
-Start work on a settled plan authorizes branching without reconfirming. Run it at
-the first code edit, keeping non-code work branchless:
+Start work on a settled plan authorizes branching without reconfirming. Work
+wholly in another configured project first moves this run, never a second run:
+`orc-run-project --run-dir "$RUN_DIR" --repo <project-root>`. Run
+`start-minimal` at the first code edit, keeping non-code work branchless:
 
 ```bash
 orc-worktree start-minimal --run-dir "$RUN_DIR" --title "<title>" --branch "<branch>"
@@ -69,13 +71,11 @@ In grouped runs, coordinate via
 `orc-note ask|tell --run-dir "$RUN_DIR" --to <repo|step N|run-id> "<note>"`
 (`ask` waits; `orc-note list` lists the group), reply to `<orc-note>` asks with
 `orc-note answer <id> "<answer>"`, and never build another run's part. In-flight
-`orc-worktree add-repo` runs keep the multi-repo Ship path below; new runs open siblings.
+`orc-worktree add-repo` runs keep the multi-repo Ship path below.
 
 Read `~/.orc/review/learned-checks.md` before the first edit when present and
-apply matching guidance. Implement in the worktree (applying
-[engineering-workflows.md](engineering-workflows.md) for bug diagnosis when
-applicable) and make one conventional commit (more only when slices naturally
-split). For ad hoc UI exploration, use `orc-agent-browser open <run-id> [url]`
+apply matching guidance. Implement in the worktree and make one conventional
+commit (more only when slices naturally split). For ad hoc UI exploration, use `orc-agent-browser open <run-id> [url]`
 + `snapshot` (fixture server only for Orc itself) and `close` afterward.
 
 Run targeted checks only: typecheck/lint plus the test files/specs exercising
@@ -88,7 +88,7 @@ changed. Verify dependencies from the worktree, avoid `|| true`, never launch or
 drive `Orc.app`, and record exact commands, exit codes, and results (including
 any expected red test before the fix). Passing final-head commands form the whole Build proof in step 4. Never add a throwaway worktree at `<buildBaseCommit>` to rerun failing browser specs; check `orc-browser-failures check '<spec> › <test>'` (`tests/known-browser-failures.json`) or fix the spec directly.
 
-For visible UI changes, read `ui-craft.md` only when visible UI changes (match
+Read `ui-craft.md` only when visible UI changes (match
 `DESIGN.md` and sibling components, and inspect final shots with its five-point
 self-check) and capture final changed states once at the final head:
 read `screenshot.md` only when visible UI changed. Repository capture tools come
@@ -128,7 +128,7 @@ checks, and log the head and fix count via `bin/orc-decision`.
   (deploy, migrate, setting, external command), and record each step with
   `orc-manual-step` for the composer steps card (a `Next:` line alone stays in chat).
 
-Do not write `ship/ship.mdx` or render a Ship page. Invoke `/orc-docs pr` to
+Do not write `ship/ship.mdx`. Invoke `/orc-docs pr` to
 draft `$RUN_DIR/pr-body.md`, and stop ephemeral background tasks.
 
 ## 5. Ship
@@ -155,8 +155,8 @@ For manual Ship, publish evidence and lint `pr-body.md`:
 orc-delivery-authority review --run-dir "$RUN_DIR" --input "$RUN_DIR/ship-input.json"
 ```
 
-Use `orc-delivery-authority ship` with the same arguments only for a recorded
-composer Ship choice or enabled Ship when done (watchers recheck consent). Local
+Use `orc-delivery-authority ship` with the same arguments only when the
+template's `Gate:` line names it (live; the opening hint is not). Local
 review stays manual even if consent changes during publication; never switch to
 `ship` after an approval refusal.
 
@@ -175,8 +175,7 @@ open manual review per child unless it has its own advance Ship choice.
 Print `[Open in Orc.app](http://127.0.0.1:4173/#<run-id>/pr-body.md)`, the
 asks table from [asks-table.md](asks-table.md), one `Next:` line, and the
 `quick-recap` line. Do not read `../orc-pr/SKILL.md` or
-`delivery-contract.md` during Build or while opening the Ship gate; read them
-only when executing post-gate delivery after explicit consent.
+`delivery-contract.md` before post-gate delivery.
 
 ## 6. After the gate
 
@@ -188,3 +187,6 @@ branch or reopening the gate. Ship feedback repeats steps 3–5 on the same
 branch; direct-instruction deliveries settle via `orc-record-delivery`. Hold readiness with `orc-ship-hold --run-dir "$RUN_DIR"
 --reason '...'` whenever a chat turn reopens a decision or code change before
 re-running steps 3–5 and reopening the gate.
+
+After a chat edit commit with a PR open, reply with
+`orc-shots-stale --run-dir "$RUN_DIR"`'s stale `summary`.

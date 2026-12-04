@@ -3,7 +3,8 @@ import { cachedConfigData, fetchConfigData } from './config-data.js';
 import { focusControl } from './filters.js';
 import { ncSavedAgent, ncSavedClaudeAccount } from './launch-options.js';
 import { saveProjectDevServer } from './qa-dev-server.js';
-import { requestDevServerSetup } from './settings.js';
+import { requestDevServerSetup } from './settings-state.js';
+import { hideServerLogs, serverLogsHref, showServerLogs } from './server-logs.js';
 import { floorMarkup, floorMemory, floorMotion, starIcon, tagText as labelText } from './servers-floor.js';
 import { shortcutMatches } from './shortcuts.js';
 
@@ -93,7 +94,19 @@ function addressCell(server, pending, runId, title, focusKey) {
   const address = esc(serverAddress(server));
   if (!server.url) return `<span class="servers-state">${address}</span>`;
   const href = externalAppHref(server.url, runId) || server.url;
-  return `<a class="servers-address" href="${esc(href)}" target="_blank" rel="noopener"${runId ? ` data-run="${esc(runId)}"` : ''} data-title="${esc(title)}" data-focus-key="${esc(focusKey)}" data-row-primary><span>${address}</span>${OPEN_ICON}</a>`;
+  return `<a class="servers-address" href="${esc(href)}" target="_blank" rel="noopener"${runId ? ` data-run="${esc(runId)}"` : ''} data-title="${esc(title)}" data-focus-key="${esc(focusKey)}" data-row-primary><span><bdi>${address}</bdi></span>${OPEN_ICON}</a>`;
+}
+
+const LOGS_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h13"/></svg>';
+
+// Logs for a server that has written one, opening Servers › Logs on it. A
+// server row has an icon, so its address keeps the room it had; the wider
+// Needs you entry says "Logs".
+function logsLink(logs, name, { icon = true } = {}) {
+  const first = Array.isArray(logs) ? logs[0] : null;
+  if (!first) return '';
+  const label = `Logs for ${esc(name)}`;
+  return `<a class="settings-btn-inline${icon ? ' servers-logs-icon' : ''}" href="${esc(serverLogsHref(first.id))}" aria-label="${label}"${icon ? ` title="${label}">${LOGS_ICON}` : '>Logs'}</a>`;
 }
 
 function errorLine(message) {
@@ -167,7 +180,7 @@ function failedEntry(project, row) {
       ${error ? `<code class="servers-need-error" title="${esc(error)}">${esc(error)}</code>` : ''}
       ${errorLine(refusal)}
       ${agent ? agentLink(agent) : ''}</div>
-    <div class="servers-actions" role="group" aria-label="Failed dev server for ${esc(row ? row.branch : name)}">${agent ? '' : fix}${retry}</div></li>`;
+    <div class="servers-actions" role="group" aria-label="Failed dev server for ${esc(row ? row.branch : name)}">${agent ? '' : fix}${retry}${logsLink(row ? row.logs : project.main.logs, row ? row.branch : `${name} main checkout`, { icon: false })}</div></li>`;
 }
 
 function setupLink({ key, name }, label) {
@@ -220,7 +233,7 @@ function runningMainRow(project) {
       <span class="servers-row-meta">${branchLabel(main.branch)}</span></div>
     ${memoryCell(main.server)}
     <div class="servers-open">${addressCell(main.server, main.pending, null, `${name} main`, `open:${key}`)}</div>
-    <div class="servers-actions" role="group" aria-label="Main dev server for ${esc(name)}">${buttons}</div>
+    <div class="servers-actions" role="group" aria-label="Main dev server for ${esc(name)}">${logsLink(main.logs, `${name} main checkout`)}${buttons}</div>
     ${errorLine(rowErrors.get(key))}</li>`;
 }
 
@@ -236,7 +249,7 @@ function runningWorktreeRow(row, project) {
       <span class="servers-row-meta">${branchLabel(row.branch)}</span></div>
     ${memoryCell(row.server)}
     <div class="servers-open">${addressCell(row.server, pending, row.run?.id, row.run?.title || row.branch, `open:${row.path}`)}</div>
-    <div class="servers-actions" role="group" aria-label="Dev server for ${esc(row.branch)}">${buttons}</div>
+    <div class="servers-actions" role="group" aria-label="Dev server for ${esc(row.branch)}">${logsLink(row.logs, row.branch)}${buttons}</div>
     ${errorLine(rowErrors.get(row.path))}</li>`;
 }
 
@@ -248,7 +261,7 @@ function stoppedMainRow(project) {
       <span class="servers-row-meta">${branchLabel(main.branch)}</span></div>
     <span class="servers-memory"></span>
     <span class="servers-state">${main.pending ? PENDING_LABELS[main.pending] : 'Stopped'}</span>
-    <div class="servers-actions" role="group" aria-label="Main dev server for ${esc(name)}">${mainButton(project, 'start', true)}</div>
+    <div class="servers-actions" role="group" aria-label="Main dev server for ${esc(name)}">${logsLink(main.logs, `${name} main checkout`)}${mainButton(project, 'start', true)}</div>
     ${errorLine(rowErrors.get(key))}</li>`;
 }
 
@@ -260,7 +273,7 @@ function stoppedWorktreeRow(row, project) {
       <span class="servers-row-meta">${branchLabel(row.branch)}</span></div>
     <span class="servers-memory"></span>
     <span class="servers-state">${pending ? PENDING_LABELS[pending] : 'Stopped'}</span>
-    <div class="servers-actions" role="group" aria-label="Dev server for ${esc(row.branch)}">${worktreeButton(row, project.key, 'start', true)}</div>
+    <div class="servers-actions" role="group" aria-label="Dev server for ${esc(row.branch)}">${logsLink(row.logs, row.branch)}${worktreeButton(row, project.key, 'start', true)}</div>
     ${errorLine(rowErrors.get(row.path))}</li>`;
 }
 
@@ -910,7 +923,10 @@ document.addEventListener('keydown', event => {
   search.select();
 }, true);
 
-export function showServers() {
+export const isServersHash = hash => hash === 'servers' || (hash || '').startsWith('servers/');
+
+// `hash` is `servers`, or `servers/logs[/<source>]` for Servers › Logs.
+export function showServers(hash = 'servers') {
   window.orcCloseContentFind?.();
   document.querySelectorAll('.run').forEach(el => el.classList.remove('active'));
   for (const id of ['empty', 'head', 'tabs', 'version-banner', 'content', 'settings-view', 'changelog-view', 'new-view', 'stats-view', 'gallery-view', 'bots-view', 'welcome-view', 'run-times']) {
@@ -918,12 +934,22 @@ export function showServers() {
   }
   const view = $('servers-view');
   view.hidden = false;
-  if (!view.childElementCount) {
-    view.innerHTML = `<div class="servers-wrap"><header class="servers-header"><div><h2 id="servers-title" tabindex="-1">Servers</h2><p id="servers-summary" class="servers-note"></p></div>
+  const logs = hash.match(/^servers\/logs(?:\/(.*))?$/);
+  if (logs) {
+    stopServers();
+    view.querySelector('#servers-main')?.setAttribute('hidden', '');
+    showServerLogs(view, logs[1] || '');
+    return;
+  }
+  hideServerLogs();
+  view.querySelector('#servers-main')?.removeAttribute('hidden');
+  if (!view.querySelector('#servers-main')) {
+    view.insertAdjacentHTML('afterbegin', `<div id="servers-main" class="servers-wrap"><header class="servers-header"><div><h2 id="servers-title" tabindex="-1">Servers</h2><p id="servers-summary" class="servers-note"></p></div>
       <div class="servers-header-actions"><orc-switch id="servers-show-hidden" label="Show hidden" hidden></orc-switch>
         <label id="servers-search-wrap" class="servers-search" hidden>${SEARCH_ICON}<input id="servers-search" type="search" placeholder="Search projects, branches, ports…" aria-label="Search servers" autocomplete="off" spellcheck="false"><kbd aria-hidden="true">/</kbd></label>
+        <a id="servers-logs" class="settings-btn-inline" href="#servers/logs">Logs</a>
         <button type="button" id="servers-refresh" class="settings-btn-inline">Refresh</button></div></header>
-      <p id="servers-status" class="servers-note" role="status">Reading servers…</p><div id="servers-data"></div></div>`;
+      <p id="servers-status" class="servers-note" role="status">Reading servers…</p><div id="servers-data"></div></div>`);
     $('servers-refresh').addEventListener('click', refreshServers);
     $('servers-show-hidden').addEventListener('change', event => {
       showHidden = !!event.detail?.checked;
@@ -958,11 +984,16 @@ export function showServers() {
   refreshServers();
 }
 
-export function hideServers() {
+function stopServers() {
   serversActive = false;
   floorBefore = null;
   clearTimeout(serversTimer);
   dropPoll();
+}
+
+export function hideServers() {
+  stopServers();
+  hideServerLogs();
   $('servers-view').hidden = true;
 }
 
@@ -974,5 +1005,5 @@ window.addEventListener('pagehide', hideServers);
 // Only a back/forward-cache restore: on first load route() already showed it,
 // and a second show would pull focus back to the heading.
 window.addEventListener('pageshow', event => {
-  if (event.persisted && location.hash === '#servers') showServers();
+  if (event.persisted && isServersHash(location.hash.slice(1))) showServers(location.hash.slice(1));
 });

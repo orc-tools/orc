@@ -345,27 +345,21 @@ a.pr-chip:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; 
   font: inherit; font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums;
 }
 /* Below this the run column is too narrow to share: the panel becomes a
-   sheet over the run, and its saved width waits for a wider window. It sits
-   under the phone sidebar's backdrop, so opening the run list covers it. */
-@media (max-width: 900px) {
+   sheet over the whole run column, from the run list's right edge
+   (--run-diff-left), and its saved width waits for a wider window. The run
+   list folds to its rail here unless the person showed it, so the sheet
+   never covers it; on a phone the list is a drawer and the sheet fills the
+   screen. Maximize would change nothing, so it goes. */
+@media (max-width: 900px), (max-height: 500px) and (pointer: coarse) {
   #run-diff {
-    position: fixed; inset: 0 0 auto auto; z-index: calc(var(--z-sidebar-backdrop) - 1);
-    width: min(540px, 100vw); height: 100dvh; box-sizing: border-box;
+    position: fixed; inset: 0 0 auto var(--run-diff-left, 0px); z-index: calc(var(--z-sidebar-backdrop) - 1);
+    width: auto; height: 100dvh; box-sizing: border-box;
     padding: var(--orc-safe-top, env(safe-area-inset-top)) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
-    box-shadow: var(--float-shadow);
   }
   #run-panel-head { flex-shrink: 0; }
-  #run-diff-resize { display: none; }
-  /* The run the sheet leaves showing is dimmed, as the phone run list dims
-     the page; a docked run list stays as it is. A click there closes it. */
-  #run-diff-backdrop:not([hidden]) {
-    position: fixed; inset: 0 min(540px, 100vw) 0 var(--run-diff-backdrop-left, 0px);
-    z-index: calc(var(--z-sidebar-backdrop) - 2); display: block;
-    padding: 0; border: 0; background: color-mix(in srgb, var(--heading) 38%, transparent);
-    cursor: var(--orc-cursor-pointer, pointer);
-  }
+  #run-diff-resize, #run-diff-maximize { display: none; }
+  #run-diff-close { margin-left: auto; }
 }
-#run-diff-backdrop { display: none; }
 /* Maximized: the panel lies over the whole run column, chat included,
    and stops at the run list's right edge (--run-diff-left), so the list
    stays open beside it. The chat keeps its layout underneath. */
@@ -559,7 +553,7 @@ details[open] > .diff-file-head .diff-chevron { transform: rotate(90deg); }
 .diff-review-remove { flex: none; padding: 2px 7px; color: var(--muted-strong); }
 /* On a phone the side panel fills the screen, so its bars and rows take
    the page's 16px gutter instead of the narrower docked insets. */
-@media (max-width: 700px) {
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   #run-panel-tabs {
     flex: 1 1 auto; min-width: 0; flex-wrap: nowrap; align-items: center;
     overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none;

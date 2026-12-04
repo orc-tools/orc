@@ -16,7 +16,6 @@ import threading
 import time
 from contextlib import ExitStack
 from datetime import datetime, timezone
-from urllib.parse import urlsplit
 
 import qa_sandbox
 import qa_steps
@@ -68,13 +67,6 @@ def sentence(text):
 
 def now_iso():
     return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
-
-
-def host_of(url):
-    try:
-        return urlsplit(url).netloc or None
-    except ValueError:
-        return None
 
 
 def clean_output(data):

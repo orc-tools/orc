@@ -1,4 +1,4 @@
-@media (max-width: 700px) {
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   html, body { overscroll-behavior-x: none; }
   main { position: relative; padding-top: 52px; }
   /* Painted from main's content box, the glow would start in a hard edge
@@ -81,4 +81,31 @@
   }
   #run-sidebar { transition: transform .2s cubic-bezier(.22, 1, .36, 1), visibility .2s; }
   body.sidebar-open #run-sidebar { transition-property: transform; }
+}
+/* A phone on its side has the height for one header row, not three. The
+   run's title, its links and its tabs join the row of buttons at the top,
+   between Runs and New on the left and the run tools on the right
+   (--run-tools-width and --run-tabs-width are measured in artifact.js), and
+   the row and the page keep clear of the notch. */
+@media (max-height: 500px) and (pointer: coarse) {
+  main { --short-head-left: max(14px, env(safe-area-inset-left)); --short-head-right: max(14px, env(safe-area-inset-right)); }
+  #shell-nav { left: var(--short-head-left); }
+  #head:not([hidden]) {
+    position: absolute; top: calc(7px + var(--orc-safe-top, 0px)); height: 44px; box-sizing: border-box;
+    left: calc(var(--short-head-left) + 98px);
+    right: calc(var(--short-head-right) + var(--run-tools-width, 136px) + var(--run-tabs-width, 0px) + 16px);
+    display: flex; align-items: center; gap: 8px; padding: 0;
+  }
+  #head h2 { display: flex; align-items: center; flex: 0 1 auto; min-width: 0; margin: 0; }
+  #head h2 > * { flex: none; }
+  #head h2 > .run-title-text { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  #links { flex: 0 1 auto; flex-wrap: nowrap; min-width: 0; max-width: 40%; overflow: hidden; margin: 0; }
+  #links > * { flex: none; white-space: nowrap; }
+  #tabbar {
+    position: absolute; top: calc(7px + var(--orc-safe-top, 0px)); height: 44px;
+    right: calc(var(--short-head-right) + var(--run-tools-width, 136px) + 8px);
+    padding: 0; border: 0; background: none;
+  }
+  main:has(#head:not([hidden])) #content-shell { border-top: 1px solid var(--tab-bar-border-color, var(--border)); }
+  #content { padding-inline: max(16px, env(safe-area-inset-left)) max(16px, env(safe-area-inset-right)); }
 }

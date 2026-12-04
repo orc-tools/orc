@@ -2,7 +2,6 @@
 import json
 import os
 import tempfile
-from pathlib import Path
 
 import headless_session
 import run_chat

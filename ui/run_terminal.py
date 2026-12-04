@@ -2,17 +2,14 @@
 from __future__ import annotations
 
 import base64
-import fcntl
 import hashlib
 import json
 import os
 import select
-import signal
 import socket
 import struct
 import subprocess
 import sys
-import termios
 import threading
 import time
 from typing import Any
@@ -20,15 +17,29 @@ from typing import Any
 import uuid
 import atexit
 
+import shell_host
+
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 MAX_FRAME = 1 << 20
 WRITE_TIMEOUT = 5
 
-# A controlling terminal delivers resize signals to interactive programs.
-# Forking this threaded server to acquire one would inherit unsafe locks.
-_CTTY_SHIM = ("import fcntl,os,sys,termios;"
-              "fcntl.ioctl(0,termios.TIOCSCTTY,0);"
-              "os.execvp(sys.argv[1],sys.argv[1:])")
+_CTTY_SHIM = shell_host._CTTY_SHIM
+set_size = shell_host.set_size
+stop_process = shell_host.stop_process
+
+
+class ProviderError(Exception):
+    """A terminal multiplexer behind the terminal slot, such as herdr, refused
+    or failed a request."""
+
+
+class CommandUnconfirmed(ProviderError):
+    """The command's tab exists but its multiplexer never confirmed it took
+    the command, which it may already be running."""
+
+    def __init__(self, message, tab_id, pane_id):
+        super().__init__(message)
+        self.tab_id, self.pane_id = tab_id, pane_id
 
 
 def shell_index(value: Any) -> int | None:
@@ -43,6 +54,11 @@ def shell_index(value: Any) -> int | None:
 
 
 def shell_indexes(run_id):
+    if _HOST_DIR:
+        reply = _rpc({"op": "list", "owner": run_id}, start=False)
+        if reply and reply.get("ok"):
+            return list(reply.get("indexes") or [])
+        return []
     with _SHELL_LOCK:
         return sorted(index for (owner, index), shell in _SHELLS.items()
                       if owner == run_id and isinstance(index, int) and shell.proc.poll() is None)
@@ -222,28 +238,159 @@ def shell_cwd(meta: dict[str, Any]) -> str | None:
     return terminal_cwd(meta)
 
 
-def set_size(fd: int, cols: int, rows: int) -> None:
-    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
-
-
-def stop_process(proc: subprocess.Popen) -> None:
-    if proc.poll() is None:
-        try:
-            os.killpg(proc.pid, signal.SIGTERM)
-        except OSError:
-            pass
-    try:
-        proc.wait(timeout=2)
-    except subprocess.TimeoutExpired:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except OSError:
-            pass
-        proc.wait()
-
-
 _SHELLS = {}
 _SHELL_LOCK = threading.RLock()
+_HOST_DIR: str | None = None
+_HOST_LOCK = threading.Lock()
+
+
+def configure_host(state_dir: str | None) -> None:
+    """Route built-in shells for this process through a detached shell host."""
+    global _HOST_DIR
+    _HOST_DIR = state_dir or None
+
+
+def host_socket_path() -> str | None:
+    return shell_host.socket_path_for(_HOST_DIR) if _HOST_DIR else None
+
+
+def _use_host(index: Any) -> bool:
+    return bool(_HOST_DIR) and isinstance(index, int) and not isinstance(index, bool)
+
+
+def _try_connect(path: str) -> socket.socket | None:
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        sock.settimeout(5.0)
+        sock.connect(path)
+        sock.settimeout(None)
+        return sock
+    except OSError:
+        sock.close()
+        return None
+
+
+def _connect_host(start: bool = False) -> socket.socket | None:
+    path = host_socket_path()
+    if not path:
+        return None
+    sock = _try_connect(path)
+    if sock is not None or not start:
+        return sock
+    with _HOST_LOCK:
+        sock = _try_connect(path)
+        if sock is not None:
+            return sock
+        proc = subprocess.Popen(
+            [sys.executable, os.path.abspath(shell_host.__file__), path],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+        threading.Thread(target=proc.wait, name="orc-shell-host-wait", daemon=True).start()
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            sock = _try_connect(path)
+            if sock is not None:
+                return sock
+            if proc.poll() is not None:
+                sock = _try_connect(path)
+                if sock is not None:
+                    return sock
+                raise OSError("shell host exited before listening")
+            time.sleep(0.05)
+        raise OSError("shell host did not start")
+
+
+def _rpc(request: dict[str, Any], *, start: bool = False, data: bytes | None = None,
+         expect_data: bool = False):
+    attempts = 2 if start else 1
+    for attempt in range(attempts):
+        sock = _connect_host(start=start)
+        if sock is None:
+            return (None, b"") if expect_data else None
+        try:
+            with sock:
+                shell_host.send_json_frame(sock, request)
+                if data is not None:
+                    shell_host.send_frame(sock, shell_host.KIND_DATA, data)
+                frame = shell_host.recv_frame(sock, timeout=shell_host.WRITE_TIMEOUT)
+                if frame is None or frame[0] != shell_host.KIND_JSON:
+                    raise OSError("shell host closed connection")
+                reply = json.loads(frame[1].decode("utf-8"))
+                if not expect_data:
+                    return reply
+                if reply.get("ok"):
+                    payload_frame = shell_host.recv_frame(sock, timeout=shell_host.WRITE_TIMEOUT)
+                    if payload_frame is None or payload_frame[0] != shell_host.KIND_DATA:
+                        raise OSError("shell host missing data frame")
+                    return reply, payload_frame[1]
+                return reply, b""
+        except (OSError, ValueError, TimeoutError):
+            if start and attempt == 0:
+                continue
+            if start:
+                raise
+            return (None, b"") if expect_data else None
+    return (None, b"") if expect_data else None
+
+
+class _RemoteProc:
+    def __init__(self, shell: RemoteShell):
+        self.shell = shell
+
+    def poll(self):
+        reply = _rpc({"op": "by_id", "id": self.shell.id}, start=False)
+        if reply and reply.get("ok") and reply.get("shell"):
+            return None if reply["shell"].get("alive") else 0
+        return 0
+
+    def wait(self, timeout=None):
+        return self.poll()
+
+
+class RemoteShell:
+    """Proxy for a shell living inside the detached `shell_host` process."""
+
+    def __init__(self, meta: dict[str, Any]):
+        self.id = meta["id"]
+        self.owner = meta["owner"]
+        self.index = meta["index"]
+        self.cwd = meta["cwd"]
+        self.lock = threading.RLock()
+        self.clients = set()
+        self.tabs = None
+        self.feed = None
+        self.master = 0
+        self.closed = False
+        self.proc = _RemoteProc(self)
+
+    def read_output(self) -> bytes:
+        reply, data = _rpc({"op": "output", "id": self.id}, start=False, expect_data=True)
+        if reply and reply.get("ok"):
+            return data
+        return b""
+
+    @property
+    def output(self) -> bytearray:
+        return bytearray(self.read_output())
+
+    def write(self, data: bytes) -> None:
+        reply = _rpc({"op": "write", "id": self.id}, start=False, data=bytes(data))
+        if not reply or not reply.get("ok"):
+            raise OSError((reply or {}).get("error") or "shell is not running")
+
+    def send(self, text: str) -> None:
+        self.write(text.encode())
+
+    def resize(self, cols: int, rows: int) -> None:
+        _rpc({"op": "resize", "id": self.id, "cols": cols, "rows": rows}, start=False)
+
+    def busy(self) -> bool:
+        reply = _rpc({"op": "busy", "owner": self.owner, "index": self.index}, start=False)
+        return bool(reply and reply.get("ok") and reply.get("busy"))
+
+    def close(self) -> None:
+        self.closed = True
+        _rpc({"op": "close", "id": self.id}, start=False)
 
 
 class Shell:
@@ -358,6 +505,16 @@ class Shell:
 
 
 def get_shell(run_id, index=1, cwd=None, env=None, argv=None, environ=None):
+    if _use_host(index):
+        request: dict[str, Any] = {"op": "get", "owner": run_id, "index": index}
+        if cwd:
+            request["cwd"] = cwd
+            request["env"] = env
+            request["argv"] = argv
+            request["environ"] = dict(os.environ if environ is None else environ)
+        reply = _rpc(request, start=bool(cwd))
+        meta = reply.get("shell") if reply and reply.get("ok") else None
+        return RemoteShell(meta) if meta else None
     with _SHELL_LOCK:
         key = (run_id, index)
         shell = _SHELLS.get(key)
@@ -378,6 +535,20 @@ def get_shell(run_id, index=1, cwd=None, env=None, argv=None, environ=None):
 def new_shell(run_id, cwd, command=None, env=None, enter=True):
     """(index, shell) of the run's next free shell, running `command` when
     given, or only typing it at the prompt when `enter` is false."""
+    if _HOST_DIR:
+        request = {
+            "op": "new",
+            "owner": run_id,
+            "cwd": cwd,
+            "command": command,
+            "env": env,
+            "enter": enter,
+            "environ": dict(os.environ),
+        }
+        reply = _rpc(request, start=True)
+        if not reply or not reply.get("ok"):
+            raise OSError((reply or {}).get("error") or "could not start shell")
+        return reply["index"], RemoteShell(reply["shell"])
     with _SHELL_LOCK:
         used = set(shell_indexes(run_id))
         index = next(i for i in range(1, len(used) + 2) if i not in used)
@@ -389,16 +560,29 @@ def new_shell(run_id, cwd, command=None, env=None, enter=True):
 
 def shell_by_id(identity):
     with _SHELL_LOCK:
-        return next((shell for shell in _SHELLS.values() if shell.id == identity), None)
+        found = next((shell for shell in _SHELLS.values() if shell.id == identity), None)
+    if found is not None:
+        return found
+    if _HOST_DIR:
+        reply = _rpc({"op": "by_id", "id": identity}, start=False)
+        meta = reply.get("shell") if reply and reply.get("ok") else None
+        return RemoteShell(meta) if meta else None
+    return None
 
 
 def shell_busy(run_id, index):
+    if _use_host(index):
+        reply = _rpc({"op": "busy", "owner": run_id, "index": index}, start=False)
+        return bool(reply and reply.get("ok") and reply.get("busy"))
     with _SHELL_LOCK:
         shell = _SHELLS.get((run_id, index))
     return bool(shell and shell.proc.poll() is None and shell.busy())
 
 
 def close_terminal(run_id, index=1):
+    if _use_host(index):
+        reply = _rpc({"op": "close", "owner": run_id, "index": index}, start=False)
+        return bool(reply and reply.get("ok") and reply.get("closed"))
     with _SHELL_LOCK:
         shell = _SHELLS.pop((run_id, index), None)
     if shell:
@@ -412,6 +596,20 @@ def close_all():
         _SHELLS.clear()
     for shell in shells:
         shell.close()
+
+
+def shutdown_host(timeout: float = 5.0) -> None:
+    """Explicit teardown helper for tests; never called by `atexit`."""
+    if not _HOST_DIR:
+        return
+    _rpc({"op": "close_all"}, start=False)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        sock = _connect_host(start=False)
+        if sock is None:
+            return
+        sock.close()
+        time.sleep(0.05)
 
 
 atexit.register(close_all)
@@ -430,9 +628,103 @@ def copy_to_mac(text):
         pass
 
 
+def _bridge_remote(ws, shell, cols=80, rows=24, on_copy=None):
+    host_sock = _connect_host(start=False)
+    if host_sock is None:
+        ws.send_json({"type": "exit"})
+        ws.close()
+        return
+    pump_thread = None
+    try:
+        shell_host.send_json_frame(host_sock, {"op": "attach", "id": shell.id, "cols": cols, "rows": rows})
+        reply_frame = shell_host.recv_frame(host_sock, timeout=shell_host.WRITE_TIMEOUT)
+        if not reply_frame or reply_frame[0] != shell_host.KIND_JSON:
+            ws.send_json({"type": "exit"})
+            return
+        reply = json.loads(reply_frame[1].decode("utf-8"))
+        if not reply.get("ok"):
+            ws.send_json({"type": "exit"})
+            return
+        replay_frame = shell_host.recv_frame(host_sock, timeout=shell_host.WRITE_TIMEOUT)
+        if not replay_frame or replay_frame[0] != shell_host.KIND_DATA:
+            ws.send_json({"type": "exit"})
+            return
+        if not ws.send(0x2, replay_frame[1]):
+            return
+        if reply.get("exited"):
+            ws.send_json({"type": "exit"})
+            return
+
+        def pump_remote():
+            try:
+                while True:
+                    frame = shell_host.recv_frame(host_sock)
+                    if frame is None:
+                        break
+                    kind, payload = frame
+                    if kind == shell_host.KIND_DATA:
+                        if not ws.send(0x2, payload):
+                            break
+                    else:
+                        try:
+                            msg = json.loads(payload.decode("utf-8"))
+                        except ValueError:
+                            continue
+                        if isinstance(msg, dict) and msg.get("type") == "exit":
+                            ws.send_json({"type": "exit"})
+                            break
+            except OSError:
+                pass
+            finally:
+                ws.close()
+
+        pump_thread = threading.Thread(target=pump_remote, daemon=True)
+        pump_thread.start()
+
+        while True:
+            message = ws.recv()
+            if message is None:
+                break
+            opcode, payload = message
+            if opcode == 0x2:
+                shell_host.send_frame(host_sock, shell_host.KIND_DATA, payload)
+            else:
+                try:
+                    control = json.loads(payload)
+                except ValueError:
+                    continue
+                if not isinstance(control, dict):
+                    continue
+                if control.get("type") == "resize":
+                    shell_host.send_json_frame(host_sock, {
+                        "type": "resize",
+                        "cols": clamp_size(control.get("cols"), 80, 2, 1000),
+                        "rows": clamp_size(control.get("rows"), 24, 1, 500),
+                    })
+                elif control.get("type") == "copy" and on_copy and isinstance(control.get("text"), str):
+                    on_copy(control["text"][:COPY_LIMIT])
+    except (OSError, ValueError, TimeoutError):
+        pass
+    finally:
+        try:
+            host_sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        try:
+            host_sock.close()
+        except OSError:
+            pass
+        ws.close()
+        if pump_thread is not None:
+            pump_thread.join(timeout=1.0)
+
+
 def bridge(ws, shell, cols=80, rows=24, on_copy=None):
     """Joins `ws` to `shell`. `on_copy` takes the text the browser copied out
     of the terminal, for a browser on this Mac only."""
+    if isinstance(shell, RemoteShell):
+        _bridge_remote(ws, shell, cols, rows, on_copy)
+        return
     try:
         # Register together with the snapshot. The viewer's lock orders its
         # replay before new frames without holding up shell state or shutdown.

@@ -142,6 +142,10 @@
 .settings-masonry > .settings-card {
   break-inside: avoid; padding: 0 0 16px;
 }
+/* WebKit places an absolute box with no positioned ancestor inside CSS
+   columns as if they were one column, far below the page, so a card's
+   visually hidden text lengthened the scroll. Each card holds its own. */
+.settings-masonry > .settings-card { position: relative; }
 /* Projects: the list takes the wider left column; global Git & delivery
    defaults sit beside it so the projects list is immediately visible. */
 .settings-projects { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); align-items: start; gap: 16px; max-width: 1400px; }
@@ -211,24 +215,22 @@
 @container settings (max-width: 780px) {
   .settings-sounds { grid-template-columns: minmax(0, 1fr); }
 }
-/* Account & devices: agent logins take the wide column beside GitHub,
-   plugin accounts and Secrets; Connected devices and Linked laptops pair
-   across the foot so neither column leaves a tall void. */
-.settings-account { display: grid; grid-template-columns: minmax(0, 1fr) clamp(280px, 31%, 400px); align-items: start; gap: 16px; max-width: 1400px; }
+/* Account & devices: a masonry packed by ui/js/settings-masonry.js. Every
+   card drops into the shortest column (three when wide, two at laptop width,
+   one on a phone), Claude and Codex take two columns, and the bar runs across
+   them all. The wrappers only group the markup, so they draw no box; until
+   the packer runs the cards stack in one column. */
+.settings-account { position: relative; display: flex; flex-direction: column; gap: 16px; max-width: 1400px; }
 .settings-account[hidden] { display: none; }
-.settings-account-side, .account-logins, .account-agents { display: grid; gap: 16px; min-width: 0; }
-.settings-account-devices { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 16px; min-width: 0; }
-@container settings (max-width: 919.98px) {
-  .settings-account { grid-template-columns: minmax(0, 1fr); }
-  .settings-account-side { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+.settings-account :is(.account-logins, .account-agents, .login-pair, .login-pair-side, .settings-account-side, .settings-account-devices) { display: contents; }
+.settings-account[data-masonry-packed] { display: block; }
+.settings-account[data-masonry-packed] > *, .settings-account[data-masonry-packed] :is(.account-logins, .account-agents, .login-pair, .login-pair-side, .settings-account-side, .settings-account-devices, .settings-plugin-accounts) > * {
+  position: absolute; box-sizing: border-box; margin: 0;
 }
-@container settings (max-width: 640px) {
-  .settings-account-side, .settings-account-devices { grid-template-columns: minmax(0, 1fr); }
-}
-/* Grouped subsections inside a consolidated card share one fieldset and
-   separate cleanly with a subtle divider. */
+/* A wrapper inside a fieldset keeps the fieldset's 10px rhythm between its
+   own children. Grouped subsections also separate with a subtle divider. */
+.settings-group, .settings-subblock { display: flex; flex-direction: column; gap: 10px; }
 .settings-subblock {
-  display: flex; flex-direction: column; gap: 10px;
   padding-top: 12px; margin-top: 2px;
   border-top: 1px solid color-mix(in srgb, var(--cp-edge) 65%, transparent);
 }
@@ -620,6 +622,10 @@ orc-settings-rail.cp-rail { overflow: hidden; }
 #release-update-dialog p + p:not([hidden]) { margin-top: 10px; }
 #release-update-dialog code { font-size: 12.5px; font-weight: 600; }
 #release-update-dialog .release-update-hint { margin-top: 14px; font-size: 13px; color: var(--muted-strong); }
+#release-update-dialog .release-update-auto { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border); }
+#release-update-dialog .release-update-auto[hidden] { display: none; }
+#release-update-dialog .release-update-auto orc-checkbox { font-size: 14px; font-weight: 600; color: var(--heading); }
+#release-update-dialog .release-update-auto-hint { margin-top: 4px; padding-left: 24px; font-size: 13px; color: var(--muted-strong); }
 #release-update-dialog .release-update-error { color: var(--red-text); overflow-wrap: anywhere; }
 #release-update-dialog .release-update-error:empty { display: none; }
 #release-update-dialog orc-button::part(button) { font-size: 13px; padding: 8px 12px; }
@@ -1244,14 +1250,6 @@ orc-settings-rail.cp-rail { overflow: hidden; }
 .login-more .agent-account-leave .settings-btn-inline { border-color: var(--border); }
 .login-quiet { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 0 2px; font-size: 12.5px; color: var(--muted-strong); }
 .login-quiet-end { margin-left: auto; }
-/* Gemini and a package's agent have one login each and share a row. */
-.login-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); align-items: start; gap: 16px; }
-/* The package's agent and, under it, Other allowances share one column, so the
-   allowance fills the space a taller Gemini leaves. An empty column takes no
-   track, and Gemini keeps the whole row. */
-.login-pair-side { display: grid; gap: 16px; min-width: 0; }
-.login-pair-side:not(:has(> .settings-plugin-accounts > .settings-card, > #other-allowances-card:not([hidden]))) { display: none; }
-.login-pair:not(:has(> .login-module:not([hidden]), > .login-pair-side > .settings-plugin-accounts > .settings-card, > .login-pair-side > #other-allowances-card:not([hidden]))) { display: none; }
 /* Agent CLIs Orc checks that have no module on this tab. */
 .login-other-clis { list-style: none; margin: 0; padding: 0 2px; display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 12px; color: var(--muted-strong); }
 .login-other-clis:empty { display: none; }

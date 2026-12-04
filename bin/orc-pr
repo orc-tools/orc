@@ -255,6 +255,7 @@ def deliver_feedback(run_dir, meta, expected, action, post_replies):
         pr_target(repo, branch, meta, url)
         push_commit(repo, branch, expected)
         verify_delivery(repo, url, branch, expected)
+        publish_body_with_push(run_dir, repo, url)
         feedback.update(state="pushed", pushedAt=now())
         meta["prUrl"] = url
         meta["status"] = "awaiting-gate" if has_replies else "complete"
@@ -281,21 +282,45 @@ def update_body(run_dir, expected):
         current = pr_body_sync.digest(run_dir)
         if current is not None and pr_body_sync.published(run_dir) == current:
             raise AlreadyDelivered(url)
-        if current != expected:
+        # `current` is a session's own approved push publishing the body it
+        # just redrafted; a click names the digest its bar showed.
+        if current is None or (expected != "current" and current != expected):
             raise DeliveryError("pr-body.md changed since you clicked, so nothing was updated.")
         repo = Path(meta["repoPath"]).expanduser().resolve()
         pr_target(repo, meta["branch"], meta, url)
-        body, images = pr_body(run_dir, repo)
-        edit_body(repo, url, body, images)
-        # GitHub CLI updates the body even when an attachment upload fails.
-        shown = json.loads(command(["gh", "pr", "view", url, "--json", "body"], repo)).get("body") or ""
-        if local_paths(shown, body):
-            raise DeliveryError(f"{url} still references a local screenshot; update the body again")
-        if pr_body_sync.digest(run_dir) != current:
-            raise DeliveryError("pr-body.md changed while the PR was updating; update it again.")
-        pr_body_sync.record(run_dir, current)
-        pr_updates.note(str(run_dir), "body-updated", url)
+        publish_body(run_dir, repo, url, current)
         return url
+
+
+def publish_body(run_dir, repo, url, current):
+    """Put pr-body.md, whose digest is `current`, and its screenshots on the
+    PR at `url`, and note it as what the PR shows."""
+    body, images = pr_body(run_dir, repo)
+    edit_body(repo, url, body, images)
+    # GitHub CLI updates the body even when an attachment upload fails.
+    shown = json.loads(command(["gh", "pr", "view", url, "--json", "body"], repo)).get("body") or ""
+    if local_paths(shown, body):
+        raise DeliveryError(f"{url} still references a local screenshot; update the body again")
+    if pr_body_sync.digest(run_dir) != current:
+        raise DeliveryError("pr-body.md changed while the PR was updating; update it again.")
+    pr_body_sync.record_current(run_dir, current)
+    pr_updates.note(str(run_dir), "body-updated", url)
+
+
+def publish_body_with_push(run_dir, repo, url):
+    """After a push to an open PR: put pr-body.md on it when it changed since
+    Orc last did, such as a body redrafted with retaken screenshots. The push
+    has landed whatever happens here; a failure is reported and leaves Update
+    PR body offered, since the PR's body still differs from pr-body.md."""
+    current = pr_body_sync.digest(run_dir)
+    if current is None or pr_body_sync.published(run_dir) == current:
+        return
+    try:
+        publish_body(run_dir, repo, url, current)
+    except DeliveryError as error:
+        print(f"The push landed, but the PR body was not updated: {error}", file=sys.stderr)
+    else:
+        print("Updated the PR body from pr-body.md.", file=sys.stderr)
 
 
 def deliver(run_dir, args):
@@ -331,8 +356,8 @@ def deliver(run_dir, args):
         if not existing:
             body, images = pr_body(run_dir, repo)
         if pushed_elsewhere:
-            print("The PR branch already has the approved commit; settling without a push. "
-                  "The PR body may still differ from pr-body.md.", file=sys.stderr)
+            print("The PR branch already has the approved commit; settling without a push.",
+                  file=sys.stderr)
         else:
             push_commit(repo, branch, head)
         created = not existing
@@ -346,7 +371,12 @@ def deliver(run_dir, args):
         if created:
             digest = pr_body_sync.digest(run_dir)
             if digest:
-                pr_body_sync.record(run_dir, digest if whole else "screenshots-left-out")
+                if whole:
+                    pr_body_sync.record_current(run_dir, digest)
+                else:
+                    pr_body_sync.record(run_dir, "screenshots-left-out")
+        else:
+            publish_body_with_push(run_dir, repo, existing)
         settled = settle(meta, [existing], False)
         if created and base == meta.get("parentBranch"):
             # Orc moves this PR to the default branch once its parent lands.
@@ -362,7 +392,8 @@ def main():
     approval.add_argument("--feedback-commit", help="full SHA of the approved PR feedback round")
     approval.add_argument("--authority", help="SHA-256 of the approved delivery-authority.json")
     approval.add_argument("--update-body", metavar="DIGEST",
-                          help="put pr-body.md on the open PR; the digest Orc's done bar showed")
+                          help="put pr-body.md on the open PR; the digest Orc's done bar showed, "
+                               "or current after a push the user approved")
     parser.add_argument("--action", choices=["pr", "pr-push", "pr-replies"], help="action shown at Ship")
     parser.add_argument("--gate", choices=SHIP_GATE_PHASES, default="ship", help="the gate that authorized this action")
     parser.add_argument("--ship-when-done", action="store_true", help="require the saved advance choice")
@@ -371,8 +402,9 @@ def main():
     if not valid_run_id(args.run_id):
         parser.error("invalid run ID")
     if args.update_body is not None:
-        if not re.fullmatch("[0-9a-f]{64}", args.update_body) or args.action or args.post_replies:
-            parser.error("expected only the PR body digest the done bar showed")
+        if (not re.fullmatch("[0-9a-f]{64}|current", args.update_body)
+                or args.action or args.post_replies):
+            parser.error("expected only the PR body digest the done bar showed, or current")
     elif args.feedback_commit:
         if not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", args.feedback_commit) or args.action == "pr":
             parser.error("expected the reviewed feedback commit and a feedback action")

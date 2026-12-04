@@ -267,6 +267,19 @@ def attach(runs, runs_dir, orc_repo, owns_native_app, row_versions=None, github=
     now = time.monotonic()
     orc_root = (os.path.realpath(os.path.expanduser(orc_repo))
                 if owns_native_app and isinstance(orc_repo, str) and orc_repo else None)
+    active_keys = {
+        (repo, RUNTIME_COMMIT if orc_root is not None and repo == orc_root else None)
+        for repo in groups
+    }
+    with LOCK:
+        for gone in [k for k in _REPO_SIG_MEMO if k not in active_keys]:
+            del _REPO_SIG_MEMO[gone]
+        for gone in [
+            k for k, entry in CACHE.items()
+            if k not in active_keys and not entry.get("pending")
+            and now - entry.get("at", 0) >= 2 * REFRESH_SECONDS
+        ]:
+            del CACHE[gone]
     for repo in sorted(groups, key=lambda item: latest[item], reverse=True):
         entries = groups[repo]
         runtime = RUNTIME_COMMIT if orc_root is not None and repo == orc_root else None

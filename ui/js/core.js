@@ -5,8 +5,16 @@ import { availableThemes, paintedFunMode, wireFunModeHost } from './fun-modes.js
 import { renderThemeHtmlSlot } from './theme-components.js';
 import { esc, announce } from './dom-text.js';
 import { reducedMotion } from './motion.js';
+import { PHONE_MEDIA } from './layout-media.js';
 
 export function $(id) { return document.getElementById(id); }
+
+export function keepRecent(map, key, value, max) {
+  map.delete(key);
+  map.set(key, value);
+  while (map.size > max) map.delete(map.keys().next().value);
+  return value;
+}
 export const syncArtifactTheme = frame => {
   if (!frame || !frame.contentWindow) return;
   frame.contentWindow.postMessage({
@@ -226,7 +234,7 @@ export const LINK_TYPE_INVERSE_LABELS = { related: 'Related', 'blocked-by': 'Blo
 // the header must never break on a dangling link.
 function linkBadgeHtml(type, targetId, labelMap) {
   const label = labelMap[type] || type;
-  const target = runs.find(r => r.id === targetId);
+  const target = runById(targetId);
   if (!target) {
     // Not focusable (nothing to navigate to) — the reason still needs to reach
     // screen-reader users, not just mouse hover, so it's sr-only text, not
@@ -259,11 +267,46 @@ export function runLinkBadges(run) {
 export const IMG = /\.(png|jpe?g|gif|webp|svg)$/i;
 export const VID = /\.webm$/i;
 export let runs = [];
+let runsById = new Map();
+let reviewsByParentCache = new Map();
+let indexedRunsRef = null;
+let indexedRunsLen = -1;
+function ensureRunIndexes() {
+  if (indexedRunsRef === runs && indexedRunsLen === runs.length) return;
+  const byId = new Map();
+  const reviewsByParent = new Map();
+  for (const run of runs) {
+    if (!run || !run.id) continue;
+    byId.set(run.id, run);
+    if (run.meta?.route === 'local-review') {
+      const pid = run.meta.parentRunId;
+      if (pid && pid !== run.id) {
+        let bucket = reviewsByParent.get(pid);
+        if (!bucket) { bucket = []; reviewsByParent.set(pid, bucket); }
+        bucket.push(run);
+      }
+    }
+  }
+  runsById = byId;
+  reviewsByParentCache = reviewsByParent;
+  indexedRunsRef = runs;
+  indexedRunsLen = runs.length;
+}
+export function runById(id, list = runs) {
+  if (!id) return null;
+  if (list === runs) {
+    ensureRunIndexes();
+    return runsById.get(id) || null;
+  }
+  return Array.isArray(list) ? list.find(run => run.id === id) || null : null;
+}
 // Until the first list arrives, an empty `runs` means "not loaded", not "none".
 export let runsLoaded = false;
 // Plugins read `runs` and redraw on `orc:runs`, which follows every change to it.
 export const setRuns = value => {
   runs = value;
+  indexedRunsRef = null;
+  indexedRunsLen = -1;
   runsLoaded = true;
   globalThis.document?.dispatchEvent(new CustomEvent('orc:runs'));
 };
@@ -482,26 +525,50 @@ export function setSidebarOpen(open, { restoreFocus = false } = {}) {
   else if (restoreFocus) toggle.focus();
 }
 
-export function setSidebarCollapsed(collapsed, { persist = true } = {}) {
+// The run list folds to its rail by itself wherever it would crowd the run:
+// in a window too narrow to dock the side panel, and beside an open side
+// panel in a window narrower than Orc's default one. A fold or show the
+// person picks wins and is kept ('1' folded, '0' shown); with neither saved,
+// the window decides.
+const SIDEBAR_FOLD_KEY = 'orcSidebarCollapsed';
+const narrowWindow = window.matchMedia('(max-width: 900px)');
+const panelSqueezesRun = window.matchMedia('(max-width: 1279px)');
+let sidePanelOpen = false;
+const sidebarFoldChoice = () => { try { return localStorage.getItem(SIDEBAR_FOLD_KEY); } catch { return null; } };
+const windowFoldsSidebar = () => narrowWindow.matches || (sidePanelOpen && panelSqueezesRun.matches);
+
+function setSidebarCollapsed(collapsed) {
   const button = $('sidebar-collapse');
   const label = collapsed ? 'Show sidebar' : 'Hide sidebar';
+  const changed = document.documentElement.hasAttribute('data-sidebar-collapsed') !== collapsed;
   document.documentElement.toggleAttribute('data-sidebar-collapsed', collapsed);
   button.setAttribute('aria-expanded', String(!collapsed));
   button.setAttribute('aria-label', label);
   button.title = label;
-  if (!persist) return;
-  try {
-    if (collapsed) localStorage.setItem('orcSidebarCollapsed', '1');
-    else localStorage.removeItem('orcSidebarCollapsed');
-  } catch (e) {}
+  if (changed) document.dispatchEvent(new CustomEvent('orc:sidebar-fold', { detail: { collapsed } }));
 }
-$('sidebar-collapse').onclick = () => setSidebarCollapsed(!document.documentElement.hasAttribute('data-sidebar-collapsed'));
-setSidebarCollapsed(document.documentElement.hasAttribute('data-sidebar-collapsed'), { persist: false });
+function syncSidebarFold() {
+  const choice = sidebarFoldChoice();
+  setSidebarCollapsed(choice === '1' || (choice !== '0' && windowFoldsSidebar()));
+}
+$('sidebar-collapse').onclick = () => {
+  const collapse = !document.documentElement.hasAttribute('data-sidebar-collapsed');
+  // Picking what the window would pick anyway hands the choice back to it.
+  try {
+    if (collapse === windowFoldsSidebar()) localStorage.removeItem(SIDEBAR_FOLD_KEY);
+    else localStorage.setItem(SIDEBAR_FOLD_KEY, collapse ? '1' : '0');
+  } catch (e) {}
+  setSidebarCollapsed(collapse);
+};
+narrowWindow.addEventListener('change', syncSidebarFold);
+panelSqueezesRun.addEventListener('change', syncSidebarFold);
+document.addEventListener('orc:side-panel', event => { sidePanelOpen = !!event.detail?.open; syncSidebarFold(); });
+syncSidebarFold();
 
 let sidebarSwipe = null;
 document.addEventListener('touchstart', event => {
   sidebarSwipe = null;
-  if (event.touches.length !== 1 || !window.matchMedia('(max-width: 700px)').matches
+  if (event.touches.length !== 1 || !window.matchMedia(PHONE_MEDIA).matches
     || document.body.classList.contains('sidebar-open') || event.defaultPrevented) return;
   const path = event.composedPath();
   for (const element of path) {
@@ -546,7 +613,7 @@ document.addEventListener('keydown', event => {
     setSidebarOpen(false, { restoreFocus: true });
   }
 });
-window.matchMedia('(max-width: 700px)').addEventListener('change', event => {
+window.matchMedia(PHONE_MEDIA).addEventListener('change', event => {
   const active = document.activeElement;
   const focusSearch = !event.matches && document.body.classList.contains('sidebar-open')
     && (active === $('sidebar-close') || active === document.body);
@@ -647,14 +714,11 @@ export function runsDirUrl(raw) {
   return id && rest.length ? fileUrl(id, rest.join('/')) : raw;
 }
 
-// Two homes for a per-repository PR body: the legacy root `pr-body-<slug>.md`
-// and orc-docs' frozen-delivery `delivery/<group-id>/pr-body.md`. Either
-// capture group names the body in the Pull request view.
-export const PR_BODY_RE = /^(?:pr-body-(.+)\.md|delivery\/([^/]+)\/pr-body\.md)$/;
-export const prBodySlug = path => {
-  const match = path.match(PR_BODY_RE);
-  return match ? (match[1] || match[2]) : null;
-};
+// A per-repository PR body lives at orc-docs' frozen-delivery
+// `delivery/<group-id>/pr-body.md`; the group id names it in the Pull request
+// view. A root `pr-body-<anything>.md` is not a body: it is a stray draft.
+export const PR_BODY_RE = /^delivery\/([^/]+)\/pr-body\.md$/;
+export const prBodySlug = path => path.match(PR_BODY_RE)?.[1] ?? null;
 
 export function linkedMarkdownTab(run, path) {
   if (!path || !/\.mdx?$/i.test(path) || ORDER.includes(path) || PR_BODY_RE.test(path)
@@ -695,7 +759,7 @@ export function artifactRoute(href) {
 }
 
 export function selectArtifact(artifact) {
-  const run = runs.find(r => r.id === artifact.id);
+  const run = runById(artifact.id);
   if (!run || (!tabsFor(run).some(tab => tab.key === artifact.path)
     && !linkedMarkdownTab(run, artifact.path))) return false;
   pendingArtifactFocus = artifact;
@@ -728,7 +792,8 @@ export function artifactUrl(raw, id, key) {
 // whatever the response's cache headers say, so a shot a run rewrites under
 // the same name needs a new URL to show its new picture.
 export function fileVersion(id, path) {
-  const file = runs.find(run => run.id === id)?.files?.find(entry => entry.path === path);
+  const run = typeof runById === 'function' ? runById(id) : runs.find(entry => entry.id === id);
+  const file = run?.files?.find(entry => entry.path === path);
   return file && Number.isFinite(file.mtime) ? `${file.mtime.toString(36)}-${file.size.toString(36)}` : '';
 }
 
@@ -885,12 +950,8 @@ export function externalizeLinks(container) {
 // a Date -> human-relative label ("Just now", "10 minutes ago",
 // "Yesterday at 15:35", "Tuesday at 09:12", then an absolute date for older).
 export function relativeStamp(date, now = new Date()) {
-  const pad = value => String(value).padStart(2, '0');
-  const time = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
-  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-                  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-  const year = date.getFullYear();
-  const absolute = `${date.getDate()} ${months[date.getMonth()]}${year === now.getFullYear() ? '' : ` ${year}`} at ${time}`;
+  const time = stampTime(date);
+  const absolute = dateStamp(date, { withYear: date.getFullYear() !== now.getFullYear() });
   const elapsed = now.getTime() - date.getTime();
   if (elapsed < 0) return absolute;
 
@@ -911,6 +972,14 @@ export function relativeStamp(date, now = new Date()) {
     return `${weekdays[date.getDay()]} at ${time}`;
   }
   return absolute;
+}
+
+const stampTime = date => `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+const STAMP_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+// a Date -> "4 Dec 2026 at 14:32"; withYear: false drops the year.
+export function dateStamp(date, { withYear = true } = {}) {
+  return `${date.getDate()} ${STAMP_MONTHS[date.getMonth()]}${withYear ? ` ${date.getFullYear()}` : ''} at ${stampTime(date)}`;
 }
 
 // snapshot timestamp (YYYYMMDD-HHMM[SS], from .versions/ filenames) -> label
@@ -939,14 +1008,27 @@ export function runDate(run) {
                  : new Date(run.mtime * 1000);
   return relativeStamp(date);
 }
+// Marks the query where it appears whole, else each of its words: a search
+// matches a run's words in any order.
 export function highlightSearchMatch(text, query) {
   const value = String(text || '');
   if (!query) return esc(value);
   const lower = value.toLowerCase();
-  let html = '', from = 0, index;
-  while ((index = lower.indexOf(query, from)) !== -1) {
-    html += esc(value.slice(from, index)) + `<mark class="search-match">${esc(value.slice(index, index + query.length))}</mark>`;
-    from = index + query.length;
+  const spans = [];
+  const find = term => {
+    for (let index = lower.indexOf(term); index !== -1; index = lower.indexOf(term, index + term.length)) {
+      spans.push([index, index + term.length]);
+    }
+  };
+  find(query);
+  if (!spans.length) query.split(/\s+/).filter(Boolean).forEach(find);
+  spans.sort((a, b) => a[0] - b[0]);
+  let html = '', from = 0;
+  for (const [start, end] of spans) {
+    if (end <= from) continue;
+    const at = Math.max(start, from);
+    html += esc(value.slice(from, at)) + `<mark class="search-match">${esc(value.slice(at, end))}</mark>`;
+    from = end;
   }
   return html + esc(value.slice(from));
 }
@@ -955,17 +1037,26 @@ export function reviewParent(run, allRuns = runs, byId) {
   const parentId = run.meta.parentRunId;
   // Only a QA run (Review in Orc) nests its code review child.
   if (!parentId || parentId === run.id) return null;
-  const parent = byId ? byId.get(parentId) : allRuns.find(item => item.id === parentId);
+  const parent = byId ? byId.get(parentId)
+    : (typeof runById === 'function' ? runById(parentId, allRuns) : allRuns.find(r => r.id === parentId));
   return parent?.meta?.route === 'qa' ? parent : null;
 }
 
 export function reviewsForRun(runId, allRuns = runs, byId, reviewsByParent) {
   if (!runId) return [];
-  const parent = byId ? byId.get(runId) : allRuns.find(item => item.id === runId);
+  const parent = byId ? byId.get(runId)
+    : (typeof runById === 'function' ? runById(runId, allRuns) : allRuns.find(r => r.id === runId));
   if (parent && parent.meta?.route !== 'qa') return [];
-  const reviews = reviewsByParent ? [...(reviewsByParent.get(runId) || [])]
-    : allRuns.filter(run => run.meta?.route === 'local-review'
+  let reviews;
+  if (reviewsByParent) {
+    reviews = [...(reviewsByParent.get(runId) || [])];
+  } else if (allRuns === runs && typeof ensureRunIndexes === 'function') {
+    ensureRunIndexes();
+    reviews = [...(reviewsByParentCache.get(runId) || [])];
+  } else {
+    reviews = allRuns.filter(run => run.meta?.route === 'local-review'
       && run.meta.parentRunId === runId && run.id !== runId);
+  }
   return reviews.sort((a, b) => runCreated(a) - runCreated(b) || a.id.localeCompare(b.id));
 }
 
@@ -986,7 +1077,8 @@ export function runCreated(run) {
 export function runStarted(run, allRuns = runs, byId = null) {
   const planId = run.meta?.planRunId;
   const plan = planId && planId !== run.id
-    ? (byId ? byId.get(planId) : allRuns.find(candidate => candidate.id === planId))
+    ? (byId ? byId.get(planId)
+      : (typeof runById === 'function' ? runById(planId, allRuns) : allRuns.find(candidate => candidate.id === planId)))
     : null;
   return plan ? Math.min(runCreated(run), runCreated(plan)) : runCreated(run);
 }
@@ -1010,8 +1102,8 @@ export function runTimesHtml(run, now = new Date()) {
     .map(([label, date], index, all) => `<span class="run-time">${label} <time datetime="${date.toISOString()}" title="${absoluteStamp(date)}">${esc(relativeStamp(date, now).replace(/^(Just now|Yesterday)/, word => word.toLowerCase()))}</time>${index < all.length - 1 ? '<span class="run-time-sep" aria-hidden="true">·</span>' : ''}</span>`)
     .join('');
 }
-import { isOpenConversation, isSidebarDone, isQuestionRun, isMerged, isMergedToParent, isFlashcardRun, flashcardMeeting, flashcardWhen, meetingBadgeLabel, parseFlashcardPrompt, FLASHCARD_ASK, isPlanningRun, isPlanBuiltInRun, isLocalReviewRun, isLocalReviewClosed, isPlanningComplete, isPlanningClosed, canonicalPhase, isBuildRun, isPresentReady, isShipReady, isFinalReady, isMergeQueued, isConflictResolutionPending, conflictResolutionWaitingText, finalReadyLabel, isReadOnlyRun, strandedQuestionKeys, isDone, isRunning, statusActivity, sessionActivity, sessionBackend, hasOwnedLivePane, isHeadlessRun, sessionStatus, sessionStatusLabel, MERGE_WRAP_UP_MS, mergeWrappingUpUntil, mergeWrappingUp, showsMergedTerminalLabel, doneSettled, isForking, showsWaitingOnYou, attentionActive, needsAttention, soundStateOf, carrySoundState, soundKindForStates, soundKindForTransition, statusColor, busyLabel, runningLabel, prPushPending, prRepliesPending, gateNoun, runState, stateWantText, stateText, RUN_STATE_LABELS, STATE_COLORS, presentRun } from './run-presentation.js';
-export { isOpenConversation, isSidebarDone, isQuestionRun, isMerged, isMergedToParent, isFlashcardRun, flashcardMeeting, flashcardWhen, meetingBadgeLabel, parseFlashcardPrompt, FLASHCARD_ASK, isPlanningRun, isPlanBuiltInRun, isLocalReviewRun, isLocalReviewClosed, isPlanningComplete, isPlanningClosed, canonicalPhase, isBuildRun, isPresentReady, isShipReady, isFinalReady, isMergeQueued, isConflictResolutionPending, conflictResolutionWaitingText, finalReadyLabel, isReadOnlyRun, strandedQuestionKeys, isDone, isRunning, statusActivity, sessionActivity, sessionBackend, hasOwnedLivePane, isHeadlessRun, sessionStatus, sessionStatusLabel, MERGE_WRAP_UP_MS, mergeWrappingUpUntil, mergeWrappingUp, showsMergedTerminalLabel, doneSettled, isForking, showsWaitingOnYou, attentionActive, needsAttention, soundStateOf, carrySoundState, soundKindForStates, soundKindForTransition, statusColor, busyLabel, runningLabel, prPushPending, prRepliesPending, gateNoun, runState, stateWantText, stateText, RUN_STATE_LABELS, STATE_COLORS, presentRun };
+import { isOpenConversation, isSidebarDone, isQuestionRun, isMerged, isMergedToParent, isFlashcardRun, flashcardMeeting, flashcardWhen, meetingBadgeLabel, parseFlashcardPrompt, FLASHCARD_ASK, isPlanningRun, isPlanBuiltInRun, isLocalReviewRun, isLocalReviewClosed, isPlanningComplete, isPlanningClosed, canonicalPhase, isBuildRun, isPresentReady, isShipReady, isFinalReady, isMergeQueued, isConflictResolutionPending, conflictResolutionWaitingText, finalReadyLabel, isReadOnlyRun, strandedQuestionKeys, isDone, isRunning, statusActivity, sessionActivity, sessionBackend, hasOwnedLivePane, isHeadlessRun, sessionStatus, sessionStatusLabel, MERGE_WRAP_UP_MS, mergeWrappingUpUntil, mergeWrappingUp, showsMergedTerminalLabel, doneSettled, isForking, showsWaitingOnYou, waitsOnRun, attentionActive, needsAttention, soundStateOf, carrySoundState, soundKindForStates, soundKindForTransition, statusColor, busyLabel, runningLabel, prPushPending, prRepliesPending, gateNoun, runState, stateWantText, stateText, RUN_STATE_LABELS, STATE_COLORS, presentRun } from './run-presentation.js';
+export { isOpenConversation, isSidebarDone, isQuestionRun, isMerged, isMergedToParent, isFlashcardRun, flashcardMeeting, flashcardWhen, meetingBadgeLabel, parseFlashcardPrompt, FLASHCARD_ASK, isPlanningRun, isPlanBuiltInRun, isLocalReviewRun, isLocalReviewClosed, isPlanningComplete, isPlanningClosed, canonicalPhase, isBuildRun, isPresentReady, isShipReady, isFinalReady, isMergeQueued, isConflictResolutionPending, conflictResolutionWaitingText, finalReadyLabel, isReadOnlyRun, strandedQuestionKeys, isDone, isRunning, statusActivity, sessionActivity, sessionBackend, hasOwnedLivePane, isHeadlessRun, sessionStatus, sessionStatusLabel, MERGE_WRAP_UP_MS, mergeWrappingUpUntil, mergeWrappingUp, showsMergedTerminalLabel, doneSettled, isForking, showsWaitingOnYou, waitsOnRun, attentionActive, needsAttention, soundStateOf, carrySoundState, soundKindForStates, soundKindForTransition, statusColor, busyLabel, runningLabel, prPushPending, prRepliesPending, gateNoun, runState, stateWantText, stateText, RUN_STATE_LABELS, STATE_COLORS, presentRun };
 
 // pushed, merged and live happen in that order. The header shows Merged in
 // place of pushed, with live beside it once the run stops working; a sidebar

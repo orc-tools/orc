@@ -35,11 +35,13 @@ RUN_ACTIONS = {
     "push-main": "push_main",
     "deploy-retry": "deploy_retry",
     "deploy-dismiss": "deploy_dismiss",
+    "ship-reverify": "ship_reverify",
+    "ship-reverify-fix": "ship_reverify_fix",
 }
 
 SPECIAL_ACTIONS = {
     "chat-send", "chat-stop", "chat-send-now", "chat-retry",
-    "chat-resume-queue", "focus", "start-now", "plan-review-submit",
+    "chat-resume-queue", "focus", "start-now", "run-wait", "plan-review-submit",
     "clarification-review-submit", "question-set-submit", "open-session",
     "reopen-session", "open-terminal", "terminal-tab", "run-script",
     "worktree-launch", "open-in", "needs-you-run", "needs-you-open",
@@ -158,6 +160,17 @@ class Service:
                 return handler.json_error(403, "cross-site request rejected")
             ok, err = self.runtime["release_start_after_run"](run_id, manual=True)
             if not ok:
+                return handler.json_error(409, err or "run is not waiting on another run", False)
+            return handler.send_body(json.dumps({"ok": True, "runId": run_id}).encode(), "application/json")
+        if action == "run-wait":
+            if not self.runtime["_origin_may_mutate"](handler.headers):
+                return handler.json_error(403, "cross-site request rejected")
+            options = handler.read_json_object(1024)
+            how = options.get("action") if isinstance(options, dict) else None
+            if how not in ("continue", "stop"):
+                return handler.json_error(400, "action must be continue or stop")
+            ended, err = self.runtime["end_run_wait"](run_id, how)
+            if not ended:
                 return handler.json_error(409, err or "run is not waiting on another run", False)
             return handler.send_body(json.dumps({"ok": True, "runId": run_id}).encode(), "application/json")
         if action == "open-session":
@@ -361,14 +374,29 @@ class Service:
                 args = ["--feedback-commit", commit, "--action", data["action"]]
                 if data.get("postReplies") is True:
                     args.append("--post-replies")
+                unposted = self.runtime["pr_round_unposted_replies"](run_id)
                 error, already = self.runtime["run_pr_cli"](run_id, args)
             else:
                 error, already = self.runtime["deliver_ship_pr"](
                     run_id, data["action"], data.get("authorityDigest"), gate=meta["phase"]), False
             if error:
+                if "feedbackCommit" in data:
+                    self.runtime["note_round_push"](run_id, data, error, False, {}, 0)
                 return handler.json_error(409, error)
-            return handler.send_body(json.dumps({"alreadyPushed": True} if already else {}).encode(),
-                                  "application/json")
+            reply = {"alreadyPushed": True} if already else {}
+            if data.get("requestReview") is True and data.get("action") == "pr-push":
+                # Push everything & re-review: the reviewer reads the fixes
+                # once they are on GitHub. A failed request leaves the push
+                # done and says why.
+                _, _, request_error = self.runtime["request_reviewer_review"](run_id)
+                if request_error:
+                    reply["reviewRequestError"] = request_error
+                else:
+                    reply["reviewRequested"] = True
+            if "feedbackCommit" in data:
+                # Chat keeps the push as a card, so it reads the same after a reload.
+                self.runtime["note_round_push"](run_id, data, None, already, reply, unposted)
+            return handler.send_body(json.dumps(reply).encode(), "application/json")
         if action == "send-answers" and isinstance(data, dict) \
                 and data.get("action") == "bring-to-main":
             return handler.send_answers(run_id, data)

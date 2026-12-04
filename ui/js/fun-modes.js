@@ -122,15 +122,6 @@ export function leaveOtherFunModes(name) {
   paintDeclarativeThemeOff(name);
 }
 
-// Following another window, which has already cleared the saved choices.
-// Clearing them again here could erase a newer one from a third window.
-export function paintOtherFunModesOff(name) {
-  for (const [funModeName, funModeHooks] of funModeRegistry) {
-    if (funModeName !== name) funModeHooks.paint(false);
-  }
-  paintDeclarativeThemeOff(name);
-}
-
 export function pickableFunModes() {
   return availableThemes().map(theme => ({ name: theme.id, label: theme.label, blurb: theme.description || '' }));
 }

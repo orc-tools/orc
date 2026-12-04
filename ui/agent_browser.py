@@ -250,6 +250,13 @@ def _remember_cleanup_clean(path_str, entry):
         _cleanup_clean[path_str] = entry
 
 
+def is_cleanup_clean(run_directory_path):
+    """True when the last schedule_cleanup found no active owned browser."""
+    path_str = os.fspath(run_directory_path)
+    with _cleanup_lock:
+        return path_str in _cleanup_clean
+
+
 def schedule_cleanup(run_directory_path):
     try:
         path_str = os.fspath(run_directory_path)
@@ -307,6 +314,7 @@ def schedule_cleanup(run_directory_path):
     except (OSError, ValueError):
         return
     with _cleanup_lock:
+        _cleanup_clean.pop(path_str, None)
         if run in _cleaning or time.monotonic() < _cleanup_retry_at.get(run, 0):
             return
         _cleaning.add(run)
@@ -316,8 +324,16 @@ def schedule_cleanup(run_directory_path):
             close_owned(run, blocking=False)
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             print('orc-agent-browser cleanup: ' + str(exc), file=sys.stderr)
+            now = time.monotonic()
             with _cleanup_lock:
-                _cleanup_retry_at[run] = time.monotonic() + 30
+                if len(_cleanup_retry_at) >= _CLEANUP_CLEAN_MAX:
+                    expired = [k for k, deadline in _cleanup_retry_at.items() if deadline <= now]
+                    for k in expired:
+                        del _cleanup_retry_at[k]
+                stat_cache.keep_recent(_cleanup_retry_at, run, now + 30, _CLEANUP_CLEAN_MAX)
+        else:
+            with _cleanup_lock:
+                _cleanup_retry_at.pop(run, None)
         finally:
             with _cleanup_lock:
                 _cleaning.discard(run)

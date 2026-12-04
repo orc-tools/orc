@@ -93,3 +93,24 @@ def write(path, state, event, *, caller):
     finally:
         with contextlib.suppress(FileNotFoundError):
             os.unlink(temp)
+
+
+def restore(run_dir, items, *, caller):
+    """Put ``items`` back at the front of the run's queue, skipping any whose
+    id is already there: messages handed to a running turn that it never took."""
+    path = Path(run_dir) / "follow-ups.json"
+    with lock(run_dir):
+        try:
+            state = json.loads(path.read_bytes())
+        except (ValueError, FileNotFoundError):
+            state = {}
+        if not isinstance(state, dict):
+            state = {}
+        queued = [item for item in state.get("items") or [] if isinstance(item, dict)]
+        present = {item.get("id") for item in queued}
+        back = [dict(item) for item in items if item.get("id") not in present]
+        if not back:
+            return False
+        state["items"] = back + queued
+        write(path, state, "edit", caller=caller)
+    return True

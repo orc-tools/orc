@@ -2,12 +2,15 @@
 
 Sidebar search and the command palette's "Search runs" match a run's title in
 the browser; this index lets them also find a run by its prompt, plan, answer,
-PR body, evals report or the paths its diff changed. One SQLite FTS5 table holds
-a row per (run, field) and a row per changed path, with the run and the field
-packed into the rowid so a query never reads the text back:
+PR body, evals report, the paths its diff changed, or anything the user or the
+agent wrote in its chat. One SQLite FTS5 table holds a row per (run, field),
+with the run and the field packed into the rowid so a query never reads the
+text back:
 
-    rowid = run_number << 3 | slot      slot 0: the changed paths, one per line
+    rowid = run_number << 16 | slot     slot 0: the changed paths, one per line
                                         slot 1..5: a text field
+                                        slot 6...: chat, one row per pass that
+                                        found new messages
 
 The table is contentless, so the index costs only the token lists, never a
 second copy of the text. Matching is on word starts: every query token must
@@ -15,7 +18,10 @@ prefix-match some word of the run (``"tok"*``), across all its fields.
 
 The index lives under Orc's config directory and is built once per machine in
 the background, then kept current by comparing each source file's mtime and
-size. Only the builder instance (not a preview) may create or rebuild it.
+size. A conversation only grows, so its rows are appended: each pass reads the
+transcript from where the last one stopped, and a live run costs one stat until
+it writes more. Only the builder instance (not a preview) may create or rebuild
+it.
 """
 import json
 import os
@@ -26,20 +32,24 @@ import time
 
 # Bump when the tables or what goes into them change: the builder then drops
 # the old file and indexes every run again, once.
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 TEXT_CAP = 256 * 1024          # bytes read from each text file
 DIFF_SCAN_CAP = 64 * 1024 * 1024  # bytes of diff.patch scanned for headers
 MAX_PATHS = 20000              # changed paths kept per run
+CHAT_CAP = 4 * 1024 * 1024     # characters of chat kept per run
 MIN_QUERY = 3                  # characters, after trimming
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 200
 BATCH = 50                     # runs per write transaction
+CHAT_LOOK_SECONDS = 86400      # how long a run is looked for a conversation it lacks
 
-SLOT_BITS = 3
+SLOT_BITS = 16
 
-# Label keys in priority order; a text field's slot is its index here.
-FIELDS = ("changed", "pr-body", "answer", "plan", "prompt", "evals-report")
+# Label keys in priority order; a text field's slot is its index here. Chat
+# comes last and takes every slot from its index up.
+FIELDS = ("changed", "pr-body", "answer", "plan", "prompt", "evals-report", "chat")
+CHAT_SLOT = FIELDS.index("chat")
 TEXT_SOURCES = (
     ("pr-body", "pr-body.md"),
     ("answer", "answer.md"),
@@ -224,12 +234,18 @@ class RunSearchIndex:
     ``runs_dir`` may be a callable, read on each refresh, so a test that
     patches the server's run store is followed. Nothing touches the disk until
     the first ``refresh``/``refresh_soon``/``search``.
+
+    ``chat`` reads conversations, as ``run_chat`` does:
+    ``search_transcripts(meta, run_dir)`` gives ``[(key, harness, path)]`` and
+    ``message_texts(harness, path, resume)`` gives ``(texts, resume)``. Without
+    it no chat is indexed.
     """
 
-    def __init__(self, runs_dir, db_path, builder=True):
+    def __init__(self, runs_dir, db_path, builder=True, chat=None):
         self._runs_dir = runs_dir
         self.db_path = db_path
         self.builder = builder
+        self.chat = chat
         self._open_lock = threading.Lock()
         self._read_lock = threading.Lock()
         self._write_lock = threading.Lock()
@@ -272,6 +288,12 @@ class RunSearchIndex:
                      " sig TEXT, recency REAL NOT NULL DEFAULT 0)")
         conn.execute("CREATE INDEX runs_recency ON runs (recency)")
         conn.execute("CREATE TABLE paths (run INTEGER PRIMARY KEY, list TEXT NOT NULL)")
+        # Where each run's conversations are and how far each has been read:
+        # the meta.json signature they were found under; per session its
+        # harness, transcript, signature and the reader's resume point; and the
+        # chat rows and characters so far.
+        conn.execute("CREATE TABLE chats (run INTEGER PRIMARY KEY, meta TEXT, files TEXT NOT NULL,"
+                     " rows INTEGER NOT NULL DEFAULT 0, size INTEGER NOT NULL DEFAULT 0)")
         conn.execute("CREATE VIRTUAL TABLE fts USING fts5(body, content='',"
                      " contentless_delete=1, tokenize='unicode61', prefix='2 3')")
         conn.execute("INSERT INTO meta VALUES ('schema', ?)", (str(SCHEMA_VERSION),))
@@ -381,8 +403,10 @@ class RunSearchIndex:
                 self._progress = {"done": 0, "total": len(names)}
             known = {name: (num, sig, recency) for num, name, sig, recency in
                      conn.execute("SELECT num, name, sig, recency FROM runs")}
+            chats = {row[0]: row for row in conn.execute("SELECT * FROM chats")}
             indexed = 0
             pending = 0
+            talks = []  # (recency, num, run_dir, meta_sig) for the chat pass
             for done, name in enumerate(names, 1):
                 run_dir = os.path.join(root, name)
                 sigs = [_stat_sig(os.path.join(run_dir, relative)) for relative in SOURCES]
@@ -390,14 +414,16 @@ class RunSearchIndex:
                 recency = max([s[0] for s in sigs + [meta_sig] if s] or [0]) / 1e9
                 sig = json.dumps(sigs)
                 row = known.get(name)
+                num = row[0] if row else None
                 if row is None or row[1] != sig:
                     # One unreadable run is skipped, and tried again next
                     # pass, rather than costing every run after it.
                     conn.execute("SAVEPOINT run")
                     try:
-                        self._index_run(conn, run_dir, name, row[0] if row else None, sig, recency)
+                        num = self._index_run(conn, run_dir, name, num, sig, recency)
                     except (OSError, ValueError, sqlite3.IntegrityError):
                         conn.execute("ROLLBACK TO run")
+                        num = row[0] if row else None
                     else:
                         indexed += 1
                         pending += 1
@@ -405,6 +431,8 @@ class RunSearchIndex:
                 elif row[2] != recency:
                     conn.execute("UPDATE runs SET recency = ? WHERE num = ?", (recency, row[0]))
                     pending += 1
+                if num is not None and self.chat is not None:
+                    talks.append((recency, num, run_dir, meta_sig))
                 if pending >= BATCH:
                     conn.execute("COMMIT")
                     conn.execute("BEGIN IMMEDIATE")
@@ -420,6 +448,25 @@ class RunSearchIndex:
             if first:
                 conn.execute("INSERT OR REPLACE INTO meta VALUES ('built', ?)", (str(time.time()),))
             conn.execute("COMMIT")
+            # Conversations last, newest first: the files are searchable while
+            # a first build still reads every transcript.
+            self._progress = None
+            conn.execute("BEGIN IMMEDIATE")
+            pending = 0
+            for recency, num, run_dir, meta_sig in sorted(talks, key=lambda talk: -talk[0]):
+                conn.execute("SAVEPOINT chat")
+                try:
+                    if self._index_chat(conn, num, run_dir, meta_sig, recency, chats.get(num)):
+                        pending += 1
+                except Exception:  # noqa: BLE001 - a conversation the reader trips on
+                    # stays as it was and is tried again next pass.
+                    conn.execute("ROLLBACK TO chat")
+                conn.execute("RELEASE chat")
+                if pending >= BATCH:
+                    conn.execute("COMMIT")
+                    conn.execute("BEGIN IMMEDIATE")
+                    pending = 0
+            conn.execute("COMMIT")
             return indexed
         except BaseException:
             if conn.in_transaction:
@@ -434,6 +481,7 @@ class RunSearchIndex:
         conn.execute("DELETE FROM fts WHERE rowid >= ? AND rowid < ?",
                      (low, low + (1 << SLOT_BITS)))
         conn.execute("DELETE FROM paths WHERE run = ?", (num,))
+        conn.execute("DELETE FROM chats WHERE run = ?", (num,))
         conn.execute("DELETE FROM runs WHERE num = ?", (num,))
 
     def _index_run(self, conn, run_dir, name, num, sig, recency):
@@ -441,9 +489,10 @@ class RunSearchIndex:
             num = conn.execute("INSERT INTO runs (name, sig, recency) VALUES (?, ?, ?)",
                                (name, sig, recency)).lastrowid
         else:
+            # The files' rows only: chat rows are kept and appended to.
             low = num << SLOT_BITS
             conn.execute("DELETE FROM fts WHERE rowid >= ? AND rowid < ?",
-                         (low, low + (1 << SLOT_BITS)))
+                         (low, low + CHAT_SLOT))
             conn.execute("DELETE FROM paths WHERE run = ?", (num,))
             conn.execute("UPDATE runs SET sig = ?, recency = ? WHERE num = ?", (sig, recency, num))
         base = num << SLOT_BITS
@@ -457,6 +506,89 @@ class RunSearchIndex:
             rows.append((base + FIELDS.index("changed"), "\n".join(paths)))
             conn.execute("INSERT INTO paths VALUES (?, ?)", (num, json.dumps(paths)))
         conn.executemany("INSERT INTO fts (rowid, body) VALUES (?, ?)", rows)
+        return num
+
+    def _chat_sources(self, run_dir):
+        try:
+            with open(os.path.join(run_dir, "meta.json"), "rb") as handle:
+                meta = json.load(handle)
+        except (OSError, ValueError):
+            return []
+        return self.chat.search_transcripts(meta, run_dir) if isinstance(meta, dict) else []
+
+    def _index_chat(self, conn, num, run_dir, meta_sig, recency, row):
+        """Append what the run's conversations added since the last pass.
+        Returns whether anything was written."""
+        _, meta_key, files, rows, size = row or (num, None, "{}", 0, 0)
+        files = json.loads(files)  # session key -> [harness, path, sig, resume]
+        found = json.dumps(meta_sig)
+        # Transcripts are looked for again only when meta.json changes, or,
+        # while none is known, each pass for a run active in the last day.
+        if found != meta_key or (not files and time.time() - recency < CHAT_LOOK_SECONDS):
+            # A session whose transcript Claude Code has since deleted keeps
+            # its rows and its place.
+            for key, harness, path in self._chat_sources(run_dir):
+                if key in files:
+                    files[key][:2] = [harness, path]
+                else:
+                    files[key] = [harness, path, None, None]
+        reads = []
+        for key, (harness, path, sig, resume) in files.items():
+            current = _stat_sig(path)
+            if current is not None and json.dumps(current) != sig:
+                reads.append((key, current))
+        if not reads:
+            if found != meta_key:
+                self._save_chat(conn, num, found, files, rows, size)
+            return found != meta_key
+        texts = []
+        for key, current in reads:
+            harness, path, _, resume = files[key]
+            before = json.loads(resume) if resume else None
+            got, after = self.chat.message_texts(harness, path, before)
+            if before and after[0] != before[0]:
+                # Another file for the session now (a gzipped archive), read
+                # from its start: so is every other, into rows of their own.
+                return self._reindex_chat(conn, num, found, files)
+            texts += got
+            files[key][2:] = [json.dumps(current), json.dumps(after)]
+        if rows >= (1 << SLOT_BITS) - CHAT_SLOT:
+            return self._reindex_chat(conn, num, found, files)
+        rows, size = self._add_chat(conn, num, texts, rows, size)
+        self._save_chat(conn, num, found, files, rows, size)
+        return True
+
+    def _reindex_chat(self, conn, num, found, files):
+        low = num << SLOT_BITS
+        conn.execute("DELETE FROM fts WHERE rowid >= ? AND rowid < ?",
+                     (low + CHAT_SLOT, low + (1 << SLOT_BITS)))
+        texts = []
+        for key, (harness, path, _, _) in files.items():
+            current = _stat_sig(path)
+            if current is None:
+                files[key][2:] = [None, None]  # gone: its words go with it
+                continue
+            got, after = self.chat.message_texts(harness, path, None)
+            texts += got
+            files[key][2:] = [json.dumps(current), json.dumps(after)]
+        rows, size = self._add_chat(conn, num, texts, 0, 0)
+        self._save_chat(conn, num, found, files, rows, size)
+        return True
+
+    @staticmethod
+    def _add_chat(conn, num, texts, rows, size):
+        text = "\n".join(texts)[:max(0, CHAT_CAP - size)]
+        if text:
+            conn.execute("INSERT INTO fts (rowid, body) VALUES (?, ?)",
+                         ((num << SLOT_BITS) + CHAT_SLOT + rows, text))
+            rows += 1
+            size += len(text)
+        return rows, size
+
+    @staticmethod
+    def _save_chat(conn, num, meta_key, files, rows, size):
+        conn.execute("INSERT OR REPLACE INTO chats VALUES (?, ?, ?, ?, ?)",
+                     (num, meta_key, json.dumps(files), rows, size))
 
     # -- searching ---------------------------------------------------------
 
@@ -518,7 +650,7 @@ class RunSearchIndex:
                     "SELECT rowid FROM fts WHERE fts MATCH ? AND (rowid >> %d) IN"
                     " (SELECT value FROM json_each(?))" % SLOT_BITS, (match, nums)):
                 slots = held.setdefault(rowid >> SLOT_BITS, {})
-                slots.setdefault(rowid & ((1 << SLOT_BITS) - 1), set()).add(index)
+                slots.setdefault(min(rowid & ((1 << SLOT_BITS) - 1), CHAT_SLOT), set()).add(index)
         return [self._label(conn, num, name, tokens, held.get(num, {})) for num, name in rows]
 
     def _label(self, conn, num, name, tokens, slot_tokens):

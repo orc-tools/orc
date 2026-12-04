@@ -3,12 +3,21 @@
 
     orc-escalate --run-dir <run-dir> --reason '<what the user must do>'
     orc-escalate --run-dir <run-dir> --clear
+    orc-escalate --run-dir <run-dir> --reason '<what it waits for>' \
+        --until-merged <run-id-or-branch> [--until-merged ...] [--all]
 
 Escalating keeps the phase, sets status=escalated and records
 {"reason", "phase", "escalatedAt"} under meta.escalation, so the run shows
 the reason as Needs input. --clear sets status=running and drops the record;
 the next gate the run opens (`orc-ui open --gate ...`, or
 `orc-delivery-authority ship`) also clears it. Both log a decisions.jsonl row.
+
+--until-merged is for a blocker that is another run landing on main: the run
+waits instead of escalating (status=running, meta.waitFor, shown as Waiting
+for ... with Continue now and Stop waiting). Orc checks the named runs itself
+and resumes this one with a prompt once any of them (every one with --all)
+has merged, or escalates it when that can no longer happen. --clear also
+ends a wait.
 
 A merge conflict and an orc-ship-hold hold own their own escalation and are
 refused here: resolve the conflict, or reopen Ship to release the hold.
@@ -24,12 +33,16 @@ import sys
 
 BIN = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(BIN.parent / "ui"))
+import conflict_clear  # noqa: E402
 from delivery_record import DeliveryError, meta_lock, now, read_meta  # noqa: E402
 from run_lifecycle import write_meta
+import needs_you_check  # noqa: E402
+import run_wait  # noqa: E402
 
 
 MAX_REASON = 300
 ESCALATABLE = {"running", "awaiting-gate"}
+WAITABLE = {"running", "escalated"}
 
 
 class EscalateError(Exception):
@@ -54,19 +67,84 @@ def escalate(meta, reason):
     status = meta.get("status")
     existing = meta.get("escalation")
     if status == "escalated":
+        # Re-raising answers Orc's check that a stale ask still stands.
+        checked = needs_you_check.settle(meta)
         if not isinstance(existing, dict):
-            raise EscalateError("run is already escalated for another reason; "
-                                "clear it with --clear first")
-        if existing.get("reason") == reason:
+            if not checked:
+                raise EscalateError("run is already escalated for another reason; "
+                                    "clear it with --clear first")
+            existing = {"phase": meta.get("phase"), "escalatedAt": now()}
+            meta.pop("escalationReason", None)
+        if existing.get("reason") == reason and not checked:
             return False
         meta["escalation"] = {**existing, "reason": reason}
         return True
     if status not in ESCALATABLE:
         raise EscalateError("run is %s; only a running run or one at a gate can be escalated"
                             % status)
+    meta.pop(run_wait.KEY, None)
     meta["status"] = "escalated"
     meta["escalation"] = {"reason": reason, "phase": meta.get("phase"), "escalatedAt": now()}
     return True
+
+
+def wait(meta, reason, runs, need):
+    """Park the run until `runs` merge. Return True when meta changed."""
+    if meta.get("route") == "orchestration-worker":
+        raise EscalateError("a delegated worker reports blockers through task_complete")
+    refusal = owned_elsewhere(meta)
+    if refusal:
+        raise EscalateError(refusal)
+    if meta.get("status") not in WAITABLE:
+        raise EscalateError("run is %s; only a running or escalated run can wait"
+                            % meta.get("status"))
+    existing = meta.get(run_wait.KEY)
+    record = run_wait.record(reason, runs, need, now())
+    if (meta.get("status") == "running" and isinstance(existing, dict)
+            and {key: existing.get(key) for key in ("reason", "need", "runs")}
+            == {key: record[key] for key in ("reason", "need", "runs")}):
+        return False
+    meta.pop("escalation", None)
+    meta.pop("escalationReason", None)
+    meta["status"] = "running"
+    meta[run_wait.KEY] = record
+    return True
+
+
+def resolve_runs(runs_dir, own_id, values):
+    """Each --until-merged value as {"runId", "title"}: a run id, or the
+    branch of a run in the same runs folder."""
+    found, by_branch = [], None
+    for value in values:
+        value = value.strip()
+        run_id = value if value and (runs_dir / value / "meta.json").is_file() else None
+        if run_id is None:
+            if by_branch is None:
+                by_branch = {}
+                for path in sorted(runs_dir.glob("*/meta.json")):
+                    try:
+                        branch = json.loads(path.read_text()).get("branch")
+                    except (OSError, ValueError, AttributeError):
+                        continue
+                    if isinstance(branch, str) and branch:
+                        by_branch.setdefault(branch, []).append(path.parent.name)
+            matches = [match for match in by_branch.get(value, []) if match != own_id]
+            if len(matches) != 1:
+                raise EscalateError("%s names %s run" % (
+                    value, "no" if not matches else "more than one"))
+            run_id = matches[0]
+        if run_id == own_id:
+            raise EscalateError("a run cannot wait for itself")
+        if any(row["runId"] == run_id for row in found):
+            continue
+        try:
+            title = json.loads((runs_dir / run_id / "meta.json").read_text()).get("title")
+        except (OSError, ValueError, AttributeError):
+            title = None
+        found.append({"runId": run_id, "title": " ".join(str(title or run_id).split())[:80]})
+    if len(found) > run_wait.MAX_RUNS:
+        raise EscalateError("wait for at most %d runs" % run_wait.MAX_RUNS)
+    return found
 
 
 def clear(meta):
@@ -74,7 +152,9 @@ def clear(meta):
     refusal = owned_elsewhere(meta)
     if refusal and meta.get("status") == "escalated":
         raise EscalateError(refusal)
-    changed = meta.pop("escalation", None) is not None
+    changed = meta.pop(run_wait.KEY, None) is not None
+    changed = meta.pop(needs_you_check.KEY, None) is not None or changed
+    changed = meta.pop("escalation", None) is not None or changed
     # Older runs wrote this reason by hand.
     changed = meta.pop("escalationReason", None) is not None or changed
     if meta.get("status") == "escalated":
@@ -90,7 +170,16 @@ def main(argv=None):
     action.add_argument("--reason", help="one line: what the user must do or decide")
     action.add_argument("--clear", action="store_true",
                         help="resume the run once the blocker is gone")
+    parser.add_argument("--until-merged", action="append", default=[], metavar="RUN",
+                        help="wait for this run (id or branch) to merge into main instead "
+                             "of escalating; repeat for several")
+    parser.add_argument("--all", action="store_true",
+                        help="with --until-merged: wait for every run, not the first")
     args = parser.parse_args(argv)
+    if (args.until_merged or args.all) and args.reason is None:
+        parser.error("--until-merged needs --reason")
+    if args.all and not args.until_merged:
+        parser.error("--all needs --until-merged")
 
     reason = None
     if args.reason is not None:
@@ -102,20 +191,35 @@ def main(argv=None):
 
     run_dir = args.run_dir.expanduser().resolve()
     meta_path = run_dir / "meta.json"
+    if args.clear:
+        # A branch that took main in since its merge conflict clears it here.
+        # When it cannot, its reason goes beside the refusal below.
+        cleared, message = conflict_clear.try_clear(run_dir)
+        if message:
+            print("orc-escalate: %s" % message, file=sys.stdout if cleared else sys.stderr)
     try:
+        runs = (resolve_runs(run_dir.parent, run_dir.name, args.until_merged)
+                if args.until_merged else None)
         with meta_lock(run_dir.parent, read_meta(meta_path)):
             meta = read_meta(meta_path)
-            changed = clear(meta) if args.clear else escalate(meta, reason)
+            changed = (clear(meta) if args.clear
+                       else wait(meta, reason, runs, "all" if args.all else "any") if runs
+                       else escalate(meta, reason))
             if changed:
                 write_meta(meta_path, meta, caller="orc-escalate")
     except (EscalateError, DeliveryError, OSError, ValueError) as exc:
         print("orc-escalate: %s" % exc, file=sys.stderr)
         return 1
 
+    if changed and reason and not runs and not args.clear:
+        print("orc-escalate: if this waits on another run merging into main, use "
+              "--until-merged <run-id-or-branch> so Orc resumes the run itself", file=sys.stderr)
     if changed:
         subprocess.run(
             [str(BIN / "orc-decision"), str(run_dir), "--phase", str(meta.get("phase") or "build"),
-             "--decision", "Escalated: %s" % reason if reason else "Resumed after escalation",
+             "--decision", ("Waiting for %s to merge: %s" % (run_wait.titles(runs), reason)
+                            if runs else "Escalated: %s" % reason if reason
+                            else "Resumed after escalation"),
              "--why", "orc-escalate"],
             capture_output=True, check=False)
     print(json.dumps({
@@ -123,6 +227,7 @@ def main(argv=None):
         "phase": meta.get("phase"),
         "status": meta.get("status"),
         "escalation": meta.get("escalation"),
+        "waitFor": meta.get(run_wait.KEY),
         "changed": changed,
     }))
     return 0

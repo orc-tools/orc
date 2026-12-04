@@ -1,9 +1,11 @@
 // orc-ui: the right-click menu on a row of a run's Assets tab: open the file
-// in its app, show it in Finder, copy its path, rename it or delete it.
-// Finder and the file are on the Mac that runs Orc, so a phone or a linked
-// laptop keeps the browser's own menu.
+// in its app, show it in Finder, copy its path, rename it or delete it. The
+// run header's button for one of the run's HTML documents gets the same menu,
+// with Save to Downloads, and its rename or delete is committed on the run's
+// branch. Finder and the file are on the Mac that runs Orc, so a phone or a
+// linked laptop keeps the browser's own menu.
 
-import { $, announce, esc, showToast, toast } from './core.js';
+import { $, announce, esc, runById, showToast, toast } from './core.js';
 import { bindContextMenu, hideContextMenu, placeContextMenu } from './context-menu.js';
 import { checkoutPathOnDisk, revealInFileManagerLabel } from './finder.js';
 
@@ -35,10 +37,11 @@ function assetHome(run, asset) {
   return { runId: run.id, place: 'checkout', onDisk: checkoutPathOnDisk(run, asset.path) };
 }
 
+// A document's actions are serve.py's `-doc` ones.
 async function postAsset(home, path, action, extra = {}) {
   const response = await fetch(`/api/runs/${encodeURIComponent(home.runId)}/asset`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ action, place: home.place, path, ...extra }),
+    body: JSON.stringify({ action: home.doc ? `${action}-doc` : action, place: home.place, path, ...extra }),
   });
   const result = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(result.error || 'Orc is not answering');
@@ -66,6 +69,65 @@ function assetRows(run, asset, hooks) {
   ].filter(Boolean);
 }
 
+// A merged run's document is on the main checkout's branch, which Orc never
+// commits to, so it is only opened, saved, shown and copied; so is one while
+// the run merges, and one the base already had (serve.py's `htmlDocsNew`).
+function docRows(run, path) {
+  const status = run.meta?.status;
+  const merged = ['merged', 'merged-to-parent'].includes(status);
+  const changeable = !merged && !['merging', 'merging-to-parent'].includes(status)
+    && (run.meta?.htmlDocsNew || []).includes(path);
+  const main = run.meta?.mainRepoPath;
+  const onDisk = merged && main ? `${main.replace(/\/$/, '')}/${path}` : checkoutPathOnDisk(run, path);
+  const home = { runId: run.id, place: 'checkout', onDisk, doc: true };
+  const asset = { path };
+  return [
+    { label: 'Open in browser', run: () => postAsset(home, path, 'open') },
+    { label: 'Save to Downloads', run: async () => {
+      const { name } = await postAsset(home, path, 'save');
+      toast(`Saved ${name}`, { tone: 'success', description: 'Downloads' });
+    } },
+    { label: revealInFileManagerLabel(), run: () => postAsset(home, path, 'reveal') },
+    { label: 'Copy path', copy: onDisk || path, copied: 'Copied path' },
+    changeable && { separator: true },
+    changeable && { label: 'Rename…', dialog: true, run: () => openRename(run, asset, home, docHooks) },
+    changeable && { label: 'Delete…', dialog: true, danger: true, run: () => openDelete(run, asset, home, docHooks) },
+  ].filter(Boolean);
+}
+
+// The header redraws from the run list, which reads the branch's new diff:
+// activity.js fetches it again on `orc:runs-stale`, then calls `then`.
+const refreshRuns = then => document.dispatchEvent(new CustomEvent('orc:runs-stale', { detail: { then } }));
+const docHooks = {
+  // The renamed button takes focus once the header, redrawn from the
+  // refreshed list, names it.
+  renamed: (asset, to) => refreshRuns(() => focusDocWhenDrawn(to)),
+  deleted: () => refreshRuns(),
+  focusAsset: path => {
+    // A deleted document has no button left to go back to.
+    if (path) document.querySelector(`[data-open-doc="${CSS.escape(path)}"]`)?.focus({ preventScroll: true });
+  },
+};
+
+// The header draws the renamed button some time after the list refreshes. It
+// takes focus then, unless the user has moved focus somewhere meanwhile.
+function focusDocWhenDrawn(path) {
+  const find = () => document.querySelector(`[data-open-doc="${CSS.escape(path)}"]`);
+  const focus = chip => {
+    if (document.activeElement === document.body || !document.activeElement) chip.focus({ preventScroll: true });
+  };
+  const chip = find();
+  if (chip) return focus(chip);
+  const watch = new MutationObserver(() => {
+    const drawn = find();
+    if (!drawn) return;
+    watch.disconnect();
+    focus(drawn);
+  });
+  watch.observe(document.body, { childList: true, subtree: true });
+  setTimeout(() => watch.disconnect(), 5000);
+}
+
 function closeAssetMenu({ refocus = false } = {}) {
   const target = assetMenuTarget;
   if (!target) return;
@@ -76,8 +138,12 @@ function closeAssetMenu({ refocus = false } = {}) {
 
 // `refocus` hands focus back to the row, which a redraw may have replaced.
 export function openAssetMenu(item, run, asset, x, y, hooks) {
-  const rows = assetRows(run, asset, hooks);
-  assetMenuTarget = { rows, refocus: () => hooks.focusAsset(asset.path) };
+  showMenu(item, x, y, assetRows(run, asset, hooks), () => hooks.focusAsset(asset.path), 'Asset actions');
+}
+
+function showMenu(item, x, y, rows, refocus, label) {
+  assetMenuTarget = { rows, refocus };
+  assetMenu.setAttribute('aria-label', label);
   assetMenu.innerHTML = rows.map((row, index) => (row.separator
     ? '<div role="separator"></div>'
     : `<button type="button" role="menuitem" data-row="${index}" tabindex="-1"${row.danger ? ' class="is-danger"' : ''}><span class="run-menu-label">${esc(row.label)}</span></button>`)).join('');
@@ -98,7 +164,20 @@ assetMenu.addEventListener('click', event => {
 });
 
 bindContextMenu(assetMenu, closeAssetMenu);
+
+// The run header's document button (artifact.js); its click opens the
+// document (qa-launch.js).
+document.addEventListener('contextmenu', event => {
+  const chip = event.target.closest?.('[data-open-doc]');
+  const run = chip && assetsMenuAvailable() && runById(chip.dataset.runId);
+  if (!run) return;
+  event.preventDefault();
+  const path = chip.dataset.openDoc;
+  showMenu(chip, event.clientX, event.clientY, docRows(run, path), () => docHooks.focusAsset(path), 'Document actions');
+});
 for (const gesture of ['wheel', 'touchmove']) document.addEventListener(gesture, () => closeAssetMenu(), { passive: true });
+
+const committedOn = run => `Committed on ${run.meta?.branch || 'the run’s branch'}`;
 
 function showRenameStatus(message, error = false) {
   renameStatus.textContent = message;
@@ -108,6 +187,7 @@ function showRenameStatus(message, error = false) {
 function openRename(run, asset, home, hooks) {
   const [stem, extension] = splitName(asset.path.split('/').pop());
   assetDialogTarget = { run, asset, home, hooks, returnPath: asset.path };
+  renameDialog.setAttribute('heading', home.doc ? 'Rename document' : 'Rename asset');
   renameInput.value = stem;
   renameInput.disabled = false;
   renameSave.disabled = false;
@@ -140,6 +220,7 @@ renameForm.addEventListener('submit', async event => {
     // The file is renamed even when the dialog closed while it waited.
     target.hooks.renamed(target.asset, path);
     announce(`Renamed to ${path.split('/').pop()}`);
+    if (target.home.doc) toast(`Renamed to ${path.split('/').pop()}`, { tone: 'success', description: committedOn(target.run) });
     if (assetDialogTarget !== target) return;
     target.returnPath = path;
     renameDialog.close();
@@ -155,8 +236,10 @@ renameForm.addEventListener('submit', async event => {
 function openDelete(run, asset, home, hooks) {
   assetDialogTarget = { run, asset, home, hooks, returnPath: asset.path };
   const toTrash = !window.ORC_INSTANCE?.windows;
+  deleteDialog.setAttribute('heading', home.doc ? 'Delete document?' : 'Delete asset?');
   $('asset-delete-name').textContent = asset.path.split('/').pop();
-  $('asset-delete-where').textContent = toTrash ? ' moves to the Trash.' : ' will be permanently deleted.';
+  $('asset-delete-where').textContent = (toTrash ? ' moves to the Trash' : ' will be permanently deleted')
+    + (home.doc ? ', and the run’s branch commits its removal.' : '.');
   deleteConfirm.textContent = toTrash ? 'Move to Trash' : 'Delete';
   deleteConfirm.disabled = false;
   deleteDialog.show();
@@ -172,7 +255,8 @@ deleteConfirm.addEventListener('click', async () => {
     const { deleted } = await postAsset(target.home, target.asset.path, 'delete');
     target.returnPath = null;
     target.hooks.deleted(target.asset);
-    toast(deleted === 'trash' ? `Moved ${name} to the Trash` : `Deleted ${name}`, { tone: 'success' });
+    toast(deleted === 'trash' ? `Moved ${name} to the Trash` : `Deleted ${name}`,
+      { tone: 'success', description: target.home.doc ? committedOn(target.run) : undefined });
   } catch (error) {
     toast(`Could not delete ${name}`, { tone: 'error', description: error.message });
   }

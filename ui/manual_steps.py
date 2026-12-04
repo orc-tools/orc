@@ -3,11 +3,12 @@
 A run's agent records each one with ``bin/orc-manual-step add``: a deploy, a
 migration, a database to start. The run's Chat lists them with the exact
 command to paste, and orc-ui refuses to settle the run until every step is
-ticked. They are kept in the run's ``manual-steps.json``.
+ticked as done or skipped. A skipped step stays on the list as a record that
+it was not done. They are kept in the run's ``manual-steps.json``.
 
 A done run's PR body ``Follow-up:`` items join the list once, as steps of kind
 ``follow-up``: Chat offers each as a run to start. Starting that run ticks the
-step, and ticking one by hand dismisses it. Each run started from a follow-up
+step, and skipping one drops it. Each run started from a follow-up
 is noted on its step, so Chat links to that run instead of offering another.
 """
 from __future__ import annotations
@@ -30,6 +31,10 @@ DETAIL_MAX = 600
 STEPS_MAX = 20
 FOLLOW_UP_PREFIX = "Follow-up: "
 RUNS_PER_STEP = 10
+STATES = ("open", "done", "skipped")
+# A step in neither of these states, such as one saved with no state, still
+# holds the run.
+CLOSED = ("done", "skipped")
 
 
 class StepError(ValueError):
@@ -75,10 +80,14 @@ def steps(run_dir):
     return _items(_load(run_dir))
 
 
+def is_open(item):
+    return item.get("state") not in CLOSED
+
+
 def open_count(run_dir):
     if not os.path.exists(os.path.join(run_dir, STEPS_FILE)):
         return 0
-    return sum(item.get("state") != "done" for item in steps(run_dir))
+    return sum(is_open(item) for item in steps(run_dir))
 
 
 def add(run_dir, title, command="", detail="", follow_up=False):
@@ -95,7 +104,7 @@ def add(run_dir, title, command="", detail="", follow_up=False):
     with _locked(run_dir, LOCK_FILE):
         items = steps(run_dir)
         for item in items:
-            if (item.get("state") != "done" and item["title"] == title
+            if (is_open(item) and item["title"] == title
                     and item.get("command", "") == command):
                 return item
         if len(items) >= STEPS_MAX:
@@ -115,18 +124,27 @@ def _find(items, step_id):
     return item
 
 
-def set_done(run_dir, step_id, done, by="user"):
+def set_state(run_dir, step_id, state, by="user"):
+    """Mark a step open, done or skipped. Skipped means the user dropped it
+    without doing it; it stays listed but no longer holds the run."""
+    if state not in STATES:
+        raise StepError("A step is open, done or skipped.")
     with _locked(run_dir, LOCK_FILE):
         items = steps(run_dir)
         item = _find(items, step_id)
-        if done:
-            item.update(state="done", doneAt=_now(), doneBy=by)
-        else:
-            item["state"] = "open"
-            for key in ("doneAt", "doneBy", "run"):
-                item.pop(key, None)
+        for key in ("doneAt", "doneBy", "run", "skippedAt"):
+            item.pop(key, None)
+        item["state"] = state
+        if state == "done":
+            item.update(doneAt=_now(), doneBy=by)
+        elif state == "skipped":
+            item["skippedAt"] = _now()
         _save(run_dir, items)
         return item
+
+
+def set_done(run_dir, step_id, done, by="user"):
+    return set_state(run_dir, step_id, "done" if done else "open", by=by)
 
 
 def remove(run_dir, step_id):
@@ -205,7 +223,7 @@ def tick_started_follow_ups(runs_dir, run_id, prompt):
         with _locked(run_dir, LOCK_FILE):
             items = steps(run_dir)
             started = [item for item in items if item.get("kind") == "follow-up"
-                       and item.get("state") != "done" and item.get("task")
+                       and is_open(item) and item.get("task")
                        and re.search(re.escape(FOLLOW_UP_PREFIX + item["task"]) + r"[ \t]*$",
                                      prompt, re.MULTILINE)]
             if not started:

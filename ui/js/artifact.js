@@ -6,13 +6,12 @@ import { readScroll, saveScroll } from './artifact-load.js';
 import { loadFile } from './artifact-content.js';
 import { byPeople, prChipContent, resolvePrUrls } from './pr-badge.js';
 import { harnessMark, LINEAR_MARK_SVG, SLACK_MARK_SVG } from './agent-marks.js';
-import { $, CHAT_KEY, CLARIFICATION_PAGE, LABELS, PLANNING_PAGE, calendarAvailable, deliveryTagHtml, serversTaskTagHtml, DECISION_FILES, GEAR_ICON, SOURCE_LABELS, announce, artifactPageUnloading, canonicalPhase, captureFocus, currentArtifactLoad, doneSettled, esc, flashcardMeeting, flashcardWhen, hasOwnedLivePane, hideTabHoverIndicator, isFinalReady, isHeadlessRun, isMergedToParent, isPlanBuiltInRun, isPlanningRun, isPresentReady, isQuestionRun, isShipReady, mediaSignature, moveTabHoverIndicator, moveTabIndicator, prPushPending, prRepliesPending, pullRequestKey, renderedArtifactKey, requestedArtifactKey, restoreFocus, restoreTabIndicator, reviewParent, runLinkBadges, runTimesHtml, runs, setCurrentArtifactLoad, setRenderedArtifactKey, setRequestedArtifactKey, versionLabel, CONTROL_KEY, PR_BODY_RE, linkedMarkdownTab, tabsFor } from './core.js';
-import { q } from './diff.js';
+import { $, CHAT_KEY, CLARIFICATION_PAGE, LABELS, PLANNING_PAGE, calendarAvailable, deliveryTagHtml, serversTaskTagHtml, DECISION_FILES, GEAR_ICON, SOURCE_LABELS, announce, artifactPageUnloading, canonicalPhase, captureFocus, currentArtifactLoad, doneSettled, esc, flashcardMeeting, flashcardWhen, hasOwnedLivePane, hideTabHoverIndicator, isFinalReady, isMergedToParent, isPlanBuiltInRun, isPlanningRun, isPresentReady, isQuestionRun, isShipReady, mediaSignature, moveTabHoverIndicator, moveTabIndicator, prPushPending, prRepliesPending, pullRequestKey, renderedArtifactKey, requestedArtifactKey, restoreFocus, restoreTabIndicator, reviewParent, runById, runLinkBadges, runTimesHtml, runs, setCurrentArtifactLoad, setRenderedArtifactKey, setRequestedArtifactKey, versionLabel, CONTROL_KEY, PR_BODY_RE, linkedMarkdownTab, tabsFor } from './core.js';
 import { followOpenRun, groupedPlanBuild, renderList } from './filters.js';
 import { dismissSidebarEvent } from './sidebar-edge-cue.js';
 import { renderCodexQuestions } from './pending-questions.js';
-import { TERMINAL_ICON, isTerminalOpen } from './terminal.js';
-import { DIFF_ICON, isDiffPanelOpen, sidePanelAvailable, syncDiffPanel } from './diff-panel.js';
+import { TERMINAL_ICON, isTerminalOpen } from './secondary-screens.js';
+import { DIFF_ICON, answerTabShown, isDiffPanelOpen, sidePanelAvailable, syncDiffPanel } from './diff-panel.js';
 import { amAskHolds, markSentQuestions, openAnswerMode, questionsPending, releaseSentQuestions, settleSentQuestions, syncAnswerCard, syncAnswerMode } from './answer-mode.js';
 import { landingTab, recordPlanReveal, revealedMeta } from './plan-reveal.js';
 import { selectReview } from './review-panel.js';
@@ -26,7 +25,7 @@ import { MCP_KEY, mcpMounted, mcpTabAvailable, unmountMcp, updateMcpRun } from '
 import { REVIEW_KEY, loadPrReview, prDraftFile, reviewTabAvailable } from './pr-review-card.js';
 import { reviewTabMounted, unmountReviewTab, updateReviewTab } from './pr-review-tab.js';
 import { handPlanPageOver, planPageMounted, planPageShows, unmountPlanPage, updatePlanPage } from './plan-page.js';
-import { pullRequestQa, qaAvailable } from './qa-launch.js';
+import { pullRequestQa, qaAvailable, runDocs } from './qa-launch.js';
 import { renderEmptyStateSlot, renderThemeTabBar } from './theme-components.js';
 
 // A checklist: the QA window's steps.
@@ -181,13 +180,16 @@ function lifecycleTabs(meta, tabs, chat) {
 }
 
 // The title keeps clear of the run tools in the header's corner, which are as
-// wide as their buttons and the side panel button's label make them. With the
-// side panel open a cut title shows itself whole on hover. Each render
-// replaces the title and may replace the tools, so watch the new nodes.
+// wide as their buttons and the side panel button's label make them, and on a
+// phone on its side of the tabs beside them too. With the side panel open a
+// cut title shows itself whole on hover. Each render replaces the title and
+// may replace the tools, so watch the new nodes.
 const runTitleRoom = typeof ResizeObserver === 'function' ? new ResizeObserver(fitRunTitle) : null;
 function fitRunTitle() {
   const tools = $('links').querySelector('.run-tools');
-  if (tools?.offsetWidth) $('head').style.setProperty('--run-tools-width', `${Math.ceil(tools.getBoundingClientRect().width)}px`);
+  const shell = $('head').parentElement;
+  if (tools?.offsetWidth) shell.style.setProperty('--run-tools-width', `${Math.ceil(tools.getBoundingClientRect().width)}px`);
+  shell.style.setProperty('--run-tabs-width', `${Math.ceil($('tabs').getBoundingClientRect().width)}px`);
   const text = $('title').querySelector('.run-title-text');
   if (text) text.title = text.scrollWidth > text.clientWidth ? text.textContent : '';
 }
@@ -202,7 +204,7 @@ function watchRunTitleRoom() {
   fitRunTitle();
   if (!runTitleRoom) return;
   runTitleRoom.disconnect();
-  for (const node of [$('title'), $('title').querySelector('.run-title-text'), $('links').querySelector('.run-tools')]) {
+  for (const node of [$('title'), $('title').querySelector('.run-title-text'), $('links').querySelector('.run-tools'), $('tabs')]) {
     if (node) runTitleRoom.observe(node);
   }
 }
@@ -400,14 +402,14 @@ function paintRunTimes(run) {
 setInterval(() => {
   if ($('tabs').hidden) return;
   const id = decodeURIComponent(location.hash.slice(1).split('/')[0] || '');
-  paintRunTimes(runs.find(r => r.id === id));
+  paintRunTimes(runById(id));
 }, 30000);
 
 // The run openRun is fetching a fresh list for, so a repaint of the empty slot
 // keeps saying it is loading.
 let loadingRunId = null;
 export function openRun(id, file, opts) {
-  const run = runs.find(r => r.id === id);
+  const run = typeof runById === 'function' ? runById(id) : runs.find(r => r.id === id);
   // A plan paired with its build shows as the build: its links, and a plan
   // page still open when Start work's build arrives, move to the build's
   // same tab. location.replace tells every hash listener, the terminal too.
@@ -453,8 +455,10 @@ export function openRun(id, file, opts) {
     return;
   }
   const focus = captureFocus();
-  document.querySelectorAll('.run').forEach(el =>
-    el.classList.toggle('active', el.dataset.id === id));
+  if (!opts?.sidebarActivated) {
+    document.querySelectorAll('.run').forEach(el =>
+      el.classList.toggle('active', el.dataset.id === id));
+  }
   followOpenRun(id);
   dismissSidebarEvent(id);
   $('empty').hidden = true;
@@ -471,7 +475,7 @@ export function openRun(id, file, opts) {
   }
   const meta = revealedMeta(run);
   const paths = run.files.map(f => f.path);
-  const { header, badges, state } = presentRun({ ...run, meta });
+  const { header, badges } = presentRun({ ...run, meta });
   const answered = badges.answered;
   // decisions.md/.log lost their tab — links minted back then (chat logs, skill
   // docs) land on Run Control, where the trail now lives, instead of silently
@@ -507,9 +511,11 @@ export function openRun(id, file, opts) {
   if (recapLink) { file = CHAT_KEY; revealDiffPanel('pr'); }
   const evalsLink = meta.route === 'evals' && file === '__evals__';
   if (evalsLink) file = EVALS_REPORT;
+  // The Chat already shows the answer; only an answer the Chat cannot show
+  // whole opens the panel's Answer tab.
   if (answered && file === 'answer.md' && chatTabAvailable(run)) {
     file = null;
-    revealDiffPanel('answer');
+    if (answerTabShown(run)) revealDiffPanel('answer');
   }
   // The living diagram and the tech doc have no tab of their own; a link to
   // either opens the panel's view.
@@ -526,10 +532,12 @@ export function openRun(id, file, opts) {
     : ` <span class="settings-version" aria-label="Release ${esc(meta.releaseVersion)}">${esc(meta.releaseVersion)}</span>`;
   const deliveryTag = deliveryTagHtml(meta, { files: paths });
   const serversTag = serversTaskTagHtml(meta);
-  $('title').innerHTML = `<span class="run-title-text">${esc(meta.title || run.id)}</span>`
+  const titleHtml = `<span class="run-title-text">${esc(meta.title || run.id)}</span>`
     + (serversTag ? ` ${serversTag}` : '')
     + releaseBadge
     + (deliveryTag ? ` ${deliveryTag}` : '');
+  const titleChanged = $('title').innerHTML !== titleHtml;
+  if (titleChanged) $('title').innerHTML = titleHtml;
   $('title').title = run.id;
   // Keep the header as a compact launch strip. Metadata and lifecycle
   // controls remain directly reachable from the selected run's settings cog.
@@ -576,7 +584,11 @@ export function openRun(id, file, opts) {
   }
   // One chip per app the run's worktree serves, running or not, then MCP.
   if (!answered) links.push(...appChipsHtml(run));
-  if (!answered && qaAvailable(run)) {
+  // A run that only made HTML documents offers them in place of QA.
+  const docs = answered ? [] : runDocs(run);
+  if (docs.length) {
+    links.push(...docs.map(path => `<button type="button" class="qa-chip doc-chip" data-run-id="${esc(id)}" data-open-doc="${esc(path)}" title="Open ${esc(path)} in your default browser">Open ${esc(path.split('/').pop())} ↗</button>`));
+  } else if (!answered && qaAvailable(run)) {
     // qa-launch.js opens the window; the href is where it lives.
     links.push(`<a class="qa-chip" href="/qa/${encodeURIComponent(id)}" title="Walk through the QA steps in their own window">${QA_ICON}QA</a>`);
   } else {
@@ -656,9 +668,11 @@ export function openRun(id, file, opts) {
   }
   links.push(`<a class="control-chip" href="#${encodeURIComponent(id)}/${CONTROL_KEY}" data-key="${CONTROL_KEY}" aria-label="Run Control" title="Run Control"${file === CONTROL_KEY ? ' aria-current="page"' : ''}>${GEAR_ICON}</a>`);
   links.push('</div>');
-  paintHtml($('links'), links.join(''));
+  const linksHtml = links.join('');
+  const linksChanged = $('links').innerHTML !== linksHtml;
+  if (linksChanged) $('links').innerHTML = linksHtml;
   syncDiffPanel();
-  watchRunTitleRoom();
+  if (titleChanged || linksChanged) watchRunTitleRoom();
   const mergedTarget = meta.mergedIntoBranch || meta.parentBranch || '';
   // Cancelled runs lead with why: the tag beside the title only carries the
   // reason in a tooltip, which is unreachable on the way past. The words come
@@ -715,12 +729,14 @@ export function openRun(id, file, opts) {
     : current === 'recap/recap.html');
   const pq = meta.pendingQuestion && (meta.harness === 'codex' || !(finalStop && finalLive))
     ? meta.pendingQuestion : null;
-  $('pending-q').hidden = !pq;
+  const pendingHost = $('pending-q');
+  pendingHost.hidden = !pq;
   if (meta.harness === 'codex') {
-    renderCodexQuestions($('pending-q'), id, meta, announce, refresh);
+    pendingHost.dataset.pendingSignature = '';
+    renderCodexQuestions(pendingHost, id, meta, announce, refresh);
   } else if (pq) {
-    $('pending-q').classList.remove('codex-questions');
-    $('pending-q').dataset.codexSignature = '';
+    pendingHost.classList.remove('codex-questions');
+    pendingHost.dataset.codexSignature = '';
     // Answering sends a chat turn (or pastes into a live pane), and a one-click
     // pick is only unambiguous when there is a single question; multiple
     // questions keep the plain list and answer through the field.
@@ -729,31 +745,38 @@ export function openRun(id, file, opts) {
       ? (pq.questions[0].options || []) : [];
     // In Chat the composer under the conversation takes the typed answer.
     const typedHere = answerable && current !== CHAT_KEY;
-    $('pending-q').innerHTML =
-      `<div class="pq-head">⏸ Waiting on you in the terminal</div>`
-      + pq.questions.map(q =>
-        `<div class="pq-q">${q.header ? `<b>${esc(q.header)}</b> — ` : ''}${esc(q.question)}</div>`
-        + ((q.options || []).length
-          ? `<ul>${q.options.map(o => `<li>${esc(o.label)}`
-              + (o.description ? ` — ${esc(o.description)}` : '')
-              + (o.preview ? `<pre class="pq-preview">${esc(o.preview)}</pre>` : '')
-              + `</li>`).join('')}</ul>` : '')
-      ).join('')
-      + (picks.length || typedHere
-        ? `<div class="pq-actions">`
-          + picks.map(o =>
-            `<button type="button" class="pq-pick" data-answer="${esc(o.label)}">`
-            + `${esc(o.label)}</button>`).join('')
-          + (typedHere
-            ? `<form class="pq-reply">`
-              + `<label class="sr-only" for="pq-reply-text">Answer in your own words</label>`
-              + `<input id="pq-reply-text" type="text" autocomplete="off"`
-              + ` placeholder="Answer in your own words…">`
-              + `<button type="submit">Send answer</button></form>`
-            : '')
-          + `</div>`
-        : '');
-    if (answerable) wirePendingAnswer(id, $('pending-q'));
+    const pendingSignature = JSON.stringify([id, pq, answerable, typedHere]);
+    if (pendingHost.dataset.pendingSignature !== pendingSignature) {
+      pendingHost.dataset.pendingSignature = pendingSignature;
+      pendingHost.innerHTML =
+        `<div class="pq-head">⏸ Waiting on you in the terminal</div>`
+        + pq.questions.map(q =>
+          `<div class="pq-q">${q.header ? `<b>${esc(q.header)}</b> — ` : ''}${esc(q.question)}</div>`
+          + ((q.options || []).length
+            ? `<ul>${q.options.map(o => `<li>${esc(o.label)}`
+                + (o.description ? ` — ${esc(o.description)}` : '')
+                + (o.preview ? `<pre class="pq-preview">${esc(o.preview)}</pre>` : '')
+                + `</li>`).join('')}</ul>` : '')
+        ).join('')
+        + (picks.length || typedHere
+          ? `<div class="pq-actions">`
+            + picks.map(o =>
+              `<button type="button" class="pq-pick" data-answer="${esc(o.label)}">`
+              + `${esc(o.label)}</button>`).join('')
+            + (typedHere
+              ? `<form class="pq-reply">`
+                + `<label class="sr-only" for="pq-reply-text">Answer in your own words</label>`
+                + `<input id="pq-reply-text" type="text" autocomplete="off"`
+                + ` placeholder="Answer in your own words…">`
+                + `<button type="submit">Send answer</button></form>`
+              : '')
+            + `</div>`
+          : '');
+      if (answerable) wirePendingAnswer(id, pendingHost);
+    }
+  } else {
+    pendingHost.dataset.pendingSignature = '';
+    pendingHost.dataset.codexSignature = '';
   }
 
   // When the URL named no tab we just resolved one from the run's phase — pin it
@@ -854,6 +877,9 @@ export function openRun(id, file, opts) {
 }
 
 let lastRenderedRunTabs = null;
+// The tabs the open run's strip shows, as { id, tabs, current }, for the
+// command palette's Open rows.
+export const renderedRunTabs = () => lastRenderedRunTabs;
 let lastEmptySlotData = null;
 
 function paintRunTabButtons(id, tabs, current) {
@@ -985,24 +1011,40 @@ $('content').addEventListener('scroll', () => {
 // A run in a group names the others beside it: each by its repository, or
 // by its step when the group builds in one, with its PR once it has one, or
 // that it waits. The plan heading the group is not one of them; its steps
-// panel lists the group instead.
+// panel lists the group instead. A run that opened the others but has no
+// branch of its own handed its work on: it reads as where they came from
+// ("From the plan"), not as a peer building in its repository.
 export function runGroupLineHtml(id, meta) {
   const group = runGroupOf(meta);
   if (!group || !group.members.some(member => member.runId === id)) return '';
   const others = group.members.filter(member => member.runId !== id);
   if (!others.length) return '';
   const byStep = group.plan && group.repos < 2;
-  const items = others.map(member => {
-    const label = esc((byStep && Number.isInteger(member.step) ? `step ${member.step}` : member.repo) || member.title || 'run');
-    const name = member.runId
-      ? `<a href="#${encodeURIComponent(member.runId)}" title="${esc(member.title)}">${label}</a>`
-      : `<span title="${esc(member.title)}">${label}</span>`;
-    const extra = member.prUrl
-      ? ` <a class="run-group-pr" href="${esc(member.prUrl)}" target="_blank" rel="noopener" aria-label="${label} PR">PR</a>`
-      : member.state === 'waiting' ? ' <span class="run-group-wait">waiting</span>' : '';
-    return `<span class="run-group-member">${name}${extra}</span>`;
-  });
-  return `<span class="run-group-line" data-part="run-group-line">With ${items.join('<span aria-hidden="true"> · </span>')}</span>`;
+  const ownTitle = meta?.title || '';
+  // The hover says what the label does not: the title only when it differs
+  // from this run's own, then the repository.
+  const hover = member => esc([member.title !== ownTitle && member.title,
+    member.repo && `${member.repo} repository`,
+    member.handedOff && 'no changes of its own'].filter(Boolean).join(' · '));
+  const link = (member, label) => member.runId
+    ? `<a href="#${encodeURIComponent(member.runId)}" title="${hover(member)}">${label}</a>`
+    : `<span title="${hover(member)}">${label}</span>`;
+  const sep = '<span aria-hidden="true"> · </span>';
+  const parts = [];
+  const source = others.find(member => member.opener && member.handedOff);
+  if (source) parts.push(`<span class="run-group-member">From ${link(source, source.planBuilt ? 'the plan' : 'the run that opened it')}</span>`);
+  const peers = others.filter(member => member !== source);
+  if (peers.length) {
+    const items = peers.map(member => {
+      const label = esc((byStep && Number.isInteger(member.step) ? `step ${member.step}` : member.repo) || member.title || 'run');
+      const extra = member.prUrl
+        ? ` <a class="run-group-pr" href="${esc(member.prUrl)}" target="_blank" rel="noopener" aria-label="${label} PR">PR</a>`
+        : member.state === 'waiting' ? ' <span class="run-group-wait">waiting</span>' : '';
+      return `<span class="run-group-member">${link(member, label)}${extra}</span>`;
+    });
+    parts.push(`With ${items.join(sep)}`);
+  }
+  return `<span class="run-group-line" data-part="run-group-line">${parts.join(sep)}</span>`;
 }
 
 bindRunNavigation(openRun);

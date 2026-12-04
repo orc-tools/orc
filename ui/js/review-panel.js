@@ -1,11 +1,12 @@
-import { $, CHAT_KEY, esc, fileUrl, reviewsForRun, runState, runStateTagHtml } from './core.js';
+import { $, CHAT_KEY, esc, fileUrl, keepRecent, reviewsForRun, runState, runStateTagHtml } from './core.js';
 
+const SELECTED_REVIEWS_MAX = 64;
 const selectedReviews = new Map();
 let reviewPanelKey = null;
 let reviewControlsKey = null;
 
 export function selectReview(parentId, reviewId) {
-  selectedReviews.set(parentId, reviewId);
+  keepRecent(selectedReviews, parentId, reviewId, SELECTED_REVIEWS_MAX);
 }
 
 export function showReviewPanel(run) {

@@ -120,6 +120,8 @@ LOCAL_HELPERS = {
     # Changes only chat_settings.SETTINGS, on this machine, with Undo.
     "orc-setting": ("list", "set"),
     "orc-ship-hold": (),
+    # Reads git; --stamp writes only the run's shots/manifest.json.
+    "orc-shots-stale": (),
     "orc-split-children": (),
     "orc-sync-main": (),
     "orc-test-select": (),

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Merge a repository's default branch into a live Build worktree, regenerate
-configured generated files, and reset `buildBaseCommit` to the merged `main` tip.
+"""Merge a repository's default branch into a live Build worktree, or one
+waiting at local Ship review, regenerate configured generated files, and reset
+`buildBaseCommit` to the merged `main` tip.
 """
 from __future__ import annotations
 
@@ -12,6 +13,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
 import collision_radar  # noqa: E402
+import conflict_clear  # noqa: E402
 
 
 def resolve_run_dir(run_dir: Path | None, run_id: str | None) -> Path:
@@ -22,6 +24,14 @@ def resolve_run_dir(run_dir: Path | None, run_id: str | None) -> Path:
         raise SystemExit("orc-sync-main: pass --run-dir <path> or <run-id>")
     runs_root = Path(os.environ.get("ORC_RUNS_DIR", "~/.orc/runs")).expanduser().resolve()
     return (runs_root / env_id).resolve()
+
+
+def at_ship_review(run_dir: Path) -> bool:
+    try:
+        meta = json.loads((run_dir / "meta.json").read_text())
+    except (OSError, ValueError):
+        return False
+    return isinstance(meta, dict) and meta.get("phase") == "ship-review"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -42,6 +52,11 @@ def main(argv: list[str] | None = None) -> int:
         config_dir=config_dir,
     )
     state = result.get("state")
+    if state in ("synced", "reset-base", "up-to-date"):
+        # The branch now holds main, so a merge conflict it was held by is gone.
+        cleared, message = conflict_clear.try_clear(target_dir)
+        if message:
+            result["conflictCleared" if cleared else "conflictNotCleared"] = message
     if args.json_output:
         print(json.dumps(result, sort_keys=True))
     else:
@@ -52,6 +67,12 @@ def main(argv: list[str] | None = None) -> int:
                 f"orc-sync-main: synced {result.get('targetBranch', 'main')} "
                 f"({str(result.get('newBase', ''))[:7]}) and reset buildBaseCommit{regen_note}"
             )
+            if at_ship_review(target_dir):
+                print(
+                    "orc-sync-main: Ship review's proof is now stale; run "
+                    f"`orc-delivery-authority reverify --run-dir {target_dir}` to rerun the "
+                    "recorded checks and publish it again (Orc asks for this when the session is idle)"
+                )
         elif state == "up-to-date":
             print(f"orc-sync-main: already at {str(result.get('base', ''))[:7]}")
         elif state in ("conflicted", "conflict-in-progress"):
@@ -78,6 +99,11 @@ def main(argv: list[str] | None = None) -> int:
             print(f"orc-sync-main: {result.get('error')}", file=sys.stderr)
         else:
             print(f"orc-sync-main: {state} ({result.get('reason') or 'no action needed'})")
+        if result.get("conflictCleared"):
+            print(f"orc-sync-main: {result['conflictCleared']}")
+        elif result.get("conflictNotCleared"):
+            print(f"orc-sync-main: merge conflict kept: {result['conflictNotCleared']}",
+                  file=sys.stderr)
 
     return 1 if state in ("conflicted", "conflict-in-progress", "dirty-overlap", "error") else 0
 

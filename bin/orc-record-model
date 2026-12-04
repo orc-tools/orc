@@ -3,16 +3,13 @@
 subagent-model record to a run's meta.json (subagentModels[<phase>]).
 See skills/_shared/handoff.md for the resolution ladder this feeds."""
 
-import json
 import os
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
 
-from run_lifecycle import Snapshot, write_meta
-
-SOURCES = {"self-report", "requested", "inherited"}
+from run_lifecycle import record_models
 
 
 def main() -> int:
@@ -23,34 +20,13 @@ def main() -> int:
 
     run_dir, phase, role, model, source = sys.argv[1:]
 
-    if not phase or not role or not model:
-        print("orc-record-model: phase, role, and model must be non-empty",
-              file=sys.stderr)
-        return 1
-
-    if source not in SOURCES:
-        print(f"orc-record-model: source must be one of {sorted(SOURCES)}, got: {source}",
-              file=sys.stderr)
-        return 1
-
-    meta_path = os.path.join(run_dir, "meta.json")
     try:
-        with open(meta_path) as handle:
-            value = json.load(handle)
-        if not isinstance(value, dict):
-            raise ValueError("expected a JSON object")
-        meta = Snapshot(value)
-    except (OSError, ValueError) as exc:
+        record_models(run_dir, [(phase, role, model, source)])
+    except OSError as exc:
+        meta_path = os.path.join(run_dir, "meta.json")
         print(f"orc-record-model: cannot read {meta_path}: {exc}", file=sys.stderr)
         return 1
-
-    subagent_models = meta.setdefault("subagentModels", {})
-    subagent_models.setdefault(phase, []).append(
-        {"role": role, "model": model, "source": source})
-
-    try:
-        write_meta(meta_path, meta, caller="orc-record-model")
-    except (OSError, ValueError) as exc:
+    except ValueError as exc:
         print(f"orc-record-model: {exc}", file=sys.stderr)
         return 1
 

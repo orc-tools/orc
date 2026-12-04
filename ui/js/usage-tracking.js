@@ -34,7 +34,7 @@ function tabKind(file, labels) {
   if (labels[path]) return labels[path];
   if (labels[path.replace(/\.mdx$/, '.html')]) return labels[path.replace(/\.mdx$/, '.html')];
   if (/^adrs\/[^/]+\.md$/.test(path)) return 'ADR';
-  if (/(^|\/)pr-body(-[^/]+)?\.md$/.test(path)) return 'PR body';
+  if (/(^|\/)pr-body\.md$/.test(path)) return 'PR body';
   return 'Artifact';
 }
 
@@ -193,8 +193,7 @@ const STABLE_LABELS = [
   ['#filter-menu', 'Filter menu'],
   ['.pr-link, a.pr-number', 'PR link'],
   ['[data-app-start]', 'Start dev server'],
-  ['.mcp-chip', 'MCP chip'],
-  ['.worktree-app-chip', 'Dev server link'],
+  ['[data-servers-menu]', 'Servers chip'],
   ['.files-row[data-dir]', 'Folder'],
   ['.files-row', 'File'],
   ['summary.diff-file-head', 'Diff file'],

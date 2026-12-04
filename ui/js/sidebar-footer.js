@@ -157,15 +157,24 @@ let pinned = null;
 
 const isLink = item => item.matches('orc-icon-button[href]');
 
+// Orc's own destinations; a plugin's leave the row before these.
+const OWN_LINKS = new Set(['settings-btn', 'stats-btn', 'servers-btn']);
+
 // Which buttons leave the row first. Once the person has an order, its end
 // goes first, whatever it is. Until then the row keeps the look it has always
-// had: Settings stays, destinations leave from the end, and a toggle such as
-// the Stay awake cup, which shows its state, leaves last.
+// had: Settings stays, destinations leave from the end, a plugin's before
+// Orc's own, then one a plugin marks `data-keep` (the owner's Feedback, which
+// counts what is new), and a toggle such as the Stay awake cup, which shows
+// its state, leaves last.
 function leavingFirst(items) {
   const candidates = items.filter(item => item !== pinned && item.getClientRects().length).reverse();
   if (savedOrder().length) return candidates;
   const movable = candidates.filter(item => item !== items[0]);
-  return [...movable.filter(isLink), ...movable.filter(item => !isLink(item))];
+  const links = movable.filter(isLink);
+  const kept = links.filter(item => 'keep' in item.dataset);
+  const own = links.filter(item => OWN_LINKS.has(item.id) && !kept.includes(item));
+  const plugins = links.filter(item => !own.includes(item) && !kept.includes(item));
+  return [...plugins, ...own, ...kept, ...movable.filter(item => !isLink(item))];
 }
 
 function layout() {

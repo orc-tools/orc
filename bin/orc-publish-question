@@ -2,7 +2,6 @@
 """Publish one informational Orc answer with external project ownership."""
 import argparse
 import json
-import os
 import sys
 from pathlib import Path
 

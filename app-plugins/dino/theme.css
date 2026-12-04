@@ -246,11 +246,11 @@
 /* Only the shell has the valley behind it: a plan or a PR body reads on plain
    --bg. The sidebar is a pane over the same sky. */
 :root[data-dino] body:has(> #run-sidebar) { background-image: var(--dino-sky); }
-@media (min-width: 701px) {
+@media (min-width: 701px) and (min-height: 501px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {
   :root[data-dino] { --sidebar-bg: var(--dino-veil); --sidebar-border-color: var(--dino-rule); }
   :root[data-dino][data-sidebar-collapsed] { --dino-rail: 44px; }
 }
-@media (max-width: 700px) {
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   :root[data-dino] { --dino-rail: 0px; }
 }
 /* Only a run's page, project home and the empty state stand in the valley.
@@ -291,7 +291,7 @@
   font: 600 9.5px/1 "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   letter-spacing: .1em; text-transform: uppercase; color: var(--muted-strong);
 }
-@media (min-width: 701px) {
+@media (min-width: 701px) and (min-height: 501px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {
   :root[data-dino] .link-switch { max-width: 5.5rem; }
 }
 
@@ -407,7 +407,7 @@
 :root[data-dino] main > :has(> #content > .chat) { background: none; }
 :root[data-dino] #content:has(> .chat) { background: none; }
 :root[data-dino] .chat { background: none; }
-@media not all and (max-width: 700px) {
+@media (min-width: 701px) and (min-height: 501px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {
   :root[data-dino] .chat { --chat-pane: min(100cqw - 30px, 982px); }
   :root[data-dino] .chat > :is(.chat-body, .chat-reviews, .chat-composer) {
     border-inline: 1px solid var(--dino-edge);
@@ -424,7 +424,7 @@
     border-radius: 0 0 var(--dino-radius) var(--dino-radius);
   }
 }
-@media (max-width: 700px) {
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   :root[data-dino] .chat { background: var(--panel); }
 }
 :root[data-dino] .chat-bubble {
@@ -793,7 +793,7 @@
 :root[data-dino] textarea:not(.newconv-prompt textarea) { position: relative; z-index: 1; }
 /* The side panel rises too, so no track lies over a PR body's screenshots.
    On a phone the panel is already a sheet over everything. */
-@media not all and (max-width: 900px) {
+@media (min-width: 901px) and (min-height: 501px), (min-width: 901px) and (pointer: fine), (min-width: 901px) and (pointer: none) {
   :root[data-dino] #run-diff { z-index: 1; }
 }
 /* Project home's fireflies are pollen by day and embers by night, and its

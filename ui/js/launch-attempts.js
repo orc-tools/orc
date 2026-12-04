@@ -2,6 +2,8 @@ const TIMEOUT_MS = 2 * 60 * 1000;
 const POLL_MS = 700;
 const copy = value => structuredClone(value);
 const terminal = state => state === 'started' || state === 'failed';
+const headlessTurnRunning = meta => meta?.sessionBackend === 'headless'
+  && (meta.sessionActivity === 'running' || meta.headlessTurn?.state === 'running');
 
 function immutable(value) {
   if (value && typeof value === 'object') {
@@ -71,8 +73,14 @@ export function createLaunchAttempts({ fetch: send = (...args) => globalThis.fet
     const record = run?.meta?.status === 'escalated' && run.meta.launchFailure
       ? { state: 'failed', error: run.meta.launchFailure.error } : launch;
     canonical(attempt, record);
+    // A server restarted under this launch has lost its record and answers
+    // "unknown". The run's own row then has the last word: a headless turn
+    // under way means the agent started. Left to the deadline, the launch
+    // would fail and hand its prompt back to the composer.
+    const statusLost = attempt.record?.state === 'unknown' || attempt.reason === 'timeout' || attempt.reason === 'network';
     if ((!terminal(attempt.state) || attempt.reason === 'timeout' || attempt.reason === 'network') && (items.some(item => item.kind === 'user')
-      || (!run?.pending && run?.meta?.sessionBackend === 'headless' && run.meta.sessionActivity === 'idle'))) {
+      || (!run?.pending && run?.meta?.sessionBackend === 'headless' && run.meta.sessionActivity === 'idle')
+      || (statusLost && headlessTurnRunning(run?.meta)))) {
       // A run first seen already under way was never shown as starting, so
       // its listeners have nothing to redraw, and each of them redraws the
       // whole sidebar or the Chat when told.

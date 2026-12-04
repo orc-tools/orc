@@ -262,7 +262,12 @@ class Accounts:
 
     def _check_codex(self):
         started = time.monotonic()
-        row = probe_codex(self.run, self.which, timeout=CODEX_ACCESS_TIMEOUT)
+        try:
+            row = probe_codex(self.run, self.which, timeout=CODEX_ACCESS_TIMEOUT)
+        except Exception:
+            with self.lock:
+                self._codex_checking = False
+            raise
         with self.lock:
             self._record_codex_locked(row, started)
             if self.rows is not None and row["state"] != "error":
@@ -271,17 +276,22 @@ class Accounts:
 
     def _check_claude(self):
         started = time.monotonic()
-        accounts = [account for provider, account in self.folders() if provider == "claude"]
-        if len(accounts) > 1:
-            with ThreadPoolExecutor(max_workers=len(accounts)) as pool:
-                probed = list(pool.map(
-                    lambda account: probe_claude(account, self._home(), self.run, self.which, timeout=CLAUDE_ACCESS_TIMEOUT),
-                    accounts,
-                ))
-        else:
-            probed = [probe_claude(account, self._home(), self.run, self.which, timeout=CLAUDE_ACCESS_TIMEOUT)
-                      for account in accounts]
-        by_account = {row["account"]: row for row in probed if row["state"] != "error"}
+        try:
+            accounts = [account for provider, account in self.folders() if provider == "claude"]
+            if len(accounts) > 1:
+                with ThreadPoolExecutor(max_workers=len(accounts)) as pool:
+                    probed = list(pool.map(
+                        lambda account: probe_claude(account, self._home(), self.run, self.which, timeout=CLAUDE_ACCESS_TIMEOUT),
+                        accounts,
+                    ))
+            else:
+                probed = [probe_claude(account, self._home(), self.run, self.which, timeout=CLAUDE_ACCESS_TIMEOUT)
+                          for account in accounts]
+            by_account = {row["account"]: row for row in probed if row["state"] != "error"}
+        except Exception:
+            with self.lock:
+                self._claude_checking = False
+            raise
         with self.lock:
             self._record_claude_locked(probed, started)
             if self.rows is not None and by_account:
@@ -289,9 +299,10 @@ class Accounts:
                              else item for item in self.rows]
 
     def codex_signed_in(self, refresh=False, probe=True):
-        """Whether Codex is installed and signed in. Keeps the last known state
-        when a check fails or times out; ORC_CODEX_SIGNED_IN=1 or 0 overrides
-        for tests and fixture servers."""
+        """Whether Codex is installed and signed in. Returns the disk-seeded or
+        last-known state immediately and refreshes in a background thread when
+        never checked or stale unless ``refresh=True``; ``ORC_CODEX_SIGNED_IN=1``
+        or ``0`` overrides for tests and fixture servers."""
         forced = os.environ.get("ORC_CODEX_SIGNED_IN")
         if forced in ("0", "1"):
             return forced == "1"
@@ -304,10 +315,10 @@ class Accounts:
             stale = not never_checked and time.monotonic() - self._codex_at >= CODEX_SIGN_IN_SECONDS
             if not probe:
                 return bool(self._codex_access)
-            start = stale and not self._codex_checking and not (never_checked or refresh)
+            start = (never_checked or stale) and not self._codex_checking and not refresh
             if start:
                 self._codex_checking = True
-        if never_checked or refresh:
+        if refresh:
             self._check_codex()
         elif start:
             threading.Thread(target=self._check_codex, daemon=True).start()
@@ -316,8 +327,10 @@ class Accounts:
 
     def claude_signed_in(self, refresh=False, probe=True):
         """Whether at least one Claude Code account is installed and signed in.
-        Keeps the last known state when checks fail or time out;
-        ORC_CLAUDE_SIGNED_IN=1 or 0 overrides for tests and fixture servers."""
+        Returns the disk-seeded or last-known state immediately and refreshes in
+        a background thread when never checked or stale unless ``refresh=True``;
+        ``ORC_CLAUDE_SIGNED_IN=1`` or ``0`` overrides for tests and fixture
+        servers."""
         forced = os.environ.get("ORC_CLAUDE_SIGNED_IN")
         if forced in ("0", "1"):
             return forced == "1"
@@ -330,10 +343,10 @@ class Accounts:
             stale = not never_checked and time.monotonic() - self._claude_at >= CLAUDE_SIGN_IN_SECONDS
             if not probe:
                 return bool(self._claude_access)
-            start = stale and not self._claude_checking and not (never_checked or refresh)
+            start = (never_checked or stale) and not self._claude_checking and not refresh
             if start:
                 self._claude_checking = True
-        if never_checked or refresh:
+        if refresh:
             self._check_claude()
         elif start:
             threading.Thread(target=self._check_claude, daemon=True).start()

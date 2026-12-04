@@ -248,7 +248,9 @@ const FILES_SHOWN = 8;
 
 // `folderClips` are the run folder's own clips, which play after the
 // changed ones; a path the change already has plays once, from the change.
-function filesRow(id, files, { expanded, fromDiff, hasDiff, folderClips = [] }) {
+// `tabAssets` is how many rows the Assets tab lists, given on the last turn so
+// its button counts what the tab shows, mockups included.
+function filesRow(id, files, { expanded, fromDiff, hasDiff, folderClips = [], tabAssets = null }) {
   const moreId = `${id}:more`;
   const shown = expanded.has(moreId) ? files : files.slice(0, FILES_SHOWN);
   const changed = madeClips(files);
@@ -259,7 +261,8 @@ function filesRow(id, files, { expanded, fromDiff, hasDiff, folderClips = [] }) 
     deletions: files.reduce((sum, file) => sum + file.deletions, 0),
     more: files.length - shown.length, moreId, collapsible: files.length > FILES_SHOWN, fromDiff, hasDiff,
     clips: [...changed, ...runFolder], runFolderClips: runFolder,
-    assets: new Set([...files.filter(file => file.media).map(file => file.path), ...runFolder]).size,
+    assets: tabAssets ?? new Set([...files.filter(file => file.media).map(file => file.path), ...runFolder]).size,
+    ...(tabAssets === null ? {} : { tabAssets }),
   };
 }
 
@@ -615,6 +618,8 @@ export function groupRows(items, { live = false, afterNotice = null, switchedAft
 //   diffFiles      the run's diff.patch per file, summed on the last settled
 //                  turn in place of that turn's own edits
 //   folderClips    runFolderClips(run.files), offered on the last settled turn
+//   assetCount     rows the run's Assets tab lists (0 when it is hidden),
+//                  counted by the last settled turn's assets button
 //   detailed       false keeps a live turn to what the agent said and the
 //                  step it is on now
 //   now            clock ms used to tell whether a quota reset time has passed
@@ -629,7 +634,7 @@ export function groupRows(items, { live = false, afterNotice = null, switchedAft
 export function chatRows(items, {
   working = false, expanded = new Set(), startPrompt = null, launch = null,
   queued = [], outbox = [], supported = true, transcriptState = 'ready',
-  agentName = 'The agent', hasDiff = false, diffFiles = null, folderClips = [], waitingOnYou = false,
+  agentName = 'The agent', hasDiff = false, diffFiles = null, folderClips = [], assetCount = null, waitingOnYou = false,
   queueStranded = false, queueError = null, answer = null, turnFailure = null,
   permissionFallback = null, detailed = true, now = Date.now(), prUpdates = [], settingChanges = [],
   autoMergeChanges = [], mergeConfirmation = null, background = null,
@@ -805,7 +810,7 @@ export function chatRows(items, {
       }
     }
     if (files.length || ownClips.length) {
-      rows.push(filesRow(`files:${id}`, files, { expanded, fromDiff, hasDiff, folderClips: ownClips }));
+      rows.push(filesRow(`files:${id}`, files, { expanded, fromDiff, hasDiff, folderClips: ownClips, tabAssets: isLastWorkTurn ? assetCount : null }));
     }
     const resetDivider = afterTurn.get(index);
     if (resetDivider) rows.push(resetDivider);
@@ -863,8 +868,11 @@ export function chatRows(items, {
       text: `Couldn't send the queued messages: ${queueError}. Orc tries again every 15 seconds.` } });
   }
   if (!rows.some(row => row.id !== 'permission-fallback')) {
-    rows.push({ kind: 'empty', id: 'empty',
-                text: transcriptState === 'waiting' ? `Waiting for ${agentName} to start its session.` : 'No messages yet.' });
+    // Before the session's first transcript write, a spinner stands in for
+    // the empty chat; its text is read out but not shown.
+    rows.push(transcriptState === 'waiting'
+      ? { kind: 'empty', id: 'empty', loading: true, text: `Waiting for ${agentName} to start its session.` }
+      : { kind: 'empty', id: 'empty', text: 'No messages yet.' });
   }
   return rows;
 }

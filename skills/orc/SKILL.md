@@ -59,10 +59,10 @@ per `../_shared/chat-actions.md`; leave `phase`, `status` and gate unchanged.
 
 ## Route ownership
 
-Each run follows exactly one route file, and that file wins for the run:
+Each run follows exactly one route file, which wins:
 
 - `meta.route == "minimal-shell"`, and any routeless lifecycle-v4 run without
-  `plan.mdx` (every fresh `/orc` change run): `../_shared/minimal-shell.md`.
+  `plan.mdx` (every fresh change run): `../_shared/minimal-shell.md`.
   It writes no `plan.mdx` and no Ship page; `pr-body.md` is the result.
 - Resumed historical runs carrying `plan.mdx` or `lifecycleVersion == 3`:
   `../_shared/run-contract.md`.
@@ -86,4 +86,4 @@ with no repository diff, branch, PR, child runs, or open question with
 `orc-record-delivery --run-dir <run-dir> --no-diff --summary "..." [--title "<title>"]`).
 Escalate only real blockers, through `orc-escalate --run-dir <run-dir> --reason
 '<what the user must do>'` (`--clear` resumes; the next gate open also
-clears it), never by editing `status` in `meta.json`; cancellation is terminal.
+clears it; `--until-merged <run>` waits for its merge), never by editing `status` in `meta.json`; cancellation is terminal.

@@ -1,6 +1,7 @@
 """Track and retry primary-checkout desktop promotions independently of Git."""
 
 import argparse
+import contextlib
 import fcntl
 import json
 import os
@@ -419,6 +420,17 @@ def pull(repo):
     source_error = distribution_source_error(repo, remote)
     if source_error:
         return source_error
+    # orc-merge-main reads main's head, merges onto it and commits under this
+    # lock. A fast-forward slipped in between once and wedged a merge with
+    # main half-rolled back, so the fetch and the fast-forward wait for it.
+    lock = merge_lock(repo)
+    if not lock:
+        return f'a merge to {branch} is running; the update waits for it'
+    with lock:
+        return _pull_locked(repo, ref, branch, remote, merge)
+
+
+def _pull_locked(repo, ref, branch, remote, merge):
     # A new session has no terminal to prompt on, so a fetch that needs a
     # password fails within the timeout instead of hanging the open.
     try:
@@ -457,9 +469,10 @@ def pull(repo):
     ignore_local_clutter(repo)
     if uncommitted(repo):
         return f'{name} has new commits, but {repo} has uncommitted changes'
-    # post-merge runs the reinstall hook, which promotes the new head itself.
+    # The reinstall hook waits: it would install while holding the merge lock.
+    # Every caller of pull() runs check() next, which promotes the new head.
     merged = subprocess.run(['git', '-C', str(repo), 'merge', '--ff-only', '--quiet', upstream],
-                            env=git_env(), stdin=subprocess.DEVNULL)
+                            env={**git_env(), 'ORC_DEFER_RUNTIME_CHECK': '1'}, stdin=subprocess.DEVNULL)
     return f'could not fast-forward {branch} to {name}' if merged.returncode else ''
 
 
@@ -493,6 +506,9 @@ UPDATE_SERVICE = 'https://updates.orc.tools'
 UPDATE_SERVICE_FETCH_SECONDS = 5
 # An install the banner started that has not answered in this long has died.
 RELEASE_INSTALL_SECONDS = 1800
+# Automatic updates try a failed release again once its failure is this old,
+# so a broken install is not retried every minute.
+AUTO_RETRY_SECONDS = 3600
 
 
 def installed_source():
@@ -583,6 +599,11 @@ def release_install_path():
     return runtime_home() / 'release-install.json'
 
 
+def release_auto_path():
+    """The release Orc last started installing by itself."""
+    return runtime_home() / 'release-auto.json'
+
+
 def check_release_listing(now, fetch=fetch_latest_tag):
     """Ask for the public repository's latest release when the last answer
     is an hour old. A failed ask keeps the release it knew."""
@@ -626,6 +647,34 @@ def release_offer(now=None):
             'url': f'https://github.com/{slug}/releases/tag/{tag}',
             'canInstall': bool(read_state().get('repo')),
             'install': {key: install[key] for key in ('state', 'reason') if isinstance(install.get(key), str)}}
+
+
+def auto_install_due(now=None):
+    """The release automatic updates should install now, or None: nothing
+    newer, a copy that can't update itself, an install already running, or
+    one that failed within the last AUTO_RETRY_SECONDS."""
+    now = time.time() if now is None else now
+    offer = release_offer(now)
+    if not offer or not offer['canInstall']:
+        return None
+    state = offer['install'].get('state')
+    if state == 'running':
+        return None
+    started = read_json(release_install_path()).get('at')
+    if state == 'failed' and isinstance(started, (int, float)) and 0 <= now - started < AUTO_RETRY_SECONDS:
+        return None
+    return offer['version']
+
+
+def release_updated():
+    """The release Orc installed by itself while it is still the one
+    installed, for the banner's "Orc updated itself", or None."""
+    slug = github_slug(installed_source())
+    version = release_tuple(read_json(release_auto_path()).get('version'))
+    if not slug or not version or version != installed_version():
+        return None
+    tag = 'v%d.%d.%d' % version
+    return {'version': tag, 'url': f'https://github.com/{slug}/releases/tag/{tag}'}
 
 
 def install_release(repo, version):
@@ -733,7 +782,11 @@ def merge_lock(repo):
     """The lock orc-merge-main holds, so a sync never merges into main while
     the merge queue lands a run there."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import merge_queue
+    try:
+        import merge_queue
+    except ImportError:
+        # A copy without the merge queue has no orc-merge-main to wait for.
+        return contextlib.nullcontext()
     runs = Path(os.environ.get('ORC_RUNS_DIR', '~/.orc/runs')).expanduser()
     path = merge_queue.lock_path(runs, repo)
     path.parent.mkdir(parents=True, exist_ok=True)

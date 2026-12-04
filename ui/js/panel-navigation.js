@@ -23,8 +23,15 @@ export let focusChatComposer;
 export let updateChatRun;
 export let showSendingAnswers;
 export let chatWorkingOn;
+export let prefetchChat = () => {};
 export function bindChatNavigation(handlers) {
-  ({ chatComposerReady, focusChatComposer, updateChatRun, showSendingAnswers, chatWorkingOn } = handlers);
+  ({ chatComposerReady, focusChatComposer, updateChatRun, showSendingAnswers, chatWorkingOn,
+    prefetchChat = () => {} } = handlers);
+}
+
+export let prefetchPlan = () => {};
+export function bindPlanNavigation(handlers) {
+  ({ prefetchPlan = () => {} } = handlers);
 }
 
 export let openRun;

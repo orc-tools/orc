@@ -5,7 +5,6 @@ host. A short cache keeps a panel left open from calling `gh` on every poll."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
-import glob
 import json
 import os
 import re
@@ -21,6 +20,7 @@ from run_lifecycle import SHIP_GATE_PHASES
 import github_cli
 import integrations
 from linked_pr import PASTED_PULL_URL_RE
+from next_runs import bodies as pr_bodies
 import settings_backup
 import zerohands_review
 from stat_cache import keep_recent
@@ -434,9 +434,7 @@ def runs_ready_to_open(runs_dir: str | os.PathLike[str],
         if (not isinstance(meta, dict) or meta.get("phase") not in SHIP_GATE_PHASES or meta.get("status") != "awaiting-gate"
                 or meta.get("route") == "local-review" or linked_urls(meta)):
             continue
-        bodies = [os.path.join(entry.path, "pr-body.md")] + glob.glob(os.path.join(entry.path, "pr-body-*.md")) \
-            + glob.glob(os.path.join(entry.path, "delivery", "*", "pr-body.md"))
-        gate = next((body for body in bodies if os.path.isfile(body)), None)
+        gate = next(iter(pr_bodies(entry.path)), None)
         if gate is None:
             continue
         project = meta.get("mainRepoPath") or meta.get("repoPath") or ""

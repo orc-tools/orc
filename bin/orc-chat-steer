@@ -3,8 +3,10 @@
 person sent while it was working.
 
 Print mode reads its prompt once, so a message sent mid-turn would otherwise
-wait for the turn to end or interrupt it. orc-ui queues such a message in the
-run's `follow-ups.json` with `steer: true`; after each tool call this hook
+wait for the turn to end or interrupt it. A warm worker gets the message on
+its stdin instead (`headless_session.steer_turn`); for any other turn orc-ui
+queues it in the run's `follow-ups.json` with `steer: true`; after each tool
+call this hook
 takes those items, under the same lock as orc-ui's queue, and returns them as
 additional context. Anything the turn ends without reaching is sent as the
 next turn by orc-ui's ordinary queue flush.

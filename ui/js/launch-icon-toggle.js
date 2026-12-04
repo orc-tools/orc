@@ -1,4 +1,5 @@
 import { launchToggleTooltip } from './control-tooltip.js';
+import { PHONE_MEDIA } from './layout-media.js';
 
 // The startbar's launch toggles, these and Fast, share this: `on` selects a
 // pressed toggle, which grows into a pill with its `.name` beside the icon.
@@ -15,7 +16,7 @@ export const launchToggleNameCss = (on, host = '') => {
   .name { display: none; }
   ${named} { width: auto; min-width: 30px; gap: 6px; grid-auto-flow: column; padding: 0 11px 0 9px; }
   ${named} .name { display: inline; font-size: 12.5px; font-weight: 600; line-height: 1; white-space: nowrap; }
-  @media (max-width: 700px) { ${named} { min-width: 44px; padding: 0 14px 0 12px; } }
+  @media ${PHONE_MEDIA} { ${named} { min-width: 44px; padding: 0 14px 0 12px; } }
   ${compact} { width: 30px; padding: 0; }
   ${compact} .name { display: none; }
   @media (forced-colors: active) { ${named} { color: HighlightText; } }`;
@@ -44,7 +45,7 @@ export function defineLaunchIconToggle(tag, { label, about, icon, css = '' }) {
           button[aria-pressed="true"] { border-color: color-mix(in srgb, var(--yellow) 60%, transparent); background: color-mix(in srgb, var(--yellow) 12%, transparent); color: var(--heading); }
           button[aria-pressed="true"] svg { stroke: var(--yellow); }
           button:focus-visible { outline: var(--orc-focus-ring, 2px solid var(--focus, var(--green))); outline-offset: 2px; }
-          @media (max-width: 700px) { button { width: 44px; height: 44px; } }
+          @media ${PHONE_MEDIA} { button { width: 44px; height: 44px; } }
           ${launchToggleNameCss('button[aria-pressed="true"]')}
           button { transition: background-color .15s ease-out, border-color .15s ease-out, color .15s ease-out; }
           @media (forced-colors: active) {

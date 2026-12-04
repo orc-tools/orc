@@ -342,10 +342,6 @@ def is_project_redirect(meta):
             and re.match(r"^redirected to standalone orc-init: /\S", str(meta.get("cancelReason", ""))) is not None)
 
 
-class SessionUnavailable(ValueError):
-    """A requested focus has no safe target."""
-
-
 class RunSessions:
 
     def __init__(self, runs_dir, *, codex=codex_rpc,

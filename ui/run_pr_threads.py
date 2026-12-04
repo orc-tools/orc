@@ -74,6 +74,17 @@ def _round_open(feedback: Any) -> bool:
             and not feedback.get("repliesPostedAt"))
 
 
+def unposted_replies(run_dir: str, meta: dict[str, Any]) -> int:
+    """How many of the round's written replies are not on the PR yet."""
+    feedback = meta.get("prFeedback")
+    plan = _read_json(os.path.join(run_dir, REPLIES_FILE))
+    if not isinstance(feedback, dict) or not isinstance(plan, dict):
+        return 0
+    return sum(1 for reply in plan.get("replies") or []
+               if isinstance(reply, dict) and card_id(reply.get("card")) and _text(reply.get("body"))
+               and _posted(feedback, reply) is None)
+
+
 def model(run_dir: str, meta: dict[str, Any]) -> dict[str, Any] | None:
     """What the page draws, or None when the round has no thread data."""
     feedback = meta.get("prFeedback")
@@ -179,9 +190,11 @@ def save_reply(run_dir: str, card: Any, body: Any) -> tuple[int, str | None]:
 
 def inject(run_dir: str, meta: dict[str, Any], save_url: str,
            push_both: bool = True,
-           review_request: dict[str, Any] | None = None) -> bytes | None:
+           review_request: dict[str, Any] | None = None,
+           push_label: str = "Push comments & commits") -> bytes | None:
     """`push_both` says the round's push button also posts its replies
-    (Settings' Push to a PR); otherwise they wait for Push comments.
+    (Settings' Push to a PR), and `push_label` is that button's name;
+    otherwise they wait for Push comments.
     `review_request` is the reviewer's Request review button
     (zerohands_review.request_model), or None to leave it out."""
     data = model(run_dir, meta)
@@ -189,7 +202,7 @@ def inject(run_dir: str, meta: dict[str, Any], save_url: str,
         return None
     data["saveUrl"] = save_url
     data["reviewRequest"] = review_request
-    data["postLabel"] = ("Push comments & commits"
+    data["postLabel"] = (push_label
                          if data["state"] == "awaiting-push" and push_both
                          else "Push comments")
     return PAGE_INJECT.replace(

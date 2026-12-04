@@ -39,7 +39,11 @@ starting work for a read-only question is the costly mistake:
   `state: continued` with `queued: true` means another build holds the queue
   (follow `instructions` and stop); without `queued`, continue as `/orc:run
   --launch-run <run-id>` through `start-minimal` (freezing
-  `inputs/follow-up-brief.md` on a fresh branch off main). Any other reply
+  `inputs/follow-up-brief.md` on a fresh branch off main). An answer with no
+  project continues as a No project run instead: no branch or
+  `start-minimal`; it works in its own folder and settles with
+  `orc-record-delivery --no-diff`, and work that needs a repository stops and
+  names the project to start it in. Any other reply
   names a child: link `[Open run](http://127.0.0.1:4173/#<childRunId>)` and
   stop. Explicit `agent`, `claudeAccount`, `model`, or `effort` fields (e.g.
   `"agent":"claude"`): a named choice always starts a child rather than

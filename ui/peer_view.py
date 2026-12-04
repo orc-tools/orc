@@ -38,11 +38,11 @@ import runs_delta
 CACHE_LIMIT = 2 * 1024 * 1024
 # Saved with a run-list part and sent again offline, so an asleep laptop
 # answers with a matching live and settled pair.
-REPLAYED_HEADERS = ("ETag", "X-Orc-Settled-Etag")
+REPLAYED_HEADERS = ("ETag", "X-Orc-Settled-Etag", "X-Orc-Sidebar-Settled-Etag")
 BODY_LIMIT = 64 * 1024 * 1024
 HOP_HEADERS = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te",
                "trailer", "transfer-encoding", "upgrade", "content-length"}
-STATIC = re.compile(r"^/(?:js|vendor|theme-kit|assets|fonts|pwa)/|^/[\w.-]+\.(?:js|css|wav|woff2?|png|webmanifest)$")
+STATIC = re.compile(r"^/(?:js|dist|vendor|theme-kit|assets|fonts|pwa)/|^/[\w.-]+\.(?:js|css|wav|woff2?|png|webmanifest)$")
 # While the other laptop sleeps, its page runs this laptop's code. The saved
 # copy holds only the files that loaded before, from whatever Orc it ran then,
 # and a page mixing two versions' modules fails to start. Plugin files are
@@ -50,7 +50,7 @@ STATIC = re.compile(r"^/(?:js|vendor|theme-kit|assets|fonts|pwa)/|^/[\w.-]+\.(?:
 # names them comes from here too. Only data comes from the saved copy.
 OWN_CODE_OFFLINE = re.compile(STATIC.pattern + r"|^/app-plugin-assets/|^/api/app-plugins$"
                               r"|^/(?:sounds|gallery-backdrops)/")
-NEVER_CACHE = re.compile(r"^/api/(?:link|events|lan|tailscale)\b|/terminal\b")
+NEVER_CACHE = re.compile(r"^/api/(?:link|events|live-events|lan|tailscale)\b|/terminal\b")
 QUEUEABLE = (
     (re.compile(r"^/runs/([^/]+)/chat-send$"), "orc", "Message to %s"),
     (re.compile(r"^/runs/([^/]+)/answer-question$"), "orc", "Answer for %s"),

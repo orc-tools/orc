@@ -22,14 +22,15 @@ export function wireCardHead(head, toggle) {
   };
 }
 
-// `minimized` folds a card that still needs the reader; `shownWhenDone` opens
-// one that has nothing left to say.
+// `minimized` folds a card that still needs the reader; `shownAtShip` opens
+// steps deferred until after shipping; `shownWhenDone` opens one that has nothing left to say.
 export function cardPreference(storageKey) {
   if (!cardPreferences.has(storageKey)) {
     let saved;
     try { saved = JSON.parse(localStorage.getItem(storageKey)); } catch {}
     cardPreferences.set(storageKey, {
       minimized: saved?.minimized === true,
+      shownAtShip: saved?.shownAtShip === true,
       shownWhenDone: saved?.shownWhenDone === true,
     });
   }

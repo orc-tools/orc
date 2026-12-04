@@ -68,11 +68,6 @@ def cookie_value(headers, cookie=COOKIE):
     return None
 
 
-def cookie_valid(headers, secret):
-    value = cookie_value(headers)
-    return bool(value and secret and hmac.compare_digest(value, secret))
-
-
 def set_cookie_header(secret):
     # SameSite=Strict keeps another site from riding the cookie into a POST.
     # The caller adds Secure for the HTTPS origin Tailscale serves.

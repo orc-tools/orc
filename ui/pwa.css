@@ -1,4 +1,4 @@
-@media (max-width: 700px) {
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   /* iOS 26 blurs a band up to about 38px deep below the status bar, over the
      page and out of its reach. The shell's top controls sit 7px into the page,
      so 32px more keeps them below that band. With no top inset there is no

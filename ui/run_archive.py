@@ -80,16 +80,19 @@ def threshold_days(config):
     return DEFAULT_DAYS
 
 
-def _settled_at(config, run_id):
+def _settled_at(config, run_id, settled_runs=None):
+    if isinstance(settled_runs, dict):
+        at = settled_runs.get(run_id)
+        return at if type(at) in (int, float) else None
     ui = config.get("ui") if isinstance(config, dict) else None
     settled = ui.get("settledRuns") if isinstance(ui, dict) else None
     at = settled.get(run_id) if isinstance(settled, dict) else None
     return at if type(at) in (int, float) else None
 
 
-def eligible(run_id, meta, config, run_dir, now=None):
+def eligible(run_id, meta, config, run_dir, now=None, settled_runs=None):
     days = threshold_days(config)
-    at = _settled_at(config, run_id)
+    at = _settled_at(config, run_id, settled_runs)
     if days is None or at is None:
         return False
     if (time.time() if now is None else now) * 1000 - at < days * 86400 * 1000:
@@ -650,7 +653,7 @@ def _count(record, key):
     return value if type(value) is int else 0
 
 
-def sweep(runs_dir, trash_dir, read_config, read_meta, now=None):
+def sweep(runs_dir, trash_dir, read_config, read_meta, now=None, read_settled=None):
     """Archive every eligible run under `runs_dir`; the ids archived.
 
     Only runs settled when the sweep starts have their meta read. Config and
@@ -664,14 +667,17 @@ def sweep(runs_dir, trash_dir, read_config, read_meta, now=None):
     config = read_config()
     if threshold_days(config) is None:
         return []
+    settled = read_settled() if read_settled is not None else None
     archived = []
     for name in names:
         run_dir = os.path.join(runs_dir, name)
-        if (_settled_at(config, name) is None or os.path.islink(run_dir)
+        if (_settled_at(config, name, settled) is None or os.path.islink(run_dir)
                 or not os.path.isdir(run_dir)):
             continue
         try:
-            if not eligible(name, read_meta(name), read_config(), run_dir, now):
+            current_settled = read_settled() if read_settled is not None else None
+            if not eligible(name, read_meta(name), read_config(), run_dir, now,
+                            settled_runs=current_settled):
                 continue
             archive_run(run_dir, trash_dir, runs_dir, now)
         except BinUnavailable as error:

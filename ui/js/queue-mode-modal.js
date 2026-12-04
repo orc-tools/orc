@@ -2,7 +2,7 @@
 // can leave existing runs going or queue everything immediately.
 
 import { refresh, syncSettingsPowerMode } from './panel-navigation.js';
-import { $, RUN_MODE_LABEL, announce, isBuildRun, isQuestionRun, isReadOnlyRun, queueBuildsOnly, runs, runState, setPowerMode } from './core.js';
+import { $, RUN_MODE_LABEL, announce, isBuildRun, isQuestionRun, isReadOnlyRun, queueBuildsOnly, runs, runState, setPowerMode, waitsOnRun } from './core.js';
 
 const SCOPES = ['new-only', 'all'];
 const ACTIVE_STATUSES = new Set(['running', 'awaiting-gate', 'escalated']);
@@ -17,7 +17,7 @@ export function workingRunCount(runList = runs, buildsOnly = queueBuildsOnly) {
   for (const run of Array.isArray(runList) ? runList : []) {
     const meta = run?.meta || {};
     if (!ACTIVE_STATUSES.has(meta.status) || meta.phase === 'done' || meta.route === 'orchestration-worker'
-        || meta.startAfter?.waiting || meta.runPause || meta.focusQueue?.paused || meta.mergeQueued
+        || waitsOnRun(meta) || meta.runPause || meta.focusQueue?.paused || meta.mergeQueued
         || isReadOnlyRun(meta) || isQuestionRun(meta, run.files || [])) {
       continue;
     }

@@ -13,6 +13,7 @@ import uuid
 from pathlib import Path
 
 import agent_accounts
+import claude_warm_worker
 import devd_launch
 import harness_context
 import headless_session
@@ -22,8 +23,8 @@ import run_chat
 import run_subagents
 import skill_commands
 from harness_compat import (COMMAND_SECONDS, FIXTURE_MODEL, SANDBOX_PREFIX, TOOL_OUTPUT, ModelServer,
-                            base_env, flag_failures, item_failures, must_start, read_items, run_turn,
-                            sandbox, server_errors, turn_failure)
+                            base_env, flag_failures, item_failures, must_start, read_items, real_binary,
+                            run_turn, sandbox, server_errors, turn_failure)
 
 LABEL = "Claude Code"
 PACKAGE = "@anthropic-ai/claude-code"
@@ -52,7 +53,7 @@ class Claude:
     scripted model it talks to."""
 
     def __init__(self, binary, root, server):
-        self.binary, self.root, self.server = binary, root, server
+        self.binary, self.root, self.server = real_binary(binary), root, server
         self.config = root / "claude"
         self.work, self.run_dir = root / "work", root / "run"
         for folder in (self.config, root / ".orc", root / "bin"):
@@ -116,7 +117,7 @@ class Claude:
         return found[0] if found else None
 
     def run(self, *args):
-        return subprocess.run([self.binary, *args], env=self.env, capture_output=True, text=True,
+        return subprocess.run([self.binary, *args], env=self.env, cwd=str(self.work), capture_output=True, text=True,
                               timeout=COMMAND_SECONDS, stdin=subprocess.DEVNULL)
 
 
@@ -130,16 +131,17 @@ def probe(binary):
     """What a headless Orc run asks of a real Claude Code, each step read back
     through the Orc reader that depends on it."""
     with session(binary) as claude:
-        must_start(binary, claude.env)
+        must_start(claude.binary, claude.env, cwd=claude.work)
         argv = [*claude.argv("flags"), *claude.argv("flags", resume=True),
                 *claude.argv("flags", run_dir=claude.run_dir), *model_catalog.CLAUDE_CATALOG_ARGS]
-        failures = flag_failures(binary, (), argv, claude.env)
-        failures += flag_failures(binary, ("auth", "status"), ["--json"], claude.env)
+        failures = flag_failures(claude.binary, (), argv, claude.env, cwd=claude.work)
+        failures += flag_failures(claude.binary, ("auth", "status"), ["--json"], claude.env, cwd=claude.work)
         conversation, finished = conversation_failures(claude)
         failures += conversation
         if finished:
             for step in (thinking_failures, steer_failures, subagent_failures, failed_tool_failures,
-                         interrupt_failures, shell_command_failures, run_mcp_failures, launch_failures):
+                         interrupt_failures, shell_command_failures, run_mcp_failures, launch_failures,
+                         warm_worker_failures, warm_steer_failures):
                 failures += step(claude)
         for step in (auth_failures, catalog_failures):
             failures += step(claude)
@@ -570,6 +572,7 @@ def auth_failures(claude):
         def run(command, env=None, sandboxed=env, **options):
             """Orc's account env carries the real home; keep only the
             config folder it picked."""
+            options.setdefault("cwd", str(claude.work))
             return subprocess.run(command, env={**sandboxed, "CLAUDE_CONFIG_DIR": env["CLAUDE_CONFIG_DIR"]},
                                   **options)
 
@@ -590,3 +593,218 @@ def catalog_failures(claude):
     if not any(isinstance(row["id"], str) and model_catalog.MODEL_ID.fullmatch(row["id"]) for row in models):
         return ["Claude Code no longer lists its models in the initialize control response Orc's model picker reads"]
     return []
+
+
+def warm_steer_failures(claude):
+    """A Chat message written to a busy warm worker's stdin
+    (headless_session.steer_turn): taken at the next tool result as a
+    steered message, and, sent after the last model request began, answered
+    as a Claude turn of its own that the Orc turn waits for."""
+    run_dir = claude.root / "warm-steer-run"
+    run_dir.mkdir(exist_ok=True)
+    session_id = str(uuid.uuid4())
+    previous_opt = os.environ.get("ORC_CLAUDE_WARM_WORKERS")
+    os.environ["ORC_CLAUDE_WARM_WORKERS"] = "1"
+    item = {"id": "compatwarmsteer", "text": STEER, "queuedAt": "2026-01-01T00:00:00Z",
+            "source": "chat", "steer": True}
+
+    def turn(prompt, resume):
+        headless_session.start_turn(
+            str(run_dir), agent="claude",
+            argv=claude.sandboxed(claude.argv(session_id, resume=resume, extra=("--allowedTools", "Bash"))),
+            prompt=prompt, cwd=str(claude.work), env=claude.env, warm=True, session_id=session_id)
+
+    def steer():
+        deadline = time.monotonic() + COMMAND_SECONDS
+        while time.monotonic() < deadline:
+            if headless_session.steer_turn(str(run_dir), STEER, item):
+                return True
+            time.sleep(0.05)
+        return False
+
+    def wait_idle():
+        deadline = time.monotonic() + COMMAND_SECONDS
+        while time.monotonic() < deadline:
+            state = headless_session.turn_state(str(run_dir))
+            if state and state["state"] == "idle" and state.get("exitCode") is not None:
+                return state
+            time.sleep(0.05)
+        return headless_session.turn_state(str(run_dir)) or {}
+
+    def results(number):
+        log = run_dir / headless_session.STATE_DIR / headless_session._turn_name(number, "jsonl")
+        events = []
+        for line in log.read_text(errors="replace").splitlines():
+            with contextlib.suppress(ValueError):
+                events.append(json.loads(line))
+        return sum(1 for event in events if isinstance(event, dict) and event.get("type") == "result")
+
+    try:
+        claude.reset()
+        claude.server.script.put(("tool", "Bash", {"command": "python3 -c 'import time;time.sleep(3)'",
+                                                   "description": "Wait"}))
+        claude.server.script.put(("text", "Steered."))
+        turn("Run the wait.", resume=False)
+        if not steer():
+            return ["A warm Claude worker never echoed its prompt, so Orc cannot hand it a Chat message "
+                    "on stdin (--replay-user-messages)"]
+        failed = turn_failure("A warm Claude turn steered on stdin", wait_idle())
+        if failed:
+            return [failed]
+        requests = claude.requests()
+        if len(requests) < 2 or STEER not in json.dumps(requests[1].get("messages")):
+            return ["Claude Code no longer hands the model a message written to its stdin mid-turn"]
+        if results(1) != 1:
+            return ["A Chat message taken mid-turn on stdin made Claude Code reply more than once"]
+        transcript = claude.transcript(session_id)
+        items, _ = read_items("claude", transcript) if transcript else ([], None)
+        if not any(item["kind"] == "user" and item.get("steer") and item.get("text") == STEER for item in items):
+            return ["Orc's chat reader found no steered Chat message for a message written to a warm "
+                    "worker's stdin"]
+
+        # Sent while the turn's last model request runs: Claude answers it in
+        # a turn of its own, and the Orc turn must end after that one.
+        claude.reset()
+        claude.server.answer = lambda body: (time.sleep(2.0), ("text", "Slow."))[1]
+        turn("Reply slowly.", resume=True)
+        if not steer():
+            return ["A reused warm Claude worker refused a Chat message mid-turn"]
+        failed = turn_failure("A warm Claude turn steered after its last tool call", wait_idle())
+        claude.server.answer = None
+        if failed:
+            return [failed]
+        if results(2) != 2:
+            return ["A message written to a warm worker's stdin after its last tool call was not answered "
+                    "inside the same Orc turn (%d results)" % results(2)]
+        items, _ = read_items("claude", claude.transcript(session_id))
+        late = [item for item in items if item["kind"] == "user" and item.get("text") == STEER][-1:]
+        if not late or not late[0].get("steer"):
+            return ["Orc's chat reader took a message sent mid-turn and answered after the reply for a new "
+                    "turn, which shifts every later turn's diff (queue-operation records)"]
+        claude.requests()
+        claude.server.script.put(("text", "Third."))
+        turn("Third.", resume=True)
+        failed = turn_failure("The warm Claude turn after a late steer", wait_idle())
+        if failed:
+            return [failed]
+        if results(3) != 1:
+            return ["The warm Claude turn after a late steer read the previous turn's output"]
+        return []
+    finally:
+        claude.server.answer = None
+        claude_warm_worker.close_all(wait=True)
+        if previous_opt is None:
+            os.environ.pop("ORC_CLAUDE_WARM_WORKERS", None)
+        else:
+            os.environ["ORC_CLAUDE_WARM_WORKERS"] = previous_opt
+
+
+def warm_worker_failures(claude):
+    """Warm stream-json worker reuse, cold --resume handoff, and stdin-EOF
+    completion mid-turn against the real installed Claude Code."""
+    run_dir = claude.root / "warm-run"
+    run_dir.mkdir(exist_ok=True)
+    session_id = str(uuid.uuid4())
+    previous_opt = os.environ.get("ORC_CLAUDE_WARM_WORKERS")
+    os.environ["ORC_CLAUDE_WARM_WORKERS"] = "1"
+
+    def wait_idle():
+        deadline = time.monotonic() + COMMAND_SECONDS
+        while time.monotonic() < deadline:
+            state = headless_session.turn_state(str(run_dir))
+            if state and state["state"] == "idle" and state.get("exitCode") is not None:
+                return state
+            time.sleep(0.05)
+        return headless_session.turn_state(str(run_dir)) or {}
+
+    try:
+        claude.reset()
+        claude.server.script.put(("text", "Warm one."))
+        headless_session.start_turn(
+            str(run_dir), agent="claude",
+            argv=claude.sandboxed(claude.argv(session_id)),
+            prompt="First warm.", cwd=str(claude.work), env=claude.env,
+            warm=True, session_id=session_id)
+        state1 = wait_idle()
+        failed = turn_failure("Warm Claude worker turn 1", state1)
+        if failed:
+            return [failed]
+        claude.requests()
+        pid1 = claude_warm_worker.active_worker_pid(str(run_dir))
+        if pid1 is None:
+            return ["Warm Claude worker exited instead of staying idle after turn 1"]
+
+        claude.reset()
+        claude.server.script.put(("text", "Warm two."))
+        headless_session.start_turn(
+            str(run_dir), agent="claude",
+            argv=claude.sandboxed(claude.argv(session_id, resume=True)),
+            prompt="Second warm.", cwd=str(claude.work), env=claude.env,
+            warm=True, session_id=session_id)
+        state2 = wait_idle()
+        failed = turn_failure("Warm Claude worker turn 2", state2)
+        if failed:
+            return [failed]
+        pid2 = claude_warm_worker.active_worker_pid(str(run_dir))
+        if pid2 != pid1:
+            return ["Warm Claude worker did not reuse pid %s on turn 2 (got %s)" % (pid1, pid2)]
+        reqs2 = claude.requests()
+        if not reqs2 or "Warm one." not in json.dumps(reqs2[0].get("messages")):
+            return ["Warm Claude worker turn 2 did not carry turn 1's conversation"]
+        transcript = claude.transcript(session_id)
+        if transcript is None:
+            return ["Warm Claude worker wrote no transcript on disk"]
+        items, _ = read_items("claude", transcript)
+        if not any(item["kind"] == "assistant" and item.get("text") == "Warm two." for item in items):
+            return ["Warm Claude worker turn 2 did not append to the Claude transcript"]
+
+        claude_warm_worker.retire(str(run_dir), wait=True)
+        claude.reset()
+        claude.server.script.put(("text", "Cold three."))
+        headless_session.start_turn(
+            str(run_dir), agent="claude",
+            argv=claude.sandboxed(claude.argv(session_id, resume=True)),
+            prompt="Third cold.", cwd=str(claude.work), env=claude.env,
+            warm=False, session_id=session_id)
+        state3 = wait_idle()
+        failed = turn_failure("Cold --resume fallback after warm worker", state3)
+        if failed:
+            return [failed]
+        reqs3 = claude.requests()
+        if not reqs3 or "Warm two." not in json.dumps(reqs3[0].get("messages")):
+            return ["Cold --resume after warm worker retirement did not carry turn 2's history"]
+
+        # Verify an active warm turn finishes cleanly after stdin EOF (simulating orc-ui restart).
+        claude.reset()
+        claude.server.script.put(("tool", "Bash", {"command": "sleep 0.5 && echo ok"}))
+        claude.server.script.put(("text", "Survived EOF."))
+        headless_session.start_turn(
+            str(run_dir), agent="claude",
+            argv=claude.sandboxed(claude.argv(session_id, resume=True)),
+            prompt="Slow bash.", cwd=str(claude.work), env=claude.env,
+            warm=True, session_id=session_id)
+        warm_log = run_dir / headless_session.STATE_DIR / "warm-004.jsonl"
+        deadline = time.monotonic() + COMMAND_SECONDS
+        while time.monotonic() < deadline:
+            if warm_log.is_file() and '"type":"assistant"' in warm_log.read_text(errors="replace"):
+                break
+            time.sleep(0.05)
+        with claude_warm_worker._POOL_LOCK:
+            worker = claude_warm_worker._WORKERS.get(claude_warm_worker._norm_dir(str(run_dir)))
+        if worker is None:
+            return ["Warm worker missing during mid-turn EOF check"]
+        with worker.cond:
+            worker.stopping = True
+        worker.process.stdin.close()
+        state4 = wait_idle()
+        failed = turn_failure("Warm Claude worker mid-turn stdin EOF", state4)
+        if failed:
+            return [failed]
+        claude.requests()
+        return []
+    finally:
+        claude_warm_worker.close_all(wait=True)
+        if previous_opt is None:
+            os.environ.pop("ORC_CLAUDE_WARM_WORKERS", None)
+        else:
+            os.environ["ORC_CLAUDE_WARM_WORKERS"] = previous_opt

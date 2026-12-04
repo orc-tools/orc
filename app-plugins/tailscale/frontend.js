@@ -296,7 +296,18 @@ function shareCard(runId, entry) {
 function paintShare(runId, actions, work) {
   work.querySelectorAll('[data-ts-share-card]').forEach(node => node.remove());
   const entry = shares.get(runId) || {};
-  const button = actions.querySelector('[data-plan-export="tailscale"]');
+  const menu = actions.querySelector('.plan-share-menu');
+  let button = menu?.querySelector('[data-plan-export="tailscale"]');
+  if (menu && !button) {
+    button = document.createElement('button');
+    button.type = 'button';
+    button.setAttribute('role', 'menuitem');
+    button.dataset.planExport = 'tailscale';
+    button.dataset.planExtension = 'tailscale';
+    const notion = menu.querySelector('[data-plan-export="notion"]');
+    if (notion) menu.insertBefore(button, notion);
+    else menu.append(button);
+  }
   if (button) {
     button.disabled = !!entry.busy;
     button.textContent = entry.state?.share ? 'Update Tailscale link' : 'Export as Tailscale link';
@@ -390,10 +401,6 @@ export function activate({ signal, base, settings }) {
   return () => {
     unextend();
     forgetShares();
-    document.querySelectorAll('[data-plan-export="tailscale"]').forEach(button => {
-      button.disabled = false;
-      button.textContent = 'Export as Tailscale link';
-    });
     style.remove();
   };
 }

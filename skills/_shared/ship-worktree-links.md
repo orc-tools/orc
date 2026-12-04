@@ -31,10 +31,8 @@ path for older clients. For a versioned participant, update its worktree and
 the primary root projection together. Control owns this selection and these
 metadata writes; a standalone Ship worker never edits metadata.
 
-One valid destination makes the Next steps bar's browser link open that page
-directly. Multiple destinations make it a split button: the main link opens the
-app root and the arrow lists the named pages with their resolved URLs. The bar
-only offers links while the app is running.
+These pages are opened from QA browser; the Ship bar carries no browser link
+of its own.
 
 Reconsider these choices after Ship feedback changes the work. If there is no
 useful specific destination, remove stale `relevantLinks` and `relevantPath`

@@ -6,18 +6,24 @@ from __future__ import annotations
 import argparse
 import contextlib
 from datetime import datetime, timezone
-from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
-import tempfile
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
 
+from build_spec import (
+    artifact, atomic_write, checked_digest, digest,
+    freeze_build_spec as _freeze_build_spec,
+    freeze_source_payload as _freeze_source_payload,
+    frozen_bindings, read_object, safe_file,
+)
+import branch_patch
+import conflict_clear
 from delivery_record import DeliveryError, meta_lock
 from linked_pr import linked_pr_url
 from merge_queue import MergeQueue, ProtocolError, entry_for
@@ -25,49 +31,10 @@ from run_lifecycle import SHIP_REVIEW, Snapshot, write_meta
 
 
 SHA = re.compile(r"^[0-9a-f]{40}$")
-DIGEST = re.compile(r"^[0-9a-f]{64}$")
-MINIMAL_SHELL_ROUTE = "minimal-shell"
 
 
 def canonical_json(value: Any) -> bytes:
     return (json.dumps(value, indent=2, sort_keys=True) + "\n").encode()
-
-
-def compact_json(value: Any) -> bytes:
-    return (json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
-
-
-def digest(payload: bytes) -> str:
-    return sha256(payload).hexdigest()
-
-
-def read_object(path: Path) -> dict[str, Any]:
-    try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise ValueError(f"cannot read {path}: {exc}") from exc
-    if not isinstance(value, dict):
-        raise ValueError(f"{path} must contain a JSON object")
-    return value
-
-
-def safe_file(run_dir: Path, raw: str, label: str) -> Path:
-    if not isinstance(raw, str) or not raw:
-        raise ValueError(f"{label}.path is missing")
-    path = (run_dir / raw).resolve()
-    try:
-        path.relative_to(run_dir.resolve())
-    except ValueError as exc:
-        raise ValueError(f"{label}.path escapes the run directory") from exc
-    if not path.is_file():
-        raise ValueError(f"{label}.path is not a file: {raw}")
-    return path
-
-
-def checked_digest(raw: Any, label: str) -> str:
-    if not isinstance(raw, str) or not DIGEST.fullmatch(raw):
-        raise ValueError(f"{label} is not a sha256 digest")
-    return raw
 
 
 def checked_sha(raw: Any, label: str) -> str:
@@ -76,50 +43,12 @@ def checked_sha(raw: Any, label: str) -> str:
     return raw
 
 
-def artifact(run_dir: Path, path: str, label: str, nonempty: bool = False) -> dict:
-    target = safe_file(run_dir, path, label)
-    payload = target.read_bytes()
-    if nonempty and not payload:
-        raise ValueError(f"{label} must not be empty")
-    return {"path": path, "sha256": digest(payload)}
-
-
 def validate_artifact(run_dir: Path, value: Any, label: str, path: str) -> None:
     if not isinstance(value, dict) or value.get("path") != path:
         raise ValueError(f"{label}.path must be {path}")
     live = artifact(run_dir, path, label, nonempty=path == "diff.patch")
     if checked_digest(value.get("sha256"), f"{label}.sha256") != live["sha256"]:
         raise ValueError(f"{label} digest does not match live bytes")
-
-
-def frozen_bindings(run_dir: Path) -> tuple[dict, dict]:
-    authority = read_object(run_dir / "inputs/build-spec/authority.json")
-    if authority.get("schemaVersion") != 1 or authority.get("status") != "frozen":
-        raise ValueError("frozen Build authority is invalid")
-    source = artifact(run_dir, "inputs/build-spec/source.json", "frozen source")
-    if authority.get("route") == "minimal-shell":
-        # Minimal shell: the route freezes the request alone and promises
-        # the user no Plan, so a plan.mdx is drift, not authority.
-        if authority.get("plan") is not None:
-            raise ValueError("minimal shell authority must carry no frozen Plan")
-        if (run_dir / "plan.mdx").exists():
-            raise ValueError("minimal shell run must not carry plan.mdx")
-        plan = None
-        bindings = (("source", source),)
-    else:
-        plan = artifact(run_dir, "inputs/build-spec/plan.mdx", "frozen plan")
-        bindings = (("plan", plan), ("source", source))
-    for label, live in bindings:
-        record = authority.get(label)
-        if not isinstance(record, dict) or record.get("path") != live["path"]:
-            raise ValueError(f"frozen authority {label} path is invalid")
-        if record.get("sha256") != live["sha256"]:
-            raise ValueError(f"frozen authority {label} digest is stale")
-    if plan is not None:
-        live_plan = artifact(run_dir, "plan.mdx", "live plan")
-        if live_plan["sha256"] != plan["sha256"]:
-            raise ValueError("live plan.mdx differs from frozen Plan")
-    return plan, source
 
 
 def repository_roster(meta: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -301,115 +230,13 @@ def validate_feedback(run_dir: Path, value: Any, participants: list[dict]) -> No
         seen.add(raw)
 
 
-def approval_for(run_dir: Path, meta: dict[str, Any], plan_digest: str) -> dict[str, Any]:
-    if meta.get("mode") == "quick":
-        return {"kind": "quick", "sourceDigest": plan_digest}
-    manifests = sorted((run_dir / "plan-review/manifests").glob("*.json"))
-    for path in reversed(manifests):
-        try:
-            manifest = read_object(path)
-        except ValueError:
-            continue
-        if (
-            manifest.get("intent") == "approve"
-            and manifest.get("runId") == meta.get("runId")
-            and manifest.get("sourceDigest") == plan_digest
-        ):
-            return {
-                "kind": "exact",
-                "sourceDigest": plan_digest,
-                "manifest": str(path.relative_to(run_dir)),
-            }
-    raise ValueError("gated build has no exact approval for current plan.mdx")
-
-
 def freeze_source_payload(args: argparse.Namespace, meta: dict[str, Any]) -> bytes:
-    if args.source:
-        raw = Path(args.source).expanduser()
-        if raw.is_file():
-            try:
-                value = json.loads(raw.resolve().read_text(encoding="utf-8"))
-            except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-                raise ValueError(f"cannot read {raw}: {exc}") from exc
-        else:
-            try:
-                value = json.loads(args.source)
-            except json.JSONDecodeError as exc:
-                raise ValueError(
-                    f"JSON argument is neither a readable file nor valid JSON: {exc}"
-                ) from exc
-        return compact_json(value)
-    if meta.get("source") not in {"prompt", "fork"}:
-        raise ValueError("refreshable build source requires --source")
-    try:
-        brief = (args.run_dir / "inputs/grilling-brief.md").read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
-        raise ValueError(f"cannot freeze immutable brief: {exc}") from exc
-    return compact_json({
-        "brief": brief,
-        "source": meta.get("source"),
-        "sourceRef": meta.get("sourceRef"),
-    })
+    return _freeze_source_payload(args.run_dir, meta, args.source)
 
 
 def freeze_build_spec(args: argparse.Namespace) -> int:
     try:
-        meta = read_object(args.run_dir / "meta.json")
-        if meta.get("mode") == "review" or meta.get("source") == "pr":
-            raise ValueError("foreign review has no Build spec to freeze")
-        if meta.get("lifecycleVersion") not in (3, 4):
-            raise ValueError("Build authority requires lifecycleVersion 3 or 4; start a fresh run")
-        plan_less = meta.get("route") == MINIMAL_SHELL_ROUTE
-        source = freeze_source_payload(args, meta)
-        frozen = args.run_dir / "inputs/build-spec"
-        members = {frozen / "source.json": source}
-        if plan_less:
-            if (args.run_dir / "plan.mdx").exists():
-                raise ValueError("minimal shell run must not carry plan.mdx")
-            plan_record = None
-            approval = {"kind": MINIMAL_SHELL_ROUTE, "sourceDigest": digest(source)}
-        else:
-            plan_payload = (args.run_dir / "plan.mdx").read_bytes()
-            plan_payload.decode("utf-8")
-            plan_digest = digest(plan_payload)
-            approval = approval_for(args.run_dir, meta, plan_digest)
-            members[frozen / "plan.mdx"] = plan_payload
-            plan_record = {
-                "path": "inputs/build-spec/plan.mdx",
-                "sha256": plan_digest,
-            }
-        authority_path = frozen / "authority.json"
-        existing = [path.exists() for path in (*members, authority_path)]
-        if any(existing):
-            if not all(existing):
-                raise ValueError("frozen build spec is partial and cannot be replaced")
-            frozen_bindings(args.run_dir)
-            authority = read_object(authority_path)
-            if any(path.read_bytes() != payload for path, payload in members.items()):
-                raise ValueError("frozen build spec differs from requested bytes")
-            if authority.get("approval") != approval:
-                raise ValueError("frozen build authority differs from requested approval")
-        else:
-            frozen.mkdir(parents=True, exist_ok=True)
-            authority: dict[str, Any] = {
-                "schemaVersion": 1,
-                "status": "frozen",
-                "frozenAt": args.evaluated_at or datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-                "mode": meta.get("mode"),
-                "sourceKind": meta.get("source"),
-                "refreshable": meta.get("source") in {"linear", "sentry", "notion"},
-                "plan": plan_record,
-                "source": {
-                    "path": "inputs/build-spec/source.json",
-                    "sha256": digest(source),
-                },
-                "approval": approval,
-            }
-            if plan_less:
-                authority["route"] = MINIMAL_SHELL_ROUTE
-            for path, payload in members.items():
-                atomic_write(path, payload)
-            atomic_write(authority_path, compact_json(authority))
+        _freeze_build_spec(args.run_dir, source=args.source, evaluated_at=args.evaluated_at)
     except (OSError, UnicodeDecodeError, ValueError) as exc:
         print(f"ERROR {exc}", file=sys.stderr)
         return 1
@@ -467,20 +294,6 @@ def validate_payload(run_dir: Path, payload: Any) -> None:
         return
     if payload != expected:
         raise ValueError("delivery authority differs from derived live authority")
-
-
-def atomic_write(path: Path, payload: bytes) -> None:
-    descriptor, raw = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-    temporary = Path(raw)
-    try:
-        with os.fdopen(descriptor, "wb") as target:
-            target.write(payload)
-            target.flush()
-            os.fsync(target.fileno())
-        os.replace(temporary, path)
-    except BaseException:
-        temporary.unlink(missing_ok=True)
-        raise
 
 
 def json_argument(raw: str) -> dict[str, Any]:
@@ -576,7 +389,14 @@ def ship_template(args: argparse.Namespace) -> int:
             print(f"ERROR cannot write {args.out}: {exc}", file=sys.stderr)
             return 1
         print(f"Wrote {args.out}")
-    # stdout can be the Ship input, so what was left out goes to stderr.
+    # stdout can be the Ship input, so everything else goes to stderr.
+    # The turn's opening hint is stale once Ship when done is flipped mid-build,
+    # so name the gate command for the choice as it is saved now.
+    import harness_context
+
+    gate_hint = harness_context.ship_when_done_context(meta, str(args.run_dir))
+    if gate_hint:
+        print(f"Gate: {gate_hint}", file=sys.stderr)
     live_heads = {item["head"] for item in participants}
     for check in stale:
         where = (f"at {check['head'][:7]}, not the current commit" if check["head"]
@@ -645,24 +465,15 @@ def sync_for_ship(args, participants, supplied):
 def prepare_gate_evidence(args, participants, supplied):
 
     primary = participants[0]
-    diff_proc = subprocess.run(
-        [
-            "git", "-C", primary["repoPath"], "diff",
-            "--no-ext-diff", "--no-textconv", "--no-color", "--binary", "--full-index",
-            f"{primary['base']}..HEAD",
-        ],
-        capture_output=True,
-        check=False,
-        env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
-    )
-    if diff_proc.returncode != 0:
-        detail = diff_proc.stderr.decode("utf-8", "replace").strip() or "git diff failed"
-        raise ValueError(f"cannot write diff.patch: {detail}")
-    if not diff_proc.stdout.strip():
+    try:
+        patch = branch_patch.read(primary["repoPath"], primary["base"])
+    except ValueError as error:
+        raise ValueError(f"cannot write diff.patch: {error}") from None
+    if not patch.strip():
         raise ValueError(
             "diff is empty; commit changes before opening Ship or use orc-record-delivery --no-diff"
         )
-    atomic_write(args.run_dir / "diff.patch", diff_proc.stdout)
+    atomic_write(args.run_dir / "diff.patch", patch)
 
     pr_body_dest = args.run_dir / "pr-body.md"
     if args.pr_body is not None:
@@ -676,7 +487,7 @@ def prepare_gate_evidence(args, participants, supplied):
 
     payload = payload_from_input(args.run_dir, supplied)
     validate_payload(args.run_dir, payload)
-    return payload, len(diff_proc.stdout)
+    return payload, len(patch)
 
 
 def lint_gate_body(run_dir, payload):
@@ -827,6 +638,12 @@ def report_gate(run_dir, updated_meta, proof, linked):
 
 
 def review(args: argparse.Namespace) -> int:
+    # A merge conflict the branch has since moved past stops blocking review.
+    cleared, message = conflict_clear.try_clear(args.run_dir)
+    if message:
+        print(message, file=sys.stderr)
+    if message and not cleared:
+        raise ValueError(message)
     with gate_lock(args.run_dir) as meta:
         require_reviewable(args.run_dir, meta)
         participants, supplied = gate_inputs(args, meta)
@@ -847,6 +664,140 @@ def ship(args: argparse.Namespace) -> int:
         return report_gate(args.run_dir, updated, proof, linked)
 
 
+def record_reverify(run_dir: Path, record: dict[str, Any]) -> None:
+    """Save re-verify progress where the Ship card reads it."""
+    import ship_reverify
+
+    meta_path = run_dir / "meta.json"
+    with meta_lock(run_dir.parent, read_object(meta_path)):
+        meta = Snapshot(read_object(meta_path))
+        meta[ship_reverify.KEY] = record
+        write_meta(meta_path, meta, caller="orc-delivery-authority reverify")
+
+
+def reset_base_to_merged_main(run_dir: Path) -> tuple[str, str] | None:
+    """Move `buildBaseCommit` up to the main commit the branch already holds.
+
+    Main merged into the branch by hand at Ship review leaves the base
+    behind, so the Ship diff would carry main's own changes. This never
+    merges main: it only names the newest main commit already merged."""
+    import collision_radar
+
+    meta_path = run_dir / "meta.json"
+    with meta_lock(run_dir.parent, read_object(meta_path)):
+        meta = Snapshot(read_object(meta_path))
+        if (meta.get("repositoriesVersion") == 1 or meta.get("stackedOn")
+                or meta.get("basedOnRun") or meta.get("parentBranch")):
+            return None
+        main_repo, worktree, base = meta.get("mainRepoPath"), meta.get("repoPath"), meta.get("buildBaseCommit")
+        if not all(isinstance(value, str) and value for value in (main_repo, worktree, base)):
+            return None
+        _branch, main_head = collision_radar.default_branch_head(main_repo)
+        merged = collision_radar.run_git(worktree, "merge-base", main_head, "HEAD", readonly=True) if main_head else None
+        merged_sha = merged.stdout.strip() if merged is not None and merged.returncode == 0 else ""
+        if not SHA.match(merged_sha) or merged_sha == base or not collision_radar.is_ancestor(worktree, base, merged_sha):
+            return None
+        collision_radar.update_meta_base(meta, merged_sha, main_repo)
+        write_meta(meta_path, meta, caller="orc-delivery-authority reverify")
+        return base, merged_sha
+
+
+def rerun_checks(run_dir: Path, participant: dict, mark) -> int:
+    """Rerun each passing `orc-check run` check that ran at an older commit,
+    at the live one. Returns how many checks the proof holds; raises on the
+    first failure, which `mark` has already recorded."""
+    import run_checks
+
+    pid, head = participant["participantId"], participant["head"]
+    plan, done = run_checks.rerunnable(str(run_dir), {pid: head})
+    total = len(plan) + done
+    if not total:
+        raise ValueError("no `orc-check run` check to rerun: run the targeted checks "
+                         "with `orc-check run`, then `orc-delivery-authority reverify` again")
+    helper = Path(__file__).resolve().parent / "orc-check"
+    for index, check in enumerate(plan):
+        named = {"id": check["id"], "label": check["label"]}
+        mark("running", done=done + index, total=total, check=named)
+        print(f"Rerunning {check['id']} ({check['label']}): {check['command']}", file=sys.stderr)
+        result = subprocess.run(
+            [sys.executable, str(helper), "run", check["id"], "--run-dir", str(run_dir),
+             "--label", check["label"], "--cwd", check["cwd"] or participant["repoPath"],
+             "--", *check["argv"]],
+            stdout=subprocess.DEVNULL, check=False)
+        if result.returncode != 0:
+            item = next((entry for entry in run_checks.checks(str(run_dir)) if entry["id"] == check["id"]), {})
+            detail = item.get("detail") if isinstance(item.get("detail"), str) else f"exit {result.returncode}"
+            mark("failed", check=named, detail=detail)
+            raise ValueError(f"check {check['id']} ({check['label']}) failed at {head[:7]}: {detail}")
+    return total
+
+
+def reverify(args: argparse.Namespace) -> int:
+    """Rerun the recorded checks at the branch's live commit and publish local
+    Ship review again, after the branch moved past the review's proof."""
+    import run_checks
+    import ship_reverify
+
+    run_dir = args.run_dir
+    meta = read_object(run_dir / "meta.json")
+    # Only the phase: the review gate itself decides the rest when it republishes,
+    # whatever the session's turn did to the run's status meanwhile.
+    if meta.get("lifecycleVersion") != 4 or meta.get("phase") != SHIP_REVIEW:
+        raise ValueError("re-verify runs at local Ship review; publish it with `orc-delivery-authority review`")
+    authority = read_object(run_dir / "delivery-authority.json")
+    participants = participant_bindings(meta)
+    if len(participants) != 1:
+        raise ValueError("re-verify covers a single-repository run")
+    participant = participants[0]
+    head = participant["head"]
+
+    def mark(name: str, **fields: Any) -> None:
+        record_reverify(run_dir, ship_reverify.state(name, head, **fields))
+
+    try:
+        mark("running")
+        require_committed_worktrees(participants)
+        reset = reset_base_to_merged_main(run_dir)
+        if reset:
+            print(f"Moved the diff base from {reset[0][:7]} to {reset[1][:7]}, the main commit "
+                  "the branch already holds.", file=sys.stderr)
+        total = rerun_checks(run_dir, participant, mark)
+        if git_head(participant["repoPath"]) != head:
+            raise ValueError("the branch moved during re-verify; run `orc-delivery-authority reverify` again")
+        filled, _stale = run_checks.proven_commands(str(run_dir), {participant["participantId"]: head})
+        proven_head = next((entry.get("head") for entry in authority.get("participants") or []
+                            if isinstance(entry, dict)), None)
+        proof = {"participantId": participant["participantId"], "head": head,
+                 "commands": filled[participant["participantId"]]}
+        known = next((entry.get("knownFailures") for entry in authority.get("buildProof") or []
+                      if isinstance(entry, dict) and "knownFailures" in entry), None)
+        if known is not None:
+            proof["knownFailures"] = known
+        supplied = {
+            "buildProof": [proof],
+            "handsOn": authority.get("handsOn"),
+            # Notes answered at the old commit still hold at the new one.
+            "feedbackEvidence": [
+                dict(entry, producerHead=head)
+                if isinstance(entry, dict) and entry.get("producerHead") == proven_head else entry
+                for entry in authority.get("feedbackEvidence") or []
+            ],
+        }
+        ship_input = run_dir / "ship-input.json"
+        atomic_write(ship_input, canonical_json(supplied))
+        args.input, args.pr_body = str(ship_input), None
+        review(args)
+    except Exception as exc:
+        current = read_object(run_dir / "meta.json").get(ship_reverify.KEY) or {}
+        if current.get("state") != "failed":
+            mark("failed", detail=str(exc).splitlines()[0][:200] if str(exc) else type(exc).__name__)
+        raise
+    mark("passed", total=total)
+    print(f"Re-verified at {head[:7]}: {total} check{'s' if total != 1 else ''} passed; "
+          "Ship review is current.", file=sys.stderr)
+    return 0
+
+
 def parser() -> argparse.ArgumentParser:
     root = argparse.ArgumentParser(description=__doc__)
     commands = root.add_subparsers(dest="command", required=True)
@@ -861,6 +812,10 @@ def parser() -> argparse.ArgumentParser:
         gate.add_argument("--input", required=True)
         gate.add_argument("--pr-body", type=Path)
         gate.set_defaults(handler=handler)
+    reverify_parser = commands.add_parser(
+        "reverify", help="rerun the recorded checks at the live commit and publish local Ship review again")
+    reverify_parser.add_argument("--run-dir", type=Path, required=True)
+    reverify_parser.set_defaults(handler=reverify)
     ship_template_parser = commands.add_parser(
         "ship-template", help="print Ship input with the live participant IDs and heads")
     ship_template_parser.add_argument("--run-dir", type=Path, required=True)

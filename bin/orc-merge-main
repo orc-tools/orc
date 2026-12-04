@@ -33,6 +33,19 @@ from state_transitions import RefusedTransition  # noqa: E402
 MERGE_STATUSES = {"merging", "merging-to-parent"}
 
 
+class MainMoved(MergeError):
+    """The default branch moved under a merge before it landed.
+
+    Raised only once the checkout is back on the branch's real head with
+    nothing of the merge left in it."""
+
+    def __init__(self, base_head, current_head):
+        self.base_head = base_head
+        self.current_head = current_head
+        super().__init__("default branch moved from %s to %s during the merge"
+                         % (base_head[:7], current_head[:7]))
+
+
 # ponytail: a caller inside a git hook leaks GIT_INDEX_FILE=.git/index etc.;
 # `git -C <worktree>` then reads them relative to the worktree, where .git is a
 # file, and dies with "index file open failed: Not a directory".
@@ -673,9 +686,98 @@ def adopt_resolved_source(attempt, meta, repo, source_head, target_head):
         attempt.adopt_source(meta, source_head)
 
 
+def log_merge(runs_dir, run_id, message):
+    with open(runs_dir / run_id / "merge-main.log", "a", encoding="utf-8") as handle:
+        handle.write("\n[%s]\n%s\n" % (now(), message))
+
+
+CLEARED = {
+    "contains": "cleared the merge conflict for {run}: its branch now contains {branch}, so "
+                "it is back at Ship review. Rerun its checks at the new commit with "
+                "`orc-delivery-authority reverify --run-dir {run_dir}`; Merge to main "
+                "needs a fresh approval",
+    "landed": "cleared the merge conflict for {run}: {branch} already holds its branch, so "
+              "the run is recorded as merged",
+}
+
+
+def branch_past_conflict(attempt, repo, source_head, target_branch):
+    """How the run branch moved on since its conflict, from Git alone:
+    "landed" when the default branch already holds it, "contains" when it took
+    the default branch in, None when it has not moved or still lacks it."""
+    if source_head == attempt.source_head:
+        return None
+    default_head = git_value(repo, "rev-parse", "refs/heads/%s" % target_branch)
+    if is_ancestor(repo, source_head, default_head):
+        return "landed"
+    if is_ancestor(repo, default_head, source_head):
+        return "contains"
+    return None
+
+
+def moved_without_default(target_branch, run_id):
+    return MergeError(
+        "the run branch moved since the merge conflict but does not contain %s yet: "
+        "run `orc-sync-main %s` to merge %s into it, and Orc returns the run to "
+        "Ship review" % (target_branch, run_id, target_branch))
+
+
+def clear_moved_conflict(runs_dir, run_id, *, released_only=False):
+    """Retire a main conflict the run branch has moved past and return how:
+    "contains" puts the run back at its Ship stop for a fresh Merge to main,
+    "landed" records the merge the default branch already holds.
+
+    `released_only` is the watcher's guard: it never touches a conflict whose
+    resolution was not given up, since a session may still be working on it."""
+    meta = Snapshot(read_json(runs_dir / run_id / "meta.json"))
+    if meta.get("runId") not in (None, run_id):
+        raise MergeError("run metadata identity does not match directory")
+    attempt = MergeTransaction(MergeQueue(runs_dir, meta.get("mainRepoPath")), run_id)
+    target, source, target_branch, source_branch, _in_place = \
+        validate_checkout_identity(meta)
+    source_head = git_value(source, "rev-parse", "refs/heads/%s" % source_branch)
+    if attempt.superseded:
+        way = "landed" if is_ancestor(target, source_head, git_value(
+            target, "rev-parse", "refs/heads/%s" % target_branch)) else "contains"
+    else:
+        attempt.require_resolution(meta)
+        if released_only:
+            released = attempt._record.get("resolutionReleasedAt")
+            conflict = meta.get("mergeConflict") or {}
+            sent = conflict.get("resolutionSendingAt") or conflict.get("resolutionSentAt")
+            if not released:
+                raise MergeError("the conflict resolution was never released")
+            # A resolution sent again after the release belongs to its session.
+            if isinstance(sent, str) and sent > released:
+                raise MergeError("a conflict resolution was sent after the release")
+        way = branch_past_conflict(attempt, target, source_head, target_branch)
+        if way is None:
+            if source_head == attempt.source_head:
+                raise MergeError(
+                    "the run branch has not moved since the merge conflict: resolve it, "
+                    "or run `orc-sync-main %s` to merge %s into the run branch"
+                    % (run_id, target_branch))
+            raise moved_without_default(target_branch, run_id)
+    attempt.supersede(meta, source_head)
+    log_merge(runs_dir, run_id, "merge conflict cleared: %s %s at %s" % (
+        source_branch, "already landed on" if way == "landed" else "contains",
+        target_branch) + "; " + source_head[:12])
+    if way == "landed":
+        merge_main(runs_dir, run_id, None)
+    return way
+
+
 def claim_conflict_resolution(runs_dir, run_id):
     (meta, attempt, target, source, target_branch,
      source_branch, source_head, in_place) = conflict_resolution_state(runs_dir, run_id)
+    # Decide before touching the default checkout, so a refusal parks nothing.
+    if (not attempt.resolving and source_head != attempt.source_head
+            and not merged_default_only(target, attempt.source_head, source_head,
+                                        git_value(target, "rev-parse",
+                                                  "refs/heads/%s" % target_branch))):
+        if branch_past_conflict(attempt, target, source_head, target_branch) is None:
+            raise moved_without_default(target_branch, run_id)
+        return None
     if in_place:
         current = git_value(target, "symbolic-ref", "--quiet", "--short", "HEAD")
         if current != target_branch:
@@ -702,13 +804,14 @@ def require_resolution_merge_commit(repo, attempt, merge_head):
             "resolved conflict must finish as the recorded two-parent merge commit")
 
 
-def release_conflict_resolution(runs_dir, run_id):
+def release_conflict_resolution(runs_dir, run_id, reason="", superseded=False):
     (meta, attempt, target, source, target_branch,
      source_branch, source_head, in_place) = conflict_resolution_state(runs_dir, run_id)
     target = default_checkout(target, target_branch)
     require_clean(target, "default")
     result = attempt.resolution(meta, source_branch, source_head, target_branch,
-                                git_value(target, "rev-parse", "HEAD"), release=True)
+                                git_value(target, "rev-parse", "HEAD"), release=True,
+                                reason=reason, superseded=superseded)
     restore_set_aside(target)
     cleanup_default_checkout(target_repo_for(runs_dir, run_id))
     return result
@@ -768,6 +871,9 @@ def _merge_main(runs_dir, run_id, claim_token, post_merge=False):
     if not in_place:
         set_aside(target, run_id)
     require_clean(target, "default")
+    if attempt.moved:
+        # A crash stopped a merge that was giving way part-way: finish that.
+        give_way(attempt, meta_path, target_branch, None)
     # Origin refuses a push it has moved past, so catch up first. Only before a
     # transaction pins the default head; the push retry covers a resumed merge.
     if post_merge and not attempt.open and not attempt.terminal(meta):
@@ -791,6 +897,12 @@ def _merge_main(runs_dir, run_id, claim_token, post_merge=False):
     if attempt.resolving:
         adopt_resolved_source(attempt, meta, target, source_head, target_head)
     contained = is_ancestor(target, source_head, target_head)
+    if (attempt.stage in ("prepared", "claimed") and not contained
+            and target_head != attempt.target_head
+            and claim_token == attempt.claim_token):
+        # The branch moved under a merge that stopped before it landed, and
+        # the checkout is clean: hand the run back instead of wedging it.
+        give_way(attempt, meta_path, target_branch, target_head)
     if not attempt.open:
         blocker = find_merge_blocker(runs_dir, run_id, primary)
         if blocker:
@@ -820,6 +932,8 @@ def _merge_main(runs_dir, run_id, claim_token, post_merge=False):
                 conflict_detail, warning = _merge_branch_with_rules(
                     target, primary, attempt.target_head, source_head,
                     versioned=versioned, run_id=run_id)
+        except MainMoved as exc:
+            give_way(attempt, meta_path, target_branch, exc.current_head)
         except distribution_policy.PolicyError as exc:
             attempt.conflicted(str(exc))
             raise MergeError(f"{exc}\nDefault branch restored and run escalated.") from exc
@@ -843,6 +957,19 @@ def _merge_main(runs_dir, run_id, claim_token, post_merge=False):
     return target_head, contained
 
 
+def give_way(attempt, meta_path, branch, current_head):
+    """Hand a merge back to Ship review once the default branch moved under it.
+
+    Only a merge that never landed comes here, with the checkout already on
+    the branch's real head. The queue's next run goes; this one waits for
+    Retry merge, because the branch it was approved against has changed."""
+    attempt.main_moved(read_json(meta_path), current_head)
+    moved = read_json(meta_path).get("mergeMainMoved") or {}
+    raise MergeError("%s moved to %s while this merge ran. Nothing landed and %s is "
+                     "clean; the run is back at Ship review for Retry merge."
+                     % (branch, (moved.get("to") or "a new commit")[:7], branch))
+
+
 def abort_abandoned_resolution(checkout, attempt):
     """Clear the half-finished merge a resolution session left when it stopped.
 
@@ -864,42 +991,28 @@ def abort_abandoned_resolution(checkout, attempt):
 
 def commit_release(repo, base, source_head, run_id, check_policy):
     """Write the release into the stopped merge and commit it. Returns hook output."""
+    # The release is numbered from `base`: on any other head it would be wrong.
+    require_head(repo, base, release_files())
     try:
         stage_release(repo, base, source_head, run_id)
         if check_policy:
             distribution_policy.check_tree(repo, git_value(repo, "write-tree"))
+        require_head(repo, base, release_files())
         # --no-verify: the pre-commit hooks were written for hand commits; this
         # commit must hold exactly the merge plus its release files.
         result = run_git(repo, "commit", "--no-edit", "--no-verify")
+    except MainMoved:
+        raise
     except (MergeError, OSError, distribution_policy.PolicyError) as exc:
-        run_git(repo, "merge", "--abort", check=False)
-        unstage_release(repo, base)
-        if git_value(repo, "rev-parse", "HEAD") != base:
-            raise MergeError("merge commit failed and default HEAD was not restored; "
-                             "inspect %s" % repo) from exc
+        _abort_merge_cleanly(repo, base, release_files())
         if isinstance(exc, distribution_policy.PolicyError):
             raise
         raise MergeError("merge commit failed; default branch restored: %s" % exc) from exc
     return result.stderr.strip()
 
 
-def unstage_release(repo, base):
-    """Put VERSION and CHANGELOG.md back as `base` has them.
-
-    `git merge --abort` keeps edits the index never saw, so a release whose
-    `git add` failed stayed in the checkout, and every later merge set it
-    aside and put it back. The checkout was clean before the merge, so
-    nothing else lives in these files. They are written from Git's objects,
-    not checked out, because the lock that failed the add would fail that too."""
-    for name in (release_version.VERSION_FILE, release_version.CHANGELOG_FILE):
-        path = Path(repo) / name
-        blob = subprocess.run(["git", "-C", str(repo), "show", "%s:%s" % (base, name)],
-                              capture_output=True, env=git_env())
-        with contextlib.suppress(OSError):
-            if blob.returncode == 0:
-                path.write_bytes(blob.stdout)
-            elif not run_git(repo, "ls-tree", base, "--", name, check=False).stdout:
-                path.unlink(missing_ok=True)
+def release_files():
+    return (release_version.VERSION_FILE, release_version.CHANGELOG_FILE)
 
 
 def target_repo_for(runs_dir, run_id):
@@ -971,17 +1084,44 @@ def merge_participant(runs_dir, run_id, participant):
 
 
 def _abort_merge_cleanly(checkout, base_head, extra_paths=()):
+    """Put the default checkout back as it was before the merge, on the
+    branch's real head. The checkout was clean when the merge began, so only
+    the merge's own writes are thrown away.
+
+    `extra_paths` are files the merge wrote that the index may never have
+    seen (a release whose `git add` failed, a regenerated file), so `git
+    merge --abort` would keep them. They are written from Git's objects, not
+    checked out, because the lock that failed the add would fail that too.
+
+    When the branch moved past `base_head` during the merge, this resets to
+    where it is now, never back to `base_head`: that would rewind whoever
+    moved it, and writing files from `base_head` would roll theirs back. It
+    then raises MainMoved, so the caller hands the merge back."""
     run_git(checkout, "merge", "--abort", check=False)
+    current = git_value(checkout, "rev-parse", "HEAD")
     for rel in extra_paths:
-        blob = subprocess.run(["git", "-C", str(checkout), "show", "%s:%s" % (base_head, rel)],
+        blob = subprocess.run(["git", "-C", str(checkout), "show", "%s:%s" % (current, rel)],
                               capture_output=True, env=git_env())
         path = Path(checkout) / rel
         with contextlib.suppress(OSError):
             if blob.returncode == 0:
                 path.write_bytes(blob.stdout)
-            elif not run_git(checkout, "ls-tree", base_head, "--", rel, check=False).stdout:
+            elif not run_git(checkout, "ls-tree", current, "--", rel, check=False).stdout:
                 path.unlink(missing_ok=True)
-    run_git(checkout, "reset", "--hard", "--quiet", base_head, check=False)
+    run_git(checkout, "reset", "--hard", "--quiet", current, check=False)
+    if run_git(checkout, "diff", "--name-only", "HEAD", check=False).stdout.strip():
+        raise MergeError("merge failed and the default checkout could not be cleaned; "
+                         "inspect %s" % checkout)
+    if current != base_head:
+        raise MainMoved(base_head, current)
+
+
+def require_head(checkout, base_head, extra_paths=()):
+    """Stop the merge, cleanly, when the default branch is no longer at the
+    head the journal recorded. Orc's own update fast-forwarded it once in
+    the second between that read and the merge."""
+    if git_value(checkout, "rev-parse", "HEAD") != base_head:
+        _abort_merge_cleanly(checkout, base_head, extra_paths)
 
 
 def _merge_branch_with_rules(target, primary, base_head, source_head, *, versioned=False, run_id=None):
@@ -992,6 +1132,7 @@ def _merge_branch_with_rules(target, primary, base_head, source_head, *, version
     both_gen, _both_code, both_rules = collision_radar.partition_generated_paths(both_changed, rules)
     check_policy = distribution_policy.has_policy(target, base_head, source_head)
     hold_commit = versioned or bool(both_rules) or check_policy
+    require_head(target, base_head)
     result = run_git(target, "merge", "--no-ff",
                      "--no-commit" if hold_commit else "--no-edit",
                      source_head, check=False)
@@ -1009,16 +1150,12 @@ def _merge_branch_with_rules(target, primary, base_head, source_head, *, version
                 target, triggered, unmerged_gen, env=git_env())
             if not ok:
                 _abort_merge_cleanly(target, base_head, unmerged_gen)
-                if git_value(target, "rev-parse", "HEAD") != base_head:
-                    raise MergeError("merge failed and default HEAD was not restored; inspect %s" % target)
                 return regen_err, None
             if regenerated:
                 warning_parts.append("orc-merge-main: regenerated %s" % describe_paths(regenerated))
             hold_commit = True
         else:
-            run_git(target, "merge", "--abort", check=False)
-            if git_value(target, "rev-parse", "HEAD") != base_head:
-                raise MergeError("merge failed and default HEAD was not restored; inspect %s" % target)
+            _abort_merge_cleanly(target, base_head)
             shown = unmerged_code or conflicts
             detail = ", ".join(shown) or (result.stderr or result.stdout).strip().splitlines()[-1]
             return detail, None
@@ -1030,8 +1167,6 @@ def _merge_branch_with_rules(target, primary, base_head, source_head, *, version
                 target, both_rules, [], env=git_env())
             if not ok:
                 _abort_merge_cleanly(target, base_head, both_gen)
-                if git_value(target, "rev-parse", "HEAD") != base_head:
-                    raise MergeError("merge failed and default HEAD was not restored; inspect %s" % target)
                 return regen_err, None
             if regenerated:
                 warning_parts.append("orc-merge-main: regenerated %s" % describe_paths(regenerated))
@@ -1043,22 +1178,19 @@ def _merge_branch_with_rules(target, primary, base_head, source_head, *, version
         elif hold_commit:
             if check_policy:
                 distribution_policy.check_tree(target, git_value(target, "write-tree"))
+            require_head(target, base_head, regenerated)
             commit_res = run_git(target, "commit", "--no-edit", check=False)
             if commit_res.returncode:
                 commit_res = run_git(target, "commit", "--allow-empty", "--no-edit", check=False)
             if commit_res.returncode:
                 detail = (commit_res.stderr or commit_res.stdout).strip()
                 _abort_merge_cleanly(target, base_head, regenerated)
-                if git_value(target, "rev-parse", "HEAD") != base_head:
-                    raise MergeError("merge commit failed and default HEAD was not restored; inspect %s" % target)
                 raise MergeError("merge commit failed; default branch restored: %s" % detail)
             if commit_res.stderr.strip():
                 warning_parts.append(commit_res.stderr.strip())
-    except distribution_policy.PolicyError as exc:
+    except distribution_policy.PolicyError:
         if not versioned:
             _abort_merge_cleanly(target, base_head, regenerated)
-            if git_value(target, "rev-parse", "HEAD") != base_head:
-                raise MergeError("merge failed and default HEAD was not restored; inspect %s" % target) from exc
         raise
     return None, "\n".join(filter(None, warning_parts)) or None
 
@@ -1322,6 +1454,10 @@ def main(argv=None):
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--claim-resolution", action="store_true")
     action.add_argument("--release-resolution", action="store_true")
+    action.add_argument("--clear-conflict", action="store_true",
+                        help="retire a main conflict the run branch has moved past: back to "
+                             "Ship review once it contains the default branch, merged once "
+                             "the default branch holds it")
     action.add_argument("--regenerate-generated", action="store_true",
                         help="run per-project generated-file rules in an active conflict resolution")
     action.add_argument("--participant", metavar="ID",
@@ -1333,13 +1469,25 @@ def main(argv=None):
                         help="Resolve now: keep the committed scratch merge as the fix")
     action.add_argument("--release-early-resolution", action="store_true",
                         help="Resolve now: give up, saying why with --reason")
-    parser.add_argument("--reason", default="")
+    parser.add_argument("--reason", default="",
+                        help="with --release-resolution or --release-early-resolution: why "
+                             "the fix gave up, shown to the user")
+    parser.add_argument("--superseded", action="store_true",
+                        help="with --release-resolution: nothing on the run branch should land "
+                             "(already on the default branch or reversed there), so the run "
+                             "offers Close run first")
+    parser.add_argument("--released-only", action="store_true",
+                        help="with --clear-conflict: only a conflict whose resolution was released")
     args = parser.parse_args(argv)
+    if args.released_only and not args.clear_conflict:
+        parser.error("--released-only needs --clear-conflict")
+    if args.superseded and not args.release_resolution:
+        parser.error("--superseded needs --release-resolution")
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", args.run_id):
         parser.error("run_id is unsafe")
     early = (args.prepare_early_resolution or args.save_early_resolution
              or args.release_early_resolution)
-    if args.claim_token and (args.claim_resolution or args.release_resolution
+    if args.claim_token and (args.claim_resolution or args.release_resolution or args.clear_conflict
                              or args.regenerate_generated or args.participant or early):
         parser.error("--claim-token cannot be combined with resolution or "
                      "participant operations")
@@ -1374,13 +1522,21 @@ def main(argv=None):
                         landing["id"], landing["mergeCommit"],
                         " (already merged)" if landing["contained"] else ""))
                 return 0
-            if args.claim_resolution:
-                tx = claim_conflict_resolution(runs_dir, args.run_id)
+            if args.claim_resolution or args.clear_conflict:
+                tx = (None if args.clear_conflict
+                      else claim_conflict_resolution(runs_dir, args.run_id))
+                if tx is None:
+                    way = clear_moved_conflict(runs_dir, args.run_id,
+                                               released_only=args.released_only)
+                    print(CLEARED[way].format(run=args.run_id, branch=default_branch(target),
+                                              run_dir=runs_dir / args.run_id))
+                    return 0
                 print("claimed conflict resolution for %s at %s" % (
                     args.run_id, tx.source_head))
                 return 0
             if args.release_resolution:
-                release_conflict_resolution(runs_dir, args.run_id)
+                release_conflict_resolution(runs_dir, args.run_id, args.reason,
+                                            args.superseded)
                 print("released conflict resolution for %s" % args.run_id)
                 return 0
             if args.regenerate_generated:

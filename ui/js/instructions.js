@@ -5,6 +5,7 @@
 import { $, esc, announce, focusControl, relativeStamp } from './core.js';
 import { harnessMark } from './agent-marks.js';
 import { readSessionDraft, saveSessionDraft } from './session-draft.js';
+import { registerUnsavedInstructions } from './settings-state.js';
 
 const API = '/api/instructions';
 const PANEL_ID = 'settings-panel-instructions';
@@ -81,6 +82,7 @@ const stamp = value => (value ? relativeStamp(new Date(value)) : '');
 const lower = text => text.replace(/^[A-Z]/, c => c.toLowerCase());
 
 export const hasUnsavedInstructions = () => draft !== null;
+registerUnsavedInstructions(hasUnsavedInstructions);
 
 async function call(path, body) {
   const response = await fetch(API + path, body === undefined ? { cache: 'no-store' } : {

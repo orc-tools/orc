@@ -473,7 +473,7 @@ def run_repo_lock(runs_dir: Path, main_repo: str | None, timeout: float = 30.0):
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
-def _update_meta_base(meta: dict, new_base: str, main_repo: str) -> None:
+def update_meta_base(meta: dict, new_base: str, main_repo: str) -> None:
     meta["buildBaseCommit"] = new_base
     meta.pop("buildMergeConflict", None)
     meta.pop("buildSyncNotifiedCommit", None)
@@ -567,8 +567,9 @@ def sync_worktree_with_main(
     config_dir: str | None = None,
     use_lock: bool = True,
 ) -> dict:
-    """Merge the default branch into a live Build worktree when `main` has moved,
-    regenerate configured generated files, and reset `buildBaseCommit`."""
+    """Merge the default branch into a live Build worktree, or one waiting at
+    local Ship review, when `main` has moved, regenerate configured generated
+    files, and reset `buildBaseCommit`."""
     run_path = Path(run_dir).expanduser().resolve()
     meta_path = run_path / "meta.json"
     meta = _read_json_dict(meta_path)
@@ -580,8 +581,18 @@ def sync_worktree_with_main(
         meta = _read_json_dict(meta_path)
         if not meta:
             return {"state": "skipped", "reason": "run metadata unavailable"}
-        if meta.get("phase") != "build" or meta.get("status") not in ("running", "escalated"):
-            return {"state": "skipped", "reason": "run is not in Build"}
+        # At local Ship review the merge moves the branch past the review's
+        # proof, and orc-ui then has the session re-verify (ship_reverify).
+        in_build = meta.get("phase") == "build" and meta.get("status") in ("running", "escalated")
+        at_review = meta.get("phase") == "ship-review" and meta.get("status") == "awaiting-gate"
+        # A conflicted Merge to main is cleared by taking main in here; the
+        # helper then retires the conflict (bin/orc-merge-main --clear-conflict).
+        held_by_conflict = (meta.get("phase") in run_lifecycle.SHIP_GATE_PHASES
+                            and meta.get("status") == "escalated"
+                            and isinstance(meta.get("mergeConflict"), dict)
+                            and meta["mergeConflict"].get("target") == "main")
+        if not (in_build or at_review or held_by_conflict):
+            return {"state": "skipped", "reason": "run is not in Build or Ship review"}
         meta = run_lifecycle.Snapshot(meta)
         main_repo = canonical_repo(meta.get("mainRepoPath"))
         worktree = canonical_repo(meta.get("repoPath"))
@@ -630,7 +641,7 @@ def sync_worktree_with_main(
                     return {"state": "error", "error": detail}
                 new_base = main_head if merge_head == main_head else merge_head
                 old_base = build_base
-                _update_meta_base(meta, new_base, main_repo)
+                update_meta_base(meta, new_base, main_repo)
                 run_lifecycle.write_meta(meta_path, meta, caller="sync worktree")
                 return {
                     "state": "synced",
@@ -682,7 +693,7 @@ def sync_worktree_with_main(
         if (new_base == main_head and is_ancestor(worktree, main_head, worktree_head)
                 and worktree_head != build_base):
             old_base = build_base
-            _update_meta_base(meta, main_head, main_repo)
+            update_meta_base(meta, main_head, main_repo)
             run_lifecycle.write_meta(meta_path, meta, caller="sync worktree")
             return {
                 "state": "reset-base",
@@ -717,7 +728,7 @@ def sync_worktree_with_main(
             if ff is None or ff.returncode != 0:
                 detail = (ff.stderr or ff.stdout).strip() if ff else "fast-forward failed"
                 return {"state": "error", "error": detail}
-            _update_meta_base(meta, new_base, main_repo)
+            update_meta_base(meta, new_base, main_repo)
             run_lifecycle.write_meta(meta_path, meta, caller="sync worktree")
             return {
                 "state": "synced",
@@ -769,7 +780,7 @@ def sync_worktree_with_main(
                 run_git(worktree, "merge", "--abort")
                 return {"state": "error", "error": detail}
             new_head = ref_sha(worktree, "HEAD") or worktree_head
-            _update_meta_base(meta, new_base, main_repo)
+            update_meta_base(meta, new_base, main_repo)
             run_lifecycle.write_meta(meta_path, meta, caller="sync worktree")
             non_gen_shared = [f for f in shared_files if f not in set(both_gen)]
             return {

@@ -119,6 +119,9 @@
 /* The bar is opaque so a dimmed button never shows the body scrolling under it. */
 .pr-delivery-bar { position: sticky; top: 0; z-index: 2; background: var(--panel); }
 .pr-delivery { display: block; width: 100%; border: 0; min-height: 64px; }
+/* While the run merges its Merging… button sits where the frame's buttons do,
+   inset like the frame's own bar. */
+.pr-delivery-bar:has(> .ship-merging) { padding: 12px 16px; border-bottom: 1px solid var(--border); }
 .pr-delivery[hidden], .chat-delivery iframe[hidden] { display: none; }
 /* Unsaved PR body: dimmed and inert, but kept in place so nothing jumps. */
 .pr-delivery, .chat-delivery iframe { transition: opacity 200ms ease; }

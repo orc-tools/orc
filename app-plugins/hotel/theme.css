@@ -287,7 +287,7 @@
   --sidebar-border-color: var(--hotel-ink);
 }
 :root[data-hotel] #run-sidebar { background: var(--hotel-shell-still); }
-@media (max-width: 700px) {
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   :root[data-hotel] #run-sidebar { border-right: 0; }
 }
 
@@ -297,7 +297,7 @@
    hotel's sign and its five stars. The outline and the shadow are outside the
    border, so the window needs no wrapper and its corners follow the frame's. */
 :root[data-hotel] #run-sidebar ~ main { background: var(--bg); }
-@media not all and (max-width: 700px) {
+@media (min-width: 701px) and (min-height: 501px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {
   :root[data-hotel] #run-sidebar ~ main {
     margin: 12px 14px 15px 12px;
     border: solid transparent; border-width: 26px 3px 3px;
@@ -314,7 +314,7 @@
    so the panel keeps the width it was dragged to. It rises over the effects
    layer, so a tile never shows over a PR body. On a phone the panel is
    already a sheet over everything. */
-@media not all and (max-width: 900px) {
+@media (min-width: 901px) and (min-height: 501px), (min-width: 901px) and (pointer: fine), (min-width: 901px) and (pointer: none) {
   :root[data-hotel] #run-diff {
     z-index: 1;
     margin: 17px 19px 20px 0; border-left: 0; border-radius: 4px;
@@ -470,7 +470,7 @@
 :root[data-hotel] .chat {
   background: var(--hotel-floor) 0 0 / 48px 24px fixed, var(--hotel-floor-base);
 }
-@media not all and (max-width: 700px) {
+@media (min-width: 701px) and (min-height: 501px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {
   :root[data-hotel] .chat { --chat-pane: min(100cqw - 30px, 982px); }
   :root[data-hotel] .chat > :is(.chat-body, .chat-reviews, .chat-composer) {
     position: relative;
@@ -487,7 +487,7 @@
     box-shadow: 0 3px 0 rgb(0 0 0 / .3);
   }
 }
-@media (max-width: 700px) {
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   :root[data-hotel] .chat { background: var(--bg); }
   :root[data-hotel] .hotel-room { display: none; }
 }

@@ -283,6 +283,17 @@ const stateHtml = (status, label) =>
 const FOLD_ICON = '<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const CHAT_ICON = '<svg width="11" height="11" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 3h4.5v4.5M9 3L3.5 8.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
+const MAXIMIZE_ICON = '<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M7 2h3v3M10 2L7 5M5 10H2V7M2 10l3-3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const RESTORE_ICON = '<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M10 5H7V2M7 5l3-3M2 7h3v3M5 7l-3 3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+// The button at the end of the box's first row that lifts the box's height
+// limit, so it grows with what it holds up to the plan column's height, and
+// puts the limit back.
+function maximizeHtml(maximized) {
+  const label = maximized ? 'Restore the revisions box' : 'Maximize the revisions box';
+  return `<button type="button" class="plan-notes-maximize" data-plan-notes-maximize aria-pressed="${maximized}" aria-label="${label}" title="${maximized ? 'Restore · Esc' : 'Maximize'}">${maximized ? RESTORE_ICON : MAXIMIZE_ICON}</button>`;
+}
+
 const chatLink = (runId, sent) =>
   `<a class="plan-notes-chat" href="${esc(planNotesChatHash(runId, sent.chatBatchId || sent.id))}">Open in Chat ${CHAT_ICON}</a>`;
 
@@ -293,7 +304,7 @@ const outcomesHtml = items => `${planNotesCount(items.length)} · ${
 // Every revision before the current one, folded to one line under Earlier
 // revisions until the reader opens it. Each opens to its notes and Orc's
 // answers, laid out as the current answers are.
-function earlierHtml(runId, earlier, open, opened) {
+function earlierHtml(runId, earlier, open, opened, maximize = '') {
   if (!earlier.length) return '';
   const rows = open ? `<ol class="plan-notes-revisions" aria-label="Earlier revisions">${earlier.map(revision => {
     const shown = opened.has(revision.chatBatchId);
@@ -307,7 +318,7 @@ function earlierHtml(runId, earlier, open, opened) {
   }).join('')}</ol>` : '';
   return `<section class="plan-notes-earlier">
       <div class="plan-notes-answers-head plan-notes-earlier-head">
-        <button type="button" class="plan-notes-fold" data-plan-notes-earlier aria-expanded="${open}"><span class="plan-notes-fold-icon" aria-hidden="true">${FOLD_ICON}</span><span class="plan-notes-subtitle">Earlier revisions</span><span class="plan-notes-fold-meta"> · ${earlier.length}</span></button>
+        <button type="button" class="plan-notes-fold" data-plan-notes-earlier aria-expanded="${open}"><span class="plan-notes-fold-icon" aria-hidden="true">${FOLD_ICON}</span><span class="plan-notes-subtitle">Earlier revisions</span><span class="plan-notes-fold-meta"> · ${earlier.length}</span></button>${maximize}
       </div>${rows}
     </section>`;
 }
@@ -315,11 +326,11 @@ function earlierHtml(runId, earlier, open, opened) {
 // Orc's answers to the last batch. A click anywhere on their heading row folds
 // them to one line, the count and outcomes, so they stop covering the plan;
 // Open in Chat goes to the turn where Orc took the notes.
-function answersHtml(runId, sent, folded) {
+function answersHtml(runId, sent, folded, maximize = '') {
   const summary = folded ? `<span class="plan-notes-fold-meta"> · ${outcomesHtml(sent.items)}</span>` : '';
   return `<div class="plan-notes-answers-head" data-plan-notes-current>
       <button type="button" class="plan-notes-fold" data-plan-notes-fold aria-expanded="${!folded}"><span class="plan-notes-fold-icon" aria-hidden="true">${FOLD_ICON}</span><span class="plan-notes-subtitle">Orc's answers</span>${summary}</button>
-      ${chatLink(runId, sent)}
+      ${chatLink(runId, sent)}${maximize}
     </div>${folded ? '' : `
     ${sentNotesHtml(runId, sent.items)}`}`;
 }
@@ -392,6 +403,13 @@ function animateAnswersFold(tray, { from, listFrom, gone }) {
   return stop;
 }
 
+// Whether the box offers its maximize button: on a plan that takes notes,
+// while it holds earlier revisions or Orc's answers. A build's Plan tab lays
+// the revisions out at full length in the page, so it has no button.
+export function planTrayMaximizable({ model, enabled }) {
+  return Boolean(enabled && (model.earlier?.length || model.sent?.stage === 'answered'));
+}
+
 function trayHtml(notes) {
   const { model, enabled, busy, error, runId } = notes;
   const { drafts, sent, earlier = [] } = model;
@@ -436,11 +454,15 @@ function trayHtml(notes) {
     : sent?.stage === 'unsent'
       ? `<p class="plan-notes-status is-error" role="status">Your ${planNotesCount(sent.items.length)} did not reach the plan's session.</p>
          <orc-button variant="ghost" size="compact" data-plan-notes-retry${busy ? ' disabled' : ''}>Send again</orc-button>` : '';
-  const answers = sent?.stage === 'answered' ? answersHtml(runId, sent, notes.folded) : '';
+  // The maximize button ends the box's first row, Earlier revisions or else
+  // Orc's answers, while the plan takes notes (planTrayMaximizable).
+  const maximizable = planTrayMaximizable(notes);
+  const maximize = maximizable ? maximizeHtml(notes.maximized) : '';
+  const answers = sent?.stage === 'answered' ? answersHtml(runId, sent, notes.folded, earlier.length ? '' : maximize) : '';
   const failure = error ? `<p class="plan-notes-status is-error" role="alert">${esc(error)}</p>` : '';
   if (!list && !hint && !status && !answers && !failure) return '';
   // Earlier revisions head the box only while something of the current one shows.
-  return `${earlierHtml(runId, earlier, notes.earlierOpen, notes.openedRevisions)}${answers}${status}${list}${hint}${failure}`;
+  return `${earlierHtml(runId, earlier, notes.earlierOpen, notes.openedRevisions, maximize)}${answers}${status}${list}${hint}${failure}`;
 }
 
 // The box takes images the way the chat box does (ATTACHMENTS_JS in
@@ -561,6 +583,8 @@ export function mountPlanNotes({ root, dock, runId, meta, source, changed }) {
   // folded each time the plan opens.
   let earlierOpen = false;
   const openedRevisions = new Set();
+  // The box free to grow to the plan column's height. Leaving the plan forgets it.
+  let maximized = false;
   // Stops the answers' fold motion, leaving the tray as last drawn.
   let stopFold = () => {};
   const form = document.createElement('form');
@@ -804,7 +828,9 @@ export function mountPlanNotes({ root, dock, runId, meta, source, changed }) {
     if (editable) restoreDraft();
     dock.classList.toggle('plan-history', !editable && notes.model.sent?.stage === 'answered');
     const folded = Boolean(foldedBatch) && foldedBatch === notes.model.sent?.id;
-    const html = trayHtml({ ...notes, enabled: editable, error: editable ? notes.error : '', folded, earlierOpen, openedRevisions });
+    if (!planTrayMaximizable({ model: notes.model, enabled: editable })) maximized = false;
+    dock.classList.toggle('is-maximized', maximized);
+    const html = trayHtml({ ...notes, enabled: editable, error: editable ? notes.error : '', folded, earlierOpen, openedRevisions, maximized });
     if (tray.dataset.painted !== html) {
       const held = tray.contains(document.activeElement) ? document.activeElement : null;
       const key = held?.dataset.planNoteJump || held?.dataset.planNoteDelete;
@@ -819,6 +845,7 @@ export function mountPlanNotes({ root, dock, runId, meta, source, changed }) {
         || (revision && tray.querySelector(`[data-plan-notes-revision="${CSS.escape(revision)}"]`))
         || ('planNotesEarlier' in held.dataset && tray.querySelector('[data-plan-notes-earlier]'))
         || ('planNotesFold' in held.dataset && tray.querySelector('[data-plan-notes-fold]'))
+        || ('planNotesMaximize' in held.dataset && tray.querySelector('[data-plan-notes-maximize]'))
         || tray.querySelector('button') || message)?.focus?.({ preventScroll: true });
     }
     placeSavedNote();
@@ -1071,6 +1098,7 @@ export function mountPlanNotes({ root, dock, runId, meta, source, changed }) {
     const target = event.target instanceof Element ? event.target : null;
     if (!target) return;
     if (target.closest('.plan-notes-chat')) return;
+    if (target.closest('[data-plan-notes-maximize]')) return void setMaximized(!maximized);
     const toggle = target.closest('.plan-notes-earlier-head, .plan-notes-revision-head');
     if (toggle) {
       const revision = toggle.querySelector('[data-plan-notes-revision]')?.dataset.planNotesRevision;
@@ -1124,6 +1152,27 @@ export function mountPlanNotes({ root, dock, runId, meta, source, changed }) {
     }
   });
 
+  function setMaximized(next) {
+    if (maximized === next) return;
+    maximized = next;
+    stopFold();
+    paint();
+    // The plan scrolls behind the box; the box itself opens at its top.
+    if (maximized) tray.scrollTop = 0;
+  }
+  // Esc puts a maximized box back, unless something on top of the plan, such
+  // as the picture viewer or a run list in the chat box, took the key first.
+  const onKey = event => {
+    if (!maximized || event.key !== 'Escape' || event.defaultPrevented) return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (target && target !== document.body && !dock.contains(target) && !root.contains(target)) return;
+    event.preventDefault();
+    const back = dock.contains(target);
+    setMaximized(false);
+    if (back) tray.querySelector('[data-plan-notes-maximize]')?.focus({ preventScroll: true });
+  };
+  document.addEventListener('keydown', onKey);
+
   return {
     // True while the plan run rewrites the plan, when nothing should start.
     get revising() { return notes.model.sent?.stage === 'revising'; },
@@ -1152,6 +1201,7 @@ export function mountPlanNotes({ root, dock, runId, meta, source, changed }) {
       alive = false;
       clearInterval(timer);
       root.removeEventListener('click', onClick);
+      document.removeEventListener('keydown', onKey);
       planPictureNotes.delete(root);
     },
   };

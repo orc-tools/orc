@@ -4,6 +4,7 @@
 // GitHub here, and offers it in the #release-update banner above the page.
 
 import { $, esc } from './core.js';
+import { CLOSE_ICON } from './toast.js';
 
 const DESKTOP_UPDATE_POLL_MS = 15000;
 
@@ -45,7 +46,6 @@ export function desktopUpdateRowHtml(row) {
 // END TESTABLE: desktop update model
 
 // TESTABLE: release banner model
-const CLOSE_ICON = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M4.5 4.5l7 7m0-7l-7 7"/></svg>';
 
 function releaseStatus(offer, posting, postError) {
   const install = offer.install || {};
@@ -57,11 +57,16 @@ function releaseStatus(offer, posting, postError) {
 
 const ignoredReleaseKey = version => `${version}:ignored`;
 
-// What the banner shows for /api/desktop-update's `release` offer. `dismissed`
+// What the banner shows for /api/desktop-update's `release` offer, or with no
+// offer, for `updated`: the release Orc last installed by itself. `dismissed`
 // is the key the reader last closed: a failed update has a key of its own, so
 // closing the offer never hides the failure that follows it.
-export function releaseBannerModel(offer, dismissed, posting = false, postError = '') {
-  if (!offer?.version) return null;
+export function releaseBannerModel(offer, dismissed, posting = false, postError = '', updated = null) {
+  if (!offer?.version) {
+    const key = updated?.version ? `${updated.version}:updated` : '';
+    if (!key || dismissed === key) return null;
+    return { key, text: `Orc updated itself to ${updated.version}.`, action: null, notes: updated.url || '', dismissible: true };
+  }
   const { running, reason } = releaseStatus(offer, posting, postError);
   const key = reason ? `${offer.version}:failed` : offer.version;
   if (!running && (dismissed === key || dismissed === ignoredReleaseKey(offer.version))) return null;
@@ -77,15 +82,21 @@ export function releaseBannerModel(offer, dismissed, posting = false, postError 
     return { key, tone: 'bad', text: `Orc couldn't update to ${offer.version}. ${reason}`,
       action: { label: 'Try again' }, notes: offer.url, dismissible: true };
   }
+  // Automatic updates install it by themselves once no run is working.
+  if (offer.auto) {
+    return { key, text: `Orc ${offer.version} is out. It updates by itself once no run is working.`,
+      action: null, notes: offer.url, dismissible: true };
+  }
   return { key, text: `Orc ${offer.version} is out. You have ${offer.installed}.`,
     action: { label: 'Update' }, notes: offer.url, dismissible: true };
 }
 
 export function releaseBannerHtml(model) {
   const { action } = model;
-  const button = action.href
-    ? `<orc-button data-release-open="${esc(action.href)}" variant="primary" size="compact">${esc(action.label)}</orc-button>`
-    : `<orc-button data-release-install variant="primary" size="compact"${action.busy ? ' disabled' : ''}>${esc(action.label)}</orc-button>`;
+  const button = !action ? ''
+    : action.href
+      ? `<orc-button data-release-open="${esc(action.href)}" variant="primary" size="compact">${esc(action.label)}</orc-button>`
+      : `<orc-button data-release-install variant="primary" size="compact"${action.busy ? ' disabled' : ''}>${esc(action.label)}</orc-button>`;
   const notes = model.notes ? `<a class="release-update-notes" href="${esc(model.notes)}" target="_blank" rel="noopener">What's new</a>` : '';
   const close = model.dismissible
     ? `<orc-icon-button data-release-dismiss variant="ghost" size="compact" label="Dismiss">${CLOSE_ICON}</orc-icon-button>` : '';
@@ -95,6 +106,7 @@ export function releaseBannerHtml(model) {
 
 const DISMISSED_KEY = 'orc.releaseUpdate.dismissed';
 let release = null;
+let updated = null;
 let posting = false;
 let postError = '';
 let installAttempt = 0;
@@ -111,6 +123,8 @@ const apply = $('release-update-apply');
 const cancel = $('release-update-cancel');
 const ignore = $('release-update-ignore');
 const progress = $('release-update-progress');
+const autoChoice = $('release-update-auto');
+const autoRow = $('release-update-auto-row');
 let opener = null;
 
 function renderReleaseDialog() {
@@ -137,6 +151,8 @@ function renderReleaseDialog() {
   notes.textContent = `What's new in ${release.version}`;
   $('release-update-description').hidden = running;
   $('release-update-hint').hidden = running;
+  // Offered only where this copy can update itself and the choice isn't made yet.
+  autoRow.hidden = running || downloads || Boolean(release.auto);
   progress.hidden = !running;
   if (error.textContent !== failure) error.textContent = failure;
   cancel.hidden = ignore.hidden = running;
@@ -164,7 +180,7 @@ function renderRelease() {
 function renderReleaseBanner() {
   const banner = $('release-update');
   if (!banner) return;
-  const model = releaseBannerModel(release, dismissed, posting, postError);
+  const model = releaseBannerModel(release, dismissed, posting, postError, updated);
   const html = model ? releaseBannerHtml(model) : '';
   if (html !== shownBanner) {
     shownBanner = html;
@@ -178,6 +194,8 @@ function renderReleaseBanner() {
 async function installRelease() {
   if (!release?.canInstall || releaseStatus(release, posting, postError).running) return;
   const version = release.version;
+  // Read before the render below hides the choice for the Updating state.
+  const autoUpdate = !autoRow.hidden && autoChoice.checked;
   installAttempt += 1;
   posting = true;
   postError = '';
@@ -186,7 +204,7 @@ async function installRelease() {
     const response = await fetch('/api/desktop-update/install-release', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ version }),
+      body: JSON.stringify(autoUpdate ? { version, autoUpdate } : { version }),
     });
     const body = await response.json().catch(() => ({}));
     if (!response.ok) postError = body.error || 'Orc couldn\'t start the update.';
@@ -266,6 +284,7 @@ async function refreshDesktopUpdate() {
     release = update.release ?? null;
     postError = '';
   }
+  updated = update.releaseUpdated ?? null;
   renderRelease();
   const row = desktopUpdateModel(update);
   const next = row ? { ...row, html: desktopUpdateRowHtml(row) } : null;

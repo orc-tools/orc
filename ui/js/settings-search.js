@@ -5,7 +5,7 @@ import { orcRegisterOverlayCloser } from './panel-navigation.js';
 import { defaultCostCurrency, validCostCurrency } from './currency.js';
 import { $, announce, esc, powerModeOf, POWER_MODES, RUN_MODE_LABEL, themeMode } from './core.js';
 import { canOpenPluginSettings, listedPlugin } from './app-plugins.js';
-import { PR_PUSH_ACTIONS, modelLabel, prPushActionLabel } from './run-presentation.js';
+import { modelLabel, prPushActionLabel, prPushActions } from './run-presentation.js';
 import { offersPermissionSwitch, permissionPreference, QA_CHAT_EFFORTS, qaChatChoice } from './launch-options.js';
 import { paintedFunMode, savedFunMode } from './fun-modes.js';
 import { animationsOff, factoryVisualsEnabled } from './motion.js';
@@ -710,6 +710,29 @@ export function buildSettingsIndex(overrides = {}) {
         highlightId: null,
       },
     },
+    {
+      id: 'general-file-actions',
+      section: 'general',
+      sectionLabel: 'General',
+      title: 'File actions',
+      snippet: 'Choose which editors or custom scripts open files from the Files panel and chat links',
+      pill: '',
+      pillTone: 'muted',
+      keywords: ['file actions', 'files browser', 'files', 'editor', 'editors', 'open in', 'neovim', 'vscode', 'cursor', 'zed', 'textedit', 'custom script', 'filepath'],
+      controlsText: 'File actions Script placeholders Add an action Save actions Discard changes',
+      icon: SETTINGS_SEARCH_ICON_MAP.general,
+      href: '#settings/general/file-actions',
+      anchor: 'file-actions',
+      tab: 'general',
+      jumpNote: 'Jumps straight to General and highlights the File actions card.',
+      openLabel: 'Open in General →',
+      preview: {
+        kind: 'tab-summary',
+        legend: 'File actions',
+        hint: 'Open a checkout or selected file on the computer that owns the run with an editor preset or custom shell script.',
+        button: 'Open File actions',
+      },
+    },
 
     // ---- Projects ----
     {
@@ -748,8 +771,8 @@ export function buildSettingsIndex(overrides = {}) {
       pill: shipDefaultLabel,
       pillTone: 'accent',
       keywords: ['ship', 'ship action', 'ship when done', 'offer ship when done', 'auto merge', 'merge', 'push', 'pr', 'pull request', 'yeet', 'main', 'delivery', 'default', 'other ship actions',
-        'push comments', 'push commits', 'review comments', 'replies', 'git'],
-      controlsText: `Ship action ${shipDefaultLabel} Open PR Merge and push Yeet it (merge, push and settle) Merge to main Offer the other Ship actions Offer Ship when done Have their own Push to a PR ${prPushLabel} Push comments & commits Push commits Branch prefix`,
+        'push comments', 'push commits', 're-review', 'review comments', 'replies', 'git'],
+      controlsText: `Ship action ${shipDefaultLabel} Open PR Merge and push Yeet it (merge, push and settle) Merge to main Offer the other Ship actions Offer Ship when done Have their own Push to a PR ${prPushLabel} Push everything & re-review Push comments & commits Push commits Branch prefix`,
       icon: SETTINGS_SEARCH_ICON_MAP.projects,
       href: '#settings/projects/ship-action',
       anchor: 'ship-action',
@@ -1662,7 +1685,7 @@ export function renderSettingPreviewHtml(item, query = '') {
         <span class="ss-switch-track"><span class="ss-switch-thumb"></span></span>
       </div>
       <div class="ss-mini-field-label">Push to a PR</div>
-      <div class="ss-fake-segmented">${PR_PUSH_ACTIONS.map(action =>
+      <div class="ss-fake-segmented">${prPushActions().map(action =>
         `<span class="ss-fake-seg${action.value === p.prPush ? ' active' : ''}">${esc(action.label)}</span>`).join('')}
       </div>
       <div class="ss-mini-field-label">Branch prefix</div>
@@ -1930,7 +1953,12 @@ function settingsSearchJumpTo(item) {
   if (!item) return;
   settingsSearchRestoreFocus = null;
   closeSettingsSearch({ restoreFocus: false });
+  openSettingItem(item);
+}
 
+// Opens a setting from the index and highlights it, from this search or from
+// the command palette.
+export function openSettingItem(item) {
   if (item.anchor) requestSettingsSpotlight(item.anchor);
   const currentHash = location.hash || '#settings';
   if (currentHash === item.href) {

@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""Say whether a run's screenshots predate UI commits on its branch, or note
+the commit they show.
+
+    orc-shots-stale --run-dir <run-dir>              # check: exit 1 when stale
+    orc-shots-stale --run-dir <run-dir> --stamp [--label <label> ...]
+
+A check prints one JSON line: {"stale": bool, "commits": n, "files": [...],
+"since": <sha or null>, "summary": "..."}. It exits 0 when the screenshots
+are current or there are none, 1 when UI commits landed after them, and 2 on
+an error. UI files are the ones the Design check scans, plus server templates.
+
+--stamp notes the branch's current commit on each after-shot (or only the
+labels named), for a capture tool that does not record it as orc-shot does.
+Run it after retaking the screens a push changed, so the rest count as
+current too.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import pathlib
+import subprocess
+import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "ui"))
+import shots_freshness  # noqa: E402
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--run-dir", required=True)
+    parser.add_argument("--stamp", action="store_true", help="note the branch's current commit on the after-shots")
+    parser.add_argument("--label", action="append", help="with --stamp: only this flow (repeatable)")
+    args = parser.parse_args()
+    if args.label and not args.stamp:
+        parser.error("--label needs --stamp")
+    run_dir = pathlib.Path(args.run_dir).expanduser().resolve()
+    try:
+        meta = json.loads((run_dir / "meta.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        print(f"orc-shots-stale: cannot read meta.json: {error}", file=sys.stderr)
+        return 2
+    repo, branch = meta.get("repoPath"), meta.get("branch")
+    if not isinstance(repo, str) or not isinstance(branch, str):
+        print("orc-shots-stale: the run has no repository branch", file=sys.stderr)
+        return 2
+    repo = pathlib.Path(repo).expanduser()
+    tip = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", f"refs/heads/{branch}^{{commit}}"],
+                         capture_output=True, text=True, check=False)
+    if tip.returncode:
+        print(f"orc-shots-stale: cannot read branch {branch}: {tip.stderr.strip()}", file=sys.stderr)
+        return 2
+    if args.stamp:
+        try:
+            noted = shots_freshness.stamp(run_dir, tip.stdout.strip(), set(args.label) if args.label else None)
+        except (OSError, ValueError) as error:
+            print(f"orc-shots-stale: {error}", file=sys.stderr)
+            return 2
+        if args.label and noted < len(set(args.label)):
+            print("orc-shots-stale: a --label names no after-shot in shots/manifest.json", file=sys.stderr)
+            return 2
+        print(f"noted {tip.stdout.strip()[:9]} on {noted} screenshot{'s' if noted != 1 else ''}")
+        return 0
+    found = shots_freshness.check(run_dir, repo, tip.stdout.strip(), meta.get("buildBaseCommit"))
+    if found is None:
+        print(json.dumps({"stale": False, "commits": 0, "files": [], "since": None,
+                          "summary": "No screenshots to compare"}))
+        return 0
+    stale = found["commits"] > 0
+    print(json.dumps({"stale": stale, **found,
+                      "summary": shots_freshness.summary(found) if stale else "Screenshots are current"}))
+    return 1 if stale else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

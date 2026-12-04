@@ -7,20 +7,30 @@
 window.orcLaptopCover = (() => {
   const root = document.documentElement;
   const cover = document.getElementById('laptop-switch');
+  const cancelButton = document.getElementById('laptop-switch-cancel');
   const colour = /^#[0-9a-f]{6}$/i;
   const looks = { bg: colour, text: colour, muted: colour, accent: colour, font: /^[\w\s,"'.-]{1,200}$/ };
+  // From the click, on either laptop, so a switch that spent a while leaving
+  // does not make the arriving page wait as long again before offering it.
+  const SLOW_MS = 4000;
   let escape = null;
+  let slow = null;
   // Typing must not reach a page nobody can see. Shortcuts with ⌘ or Ctrl
   // stay with the browser, so the window can still be reloaded or closed.
+  // Tab only reaches Cancel, and Enter or Space on it presses it.
   const keys = event => {
     if (event.metaKey || event.ctrlKey) return;
+    if (event.target === cancelButton && (event.key === 'Enter' || event.key === ' ')) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     if (event.key === 'Escape' && escape) escape();
+    if (event.key === 'Tab' && cover.classList.contains('is-slow')) cancelButton.focus();
   };
   return {
+    // `onEscape` runs on Escape and `onCancel` on the Cancel button, which
+    // shows once the switch has taken a while since `since` (the click).
     // `sweptMs` is how far into its loop the loading sweep already is.
-    paint(ticket, onEscape, sweptMs) {
+    paint(ticket, { onEscape, onCancel, sweptMs, since } = {}) {
       const name = ticket && typeof ticket.to === 'string' ? ticket.to.trim().slice(0, 80) : '';
       if (!name) return false;
       const look = ticket.look && typeof ticket.look === 'object' ? ticket.look : {};
@@ -34,6 +44,9 @@ window.orcLaptopCover = (() => {
       cover.setAttribute('aria-label', 'Opening ' + name);
       cover.hidden = false;
       escape = onEscape || null;
+      cancelButton.onclick = onCancel || null;
+      clearTimeout(slow);
+      slow = onCancel ? setTimeout(() => cover.classList.add('is-slow'), Math.max(0, SLOW_MS - (Date.now() - (since || Date.now())))) : null;
       window.addEventListener('keydown', keys, true);
       return true;
     },
@@ -43,6 +56,9 @@ window.orcLaptopCover = (() => {
       for (const key of [...Object.keys(looks), 'phase']) root.style.removeProperty('--laptop-switch-' + key);
       delete root.dataset.laptopSwitch;
       escape = null;
+      cancelButton.onclick = null;
+      clearTimeout(slow);
+      slow = null;
       window.removeEventListener('keydown', keys, true);
     },
   };
@@ -74,7 +90,16 @@ window.orcLaptopCover = (() => {
   // arrived, so the sweep picks up from where it froze rather than jumping.
   const answered = performance.getEntriesByType('navigation')[0];
   const frozenAt = performance.timeOrigin + (answered ? answered.responseStart : 0);
-  if (!window.orcLaptopCover.paint(ticket, arrival.done, Math.max(0, frozenAt - arrival.at) % 1600)) return;
+  // Cancel goes back to the laptop the switch came from. A window that opened
+  // here has nowhere to go back to, so Cancel shows the page as Escape does.
+  const goBack = () => {
+    if (history.length > 1) history.back();
+    else arrival.done();
+  };
+  if (!window.orcLaptopCover.paint(ticket, {
+    onEscape: arrival.done, onCancel: goBack, since: arrival.at,
+    sweptMs: Math.max(0, frozenAt - arrival.at) % 1600,
+  })) return;
   arrival.to = document.getElementById('laptop-switch-name').textContent;
   window.orcLaptopArrival = arrival;
   document.documentElement.dataset.laptopSwitch = 'wait';

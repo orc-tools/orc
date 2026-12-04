@@ -44,10 +44,10 @@ BEGIN_WINDOW = 60
 BEGINS_PER_CLIENT = 5
 PUSH_DELAY = 3
 MAX_PENDING = 32
-TOP_KEYS = ("branch", "review", "shipAction", "offerOtherShipActions", "offerShipWhenDone", "prPushAction")
+TOP_KEYS = ("branch", "shipAction", "offerOtherShipActions", "offerShipWhenDone", "prPushAction")
 UI_KEYS = ("sounds", "eventSounds", "archiveSettledAssetsDays", "prPoll", "projectOrder",
            "modelPins", "planRenewalDays", "hiddenServerProjects",
-           "pinnedServerProjects", "notifications")
+           "pinnedServerProjects")
 SECTIONS = ("worktree", "ui", "repos")
 # Settings that fit one computer's hardware, agents and accounts are not
 # synced, so each computer keeps its own: Orchestrate's rules and presets

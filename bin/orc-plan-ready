@@ -8,7 +8,9 @@ for the user to read it. This is the one command that makes that stop. It
 refuses a plan that is missing a part, runs past one screen, or names a
 picture that is not in the run folder (ui/plan_check.py), and prints each
 reason. Otherwise it sets planning.state to "complete" and opens the planning
-gate, so the plan page offers Start work. `--check` only checks.
+gate, so the plan page offers Start work. When the plan has a saved Claude
+artifact that updates with each revision (ui/plan_exports.py), it starts that
+update. `--check` only checks.
 """
 
 import argparse
@@ -85,9 +87,16 @@ def main():
         print("orc-plan-ready: the plan gate did not open: %s"
               % (combined or "status=%s" % status), file=sys.stderr)
         return opened.returncode or 1
+    # A failed update shows on the plan's Share menu; it never holds the gate.
+    try:
+        import plan_exports
+        updating = plan_exports.auto_update(run_dir) is not None
+    except Exception:  # noqa: BLE001 - the export is never the gate's business
+        updating = False
     port = os.environ.get("ORC_UI_PORT") or os.environ.get("ORC_UI_DEFAULT_PORT") or "4173"
     print(json.dumps({"ok": True, "words": plan_check.words(text), "status": status,
-                      "gateUrl": "http://127.0.0.1:%s/#%s/planning/planning.html" % (port, run_id)}))
+                      "gateUrl": "http://127.0.0.1:%s/#%s/planning/planning.html" % (port, run_id),
+                      **({"artifactUpdate": "started"} if updating else {})}))
     return 0
 
 

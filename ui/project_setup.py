@@ -150,7 +150,6 @@ def initial_repo_entry(
     return {
         "setupVersion": SETUP_VERSION,
         "worktree": True,
-        "a11y": False,
     }, "registered"
 
 
@@ -179,6 +178,7 @@ def ensure_projects(
     runs_dir: Path | None = None,
     current_run_id: str | None = None,
     home: Path | None = None,
+    canonical_map: dict[str, Path] | None = None,
 ) -> list[dict[str, Any]]:
     """Idempotently register or grandfather target repositories in config.json."""
     resolved_home = (home or Path(os.path.expanduser("~"))).resolve()
@@ -193,9 +193,14 @@ def ensure_projects(
         else Path(os.environ.get("ORC_RUNS_DIR") or (cfg_path.parent / "runs")).expanduser().resolve()
     )
     targets: list[Path] = []
+    seen_raw: set[str] = set()
     seen: set[Path] = set()
     for raw in raw_targets:
-        repo = canonical_repo(raw)
+        raw_key = os.fspath(raw)
+        if raw_key in seen_raw:
+            continue
+        seen_raw.add(raw_key)
+        repo = canonical_map[raw_key] if (canonical_map and raw_key in canonical_map) else canonical_repo(raw)
         if repo not in seen:
             seen.add(repo)
             targets.append(repo)

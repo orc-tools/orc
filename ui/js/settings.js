@@ -3,67 +3,44 @@
 import { normPath } from './config-data.js';
 import { applyCostCurrencyConfig, defaultCostCurrency, exchangeRate, validCostCurrency } from './currency.js';
 import { $, absoluteStamp, announce, esc, focusTemporarily, revealRailKey } from './core.js';
-import { compactAge, focusControl, projectIconHtml, runProjectPath } from './filters.js';
+import { compactAge, focusControl, projectIconHtml } from './filters.js';
 import { releaseUpdateBadgeHtml } from './desktop-update.js';
 import { paintedFunMode, pickableFunModes } from './fun-modes.js';
 import { enabledHarnesses } from './harnesses.js';
-import { DEFAULT_PR_PUSH_ACTION, PR_PUSH_ACTIONS, knownPrPushAction } from './run-presentation.js';
+import { defaultPrPushAction, knownPrPushAction, prPushActions, reviewRequestName } from './run-presentation.js';
 import { activateInstructions, deactivateInstructions } from './instructions.js';
 import { activateOrchestrate, deactivateOrchestrate } from './orchestrate.js';
 import { ORCHESTRATE_MARK_PATHS } from './agent-marks.js';
 import { activateIntegrations, deactivateIntegrations } from './integrations.js';
-import { showPluginView } from './app-plugins.js';
+import { hideSkills, showSkills } from './skills-manager.js';
+import {
+  SHIP_ACTIONS, defaultShipAction, knownShipAction,
+  mergedRepoEntry, offerShipWhenDone, pendingSpotlightKey, prPushActionOf, projectName,
+  projectSettingsHash, projectShipOverride,
+  registerProjectSpotlightHandler,
+  setPendingSpotlightKey, setSettingsData, setSettingsDirty,
+  setSettingsRenderedHash, setSettingsViewActive, settingsData, settingsDeferredData,
+  settingsDirty, settingsRenderedHash, settingsViewActive, shipActionLabel,
+} from './settings-state.js';
+export {
+  DEFAULT_SHIP_ACTION, SHIP_ACTIONS, SHIP_ACTION_SETTINGS_HASH, defaultShipAction, mergedRepoEntry,
+  offerShipWhenDone, prPushActionOf, projectName, projectOrderFromConfigPayload,
+  projectSettingsTargetHash, projectShipAction, projectShipOverride, requestDeployCommandEdit,
+  requestDevServerSetup, requestSettingsSpotlight, setSettingsData, setSettingsDeferredData,
+  setSettingsDirty, setSettingsRenderedHash, settingsData, settingsDeferredData, settingsDirty,
+  settingsRenderedHash, settingsViewActive, shipActionLabel,
+} from './settings-state.js';
 let buildConfigFromForm;
 let loadSettings;
 let renderSettingsForm;
 let saveSettings;
 let unmountPluginSettingsDetail;
+let unmountFileActionsSettings;
 export function bindSettingsForm(handlers) {
-  ({ buildConfigFromForm, loadSettings, renderSettingsForm, saveSettings, unmountPluginSettingsDetail } = handlers);
+  ({ buildConfigFromForm, loadSettings, renderSettingsForm, saveSettings, unmountPluginSettingsDetail, unmountFileActionsSettings } = handlers);
 }
 
 // ---------- Settings ----------
-export function projectName(path) {
-  const text = String(path || '');
-  return text.split('/').filter(Boolean).pop() || text;
-}
-export function projectOrderFromConfigPayload(data) {
-  const discovered = Array.isArray(data && data.projects) ? data.projects : [];
-  const configured = (((data || {}).config || {}).ui || {}).projectOrder;
-  const paths = discovered.length
-    ? discovered.map(project => project.key || project.path)
-    : (Array.isArray(configured) ? configured : []);
-  return [...new Set(paths.filter(path => typeof path === 'string' && path)
-    .map(normPath).map(path => path.toLowerCase()))];
-}
-function projectSettingsHash(projectKey) {
-  return `#settings/project/${encodeURIComponent(projectKey)}`;
-}
-// TESTABLE: which Settings page ⇧⌘, opens
-// The project in view is the run's own, or the one the composer has picked on
-// a project's home page. A configured project opens its page; one Settings no
-// longer lists opens Projects rather than "Project not found"; no project in
-// view (Home, Activity, a run under Other projects) opens Settings itself.
-// `configured` is null while the config has not loaded: the page is tried.
-export function projectSettingsTargetHash(hash, runList, composerProject, configured) {
-  const base = String(hash || '').split('?')[0];
-  let path = '';
-  if (base === 'new' || base.startsWith('new/')) {
-    path = String(composerProject || '').trim();
-  } else {
-    let id = '';
-    try { id = decodeURIComponent(base.split('/')[0] || ''); } catch { id = ''; }
-    const run = id ? (runList || []).find(candidate => candidate && candidate.id === id) : null;
-    path = run ? runProjectPath(run) : '';
-  }
-  if (!path) return 'settings';
-  const key = normPath(path).toLowerCase();
-  if (!Array.isArray(configured)) return projectSettingsHash(normPath(path)).slice(1);
-  const project = configured.find(candidate => [candidate.key, candidate.path]
-    .some(value => typeof value === 'string' && value && normPath(value).toLowerCase() === key));
-  return project ? projectSettingsHash(project.key || project.path).slice(1) : 'settings/projects';
-}
-// END TESTABLE: which Settings page ⇧⌘, opens
 export function projectKeyFromSettingsHash(hash = location.hash.slice(1)) {
   const prefix = 'settings/project/';
   if (!hash.startsWith(prefix)) return null;
@@ -131,7 +108,6 @@ export function settingsAnchorFromHash(hash = location.hash.slice(1)) {
 const ANCHOR_WAIT_MS = 10000;
 const SPOTLIGHT_MS = 1800;
 let anchorWatch = null;
-let pendingSpotlightKey = null;
 let spotlightTimer = null;
 let spotlightNode = null;
 function stopAnchorWatch() {
@@ -152,9 +128,6 @@ export function spotlightSettingsElement(target, { stay = false } = {}) {
   spotlightNode = target;
   if (!stay) spotlightTimer = setTimeout(clearSettingsSpotlight, SPOTLIGHT_MS);
 }
-export function requestSettingsSpotlight(key) {
-  pendingSpotlightKey = key || null;
-}
 // Servers' Set up link and Chat's Edit links: the project's page rings the
 // matching subblock until you use something on the page or leave it. The
 // request outlives a redraw, which replaces the ringed block, and is dropped
@@ -164,12 +137,7 @@ function requestProjectSpotlight(projectKey, section) {
   endProjectSpotlight();
   projectSpotlight = { key: normPath(projectKey), section, listeners: null, used: false, fromWorktree: false };
 }
-export function requestDevServerSetup(projectKey) {
-  requestProjectSpotlight(projectKey, 'dev-server');
-}
-export function requestDeployCommandEdit(projectKey) {
-  requestProjectSpotlight(projectKey, 'deploy-command');
-}
+registerProjectSpotlightHandler(requestProjectSpotlight);
 function endProjectSpotlight() {
   if (!projectSpotlight) return;
   projectSpotlight.listeners?.abort();
@@ -256,7 +224,7 @@ export function revealSettingsAnchor() {
     target.scrollIntoView({ block: 'center' });
     const shouldSpotlight = pendingSpotlightKey === key;
     if (shouldSpotlight) {
-      pendingSpotlightKey = null;
+      setPendingSpotlightKey(null);
       spotlightSettingsElement(target);
       const focusable = target.matches('a[href], button, input, select, textarea, orc-switch, orc-select, orc-input, orc-segmented')
         ? target
@@ -299,7 +267,7 @@ export function syncSettingsTabView(hash = location.hash.slice(1)) {
   const tab = settingsTabFromHash(hash);
   if (!SETTINGS_TAB_VIEWS.has(tab)) return;
   const own = hash === `settings/${tab}` || hash.startsWith(`settings/${tab}/`);
-  showPluginView(own ? hash : `settings/${tab}`);
+  showSkills(own ? hash : `settings/${tab}`);
 }
 export function settingsPanelHtml(id, active, inner, className = 'settings-masonry') {
   return `<div role="tabpanel" id="settings-panel-${id}" class="settings-panel ${className}" aria-labelledby="settings-tab-${id}"${id === active ? '' : ' hidden'}>${inner}</div>`;
@@ -323,6 +291,7 @@ export function selectSettingsTab(id) {
   else deactivateOrchestrate();
   if (id === 'integrations') activateIntegrations();
   else deactivateIntegrations();
+  if (id !== 'skills') hideSkills();
 }
 export function wireSettingsTabs() {
   const list = $('settings-tabs');
@@ -510,13 +479,6 @@ export function wireProjectDeleteRunLinks(root) {
     });
   });
 }
-export function mergedRepoEntry(repos, projectKey) {
-  if (!repos) return {};
-  const target = normPath(projectKey);
-  return Object.assign({}, ...Object.keys(repos)
-    .filter(k => normPath(k) === target)
-    .map(k => repos[k] || {}));
-}
 const CORE_PROJ_BOOL_FIELDS = [
   // project file — saving this one rewrites .claude/settings.local.json too.
   // gitignoreAgentFiles is deliberately absent: it only makes sense at first
@@ -533,22 +495,6 @@ export const projBoolFields = () => [...CORE_PROJ_BOOL_FIELDS, ...enabledHarness
 // top-level `shipAction` is the default; a project's own key overrides it,
 // and a project saved before this setting with `offerMergeToMain: false`
 // keeps delivering through a PR.
-export const SHIP_ACTIONS = [
-  { value: 'pr', label: 'Open PR' },
-  { value: 'merge-and-push', label: 'Merge and push' },
-  { value: 'yeet', label: 'Yeet it (merge, push and settle)' },
-  { value: 'merge', label: 'Merge to main' },
-];
-export const DEFAULT_SHIP_ACTION = 'pr';
-const knownShipAction = value => SHIP_ACTIONS.some(known => known.value === value) ? value : '';
-export const shipActionLabel = value => SHIP_ACTIONS.find(action => action.value === knownShipAction(value))?.label || value;
-export function defaultShipAction(config) {
-  return knownShipAction(config?.shipAction) || DEFAULT_SHIP_ACTION;
-}
-// The project's own Ship action, or '' when it uses the default.
-export function projectShipOverride(entry) {
-  return knownShipAction(entry?.shipAction) || (entry?.offerMergeToMain === false ? 'pr' : '');
-}
 export function writeProjectShipAction(base, value) {
   delete base.shipAction;
   delete base.offerMergeToMain;
@@ -564,27 +510,17 @@ export function writeOfferOtherShipActions(config, checked) {
   if (checked) delete config.offerOtherShipActions;
   else config.offerOtherShipActions = false;
 }
-// Mirrors offer_ship_when_done in project_settings.py: on unless saved off.
-export const offerShipWhenDone = config => config?.offerShipWhenDone !== false;
 export function writeOfferShipWhenDone(config, checked) {
   if (checked) delete config.offerShipWhenDone;
   else config.offerShipWhenDone = false;
 }
-export function projectShipAction(config, projectPath) {
-  if (!projectPath) return '';
-  return projectShipOverride(mergedRepoEntry(config?.repos, projectPath)) || defaultShipAction(config);
-}
-// What a PR review round's push button does with the round's replies
-// (project_settings.pr_push_action): the config's top-level `prPushAction`.
-export const prPushActionOf = config => knownPrPushAction(config?.prPushAction);
 export function writePrPushAction(config, value) {
-  if (knownPrPushAction(value) === DEFAULT_PR_PUSH_ACTION) delete config.prPushAction;
+  if (knownPrPushAction(value) === defaultPrPushAction()) delete config.prPushAction;
   else config.prPushAction = knownPrPushAction(value);
 }
 // Settings > Projects: the one Ship action every project uses, and the
 // projects that chose their own on their own page.
 // The Ship bar's Configure item opens it through #settings/projects/ship-action.
-export const SHIP_ACTION_SETTINGS_HASH = '#settings/projects/ship-action';
 // Projects listed before the rest fold behind a "more" button.
 export const SHIP_OVERRIDES_SHOWN = 4;
 // What a run branch is named under a prefix: <prefix>/<ticket>/<slug>.
@@ -619,10 +555,10 @@ export function shipDefaultCardHtml(config, projects) {
       <section class="ship-settings-group" aria-labelledby="title-pr-push-action">
         <p class="ship-settings-title" id="title-pr-push-action">Push to a PR</p>
         <div class="settings-field">
-          <orc-segmented id="set-pr-push-action" label="Push to a PR" value="${prPushActionOf(config)}">${PR_PUSH_ACTIONS.map(action =>
+          <orc-segmented id="set-pr-push-action" label="Push to a PR" value="${prPushActionOf(config)}">${prPushActions().map(action =>
             `<button type="button" value="${action.value}">${esc(action.label)}</button>`).join('')}</orc-segmented>
         </div>
-        <p class="settings-hint" id="hint-pr-push-action">Push commits sends the fixes, but not your replies to review comments.</p>
+        <p class="settings-hint" id="hint-pr-push-action">${reviewRequestName() ? `Push everything &amp; re-review also asks ${esc(reviewRequestName())} to review again. ` : ''}Push commits sends the fixes, but not your replies to review comments.</p>
       </section>
       <section class="ship-settings-group" data-settings-anchor="branch" aria-labelledby="title-branch-prefix">
         <p class="ship-settings-title" id="title-branch-prefix">Branch prefix</p>
@@ -704,7 +640,7 @@ export function writeProjectDeployCommand(base, value) {
 }
 
 // Toggles that no longer exist. Saving a project drops them.
-export const RETIRED_PROJECT_KEYS = ['offerPr', 'notion', 'offerBringToMain', 'prBody', 'codeGraph', 'orbBuild', 'ticketPrefix'];
+export const RETIRED_PROJECT_KEYS = ['offerPr', 'notion', 'offerBringToMain', 'prBody', 'codeGraph', 'orbBuild', 'ticketPrefix', 'a11y'];
 
 export function projectFieldChecked(entry, field) {
   return field.default === false ? entry[field.key] === true : entry[field.key] !== false;
@@ -716,30 +652,16 @@ export function writeProjectBoolean(base, field, checked) {
   if (checked !== defaultValue) base[field.key] = checked;
 }
 
-export let settingsData = null; // { config, configMtime, projects, home, configError? } from GET /api/config
-export const setSettingsData = value => { settingsData = value; };
-// Tabs whose panel should not rebuild on background /api/config refreshes:
-// Appearance would paint every theme preview iframe again; Instructions keeps
-// its editor draft and open comparison intact; Skills would lose the focus
-// and scroll of a screen that reads no config, and Orchestrate a preset draft
-// or a cable half dragged across its board.
 export const SETTINGS_TABS_WITHOUT_CONFIG = new Set(['appearance', 'instructions', 'skills', 'orchestrate']);
 // Tabs that save each change themselves, so Settings' Save bar stays hidden.
 export const SETTINGS_TABS_SAVING_THEMSELVES = new Set(['instructions', 'orchestrate']);
 // A fresh /api/config that landed while such a tab showed. The form keeps the
 // data it was built from until the next tab or detail rebuilds it.
-export let settingsDeferredData = null;
-export const setSettingsDeferredData = value => { settingsDeferredData = value; };
 let settingsInited = false;
-export let settingsViewActive = false;
-export let settingsRenderedHash = null;
-export const setSettingsRenderedHash = value => { settingsRenderedHash = value; };
 export let settingsReturnFocusProject = null;
 export const setSettingsReturnFocusProject = value => { settingsReturnFocusProject = value; };
 export let settingsReturnAnnouncement = '';
 export const setSettingsReturnAnnouncement = value => { settingsReturnAnnouncement = value; };
-export let settingsDirty = false;
-export const setSettingsDirty = value => { settingsDirty = value; };
 export let settingsSaving = false;
 export const setSettingsSaving = value => { settingsSaving = value; };
 export let settingsSaveQueued = false;
@@ -784,7 +706,7 @@ export function settingsControlNeedsDebounce(control) {
 }
 
 export function scheduleSettingsSave({ debounce = false } = {}) {
-  settingsDirty = true;
+  setSettingsDirty(true);
   settingsRevision += 1;
   settingsPendingConfig = buildConfigFromForm();
   clearTimeout(settingsSaveTimer);
@@ -917,7 +839,7 @@ export function showSettings() {
   $('gallery-view').hidden = true;
   if ($('bots-view')) $('bots-view').hidden = true;
   $('settings-view').hidden = false;
-  settingsViewActive = true;
+  setSettingsViewActive(true);
   $('settings-btn').setAttribute('label', 'Close settings');
   const requestedHash = location.hash.slice(1);
   if (!settingsInited || !settingsData) {
@@ -933,7 +855,7 @@ export function showSettings() {
   } else if (settingsRenderedHash !== requestedHash) {
     const previousHash = settingsRenderedHash || '';
     const tab = settingsTabFromHash(requestedHash);
-    settingsRenderedHash = requestedHash;
+    setSettingsRenderedHash(requestedHash);
     if (tab && settingsTabFromHash(previousHash) && $('settings-tabs') && !settingsDeferredData) {
       selectSettingsTab(tab);
       syncSettingsTabView(requestedHash);
@@ -967,11 +889,13 @@ export function hideSettings() {
   deactivateInstructions();
   deactivateOrchestrate();
   deactivateIntegrations();
+  hideSkills();
   unmountPluginSettingsDetail();
+  unmountFileActionsSettings?.();
   stopAnchorWatch();
   $('settings-view').hidden = true;
   if (!keepPendingForm) settingsInited = false;
-  settingsViewActive = false;
+  setSettingsViewActive(false);
   $('settings-btn').setAttribute('label', 'Settings');
 }
 
@@ -1014,7 +938,7 @@ async function loadChangelog() {
   try {
     const res = await fetch('/api/config');
     if (!res.ok) throw new Error('HTTP ' + res.status);
-    settingsData = await res.json();
+    setSettingsData(await res.json());
     applyCostCurrencyConfig(settingsData);
     renderChangelog();
   } catch (e) {

@@ -81,7 +81,7 @@
 .usage-row { --usage-bar: var(--green); position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; align-items: center; gap: 6px; min-width: 0; cursor: help; }
 [data-usage-summary]:has(> .usage-row:nth-child(4)) > .usage-row { grid-template-columns: minmax(0, 1fr) auto auto; }
 [data-usage-summary]:has(> .usage-row:nth-child(4)) .usage-row-reset { display: none; }
-@media (max-width: 700px) {
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   [data-usage-summary]:has(> .usage-row:nth-child(4)) > .usage-row:nth-child(2n) .usage-tooltip { left: auto; right: 0; --usage-tip-room: min(100cqw, calc(200% + var(--usage-column-gap))); }
 }
 .usage-row:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
@@ -159,6 +159,6 @@
 @media (pointer: coarse) {
   .usage-renewal input, .account-logins .usage-tip-toggle, .account-logins .login-link { min-height: 44px; }
 }
-@media (max-width: 700px) {
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   #sidebar-usage { padding-inline: 16px; }
 }

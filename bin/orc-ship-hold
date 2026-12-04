@@ -26,6 +26,7 @@ import sys
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "ui"))
 # The flock orc-ui's run_mutation_lock, orc-merge-main and orc-record-delivery
 # take, so a hold never races a gate answer or a queued merge on the same repo.
+import conflict_clear  # noqa: E402
 from delivery_record import DeliveryError, meta_lock, now, read_meta  # noqa: E402
 from run_lifecycle import SHIP_GATE_PHASES, write_meta
 
@@ -87,6 +88,11 @@ def main(argv=None):
 
     run_dir = args.run_dir.expanduser().resolve()
     meta_path = run_dir / "meta.json"
+    # A branch that took main in since its merge conflict is back at Ship.
+    # When it cannot, its reason goes beside the refusal below.
+    cleared, message = conflict_clear.try_clear(run_dir)
+    if message:
+        print("orc-ship-hold: %s" % message, file=sys.stderr)
     try:
         with meta_lock(run_dir.parent, read_meta(meta_path)):
             meta = read_meta(meta_path)

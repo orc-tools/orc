@@ -9,10 +9,11 @@
 // BMX round the clearing once everything is quiet. Every scene hits the beats
 // ui/js/scene-poses.js times its overlay to.
 import {
-  AdditiveBlending, BoxGeometry, BufferGeometry, CanvasTexture, Color, ConeGeometry, CylinderGeometry, DoubleSide,
-  Float32BufferAttribute, Group, IcosahedronGeometry, Line, LineBasicMaterial, Matrix4, Mesh, MeshBasicMaterial,
+  AdditiveBlending, BoxGeometry, BufferGeometry, CanvasTexture, CapsuleGeometry, CatmullRomCurve3, CircleGeometry,
+  Color, ConeGeometry, CylinderGeometry, DoubleSide, Float32BufferAttribute, Group, IcosahedronGeometry,
+  InstancedMesh, LatheGeometry, Line, LineBasicMaterial, Matrix4, Mesh, MeshBasicMaterial, MeshPhysicalMaterial,
   MeshStandardMaterial, Object3D, OctahedronGeometry, PlaneGeometry, PointLight, Points, PointsMaterial, Quaternion,
-  RepeatWrapping, SphereGeometry, SpotLight, Sprite, SpriteMaterial, TorusGeometry, Vector3,
+  RepeatWrapping, SphereGeometry, SpotLight, Sprite, SpriteMaterial, TorusGeometry, Vector2, Vector3,
 } from 'three';
 import { back, clamp, createStage, fall, keys, mix, out, pulse, range, smooth, whip, wobble } from '../../ui/yeet/stage.js';
 import { bendLimb, contactShadow, createFlecks, fling, keysV, paint, sample, wrap } from '../../ui/yeet/cast.js';
@@ -26,8 +27,6 @@ const NEON = 0xff2d3f;
 const BARK = 0x0b0f18;
 const BULBS = [0xff3b4a, 0xffc857, 0x4fd08a, 0x5aa9ff];
 const SPORE_SPAN = 9;
-const SKIN = 0xf2c29b;
-const VEST = 0x1e9a8f;
 const JEANS = 0x3f68b0;
 const HAT = 0xd9482c;
 const MUSTARD = 0xf2b53a;
@@ -44,12 +43,27 @@ const girthAt = (height, y, girth = 1) => height * girth * (.06 - .05 * y / heig
 // The gate sits on the face of that trunk.
 const GATE = new Vector3(HOST.x, 2.3, HOST.z + girthAt(HOST.height, 2.3, HOST.girth));
 
-const FACE = { blink: 0, smile: .4, jaw: 0, brow: 0, lookX: 0, lookY: 0, wide: 0 };
+const FACE = { blink: 0, smile: .4, jaw: 0, brow: 0, lookX: 0, lookY: 0, wide: 0, worry: 0 };
 const mood = values => ({ ...FACE, ...values });
 
 // Mouth flaps for a line spoken over [a, b]: open on the syllables, never
 // quite shut between them.
 const chatter = (t, a, b, rate = 17) => smooth(range(t, a, a + .06)) * (1 - smooth(range(t, b - .08, b))) * (.3 + .55 * Math.abs(Math.sin((t - a) * rate)) * (.7 + .3 * Math.sin((t - a) * rate * .37)));
+
+// A weight on a spring chasing `signal(time)`: where it is at `t`, having
+// set off at rest a moment earlier. It gives the same answer for the same
+// `t`, so a scene can still be drawn at any time, in any order.
+function chase(signal, t, stiffness = 240, damping = 8, lead = .7) {
+  let at = t - lead, x = signal(at), v = 0;
+  while (at < t - 1e-6) {
+    const h = Math.min(1 / 120, t - at);
+    at += h;
+    v += ((signal(at) - x) * stiffness - v * damping) * h;
+    x += v * h;
+  }
+  return x;
+}
+const bound = (x, most) => Math.max(-most, Math.min(most, x));
 
 // Moonlight and the gate's red in place of the swamp green.
 function dress({ scene, key, glow }) {
@@ -579,34 +593,67 @@ function burstParts() {
   };
 }
 
-// A stripe texture for the jumper: wraps round the body, so the bands run
-// across it.
-function stripes() {
-  return paint(64, 256, (ctx, w, h) => {
-    const bands = ['#f4ead2', '#c8352b', '#f4ead2', '#2e4a8c', '#f4ead2', '#e7a93a'];
-    for (let i = 0; i < 12; i++) {
-      ctx.fillStyle = bands[i % bands.length];
-      ctx.fillRect(0, i * h / 12, w, h / 12);
+// A skin over a grid of points: `point(u, v, out)` is the spot `u` of the way
+// along and `v` of the way round (or across, for an open sheet).
+function gridSkin(rows, cols, point, { closed = true, flip = false } = {}) {
+  const spots = [], uvs = [], index = [];
+  const at = new Vector3();
+  for (let i = 0; i <= rows; i++) {
+    for (let k = 0; k <= cols; k++) {
+      point(i / rows, k / cols, at);
+      spots.push(at.x, at.y, at.z);
+      uvs.push(k / cols, i / rows);
+      if (i === rows || k === cols) continue;
+      const a = i * (cols + 1) + k, b = a + cols + 1;
+      if (flip) index.push(a, b, a + 1, a + 1, b, b + 1);
+      else index.push(a, a + 1, b, a + 1, b + 1, b);
     }
+  }
+  const geometry = new BufferGeometry();
+  geometry.setAttribute('position', new Float32BufferAttribute(spots, 3));
+  geometry.setAttribute('uv', new Float32BufferAttribute(uvs, 2));
+  geometry.setIndex(index);
+  geometry.computeVertexNormals();
+  if (closed) {
+    // The first and last columns are the same spots: share their normals, so
+    // the seam does not show.
+    const normal = geometry.getAttribute('normal');
+    for (let i = 0; i <= rows; i++) {
+      const a = i * (cols + 1), b = a + cols;
+      const x = normal.getX(a) + normal.getX(b), y = normal.getY(a) + normal.getY(b), z = normal.getZ(a) + normal.getZ(b);
+      const length = Math.hypot(x, y, z) || 1;
+      normal.setXYZ(a, x / length, y / length, z / length);
+      normal.setXYZ(b, x / length, y / length, z / length);
+    }
+  }
+  return geometry;
+}
+
+// A value along [0, 1] through `stops` of [at, value], easing between them.
+const easeThrough = stops => u => {
+  let i = 1;
+  while (i < stops.length - 1 && u > stops[i][0]) i += 1;
+  const [a, from] = stops[i - 1], [b, to] = stops[i];
+  return mix(from, to, smooth(clamp((u - a) / (b - a))));
+};
+
+// A bone of a limb along +x from its joint: `radius(u, a)` is how thick it is
+// `u` of the way along, at `a` round it from +y, the inside of the bend.
+function boneSkin(length, radius, rows = 14, sides = 12) {
+  return gridSkin(rows, sides, (u, v, out) => {
+    const a = v * Math.PI * 2, r = radius(u, a);
+    out.set(u * length, Math.cos(a) * r, Math.sin(a) * r);
   });
 }
 
-// Quilting for the body-warmer: stitched channels with a soft sheen in each.
-function quilting() {
-  return paint(128, 256, (ctx, w, h) => {
-    ctx.fillStyle = '#1e9a8f';
-    ctx.fillRect(0, 0, w, h);
-    for (let i = 0; i < 8; i++) {
-      const y = i * h / 8;
-      const puff = ctx.createLinearGradient(0, y, 0, y + h / 8);
-      puff.addColorStop(0, 'rgba(0,0,0,.25)');
-      puff.addColorStop(.45, 'rgba(255,255,255,.18)');
-      puff.addColorStop(1, 'rgba(0,0,0,.3)');
-      ctx.fillStyle = puff;
-      ctx.fillRect(0, y, w, h / 8);
-      ctx.fillStyle = 'rgba(8,40,40,.7)';
-      ctx.fillRect(0, y, w, 2);
-    }
+// A part of the trunk lofted up its own y from `from` to `to`: `half(u)` and
+// `deep(u)` are half its width and depth, `nudge(u)` how far forward its middle
+// sits, and `swell(u, a)` scales the skin at `a` round from the front. The
+// seam runs down the back.
+function trunkSkin(from, to, half, deep, nudge, swell, rows = 26, sides = 32) {
+  return gridSkin(rows, sides, (u, v, out) => {
+    const a = (v - .5) * Math.PI * 2, s = swell ? swell(u, a) : 1;
+    out.set(Math.sin(a) * half(u) * s, mix(from, to, u), Math.cos(a) * deep(u) * s + (nudge ? nudge(u) : 0));
   });
 }
 
@@ -619,231 +666,519 @@ const HIP = .9;
 const ANKLE = .17;
 
 // One limb of two bones for bendLimb, each lying along +x from its joint and
-// tapering from `r0` at the mount through `r1` at the joint to `r2`.
-function jointedLimb(parent, upper, fore, side, [r0, r1, r2], material) {
+// tapering from `r0` at the mount through `r1` at the joint to `r2`. `shaft`
+// and `joint` can shape the bones and the ball between them in its place.
+const limbTube = (length, from, to) => new CylinderGeometry(to, from, length, 12).rotateZ(-Math.PI / 2).translate(length / 2, 0, 0);
+const limbBall = r => new SphereGeometry(r, 12, 8);
+function jointedLimb(parent, upper, fore, side, [r0, r1, r2], material, { shaft = limbTube, joint = limbBall } = {}) {
   const bone = (length, from, to) => {
-    const shaft = new Mesh(new CylinderGeometry(to, from, length, 12).rotateZ(-Math.PI / 2).translate(length / 2, 0, 0), material);
-    shaft.castShadow = true;
-    return shaft;
+    const piece = new Mesh(shaft(length, from, to), material);
+    piece.castShadow = true;
+    return piece;
   };
   const mount = new Group(), shoulder = new Group(), elbow = new Group(), grip = new Object3D();
   elbow.position.x = upper;
   grip.position.x = fore;
-  elbow.add(bone(fore, r1, r2), new Mesh(new SphereGeometry(r1, 12, 8), material), grip);
+  elbow.add(bone(fore, r1, r2), new Mesh(joint(r1), material), grip);
   shoulder.add(bone(upper, r0, r1), elbow);
   mount.add(shoulder);
   parent.add(mount);
   return { side, mount, shoulder, elbow, grip, upper, fore };
 }
 
-// The kid: a big head under a bobble hat, a quilted body-warmer over a
-// striped jumper, rolled jeans and hi-tops, with a rucksack on. Posed by
-// where the hands and feet go: every limb is two bones solved by IK, as
-// Spooky's skeleton is, so feet stay planted while the body moves.
+// The kid, after the one of the show's search party in the trucker cap: a
+// red, white and blue cap with a tall foam front and a curved bill, perched on
+// a mop of brown curls, a blue jacket with a cord collar worn open over a green
+// T-shirt, brown cord trousers and striped trainers, with a rucksack on.
+// Posed by where the hands and feet go: every limb is two bones solved by IK,
+// as Spooky's skeleton is, so feet stay planted while the body moves.
+const KID_AHEAD = new Vector3(0, 0, 1);
+const kidChance = n => fract(Math.sin(n * 127.1 + 311.7) * 43758.5453);
+
+// Corduroy: wide wales down the leg with a dark groove between them.
+function paintCord() {
+  const map = paint(64, 16, (ctx, w, h) => {
+    ctx.fillStyle = '#6e4a28';
+    ctx.fillRect(0, 0, w, h);
+    for (let i = 0; i < 4; i++) {
+      const x = i * w / 4, shade = ctx.createLinearGradient(x, 0, x + w / 4, 0);
+      shade.addColorStop(0, 'rgba(36,18,6,.32)');
+      shade.addColorStop(.3, 'rgba(255,220,170,.1)');
+      shade.addColorStop(.7, 'rgba(0,0,0,0)');
+      shade.addColorStop(1, 'rgba(36,18,6,.32)');
+      ctx.fillStyle = shade;
+      ctx.fillRect(x, 0, w / 4, h);
+    }
+  });
+  map.wrapS = map.wrapT = RepeatWrapping;
+  map.repeat.set(7, 1);
+  return map;
+}
+
+// The mesh at the back of the cap: blue net with the dark showing through.
+function paintCapMesh() {
+  const map = paint(32, 32, (ctx, w, h) => {
+    ctx.fillStyle = '#2a4fc0';
+    ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = 'rgba(8,14,56,.55)';
+    for (const [x, y] of [[8, 8], [24, 24]]) {
+      ctx.beginPath();
+      ctx.arc(x, y, 5.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  });
+  map.wrapS = map.wrapT = RepeatWrapping;
+  map.repeat.set(9, 4);
+  return map;
+}
+
+// One curl: a lock coiled out from its middle, thinning to a point at both
+// ends. It lies in its own xy and stands a little way out along z.
+function curlShape() {
+  return gridSkin(22, 6, (u, v, out) => {
+    const turn = u * 3.2 * Math.PI, round = v * Math.PI * 2;
+    const thick = .2 * Math.sin(Math.PI * (.08 + u * .88)) ** .5;
+    const reach = mix(.2, 1, u) + Math.cos(round) * thick;
+    out.set(Math.cos(turn) * reach, Math.sin(turn) * reach, (1 - u) * .5 - Math.sin(round) * thick);
+  });
+}
+
 function createKid() {
   const lambert = (color, extra = {}) => new MeshStandardMaterial({ color, roughness: .82, emissive: color, emissiveIntensity: .12, ...extra });
-  const textures = [];
-  const stripeMap = stripes();
-  const quiltMap = quilting();
-  textures.push(stripeMap, quiltMap);
-  const skin = lambert(SKIN, { roughness: .7, emissiveIntensity: .16 });
-  const jumper = new MeshStandardMaterial({ map: stripeMap, roughness: .9, emissive: 0xffffff, emissiveMap: stripeMap, emissiveIntensity: .1 });
-  const sleeve = jumper.clone();
-  const vest = new MeshStandardMaterial({ map: quiltMap, roughness: .55, side: DoubleSide, emissive: VEST, emissiveIntensity: .12 });
-  const denim = lambert(JEANS);
-  const cuffDenim = lambert(0x7d9fd6);
-  const white = lambert(0xf4f1ea, { emissiveIntensity: .18 });
-  const redStripe = lambert(0xd4352b);
-  const gum = lambert(0x9a6a3a);
-  const hat = lambert(HAT);
-  const hatCuff = lambert(MUSTARD);
-  const hair = lambert(0x5a3420, { emissiveIntensity: .08 });
-  const pack = lambert(0xc0612b);
-  const packDark = lambert(0x7a3a1c);
+  const cordMap = paintCord(), meshMap = paintCapMesh();
+  const seatMap = cordMap.clone();
+  seatMap.repeat.set(13, 1);
+  seatMap.needsUpdate = true;
+  const textures = [cordMap, seatMap, meshMap];
+  const skin = lambert(0xdba27c, { roughness: .7, emissiveIntensity: .12 });
+  const tee = lambert(0x2f7a48, { emissiveIntensity: .1 });
+  const teeDark = lambert(0x235c36, { emissiveIntensity: .1 });
+  const coat = lambert(0x28458c, { side: DoubleSide });
+  const coatDark = lambert(0x1b2f66, { side: DoubleSide });
+  const coatLight = lambert(0x2f509c, { side: DoubleSide });
+  const cord = lambert(0xbb8d50, { side: DoubleSide });
+  const cords = new MeshStandardMaterial({ map: cordMap, roughness: .9, emissive: 0xffffff, emissiveMap: cordMap, emissiveIntensity: .1 });
+  const seatCords = new MeshStandardMaterial({ map: seatMap, roughness: .9, emissive: 0xffffff, emissiveMap: seatMap, emissiveIntensity: .1 });
+  const cordsDark = lambert(0x50341a, { emissiveIntensity: .1 });
+  const white = lambert(0xf1eee6, { emissiveIntensity: .16 });
+  const rubber = lambert(0xe2dccd, { emissiveIntensity: .12 });
+  const navy = lambert(0x2a4a9e);
+  const red = lambert(0xa81c1c, { emissiveIntensity: .1 });
+  const brass = lambert(0xd0a44a);
+  const hairDark = new MeshStandardMaterial({ color: 0xffffff, roughness: .86, emissive: 0x2e1a0c, emissiveIntensity: .3 });
+  const hairLight = new MeshStandardMaterial({ color: 0xffffff, roughness: .62, emissive: 0x53341a, emissiveIntensity: .24 });
+  const capWhite = lambert(0xece7da, { emissiveIntensity: .1, side: DoubleSide });
+  const capBlue = new MeshStandardMaterial({ map: meshMap, roughness: .8, side: DoubleSide, emissive: 0xffffff, emissiveMap: meshMap, emissiveIntensity: .12 });
+  const capBand = lambert(0x1f3c98);
+  const capRed = lambert(0xa81c1c, { emissiveIntensity: .1, vertexColors: true, side: DoubleSide });
+  const pack = lambert(0x6f7440);
+  const packDark = lambert(0x8b5a2b);
+  const strapDark = lambert(0x4e3520);
   const dark = new MeshBasicMaterial({ color: 0x1c1420 });
+  const lashLine = new MeshBasicMaterial({ color: 0x2a1a12 });
+  const irisRim = new MeshBasicMaterial({ color: 0x3a2212 });
+  const irisBrown = new MeshBasicMaterial({ color: 0x7a4b24 });
+  const eyeBall = new MeshStandardMaterial({ color: 0xf2ece2, roughness: .35, emissive: 0xf2ece2, emissiveIntensity: .42 });
   const eyeWhite = new MeshBasicMaterial({ color: 0xfbfaf6 });
   const mouthInside = new MeshBasicMaterial({ color: 0x5a1820 });
-  const blush = new MeshBasicMaterial({ color: 0xff8a7a, transparent: true, opacity: .4, depthWrite: false });
-  const freckle = new MeshBasicMaterial({ color: 0xb06a44 });
+  const tongueRed = new MeshBasicMaterial({ color: 0xd4606a });
+  const blush = new MeshBasicMaterial({ color: 0xf0816c, transparent: true, opacity: .24, depthWrite: false });
+  const mouthLine = new MeshBasicMaterial({ color: 0x3c1a18 });
   const shadowy = mesh => { mesh.castShadow = true; return mesh; };
+  const at = new Vector3();
 
   const root = new Group();
   const hips = new Group();
   hips.position.y = HIP;
   root.add(hips);
-  const seat = shadowy(new Mesh(new SphereGeometry(.2, 16, 12), denim));
-  seat.scale.set(1.12, .72, .82);
-  seat.position.y = .02;
-  hips.add(seat);
+  // The seat of the trousers, closed underneath.
+  hips.add(shadowy(new Mesh(trunkSkin(-.045, .1,
+    easeThrough([[0, 0], [.1, .2], [.3, .236], [.6, .244], [.8, .222], [1, .19]]), easeThrough([[0, 0], [.1, .12], [.3, .165], [.6, .176], [.8, .168], [1, .16]]), null, null, 16, 28), seatCords)));
   const spine = new Group();
   spine.position.y = .04;
   hips.add(spine);
   const chest = new Group();
   chest.position.y = .1;
   spine.add(chest);
-  const torso = shadowy(new Mesh(new SphereGeometry(.27, 22, 16), jumper));
-  torso.scale.set(1, 1.18, .8);
-  torso.position.y = .24;
-  chest.add(torso);
-  // Open down the front, so the jumper shows; stops short of the hem and
-  // the neck.
-  const gap = 1.1;
-  const warmer = shadowy(new Mesh(new SphereGeometry(.3, 22, 14, Math.PI / 2 + gap / 2, Math.PI * 2 - gap, .5, 1.95), vest));
-  warmer.scale.set(1.02, 1.1, .86);
-  warmer.position.y = .26;
-  chest.add(warmer);
-  const collar = new Mesh(new TorusGeometry(.13, .04, 8, 18), vest);
-  collar.rotation.x = Math.PI / 2;
-  collar.position.y = .54;
-  collar.scale.set(1.15, 1, .95);
-  chest.add(collar);
+
+  // The T-shirt, hanging to the hip, with a ribbed neck.
+  chest.add(shadowy(new Mesh(trunkSkin(-.165, .535,
+    easeThrough([[0, .242], [.2, .236], [.6, .218], [.86, .2], [1, .1]]), easeThrough([[0, .198], [.2, .197], [.6, .178], [.86, .155], [1, .09]]), null, null, 20, 30), tee)));
+  const neckline = new Mesh(new TorusGeometry(.094, .02, 8, 20), teeDark);
+  neckline.rotation.x = Math.PI / 2;
+  neckline.position.y = .535;
+  neckline.scale.set(1.06, .94, 1);
+  chest.add(neckline);
+
+  // The jacket over it: open down the front and wider open at the hem, with
+  // a dark band down each front edge and round the hem, a patch pocket low on
+  // each side with a snap on its flap, and a pointed cord collar.
+  const COAT_FROM = -.085, COAT_TO = .53;
+  const coatHalf = easeThrough([[0, .268], [.3, .268], [.62, .258], [.86, .262], [1, .15]]);
+  const coatDeep = easeThrough([[0, .226], [.3, .232], [.62, .214], [.86, .2], [1, .125]]);
+  const gape = u => mix(.62, .4, smooth(u));
+  // A spot on the jacket `a` round from the front at height `y`, `lift` off it.
+  const onCoat = (a, y, lift, out) => {
+    const u = clamp((y - COAT_FROM) / (COAT_TO - COAT_FROM));
+    return out.set(Math.sin(a) * (coatHalf(u) + lift), y, Math.cos(a) * (coatDeep(u) + lift));
+  };
+  chest.add(shadowy(new Mesh(gridSkin(30, 34, (u, v, out) => {
+    const open = gape(u);
+    onCoat(mix(open, Math.PI * 2 - open, v), mix(COAT_FROM, COAT_TO, u), 0, out);
+  }, { closed: false }), coat)));
+  [-1, 1].forEach(side => {
+    chest.add(new Mesh(gridSkin(26, 6, (u, v, out) => {
+      const a = side * (gape(u) + .03), round = v * Math.PI * 2;
+      onCoat(a, mix(COAT_FROM - .02, COAT_TO - .05, u), .004 + Math.cos(round) * .011, out);
+      out.x += Math.cos(a) * Math.sin(round) * .024;
+      out.z -= Math.sin(a) * Math.sin(round) * .024;
+    }), coatDark));
+    chest.add(new Mesh(gridSkin(4, 6, (u, v, out) => onCoat(side * mix(.78, 1.2, v), mix(-.03, .1, u), .005, out), { closed: false }), coatLight));
+    chest.add(new Mesh(gridSkin(2, 6, (u, v, out) => onCoat(side * mix(.76, 1.22, v), mix(.075, .125, u), .01, out), { closed: false }), coatDark));
+    const snap = new Mesh(new SphereGeometry(.012, 8, 6), brass);
+    onCoat(side * .99, .088, .015, snap.position);
+    chest.add(snap);
+  });
+  chest.add(new Mesh(gridSkin(40, 6, (u, v, out) => {
+    const open = gape(0) - .03, round = v * Math.PI * 2;
+    onCoat(mix(open, Math.PI * 2 - open, u), COAT_FROM - .012, .003 + Math.cos(round) * .014, out);
+    out.y -= Math.sin(round) * .03;
+  }), coatDark));
+  chest.add(shadowy(new Mesh(gridSkin(44, 8, (u, v, out) => {
+    const a = mix(.46, Math.PI * 2 - .46, u), far = Math.min(a, Math.PI * 2 - a);
+    // Slim round the back, a long point at each end in front.
+    const drop = .012 + .09 * smooth(clamp((1.25 - far) / .8));
+    onCoat(a, COAT_TO - drop, .016, at);
+    const roll = Math.sin(Math.PI * v) * .028;
+    out.set(mix(Math.sin(a) * .112, at.x, v) + Math.sin(a) * roll * .6, mix(.578, at.y, v) + roll, mix(Math.cos(a) * .1 - .006, at.z, v) + Math.cos(a) * roll * .6);
+  }, { closed: false }), cord)));
 
   const rucksack = new Group();
-  rucksack.position.set(0, .26, -.25);
-  const bag = shadowy(new Mesh(new BoxGeometry(.4, .44, .2), pack));
-  const flap = new Mesh(new BoxGeometry(.42, .17, .22), packDark);
-  flap.position.y = .17;
-  const pocket = new Mesh(new BoxGeometry(.26, .16, .06), packDark);
-  pocket.position.set(0, -.08, -.12);
+  rucksack.position.set(0, .27, -.31);
+  const bag = shadowy(new Mesh(new BoxGeometry(.38, .42, .18), pack));
+  const flap = new Mesh(new BoxGeometry(.4, .16, .2), packDark);
+  flap.position.y = .16;
+  const pocket = new Mesh(new BoxGeometry(.25, .15, .06), packDark);
+  pocket.position.set(0, -.08, -.11);
   rucksack.add(bag, flap, pocket);
-  [-1, 1].forEach(side => {
-    const strap = new Mesh(new TorusGeometry(.2, .018, 5, 16, Math.PI * .95), packDark);
-    strap.rotation.set(0, Math.PI / 2, 0);
-    strap.position.set(side * .13, .02, .23);
-    strap.scale.set(1, 1.15, .95);
-    rucksack.add(strap);
-  });
   chest.add(rucksack);
+  [-1, 1].forEach(side => {
+    const path = new CatmullRomCurve3([[.15, .44, -.24], [.19, .5, -.13], [.21, .508, 0], [.215, .455, .12], [.215, .33, .134], [.225, .22, .126], [.266, .17, .05], [.25, .15, -.1], [.185, .12, -.215]]
+      .map(([x, y, z]) => new Vector3(side * x, y, z)));
+    const along = new Vector3(), away = new Vector3(), wide = new Vector3();
+    chest.add(shadowy(new Mesh(gridSkin(48, 6, (u, v, out) => {
+      path.getPoint(u, out);
+      path.getTangent(u, along);
+      away.set(out.x, out.y - .3, out.z + .02).normalize();
+      wide.crossVectors(along, away).normalize();
+      away.crossVectors(wide, along).normalize();
+      const round = v * Math.PI * 2;
+      out.addScaledVector(wide, Math.cos(round) * .03).addScaledVector(away, -Math.sin(round) * .009);
+    }), strapDark)));
+  });
 
   const neck = new Group();
   neck.position.y = .52;
   chest.add(neck);
-  neck.add(new Mesh(new CylinderGeometry(.075, .085, .1, 10).translate(0, .04, 0), skin));
+  neck.add(new Mesh(new CylinderGeometry(.07, .082, .13, 12).translate(0, .04, 0), skin));
   const head = new Group();
   head.position.y = .07;
   neck.add(head);
-  const skull = shadowy(new Mesh(new SphereGeometry(.34, 26, 20), skin));
-  skull.position.y = .3;
-  skull.scale.set(1, .97, .95);
-  head.add(skull);
-  const face = new Group();
-  face.position.y = .3;
-  head.add(face);
+  // One skin for the head: a ball above the eyes, fuller below them, with
+  // round cheeks and a soft chin.
+  const HEAD_X = .274, HEAD_Y = .28, HEAD_Z = .262, CROWN = .25;
+  const headRing = y => {
+    const s = Math.max(-1, Math.min(1, (y - CROWN) / HEAD_Y)), round = Math.sqrt(1 - s * s);
+    return s < 0 ? round ** .64 : round;
+  };
+  const headHalf = y => HEAD_X * headRing(y) * (1 + .09 * Math.exp(-(((y - .115) / .1) ** 2)));
+  const headDeep = y => HEAD_Z * headRing(y);
+  // How far forward the face is at `x` across and `y` up.
+  const faceZ = (x, y) => headDeep(y) * Math.sqrt(Math.max(0, 1 - (x / headHalf(y)) ** 2));
+  head.add(shadowy(new Mesh(gridSkin(30, 40, (u, v, out) => {
+    const y = CROWN + Math.sin((u - .5) * Math.PI) * HEAD_Y, a = (v - .5) * Math.PI * 2;
+    out.set(Math.sin(a) * headHalf(y), y, Math.cos(a) * headDeep(y));
+  }), skin)));
+  // The face. Eyes are balls set into the head, so only a cap of each shows
+  // and it follows the round of the face; a skin lid comes down over the top
+  // of each and a lower one rises when he grins.
+  const EYE_X = .107, EYE_Y = .2, EYE_R = .066, EYE_TOE = .3, BROW_Y = .3, NOSE_Y = .15, MOUTH_Y = .092;
   [-1, 1].forEach(side => {
-    const ear = new Mesh(new SphereGeometry(.07, 10, 8), skin);
-    ear.position.set(side * .33, -.01, -.02);
-    ear.scale.set(.6, 1, .8);
-    face.add(ear);
+    const ear = new Mesh(new SphereGeometry(.055, 10, 8), skin);
+    ear.position.set(side * (headHalf(.2) + .002), .2, -.01);
+    ear.scale.set(.5, 1, .8);
+    head.add(ear);
   });
-  const nose = new Mesh(new SphereGeometry(.05, 12, 8), lambert(0xeaa98a));
-  nose.position.set(0, -.04, .33);
-  face.add(nose);
+  const nose = new Mesh(new SphereGeometry(.033, 14, 10), lambert(0xd0906e, { roughness: .6 }));
+  nose.position.set(0, NOSE_Y, faceZ(0, NOSE_Y) + .006);
+  nose.scale.set(1, .82, .9);
+  head.add(nose);
+  // A cap of the unit ball round +z, out to `angle` from it, standing `lift` proud.
+  const cap = (angle, lift) => new SphereGeometry(1 + lift, 24, 10, 0, Math.PI * 2, 0, angle).rotateX(Math.PI / 2);
+  const ballShape = new SphereGeometry(1, 28, 18);
+  const upperShape = new SphereGeometry(1.05, 28, 12, 0, Math.PI * 2, 0, Math.PI / 2);
+  const lowerShape = new SphereGeometry(1.04, 28, 12, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2);
+  // The lash line: round the front of the lid's rim, thinning to the corners.
+  const lashShape = gridSkin(24, 6, (u, v, out) => {
+    const a = (u - .5) * Math.PI * .7, round = v * Math.PI * 2, thick = .06 * Math.cos(a / .7) ** .7 + .004;
+    const reach = 1.06 + Math.cos(round) * thick * .5;
+    out.set(Math.sin(a) * reach, Math.sin(round) * thick, Math.cos(a) * reach);
+  }, { flip: true });
   const eyes = [-1, 1].map(side => {
     const eye = new Group();
-    eye.position.set(side * .13, .03, .27);
-    eye.rotation.y = side * .3;
-    const ball = new Mesh(new SphereGeometry(.098, 14, 10), eyeWhite);
-    ball.scale.set(1, 1.18, .5);
-    const pupil = new Mesh(new SphereGeometry(.052, 12, 8), dark);
-    pupil.scale.set(1, 1.15, .5);
-    const shine = new Mesh(new SphereGeometry(.016, 6, 5), eyeWhite);
-    shine.position.set(.016, .025, .025);
-    pupil.add(shine);
-    eye.add(ball, pupil);
-    face.add(eye);
-    return { eye, ball, pupil, side };
+    // The ball's middle is behind the skin, on the line out through the eye.
+    const out = new Vector3(Math.sin(side * EYE_TOE), 0, Math.cos(side * EYE_TOE));
+    eye.position.set(side * EYE_X, EYE_Y, faceZ(EYE_X, EYE_Y)).addScaledVector(out, -EYE_R * .24);
+    eye.rotation.y = side * EYE_TOE;
+    const gaze = new Group();
+    const rim = new Mesh(cap(.76, .012), irisRim);
+    const colour = new Mesh(cap(.66, .02), irisBrown);
+    const middle = new Mesh(cap(.37, .028), dark);
+    const shine = new Mesh(new SphereGeometry(.13, 10, 8), eyeWhite);
+    shine.position.set(.26, .3, .9);
+    const glint = new Mesh(new SphereGeometry(.06, 8, 6), eyeWhite);
+    glint.position.set(-.22, -.26, .96);
+    gaze.add(rim, colour, middle, shine, glint);
+    const upper = new Group(), lower = new Group();
+    const lash = new Mesh(lashShape, lashLine);
+    upper.add(new Mesh(upperShape, skin), lash);
+    lower.add(new Mesh(lowerShape, skin));
+    eye.add(new Mesh(ballShape, eyeBall), gaze, upper, lower);
+    head.add(eye);
+    return { eye, gaze, upper, lower, lash, side };
   });
+  // A brow: thick towards the nose, tapering out, arched.
+  const browShape = new SphereGeometry(1, 16, 8).scale(.054, .016, .012);
+  const browSpots = browShape.getAttribute('position');
+  for (let i = 0; i < browSpots.count; i++) {
+    const x = browSpots.getX(i);
+    browSpots.setY(i, browSpots.getY(i) * (1 - x * 5) - x * x * 5);
+  }
+  browShape.computeVertexNormals();
+  const browHair = lambert(0x4e2f18, { emissiveIntensity: .1 });
+  const browZ = faceZ(EYE_X + .004, BROW_Y) + .008;
   const brows = [-1, 1].map(side => {
-    const bar = new Mesh(new BoxGeometry(.13, .032, .03), hair);
-    face.add(bar);
+    const bar = new Mesh(browShape, browHair);
+    bar.scale.x = side;
+    head.add(bar);
     return { bar, side };
   });
-  const grin = new Mesh(new TorusGeometry(.075, .016, 6, 16, Math.PI), dark);
-  grin.rotation.z = Math.PI;
-  const maw = new Mesh(new SphereGeometry(1, 16, 10), mouthInside);
-  const teeth = new Mesh(new BoxGeometry(1, .3, .1), eyeWhite);
-  maw.add(teeth);
-  teeth.position.set(0, .62, .6);
-  face.add(grin, maw);
+  const mouthZ = faceZ(0, MOUTH_Y) + .006;
+  // Shut: a line that curls, and a row of teeth over it when he beams.
+  const grin = new Group();
+  const lip = new Mesh(new TorusGeometry(.06, .0095, 6, 20, Math.PI).rotateZ(Math.PI), mouthLine);
+  const beam = new Group();
+  const row = new Mesh(new CircleGeometry(.058, 18, Math.PI, Math.PI), eyeWhite);
+  row.position.z = -.004;
+  const top = new Mesh(new BoxGeometry(.134, .012, .014), mouthLine);
+  beam.add(row, top);
+  grin.add(lip, beam);
+  // Open: the dark of the mouth, top teeth and a tongue.
+  // A lens on the face in two halves, so the top can flatten into a laugh:
+  // the row of top teeth covers that half, and the tongue lies in the bottom.
+  const maw = new Group();
+  const roof = new Group();
+  const teeth = new Mesh(new SphereGeometry(1, 24, 8, 0, Math.PI * 2, 0, Math.PI / 2), eyeWhite);
+  // A little smaller than the roof and proud of it, so the dark of the mouth
+  // rims the row.
+  teeth.scale.set(.94, .88, 1.12);
+  roof.add(new Mesh(new SphereGeometry(1, 24, 8, 0, Math.PI * 2, 0, Math.PI / 2), mouthInside), teeth);
+  const tongue = new Mesh(new SphereGeometry(1.03, 24, 6, 0, Math.PI * 2, Math.PI - .95, .95), tongueRed);
+  maw.add(roof, new Mesh(new SphereGeometry(1, 24, 8, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2), mouthInside), tongue);
+  head.add(grin, maw);
   const cheeks = [-1, 1].map(side => {
-    const cheek = new Mesh(new SphereGeometry(1, 10, 8), blush);
-    cheek.position.set(side * .2, -.08, .27);
-    cheek.rotation.y = side * .6;
-    cheek.scale.set(.06, .04, .02);
-    face.add(cheek);
-    [[-.03, .01], [.02, .03], [.03, -.02]].forEach(([dx, dy]) => {
-      const dot = new Mesh(new SphereGeometry(.009, 5, 4), freckle);
-      dot.position.set(side * (.19 + dx), -.05 + dy, .29 - Math.abs(dx) * .5);
-      face.add(dot);
-    });
+    const cheek = new Mesh(new SphereGeometry(1, 12, 8), blush);
+    cheek.position.set(side * .186, .112, faceZ(.186, .112) + .008);
+    cheek.rotation.y = side * .7;
+    head.add(cheek);
     return cheek;
   });
 
-  const thatch = new Mesh(new SphereGeometry(.35, 20, 12, Math.PI + .35, Math.PI - .7, 0, Math.PI * .64), hair);
-  thatch.position.y = .3;
-  thatch.scale.set(1.01, .98, .97);
-  head.add(thatch);
-  // Tufts of hair poke out under the hat at the sides and back.
-  [[-.3, .06, -.08], [.3, .06, -.08], [-.24, .1, -.22], [.24, .1, -.22], [0, .1, -.3], [-.13, .12, -.28], [.13, .12, -.28], [-.27, .14, .1], [.27, .14, .1]].forEach(([x, y, z], i) => {
-    const tuft = new Mesh(new SphereGeometry(.075 + (i % 3) * .01, 8, 6), hair);
-    tuft.position.set(x, y + .3, z);
-    head.add(tuft);
-  });
-  // Pulled down to just above the brows, so the eyes stay clear.
-  const beanie = new Group();
-  beanie.position.set(0, .49, -.02);
-  beanie.rotation.x = -.18;
-  const crown = shadowy(new Mesh(new SphereGeometry(.31, 22, 12, 0, Math.PI * 2, 0, Math.PI * .5), hat));
-  crown.scale.set(1, 1.05, .98);
-  const band = new Mesh(new CylinderGeometry(.315, .325, .11, 22, 1, true), hatCuff);
-  band.position.y = .01;
-  const bobble = new Group();
-  bobble.position.y = .33;
-  const pom = shadowy(new Mesh(new IcosahedronGeometry(.085, 1), hatCuff));
-  pom.position.y = .05;
-  bobble.add(pom);
-  beanie.add(crown, band, bobble);
-  head.add(beanie);
+  // The mop: dark lumps of hair with lighter curls coiled over them, in
+  // rows from under the cap down to the nape, out past the ears, with a
+  // fringe showing under the bill.
+  const lumpShape = new SphereGeometry(1, 12, 9), coilShape = curlShape();
+  const DARKS = [0x3a200e, 0x422612, 0x321a0a], LIGHTS = [0x5e3a1c, 0x6c4524, 0x4f3016, 0x7c5430];
+  const place = new Object3D(), tone = new Color();
+  // `spots` are [x, y, z, size]; curls face away from `heart`.
+  const mopOf = (spots, heart, seed) => {
+    const mass = new InstancedMesh(lumpShape, hairDark, spots.length);
+    const locks = [];
+    spots.forEach(([x, y, z, r], i) => {
+      place.position.set(x, y, z);
+      place.rotation.set(0, 0, 0);
+      place.scale.setScalar(r);
+      place.updateMatrix();
+      mass.setMatrixAt(i, place.matrix);
+      mass.setColorAt(i, tone.set(DARKS[i % DARKS.length]));
+      for (let k = 0; k < (r > .06 ? 3 : 2); k++) locks.push([x, y, z, r, seed + i * 7 + k * 13]);
+    });
+    const coils = new InstancedMesh(coilShape, hairLight, locks.length);
+    locks.forEach(([x, y, z, r, n], i) => {
+      at.set(x - heart.x, y - heart.y, z - heart.z).normalize();
+      at.x += (kidChance(n) - .5) * 1.3;
+      at.y += (kidChance(n + 1) - .5) * 1.3;
+      at.z += (kidChance(n + 2) - .5) * 1.3;
+      at.normalize();
+      place.position.set(x, y, z).addScaledVector(at, r * .78);
+      place.quaternion.setFromUnitVectors(KID_AHEAD, at);
+      place.rotateZ(kidChance(n + 3) * 6.28);
+      const size = r * (.6 + kidChance(n + 4) * .3);
+      place.scale.set(size, size, size * 1.15);
+      place.updateMatrix();
+      coils.setMatrixAt(i, place.matrix);
+      coils.setColorAt(i, tone.set(LIGHTS[Math.floor(kidChance(n + 5) * LIGHTS.length)]));
+    });
+    [mass, coils].forEach(part => { part.castShadow = true; part.frustumCulled = false; });
+    return [mass, coils];
+  };
+  const spots = [];
+  const ring = (y, from, to, count, size, out) => {
+    for (let k = 0; k < count; k++) {
+      const turn = mix(from, to, k / (count - 1));
+      for (const side of [-1, 1]) {
+        // One lump, not two, where the rows meet at the back.
+        if (side > 0 && turn > 3.02) continue;
+        const n = spots.length;
+        const a = side * turn + (kidChance(n) - .5) * .12, high = y + (kidChance(n + .3) - .5) * .034, r = size * (.82 + kidChance(n + .6) * .4);
+        const reach = out + r * .15 + (kidChance(n + .8) - .5) * .034;
+        spots.push([Math.sin(a) * (headHalf(high) + reach), high, Math.cos(a) * (headDeep(high) + reach), r]);
+      }
+    }
+  };
+  ring(.418, .16, .72, 4, .04, .01);
+  ring(.4, .86, Math.PI, 9, .056, .03);
+  ring(.325, 1, Math.PI, 10, .068, .024);
+  ring(.245, 1.2, Math.PI, 9, .074, .018);
+  ring(.165, 1.3, Math.PI, 8, .07, .016);
+  ring(.09, 1.5, Math.PI, 6, .062, .012);
+  ring(.03, 1.95, Math.PI, 4, .05, .012);
+  const mop = new Group();
+  mop.add(...mopOf(spots, new Vector3(0, CROWN, 0), 0));
+  head.add(mop);
 
+  // The cap, perched on the curls: a foam front that stands up tall and
+  // straight, a lower mesh back, a button on top and a bill that tips down
+  // and curves at the sides, darker underneath.
+  const CAP_RX = .262, CAP_RZ = .276, PANEL = .86;
+  const crown = (u, a, out) => {
+    const front = smooth(clamp((Math.cos(a) + .15) / .85)), turn = u * Math.PI / 2;
+    const inward = Math.cos(turn) ** mix(.8, .36, front);
+    out.set(Math.sin(a) * CAP_RX * inward, mix(.168, .235, front) * Math.sin(turn), Math.cos(a) * CAP_RZ * inward + front * .03 * Math.sin(u * Math.PI));
+  };
+  const beanie = new Group();
+  beanie.position.set(0, .445, 0);
+  beanie.rotation.x = -.06;
+  const panel = shadowy(new Mesh(gridSkin(12, 16, (u, v, out) => crown(u, mix(-PANEL, PANEL, v), out), { closed: false }), capWhite));
+  const net = shadowy(new Mesh(gridSkin(12, 30, (u, v, out) => crown(u, mix(PANEL, Math.PI * 2 - PANEL, v), out), { closed: false }), capBlue));
+  const band = new Mesh(gridSkin(30, 6, (u, v, out) => {
+    const a = mix(PANEL, Math.PI * 2 - PANEL, u), round = v * Math.PI * 2, reach = .004 + Math.cos(round) * .009;
+    out.set(Math.sin(a) * (CAP_RX + reach), .014 - Math.sin(round) * .018, Math.cos(a) * (CAP_RZ + reach));
+  }), capBand);
+  const BILL = 1.1, REACH = .245;
+  const billShape = gridSkin(20, 12, (u, v, out) => {
+    // Round the edge: over the top from the cap to the tip, then back under.
+    const a = mix(-BILL, BILL, u), across = Math.cos(a / BILL * Math.PI / 2);
+    const s = v <= .5 ? v * 2 : 2 - v * 2;
+    const reach = s * REACH * across ** .55;
+    let y = -reach * .3 - (Math.sin(a) / Math.sin(BILL)) ** 2 * .075 * smooth(clamp(reach / .08));
+    if (v > .5) y -= .02 * Math.sqrt(1 - s ** 6);
+    out.set(Math.sin(a) * (CAP_RX + .006 + s * .014 * across), y + .004, Math.cos(a) * (CAP_RZ + .004) + reach);
+  }, { closed: false });
+  const shades = [];
+  for (let i = 0; i <= 20; i++) for (let k = 0; k <= 12; k++) shades.push(...(k <= 6 ? [1, 1, 1] : [.76, .76, .76]));
+  billShape.setAttribute('color', new Float32BufferAttribute(shades, 3));
+  const bill = shadowy(new Mesh(billShape, capRed));
+  const button = new Mesh(new SphereGeometry(.024, 10, 6), capBand);
+  button.position.set(0, .226, .004);
+  button.scale.y = .55;
+  beanie.add(panel, net, band, bill, button);
+  head.add(beanie);
+  // The scenes still shake `bobble`: a tuft of curls that sticks out under
+  // the back of the cap and bounces when his head snaps round.
+  const bobble = new Group();
+  bobble.position.set(0, .35, -.262);
+  bobble.add(...mopOf([[-.05, 0, -.03, .055], [.055, .01, -.02, .052], [0, -.05, -.04, .058], [0, .02, -.062, .046]], new Vector3(0, 0, .25), 900));
+  head.add(bobble);
+
+  // Sleeves with some cloth in them: fuller at the shoulder, easing to the
+  // elbow, and the forearm stopping short of the cuff. Knees turn their
+  // ball's poles along the leg, so the cord's ribs run on down it.
+  const sleeve = length => length === UPPER_ARM
+    ? boneSkin(UPPER_ARM, u => mix(.096, .08, smooth(u)) + .008 * Math.sin(Math.PI * u), 8, 12)
+    : boneSkin(FORE_ARM - .05, u => mix(.08, .074, u) + .01 * Math.sin(Math.PI * Math.min(1, u * 1.15)), 8, 12);
+  const knee = r => new SphereGeometry(r, 16, 10).rotateZ(-Math.PI / 2);
   const arms = [-1, 1].map(side => {
-    const arm = jointedLimb(chest, UPPER_ARM, FORE_ARM, side, [.075, .065, .058], sleeve);
+    const arm = jointedLimb(chest, UPPER_ARM, FORE_ARM, side, [.09, .078, .066], coat, { shaft: sleeve });
     arm.mount.position.set(side * .27, .43, 0);
-    const shoulderPuff = new Mesh(new SphereGeometry(.085, 12, 8), sleeve);
-    arm.mount.add(shoulderPuff);
-    const hand = shadowy(new Mesh(new SphereGeometry(.075, 12, 10), skin));
-    hand.scale.set(1.05, .9, 1);
-    arm.grip.add(hand);
+    arm.mount.add(new Mesh(new SphereGeometry(.098, 14, 10), coat));
+    const cuff = new Mesh(new CylinderGeometry(.068, .071, .06, 12).rotateZ(-Math.PI / 2), coatDark);
+    cuff.position.x = FORE_ARM - .04;
+    arm.elbow.add(cuff);
+    const hand = shadowy(new Mesh(new SphereGeometry(.07, 14, 10), skin));
+    hand.scale.set(1.1, .86, 1);
+    const fingers = new Mesh(new SphereGeometry(.052, 10, 8), skin);
+    fingers.position.set(.042, -.004, 0);
+    fingers.scale.set(1, .8, 1.1);
+    const thumb = new Mesh(new SphereGeometry(.03, 8, 6), skin);
+    thumb.position.set(.012, .03, .056);
+    arm.grip.add(hand, fingers, thumb);
     return arm;
   });
-  const legs = [-1, 1].map(side => jointedLimb(root, THIGH, SHIN, side, [.095, .08, .075], denim));
-  legs.forEach(leg => {
-    const roll = new Mesh(new CylinderGeometry(.092, .092, .07, 12).rotateZ(-Math.PI / 2), cuffDenim);
-    roll.position.x = SHIN - .07;
-    leg.elbow.add(roll);
+  const legs = [-1, 1].map(side => {
+    const leg = jointedLimb(root, THIGH, SHIN, side, [.13, .114, .106], cords, { joint: knee });
+    leg.shoulder.add(new Mesh(knee(.13), cords));
+    const hem = new Mesh(new CylinderGeometry(.112, .112, .05, 14).rotateZ(-Math.PI / 2), cordsDark);
+    hem.position.x = SHIN - .035;
+    leg.elbow.add(hem);
+    return leg;
   });
   const feet = legs.map(leg => {
     const foot = new Group();
-    const sole = new Mesh(new BoxGeometry(.15, .04, .3), gum);
-    sole.position.set(0, .02, .05);
-    const upper = shadowy(new Mesh(new SphereGeometry(.1, 12, 8), white));
-    upper.scale.set(.78, .62, 1.45);
-    upper.position.set(0, .07, .06);
-    const top = shadowy(new Mesh(new CylinderGeometry(.085, .09, .14, 12), white));
-    top.position.set(0, .14, -.01);
-    const stripe = new Mesh(new BoxGeometry(.012, .035, .16), redStripe);
-    stripe.position.set(leg.side * .073, .08, .05);
-    stripe.rotation.x = -.35;
-    foot.add(sole, upper, top, stripe);
+    const tread = shadowy(new Mesh(new CapsuleGeometry(.082, .15, 4, 12).rotateX(Math.PI / 2), rubber));
+    tread.scale.set(1, .36, 1);
+    tread.position.set(0, .03, .05);
+    const upper = shadowy(new Mesh(new SphereGeometry(.1, 14, 10), white));
+    upper.scale.set(.8, .64, 1.5);
+    upper.position.set(0, .078, .06);
+    const ankle = shadowy(new Mesh(new CylinderGeometry(.08, .09, .11, 12), white));
+    ankle.position.set(0, .13, -.012);
+    const toe = new Mesh(new SphereGeometry(.066, 12, 8), rubber);
+    toe.scale.set(1.08, .6, 1);
+    toe.position.set(0, .066, .178);
+    foot.add(tread, upper, ankle, toe);
+    [-1, 1].forEach(edge => {
+      const stripe = new Mesh(new BoxGeometry(.012, .03, .15), navy);
+      stripe.position.set(edge * .079, .085, .05);
+      stripe.rotation.x = -.3;
+      foot.add(stripe);
+    });
+    const tab = new Mesh(new BoxGeometry(.05, .05, .012), red);
+    tab.position.set(0, .125, -.1);
+    foot.add(tab);
+    foot.scale.setScalar(1.18);
     root.add(foot);
     return foot;
   });
 
   const toEnd = new Vector3();
   const pole = new Vector3();
-
   const point = new Vector3();
   return {
     root, hips, spine, chest, neck, head, beanie, bobble, arms, legs, feet, textures,
+    // What hangs off him, a beat behind his moves: `bounce` is how far it has
+    // been thrown up (down when negative), `swing` and `side` how far it
+    // trails his nod and his turn.
+    loose({ bounce = 0, swing = 0, side = 0 }) {
+      const up = bound(bounce, 1.4), tall = 1 + up * .09;
+      mop.scale.set(1 - up * .035, tall, 1 - up * .035);
+      mop.position.y = CROWN * (1 - tall) + up * .022;
+      mop.rotation.set(bound(swing, 1) * .14, bound(side, 1) * .12, 0);
+      // The cap fits his head, so it stays seated: it only rocks a little.
+      beanie.rotation.set(-.06 + bound(swing, 1) * .035, 0, bound(side, 1) * .015);
+      rucksack.position.y = .27 + up * .035;
+      rucksack.rotation.x = bound(swing, 1) * .2;
+    },
     left: arms[0], right: arms[1],
     // Call once the hips, spine and chest are set: hands are solved in the
     // chest's space, from targets given in the kid's own.
@@ -873,28 +1208,44 @@ function createKid() {
     grip(arm, target = point) {
       return root.worldToLocal(arm.grip.getWorldPosition(target));
     },
-    face({ blink, smile, jaw, brow, lookX, lookY, wide }) {
-      const lid = Math.max(.1, 1 - blink);
-      eyes.forEach(({ eye, ball, pupil, side }) => {
-        eye.scale.set(1 + wide * .15, (1 + wide * .25) * lid, 1);
-        pupil.position.set(lookX * .035 - side * .004, lookY * .035, .045);
-        pupil.scale.set(1 - wide * .25, 1.15 * (1 - wide * .2), .5);
-        pupil.visible = lid > .3;
-        ball.scale.y = 1.18;
+    face({ blink, smile, jaw: open, brow, lookX, lookY, wide, worry = 0 }) {
+      const beaming = Math.max(0, smile - .45) / .55;
+      eyes.forEach(({ eye, gaze, upper, lower, lash, side }) => {
+        // The lids' front edges, as angles above the line of sight.
+        const rest = mix(.8, 1.02, wide) - .1 * Math.max(0, -brow) * (1 - wide);
+        // Shut, the lids meet low; shut with a grin, the lower one comes up to
+        // meet the upper and the line between them arches.
+        const meet = mix(-.9, .3, beaming), shut = Math.min(1, blink * mix(1, 1.4, beaming));
+        // A shut eye sinks back, so its lids lie nearly flush with the face.
+        eye.scale.set(EYE_R * (1 + wide * .06), EYE_R * 1.12 * (1 + wide * .12), EYE_R * .5 * (1 - .42 * shut));
+        lash.scale.y = 1 + 2.2 * shut;
+        upper.rotation.x = -mix(rest, meet - .03, shut);
+        lower.rotation.x = -mix(mix(-1.12, -.84, beaming), meet + .03, shut);
+        gaze.rotation.set(-lookY * .26, lookX * .36 - side * .12, 0);
+        gaze.visible = shut < .9;
       });
       brows.forEach(({ bar, side }) => {
-        bar.position.set(side * .13, .165 + brow * .03 + wide * .02, .29);
-        bar.rotation.set(0, side * .3, side * (-.28 * Math.max(0, -brow) + .14 * Math.max(0, brow)));
+        // Raised, a brow lifts and its inner end lifts most; knitted, the
+        // inner end comes down over the eye; worried, the inner end goes up
+        // and the outer end drops.
+        const raise = Math.max(0, brow), knit = Math.max(0, -brow);
+        bar.position.set(side * (EYE_X + .004), BROW_Y + raise * .03 - knit * .018 + wide * .012 + worry * .004, browZ);
+        bar.rotation.set(0, side * .32, side * (.3 * knit - (.1 + .14 * wide) * raise - .26 * worry - .03));
       });
-      const open = jaw > .1;
-      maw.visible = open;
-      grin.visible = !open;
-      maw.position.set(0, -.16 - jaw * .03, .3);
-      maw.scale.set(.05 + .035 * Math.max(0, smile) + .03 * jaw, .02 + .1 * jaw, .035);
+      const gaping = open > .1;
+      maw.visible = gaping;
+      grin.visible = !gaping;
+      // Smiling, the top of the open mouth flattens: a D on its side.
+      const flat = smooth(clamp(smile / .3)), tall = (.018 + .085 * open) * mix(1, 1.22, flat);
+      roof.scale.y = mix(1, .3, flat);
+      maw.position.set(0, MOUTH_Y - open * .026 + tall * (1 - roof.scale.y) * .5, mouthZ);
+      maw.scale.set(.046 + .034 * Math.max(0, smile) + .026 * open, tall, .03);
       teeth.visible = smile > .2;
-      grin.position.set(0, -.14 - .025 * Math.max(0, smile), .315);
-      grin.scale.set(.75 + .5 * Math.abs(smile), smile < 0 ? Math.min(-.25, smile) : Math.max(.25, smile), 1);
-      cheeks.forEach(cheek => cheek.scale.set(.06, .04, .02).multiplyScalar(.8 + .35 * Math.max(0, smile)));
+      const sad = Math.max(0, -smile), arch = smile < 0 ? Math.min(-.25, smile * .6) : Math.max(.25, smile);
+      grin.position.set(0, MOUTH_Y + .016 - .02 * Math.max(0, smile) - (smile < 0 ? .012 - .06 * arch : 0), mouthZ + .012);
+      grin.scale.set(.75 + .5 * Math.abs(smile) - .25 * sad, arch, 1);
+      beam.visible = smile > .35;
+      cheeks.forEach(cheek => cheek.scale.set(.054, .034, .016).multiplyScalar(.8 + .35 * Math.max(0, smile)));
     },
   };
 }
@@ -1127,49 +1478,138 @@ function carry(kid, prop, arm, turn) {
   prop.rotation.set(turn[0], turn[1], turn[2]);
 }
 
-// The monster from the other side: tall and gaunt in a slick grey hide, with
-// arms too long for it, hooked claws and no face, only a bud of five petals
-// that opens into a mouth. Its limbs are two bones solved by IK, as the kid's
-// are, and its hands go to points in the world, so they can hold the torn
-// edges of the page.
+// The monster from the other side, after the show's creature: lanky and
+// sinewy under a pale wet hide, hunched, with an oversized head of five thick
+// petals that close to a snout and open on a round maw ringed with rows of
+// teeth, long bony hands with hooked claws, and raised heels. Every track
+// poses it through the same skeleton and interface: the claws land on the torn
+// page and the ball goes down its throat.
 const BEAST_ARM = [.88, .92];
 const BEAST_LEG = [.64, .68];
 const BEAST_HIP = 1.26;
 const BEAST = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0, size: 1, crouch: 0, lean: 0, nod: 0, turn: 0, bloom: 0, flutter: 0 };
 const UP = new Vector3(0, 1, 0);
 
-// Blotches and veins under the beast's skin, so it reads as wet hide and not
-// as plastic.
-function mottle() {
-  return paint(128, 128, (ctx, w, h) => {
-    ctx.fillStyle = '#7b6a72';
+// The hide: pale and blotched, bruised here and there, veined, with sinew
+// running along every limb under it.
+function paintHide() {
+  const wrapped = (w, draw) => { for (const dx of [0, -w, w]) draw(dx); };
+  const map = paint(256, 512, (ctx, w, h) => {
+    ctx.fillStyle = '#7b6d70';
     ctx.fillRect(0, 0, w, h);
-    for (let i = 0; i < 46; i++) {
-      ctx.fillStyle = i % 3 ? 'rgba(52,40,50,.34)' : 'rgba(150,126,132,.3)';
-      ctx.beginPath();
-      ctx.ellipse(fract(i * .618) * w, fract(i * .377) * h, 5 + fract(i * .29) * 13, 3 + fract(i * .713) * 8, i, 0, Math.PI * 2);
-      ctx.fill();
+    for (let i = 0; i < 120; i++) {
+      const x = fract(i * .618034) * w, y = fract(i * .377) * h, rx = 9 + fract(i * .29) * 30, ry = 12 + fract(i * .713) * 46;
+      ctx.fillStyle = ['rgba(184,168,162,.16)', 'rgba(124,44,58,.17)', 'rgba(40,30,38,.2)', 'rgba(62,48,56,.17)'][i % 4];
+      wrapped(w, dx => {
+        ctx.beginPath();
+        ctx.ellipse(x + dx, y, rx, ry, fract(i * .11) * .8 - .4, 0, Math.PI * 2);
+        ctx.fill();
+      });
     }
-    ctx.strokeStyle = 'rgba(96,24,40,.5)';
-    ctx.lineWidth = 1.2;
-    for (let i = 0; i < 9; i++) {
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 26; i++) {
+      // A vein wanders along the limb and forks once.
+      ctx.strokeStyle = i % 3 ? 'rgba(30,12,24,.5)' : 'rgba(110,22,38,.42)';
+      ctx.lineWidth = .8 + fract(i * .29) * 1.6;
+      const x = fract(i * .618034) * w, y = fract(i * .377) * h, run = (.12 + fract(i * .713) * .3) * h;
+      wrapped(w, dx => {
+        ctx.beginPath();
+        ctx.moveTo(x + dx, y);
+        ctx.bezierCurveTo(x + dx + 14, y + run * .3, x + dx - 16, y + run * .6, x + dx + 6, y + run);
+        ctx.moveTo(x + dx - 2, y + run * .5);
+        ctx.quadraticCurveTo(x + dx - 20, y + run * .6, x + dx - 26, y + run * .85);
+        ctx.stroke();
+      });
+    }
+    for (let i = 0; i < 500; i++) {
+      ctx.fillStyle = i % 2 ? 'rgba(20,14,20,.24)' : 'rgba(190,172,168,.14)';
+      ctx.fillRect(fract(i * .618034) * w, fract(i * .754877) * h, 1.5, 1.5);
+    }
+  });
+  const bump = paint(256, 512, (ctx, w, h) => {
+    ctx.fillStyle = '#808080';
+    ctx.fillRect(0, 0, w, h);
+    for (let i = 0; i < 90; i++) {
+      // A strand of sinew: a long ridge or furrow that fades at its ends.
+      const x = fract(i * .618034) * w, wide = 2 + fract(i * .377) * 8, from = fract(i * .29) * h, length = (.3 + fract(i * .713) * .7) * h;
+      const tone = i % 2 ? '255,255,255' : '0,0,0', strength = .16 + fract(i * .531) * .3;
+      for (const top of [from, from - h]) {
+        const strand = ctx.createLinearGradient(0, top, 0, top + length);
+        strand.addColorStop(0, 'rgba(' + tone + ',0)');
+        strand.addColorStop(.5, 'rgba(' + tone + ',' + strength + ')');
+        strand.addColorStop(1, 'rgba(' + tone + ',0)');
+        ctx.fillStyle = strand;
+        wrapped(w, dx => ctx.fillRect(x + dx, top, wide, length));
+      }
+    }
+    for (let i = 0; i < 700; i++) {
+      ctx.fillStyle = i % 2 ? 'rgba(0,0,0,.2)' : 'rgba(255,255,255,.16)';
+      ctx.fillRect(fract(i * .618034) * w, fract(i * .754877) * h, 2, 2);
+    }
+  });
+  for (const texture of [map, bump]) texture.wrapS = texture.wrapT = RepeatWrapping;
+  return { map, bump };
+}
+
+// The inside of a petal, from its root (the foot of the canvas) to its tip:
+// near black in the throat, raw red along it and paler at the tip, in wet
+// folds that run its length.
+function paintFlesh() {
+  return paint(128, 256, (ctx, w, h) => {
+    const along = ctx.createLinearGradient(0, h, 0, 0);
+    [[0, '#2a040c'], [.16, '#6e0a1a'], [.4, '#b3182c'], [.72, '#cf3346'], [1, '#e2707a']].forEach(([at, colour]) => along.addColorStop(at, colour));
+    ctx.fillStyle = along;
+    ctx.fillRect(0, 0, w, h);
+    const across = ctx.createLinearGradient(0, 0, w, 0);
+    [[0, 'rgba(70,4,16,.75)'], [.2, 'rgba(70,4,16,0)'], [.8, 'rgba(70,4,16,0)'], [1, 'rgba(70,4,16,.75)']].forEach(([at, colour]) => across.addColorStop(at, colour));
+    ctx.fillStyle = across;
+    ctx.fillRect(0, 0, w, h);
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 16; i++) {
+      const x = (i + .5) / 16 * w + (fract(i * .618034) - .5) * 5;
+      ctx.strokeStyle = i % 2 ? 'rgba(52,2,12,.4)' : 'rgba(255,170,170,.26)';
+      ctx.lineWidth = 1 + fract(i * .377) * 2.2;
       ctx.beginPath();
-      ctx.moveTo(fract(i * .41) * w, 0);
-      ctx.bezierCurveTo(fract(i * .73) * w, h * .3, fract(i * .19) * w, h * .7, fract(i * .57) * w, h);
+      ctx.moveTo(x, h);
+      ctx.bezierCurveTo(x + 5, h * .66, x - 5, h * .33, mix(x, w / 2, .5), 0);
       ctx.stroke();
+    }
+    for (let i = 0; i < 60; i++) {
+      const x = fract(i * .618034) * w, y = fract(i * .377) * h, r = 2 + fract(i * .829) * 5;
+      const glint = ctx.createRadialGradient(x, y, 0, x, y, r);
+      glint.addColorStop(0, 'rgba(255,210,210,.3)');
+      glint.addColorStop(1, 'rgba(255,210,210,0)');
+      ctx.fillStyle = glint;
+      ctx.fillRect(x - r, y - r, r * 2, r * 2);
     }
   });
 }
 
+// One petal of the head in its hinge's space: its root at the hinge, its
+// length along +z, its skin to +y and the mouth's side to -y. Cupped across
+// and bowed along, so five of them shut into a bud that tapers to a snout.
+const PETAL = { length: .66, wide: .185, cup: .075, bow: .13 };
+const petalWidth = s => (s < .3 ? mix(.62, 1, smooth(s / .3)) : Math.cos((s - .3) / .7 * Math.PI / 2) ** .72);
+function petalPoint(s, w, face, out) {
+  const profile = petalWidth(s);
+  const thick = (.06 * (1 - s) ** .7 + .022) * Math.sqrt(Math.max(0, 1 - w * w));
+  return out.set(w * PETAL.wide * profile, PETAL.bow * Math.sin(Math.PI * s ** .85) - PETAL.cup * w * w * profile + face * thick * .5, s * PETAL.length);
+}
+
 function createBeast() {
-  const flesh = (color, extra = {}) => new MeshStandardMaterial({ color, roughness: .36, emissive: color, emissiveIntensity: .07, ...extra });
-  const skin = mottle();
-  const hide = new MeshStandardMaterial({ map: skin, roughness: .36, emissive: 0xffffff, emissiveMap: skin, emissiveIntensity: .07 });
-  const dusk = flesh(0x43373f);
-  const gullet = flesh(0xb3182e, { roughness: .28, emissiveIntensity: .4 });
-  const throat = new MeshBasicMaterial({ color: 0x24040a });
-  const ivory = flesh(0xf3ead6, { roughness: .3, emissiveIntensity: .35 });
-  const horn = flesh(0x1d181c, { roughness: .25 });
+  const { map: hideMap, bump: hideBump } = paintHide();
+  const fleshMap = paintFlesh();
+  const hide = new MeshPhysicalMaterial({
+    map: hideMap, bumpMap: hideBump, bumpScale: 2.6, roughness: .56, clearcoat: .5, clearcoatRoughness: .34, envMapIntensity: .7,
+    emissive: 0xffffff, emissiveMap: hideMap, emissiveIntensity: .055,
+  });
+  const horn = new MeshPhysicalMaterial({ color: 0x191314, roughness: .2, clearcoat: 1, clearcoatRoughness: .12, emissive: 0x191314, emissiveIntensity: .12 });
+  const ivory = new MeshStandardMaterial({ color: 0xe9dcc0, roughness: .3, emissive: 0xe9dcc0, emissiveIntensity: .16 });
+  const flesh = new MeshPhysicalMaterial({
+    map: fleshMap, roughness: .2, clearcoat: 1, clearcoatRoughness: .1, emissive: 0xffffff, emissiveMap: fleshMap, emissiveIntensity: .42, side: DoubleSide,
+  });
+  const gum = new MeshPhysicalMaterial({ color: 0x4a0812, roughness: .4, clearcoat: .5, clearcoatRoughness: .25, envMapIntensity: .4, emissive: 0x7a0c1a, emissiveIntensity: .3, side: DoubleSide });
+  const throat = new MeshBasicMaterial({ color: 0x100206, side: DoubleSide });
   const solid = mesh => { mesh.castShadow = true; return mesh; };
   const ball = new SphereGeometry(1, 18, 14);
   const blob = (material, [sx, sy, sz], [x, y, z]) => {
@@ -1178,76 +1618,181 @@ function createBeast() {
     part.position.set(x, y, z);
     return part;
   };
+  const fang = new ConeGeometry(1, 1, 6).translate(0, .5, 0);
+  const place = new Object3D();
+  // Teeth as one mesh: each of `list` is [spot, way it points, length].
+  const teeth = list => {
+    const set = new InstancedMesh(fang, ivory, list.length);
+    list.forEach(([spot, way, length], i) => {
+      place.position.copy(spot);
+      place.quaternion.setFromUnitVectors(UP, way);
+      place.scale.set(length * .27, length, length * .27);
+      place.updateMatrix();
+      set.setMatrixAt(i, place.matrix);
+    });
+    set.frustumCulled = false;
+    return set;
+  };
 
   const root = new Group();
   root.rotation.order = 'YXZ';
   const hips = new Group();
   root.add(hips);
-  hips.add(blob(hide, [.19, .15, .15], [0, 0, 0]));
+  // The pelvis: narrow, with the hip bones standing out under the hide.
+  hips.add(solid(new Mesh(trunkSkin(-.2, .13,
+    easeThrough([[0, .06], [.3, .185], [.6, .17], [1, .13]]), easeThrough([[0, .06], [.4, .125], [1, .1]]), null,
+    (u, a) => 1 + .1 * Math.abs(Math.sin(a)) ** 3 * Math.sin(clamp((u - .45) / .5) * Math.PI), 12, 20), hide)));
+
   const spine = new Group();
   spine.position.y = .04;
   hips.add(spine);
-  spine.add(solid(new Mesh(new CylinderGeometry(.17, .13, .5, 12).translate(0, .25, 0), hide)));
+  // The belly: drawn in under the ribs, so the waist is the thinnest of it.
+  const waistDeep = easeThrough([[0, .13], [.16, .112], [.45, .096], [1, .12]]);
+  spine.add(solid(new Mesh(trunkSkin(-.1, .54,
+    easeThrough([[0, .186], [.16, .158], [.45, .136], [1, .172]]), waistDeep, null,
+    (u, a) => 1 - .26 * Math.max(0, Math.cos(a)) ** 2 * Math.sin(u * Math.PI) + .05 * Math.max(0, Math.cos(a * 2 + Math.PI)) ** 4, 14, 24), hide)));
+
   const chest = new Group();
   chest.position.y = .46;
   spine.add(chest);
-  chest.add(blob(hide, [.32, .35, .22], [0, .2, 0]));
-  for (let i = 0; i < 4; i++) {
-    const y = .31 - i * .085;
-    const rib = new Mesh(new TorusGeometry(.322 * Math.sqrt(1 - ((y - .2) / .35) ** 2), .013, 5, 16, Math.PI), dusk);
-    rib.rotation.x = Math.PI / 2;
-    rib.scale.y = .7;
-    rib.position.y = y;
-    chest.add(rib);
+  const ribHalf = easeThrough([[0, .14], [.2, .24], [.42, .31], [.62, .335], [.8, .3], [.92, .2], [1, .11]]);
+  const ribDeep = easeThrough([[0, .1], [.2, .165], [.42, .215], [.62, .22], [.8, .185], [.92, .135], [1, .095]]);
+  const ribNudge = easeThrough([[0, 0], [.42, .035], [.75, .02], [1, .03]]);
+  const ribcage = (u, a) => {
+    // Six ribs stand out round the sides and slope down to the front, the
+    // breastbone is a keel between them, and under the arch of the lowest the
+    // belly falls away.
+    const side = Math.abs(Math.sin(a)) ** .55, front = Math.max(0, Math.cos(a));
+    const zone = smooth(clamp((u - .08) / .1)) * (1 - smooth(clamp((u - .62) / .12)));
+    const ridge = (.5 + .5 * Math.sin((u + .06 * Math.cos(a)) / .092 * Math.PI * 2)) ** 3;
+    const keel = Math.exp(-((a / .16) ** 2)) * .05 * smooth(clamp((u - .3) / .1)) * (1 - smooth(clamp((u - .78) / .1)));
+    const arch = front ** 3 * .2 * (1 - smooth(clamp(u / .3)));
+    const furrow = Math.exp(-(((Math.abs(a) - Math.PI) / .2) ** 2)) * .05;
+    return 1 + zone * side * (.07 * ridge - .02) * (.7 + .3 * Math.sin(u * 23)) + keel - arch - furrow;
+  };
+  chest.add(solid(new Mesh(trunkSkin(-.14, .6, ribHalf, ribDeep, ribNudge, ribcage, 44, 40), hide)));
+  // Shoulder blades, collarbones and the knobs of the spine.
+  for (const side of [-1, 1]) {
+    const blade = blob(hide, [.105, .15, .035], [side * .15, .32, -.165]);
+    blade.rotation.set(.12, side * .35, side * -.2);
+    const collar = solid(new Mesh(new CylinderGeometry(.017, .02, .27, 7).rotateZ(Math.PI / 2), hide));
+    collar.position.set(side * .165, .475, .11);
+    collar.rotation.set(0, side * .42, side * -.12);
+    chest.add(blade, collar);
   }
+  for (let i = 0; i < 7; i++) {
+    const u = .1 + i * .12;
+    chest.add(blob(hide, [.02, .03, .022], [0, mix(-.14, .6, u), ribNudge(u) - ribDeep(u) * .95]));
+  }
+  for (let i = 0; i < 4; i++) {
+    const u = .12 + i * .2;
+    spine.add(blob(hide, [.019, .03, .02], [0, mix(-.1, .54, u), -waistDeep(u) * .93]));
+  }
+
+  // The neck juts forward from between the shoulders and carries the head
+  // ahead of the chest.
+  const JUT = .32;
   const neck = new Group();
   neck.position.set(0, .5, .03);
   chest.add(neck);
-  neck.add(solid(new Mesh(new CylinderGeometry(.085, .12, .26, 10).translate(0, .1, 0), hide)));
+  neck.add(solid(new Mesh(trunkSkin(-.12, .27,
+    easeThrough([[0, .14], [.5, .105], [1, .13]]), easeThrough([[0, .125], [.5, .1], [1, .14]]), null,
+    (u, a) => 1 + .07 * (.5 + .5 * Math.cos(a * 4)) ** 2 * Math.sin(u * Math.PI), 10, 20), hide)));
   const head = new Group();
   head.position.y = .26;
   neck.add(head);
-  head.add(blob(hide, [.2, .2, .21], [0, 0, -.04]), blob(throat, [.14, .14, .08], [0, 0, .1]));
-  const fang = new ConeGeometry(.017, .075, 5);
-  const inward = new Vector3();
-  for (let i = 0; i < 12; i++) {
-    const a = i / 12 * Math.PI * 2;
-    const tooth = new Mesh(fang, ivory);
-    tooth.position.set(Math.cos(a) * .11, Math.sin(a) * .11, .16);
-    tooth.quaternion.setFromUnitVectors(UP, inward.set(-Math.cos(a) * .6, -Math.sin(a) * .6, 1).normalize());
-    head.add(tooth);
-  }
-  // Each petal hinges at the rim of the gullet: shut they meet in a point
-  // ahead of it, open they lie back like a flower, teeth showing.
+  // The back of the head: a bulb the petals root in. The mouth is the head's
+  // origin and opens to +z.
+  const ROOT = .165;
+  head.add(solid(new Mesh(new LatheGeometry([[.001, -.27], [.08, -.255], [.15, -.2], [.2, -.11], [.222, -.01], [.225, .05], [.205, .09]].map(([x, y]) => new Vector2(x, y)), 28).rotateX(Math.PI / 2), hide)));
+  const funnel = new LatheGeometry([[.2, .07], [.165, .084], [.13, .062], [.1, .016], [.075, -.05], [.058, -.14]].map(([x, y]) => new Vector2(x, y)), 24).rotateX(Math.PI / 2);
+  const hole = new Mesh(new CircleGeometry(.064, 16), throat);
+  hole.position.z = -.135;
+  head.add(new Mesh(funnel, gum), hole);
+  const ringTeeth = [];
+  [[.118, .05, 16, .062], [.092, .006, 13, .054], [.07, -.05, 10, .046], [.056, -.105, 8, .036]].forEach(([radius, z, count, length], ring) => {
+    for (let i = 0; i < count; i++) {
+      const a = (i + ring * .5) / count * Math.PI * 2;
+      ringTeeth.push([new Vector3(Math.cos(a) * radius, Math.sin(a) * radius, z), new Vector3(-Math.cos(a) * .8, -Math.sin(a) * .8, .6).normalize(), length]);
+    }
+  });
+  head.add(teeth(ringTeeth));
+
+  // Five petals hinged round the mouth. Their skin is one sheet and their
+  // inside another, meeting in an edge the fangs stand along.
+  const petalSkin = gridSkin(18, 10, (u, v, out) => petalPoint(u, v * 2 - 1, 1, out), { closed: false, flip: true });
+  const petalInside = gridSkin(18, 10, (u, v, out) => petalPoint(u, v * 2 - 1, -1, out), { closed: false });
+  const petalTeeth = (() => {
+    const list = [], a = new Vector3(), b = new Vector3(), c = new Vector3();
+    const add = (s, w, length) => {
+      // Out of the flesh along its normal, raked back towards the throat.
+      petalPoint(s, w, -1, a);
+      petalPoint(s + .01, w, -1, b).sub(a);
+      petalPoint(s, w + .01, -1, c).sub(a);
+      const way = new Vector3().crossVectors(c, b).normalize();
+      way.x -= w * .35;
+      way.z -= .3;
+      list.push([a.clone().addScaledVector(way.normalize(), -.006), way, length]);
+    };
+    // Fangs along both edges, and rows of smaller teeth over the flesh
+    // between them, thinning out towards the tip.
+    for (const side of [-1, 1]) {
+      for (let i = 0; i < 15; i++) add(.05 + i * .062, side * .88, .07 * (1 - i * .035));
+      for (let i = 0; i < 11; i++) add(.04 + i * .07, side * .6, .05 * (1 - i * .04));
+      for (let i = 0; i < 8; i++) add(.07 + i * .075, side * .3, .042 * (1 - i * .05));
+    }
+    for (let i = 0; i < 7; i++) add(.03 + i * .08, 0, .04 * (1 - i * .05));
+    return list;
+  })();
   const petals = Array.from({ length: 5 }, (_, i) => {
     const a = Math.PI / 2 + i * Math.PI * 2 / 5;
     const hinge = new Group();
-    hinge.position.set(Math.cos(a) * .1, Math.sin(a) * .1, .08);
+    hinge.position.set(Math.cos(a) * ROOT, Math.sin(a) * ROOT, .06);
     hinge.rotation.z = a - Math.PI / 2;
     const flap = new Group();
-    flap.add(blob(hide, [.17, .06, .27], [0, 0, .25]), blob(gullet, [.14, .035, .235], [0, -.04, .25]));
-    for (let j = 0; j < 4; j++) {
-      for (const x of [-1, 1]) {
-        const tooth = new Mesh(fang, ivory);
-        tooth.rotation.x = Math.PI;
-        tooth.position.set(x * (.085 - j * .014), -.085, .1 + j * .1);
-        flap.add(tooth);
-      }
-    }
+    flap.add(solid(new Mesh(petalSkin, hide)), new Mesh(petalInside, flesh), teeth(petalTeeth));
     hinge.add(flap);
     head.add(hinge);
     return flap;
   });
 
+  const spit = new MeshBasicMaterial({ color: 0xffd9d2, transparent: true, opacity: .5, depthWrite: false });
+  const string = new CylinderGeometry(1, 1, 1, 5).translate(0, .5, 0);
+  const drool = Array.from({ length: 15 }, (_, n) => {
+    const strand = new Mesh(string, spit);
+    head.add(strand);
+    const i = n % 5, s = .2 + fract(n * .618034) * .5;
+    return { strand, from: petalPoint(s, .86, -1, new Vector3()), to: petalPoint(s + (fract(n * .377) - .5) * .12, -.86, -1, new Vector3()), i, snaps: .45 + fract(n * .29) * .75, thick: .003 + fract(n * .713) * .004 };
+  });
+  const ends = [new Vector3(), new Vector3()];
+
+  // Arms: a lean shoulder and a long upper arm, a knob of an elbow, and a
+  // forearm that thins to cords at the wrist.
+  const upperArm = easeThrough([[0, .104], [.22, .118], [.6, .086], [.88, .066], [1, .07]]);
+  const foreArm = easeThrough([[0, .07], [.16, .09], [.5, .066], [.85, .044], [1, .046]]);
+  const upperArmSkin = boneSkin(BEAST_ARM[0], (u, a) => upperArm(u) * (1 + .2 * Math.sin(clamp(u / .6) * Math.PI) * Math.max(0, Math.cos(a)) + .06 * Math.cos(a * 3) * u), 18, 14);
+  const foreArmSkin = boneSkin(BEAST_ARM[1], (u, a) => foreArm(u) * (1 + .1 * Math.cos(a * 2) * u + .09 * Math.cos(a * 5) * smooth(clamp((u - .45) / .4))), 18, 14);
+  const claw = (length, thick) => gridSkin(7, 7, (u, v, out) => {
+    const a = v * Math.PI * 2, r = thick * (1 - u) ** .85;
+    out.set(u * length, -length * .32 * u * u + Math.cos(a) * r, Math.sin(a) * r);
+  });
+  const talon = claw(.23, .023);
+  const bones = [[.17, .14, .11], [.1, .08, .06]].map(lengths => lengths.map((length, k) => boneSkin(length,
+    (u, a) => mix(.025 - k * .004, .02 - k * .004, u) * (1 + .3 * (1 - Math.sin(u * Math.PI)) ** 2) * (1 - .15 * Math.cos(a)), 6, 8)));
   const arms = [-1, 1].map(side => {
-    const arm = jointedLimb(chest, BEAST_ARM[0], BEAST_ARM[1], side, [.085, .06, .042], hide);
-    arm.mount.position.set(side * .33, .38, 0);
-    arm.mount.add(blob(hide, [.11, .11, .11], [0, 0, 0]));
+    const mount = new Group(), shoulder = new Group(), elbow = new Group(), grip = new Object3D();
+    elbow.position.x = BEAST_ARM[0];
+    grip.position.x = BEAST_ARM[1];
+    shoulder.add(solid(new Mesh(upperArmSkin, hide)), blob(hide, [.135, .1, .105], [.05, 0, 0]), elbow);
+    elbow.add(solid(new Mesh(foreArmSkin, hide)), blob(hide, [.068, .075, .062], [0, -.012, 0]), blob(hide, [.04, .036, .045], [BEAST_ARM[1], 0, 0]), grip);
+    mount.add(shoulder, blob(hide, [.105, .1, .1], [0, 0, 0]), blob(hide, [.05, .03, .06], [0, .09, 0]));
+    mount.position.set(side * .33, .38, 0);
+    chest.add(mount);
     // Fingers lie along +x from the wrist with their backs to +y, and curl
     // towards the palm. The last of them is the thumb.
     const hand = new Group();
     hand.scale.setScalar(1.5);
-    hand.add(blob(hide, [.08, .035, .07], [.07, 0, 0]));
+    hand.add(blob(hide, [.086, .028, .072], [.066, 0, 0]));
     const fingers = [-1.5, -.5, .5, 1.5, 0].map((row, n) => {
       const thumb = n === 4;
       const base = new Group();
@@ -1257,29 +1802,66 @@ function createBeast() {
       (thumb ? [.1, .08, .06] : [.17, .14, .11]).forEach((length, k, lengths) => {
         const joint = new Group();
         if (k) joint.position.x = lengths[k - 1];
-        joint.add(solid(new Mesh(new CylinderGeometry(.02 - k * .004, .025 - k * .004, length, 6).rotateZ(-Math.PI / 2).translate(length / 2, 0, 0), hide)));
+        joint.add(solid(new Mesh(bones[thumb ? 1 : 0][k], hide)), blob(hide, [.027 - k * .004, .026 - k * .004, .027 - k * .004], [0, 0, 0]));
         parent.add(joint);
         joints.push(joint);
         parent = joint;
       });
-      const claw = solid(new Mesh(new ConeGeometry(.021, .2, 6).rotateZ(-Math.PI / 2).translate(.1, 0, 0), horn));
-      claw.position.x = thumb ? .05 : .1;
-      claw.rotation.z = -.35;
-      parent.add(claw);
+      const nail = solid(new Mesh(talon, horn));
+      nail.position.x = thumb ? .05 : .1;
+      nail.rotation.z = -.18;
+      if (thumb) nail.scale.setScalar(.8);
+      parent.add(nail);
       hand.add(base);
       return { base, joints, row, thumb };
     });
-    arm.grip.add(hand);
-    return { ...arm, hand, fingers };
+    grip.add(hand);
+    return { side, mount, shoulder, elbow, grip, upper: BEAST_ARM[0], fore: BEAST_ARM[1], hand, fingers };
   });
-  const legs = [-1, 1].map(side => jointedLimb(root, BEAST_LEG[0], BEAST_LEG[1], side, [.1, .06, .04], hide));
+
+  // Legs: the thigh and shin fold like a dog's hind leg over a long foot that
+  // stands on its toes, heel in the air.
+  const HEEL = new Vector3(0, .3, -.15);
+  const thigh = easeThrough([[0, .114], [.25, .14], [.7, .09], [1, .074]]);
+  const shin = easeThrough([[0, .072], [.2, .094], [.6, .056], [1, .044]]);
+  const thighSkin = boneSkin(BEAST_LEG[0], (u, a) => thigh(u) * (1 + .16 * Math.sin(clamp(u / .7) * Math.PI) * Math.max(0, -Math.cos(a)) + .05 * Math.cos(a * 3) * u), 16, 14);
+  const shinSkin = boneSkin(BEAST_LEG[1], (u, a) => shin(u) * (1 + .22 * Math.sin(clamp(u / .5) * Math.PI) * Math.max(0, Math.cos(a)) + .08 * Math.cos(a * 4) * u), 16, 14);
+  const legs = [-1, 1].map(side => {
+    const mount = new Group(), shoulder = new Group(), elbow = new Group(), grip = new Object3D();
+    elbow.position.x = BEAST_LEG[0];
+    grip.position.x = BEAST_LEG[1];
+    shoulder.add(solid(new Mesh(thighSkin, hide)), blob(hide, [.1, .092, .092], [.03, 0, 0]), elbow);
+    elbow.add(solid(new Mesh(shinSkin, hide)), blob(hide, [.07, .078, .066], [0, -.02, 0]), blob(hide, [.046, .05, .044], [BEAST_LEG[1], 0, 0]), grip);
+    mount.add(shoulder);
+    root.add(mount);
+    return { side, mount, shoulder, elbow, grip, upper: BEAST_LEG[0], fore: BEAST_LEG[1] };
+  });
+  const sole = gridSkin(8, 10, (u, v, out) => {
+    // From the heel down and forward to the ball of the foot.
+    const a = v * Math.PI * 2, r = mix(.04, .052, u) * (1 + .25 * Math.sin(u * Math.PI));
+    out.set(Math.cos(a) * r * 1.15, mix(HEEL.y, .045, u) + Math.sin(a) * r * .6, mix(HEEL.z, .07, u) + Math.sin(a) * r * .5);
+  });
+  const toeBone = boneSkin(.2, (u, a) => mix(.034, .022, u) * (1 + .25 * (1 - Math.sin(u * Math.PI)) ** 2), 6, 8);
+  const toeNail = claw(.17, .024);
   const feet = legs.map(() => {
     const foot = new Group();
-    for (const splay of [-.4, 0, .4]) {
-      const toe = solid(new Mesh(new ConeGeometry(.04, .3, 6).rotateX(Math.PI / 2).translate(0, .03, .13), dusk));
-      toe.rotation.y = splay;
+    foot.add(solid(new Mesh(sole, hide)), blob(hide, [.06, .04, .06], [0, .045, .08]));
+    for (const splay of [-.5, 0, .5]) {
+      const toe = new Group();
+      toe.position.set(Math.sin(splay) * .03, .035, .09);
+      toe.rotation.y = -Math.PI / 2 + splay;
+      const nail = solid(new Mesh(toeNail, horn));
+      nail.position.x = .18;
+      nail.rotation.z = -.25;
+      toe.add(solid(new Mesh(toeBone, hide)), nail);
       foot.add(toe);
     }
+    // A spur behind the heel.
+    const spur = solid(new Mesh(toeNail, horn));
+    spur.scale.setScalar(.6);
+    spur.position.copy(HEEL);
+    spur.rotation.set(0, Math.PI / 2, -.5);
+    foot.add(spur);
     root.add(foot);
     return foot;
   });
@@ -1291,7 +1873,7 @@ function createBeast() {
   const held = new Quaternion();
   const wanted = new Quaternion();
   return {
-    root, head, arms, legs, textures: [skin],
+    root, head, arms, legs, textures: [hideMap, hideBump, fleshMap],
     // The body for a frame, from a pose like BEAST; set the limbs after it.
     // `bloom` opens the petals and `flutter` is the phase they shake at.
     settle(p) {
@@ -1302,9 +1884,27 @@ function createBeast() {
       hips.rotation.x = p.crouch * .3;
       spine.rotation.x = p.lean * .5;
       chest.rotation.x = p.lean * .5;
-      neck.rotation.set(p.nod * .4, p.turn * .4, 0);
-      head.rotation.set(p.nod * .6, p.turn * .6, 0);
-      petals.forEach((flap, i) => { flap.rotation.x = mix(.26, -1.15, p.bloom) + Math.sin(p.flutter + i * 2.4) * .07 * p.bloom; });
+      neck.rotation.set(p.nod * .4 + JUT, p.turn * .4, 0);
+      head.rotation.set(p.nod * .6 - JUT, p.turn * .6, 0);
+      petals.forEach((flap, i) => { flap.rotation.x = mix(.25, -1.22, p.bloom) + Math.sin(p.flutter + i * 2.4) * .06 * p.bloom; });
+      // A string runs from one petal's edge to the next one's, thins as they
+      // part and is gone once the mouth is wider than it can stretch.
+      petals.forEach(flap => {
+        flap.updateMatrix();
+        flap.parent.updateMatrix();
+      });
+      drool.forEach(({ strand, from, to, i, snaps, thick }) => {
+        strand.visible = p.bloom > .14 && p.bloom < snaps;
+        if (!strand.visible) return;
+        const next = petals[(i + 1) % 5];
+        ends[0].copy(from).applyMatrix4(petals[i].matrix).applyMatrix4(petals[i].parent.matrix);
+        ends[1].copy(to).applyMatrix4(next.matrix).applyMatrix4(next.parent.matrix);
+        const length = ends[1].sub(ends[0]).length();
+        strand.position.copy(ends[0]);
+        strand.quaternion.setFromUnitVectors(UP, ends[1].divideScalar(length));
+        const width = thick * (1 - .6 * clamp(p.bloom / snaps));
+        strand.scale.set(width, length, width);
+      });
       legs.forEach(leg => leg.mount.position.set(leg.side * .13, hips.position.y - .04, 0));
       root.updateMatrixWorld(true);
     },
@@ -1330,14 +1930,13 @@ function createBeast() {
         joints.forEach((joint, k) => { joint.rotation.z = -curl * [.5, .75, .65][k] * (thumb ? .7 : 1); });
       });
     },
-    // A foot to a point in the beast's own space, knee forward, toes hanging
-    // once it is off the ground.
+    // The toes of a foot to a point in the beast's own space, knee forward,
+    // toes hanging once it is off the ground. The leg ends at the heel.
     step(leg, target) {
       const foot = feet[legs.indexOf(leg)];
       foot.position.copy(target);
       foot.rotation.x = Math.min(.9, target.y * 1.5);
-      toEnd.copy(target).sub(leg.mount.position);
-      toEnd.y += .08;
+      toEnd.copy(HEEL).applyEuler(foot.rotation).add(target).sub(leg.mount.position);
       bendLimb(leg, toEnd, pole.set(leg.side * .2, 0, 1));
     },
   };
@@ -1398,28 +1997,28 @@ const Y = {
   // Well off to one side while the beast is at the page, then two steps in
   // to where the page comes down.
   x: [[0, 2.3], [1.55, 2.3], [1.9, 1.05], [2.72, 1.05], [2.93, .9], [3.3, 1.0]],
-  yaw: [[0, -.3], [.4, -.75], [.85, -.5], [.95, -.1, out], [1.5, -.2], [1.7, -.45], [1.9, .15], [2.45, .2], [2.6, .05], [2.72, -1.45], [2.82, -1.6], [RELEASE, -2.2, whip], [3.08, -2.05], [3.28, -.45], [3.7, -.3], [4.2, -.2], [4.6, -.05]],
-  y: [[.92, 0], [1.02, .17, out], [1.14, 0, fall], [4.2, 0], [4.32, .08, out], [4.46, 0, fall]],
-  crouch: [[0, .03], [.9, .03], [1.0, -.04], [1.15, .2, out], [1.5, .17], [1.7, .05], [2.42, .04], [2.5, .14, out], [2.62, .04], [2.72, .1], [2.85, .16], [RELEASE, .04, whip], [3.05, .14], [3.25, .05], [4.18, .05], [4.24, .12], [4.32, 0], [4.48, .1], [4.6, .03]],
-  lean: [[0, .1], [.85, .18], [.95, -.18, out], [1.15, .05], [1.55, .08], [1.75, -.04], [2.4, .05], [2.72, -.1], [2.85, -.28], [RELEASE, .45, whip], [3.05, .38], [3.25, .05], [3.5, .02], [4.2, 0], [4.32, -.12], [4.6, 0]],
+  yaw: [[0, -.3], [.4, -.75], [.85, -.5], [.95, -.1, out], [1.5, -.2], [1.7, -.45], [1.9, .15], [2.45, .2], [2.6, .05], [2.72, -1.45], [2.82, -1.6], [RELEASE, -2.2, whip], [3.08, -2.05], [3.27, -.22, out], [3.42, -.4], [3.75, -.28], [4.08, -.34], [4.26, -.08, out], [4.5, -.12], [4.7, -.05]],
+  y: [[.92, 0], [1.02, .17, out], [1.14, 0, fall], [3.33, 0], [3.38, .035, out], [3.45, 0, fall], [4.14, 0], [4.28, .21, out], [4.43, 0, fall]],
+  crouch: [[0, .03], [.9, .03], [1.0, -.04], [1.15, .2, out], [1.5, .17], [1.7, .05], [2.42, .04], [2.5, .14, out], [2.62, .04], [2.72, .1], [2.85, .16], [RELEASE, .04, whip], [3.05, .14], [3.24, .03, out], [3.33, .04], [3.36, -.01], [3.46, .12, out], [3.58, .04], [3.98, .05], [4.12, .24], [4.2, -.02, out], [4.4, 0], [4.47, .22, out], [4.6, .03], [4.72, .07], [4.9, .05]],
+  lean: [[0, .1], [.85, .18], [.95, -.18, out], [1.15, .05], [1.55, .08], [1.75, -.04], [2.4, .05], [2.72, -.1], [2.85, -.28], [RELEASE, .45, whip], [3.05, .38], [3.26, -.04, out], [3.4, .08], [3.6, .02], [3.98, .04], [4.12, .2], [4.24, -.2, out], [4.4, -.06], [4.48, .16, out], [4.64, -.02], [4.8, .02]],
   twist: [[2.62, 0], [2.85, .8], [RELEASE, -.9, whip], [3.1, -.6], [3.3, 0]],
-  tilt: [[1.15, 0], [1.3, .08], [1.45, -.06], [1.55, 0], [2.72, 0], [2.85, -.15], [RELEASE, .2, whip], [3.2, 0], [4.2, 0], [4.35, -.08], [4.6, 0]],
-  nod: [[0, .05], [.95, -.25], [1.2, .05], [1.62, .3], [1.72, -.1], [1.82, .1], [2.42, .2], [2.6, .3], [2.72, 0], [RELEASE, .1], [3.3, .1], [3.6, .05], [4.2, .05], [4.32, -.15], [4.6, 0]],
+  tilt: [[1.15, 0], [1.3, .08], [1.45, -.06], [1.55, 0], [2.72, 0], [2.85, -.15], [RELEASE, .2, whip], [3.2, 0], [4.1, 0], [4.26, -.1], [4.5, .04], [4.68, 0]],
+  nod: [[0, .05], [.95, -.25], [1.2, .05], [1.62, .3], [1.72, -.1], [1.82, .1], [2.42, .2], [2.6, .3], [2.72, 0], [RELEASE, .1], [3.3, .1], [3.36, .28, out], [3.48, -.08], [3.6, .04], [3.98, .04], [4.12, .26], [4.24, -.3, out], [4.4, -.12], [4.49, .22, out], [4.64, -.04], [4.8, 0]],
   // The head follows the beast: round to the tear, then after it as it goes by.
-  turn: [[0, -.4], [.4, -.7], [.85, -.3], [.95, 0, out], [1.5, -.1], [1.78, -.7], [2.0, 0], [2.45, .2], [2.6, .1], [2.72, 0], [2.85, -.4], [RELEASE, -.2], [3.2, -.5], [3.32, .1], [4.2, .2], [4.6, 0]],
+  turn: [[0, -.4], [.4, -.7], [.85, -.3], [.95, 0, out], [1.5, -.1], [1.78, -.7], [2.0, 0], [2.45, .2], [2.6, .1], [2.72, 0], [2.85, -.4], [RELEASE, -.2], [3.2, -.5], [3.33, .24, out], [3.46, .06], [3.6, -.3], [3.76, -.34], [3.87, .14, out], [4.1, .12], [4.5, 0]],
   // Torch hand: low and ahead, flung up at the scare, pointed at the beast
   // through the wind-up, punched high at the end.
-  left: [[0, -.3, 1.12, .34], [.95, -.3, 1.12, .34], [1.05, -.4, 1.42, .3, out], [1.5, -.36, 1.22, .36], [1.85, -.3, 1.0, .25], [2.45, -.32, 1.0, .2], [2.72, -.4, 1.25, .45], [RELEASE, -.4, 1.1, .3], [3.2, -.36, 1.02, .22], [4.18, -.36, 1.02, .22], [4.3, -.26, 2.05, .2, out], [4.6, -.3, 1.95, .24]],
+  left: [[0, -.3, 1.12, .34], [.95, -.3, 1.12, .34], [1.05, -.4, 1.42, .3, out], [1.5, -.36, 1.22, .36], [1.85, -.3, 1.0, .25], [2.45, -.32, 1.0, .2], [2.72, -.4, 1.25, .45], [RELEASE, -.4, 1.1, .3], [3.2, -.36, 1.02, .22], [3.36, -.44, 1.2, .3, out], [3.5, -.38, .98, .24], [3.68, -.46, 1.16, .2], [3.86, -.36, 1.0, .26], [4.0, -.36, 1.04, .24], [4.12, -.4, .84, .06], [4.23, -.22, 2.14, .14, out], [4.36, -.28, 2.02, .2], [4.48, -.34, 1.76, .28, out], [4.64, -.28, 2.0, .22], [4.8, -.3, 1.94, .24]],
   // Throwing hand: offered out for the page, cocked back high, whipped
-  // through and down, to the clip on the vest, then up beside the mouth.
-  right: [[0, .34, .92, .08], [.95, .34, .92, .08], [1.05, .45, 1.45, .25, out], [1.5, .36, 1.05, .22], [1.85, .36, .95, .1], [2.1, .48, 1.3, .5], [2.42, .5, 1.36, .5], [2.5, .46, 1.24, .46, out], [2.62, .42, 1.32, .44], [2.72, .4, 1.5, .1], [2.86, .34, 1.85, -.32], [RELEASE, -.12, 1.45, .58, whip], [3.04, -.18, .95, .42], [3.13, .16, 1.32, .24], [3.3, .2, 1.6, .44], [4.2, .2, 1.6, .44], [4.4, .3, 1.3, .32], [4.6, .3, 1.2, .3]],
+  // through and down, to the clip on the jacket, then up beside the mouth.
+  right: [[0, .34, .92, .08], [.95, .34, .92, .08], [1.05, .45, 1.45, .25, out], [1.5, .36, 1.05, .22], [1.85, .36, .95, .1], [2.1, .48, 1.3, .5], [2.42, .5, 1.36, .5], [2.5, .46, 1.24, .46, out], [2.62, .42, 1.32, .44], [2.72, .4, 1.5, .1], [2.86, .34, 1.85, -.32], [RELEASE, -.12, 1.45, .58, whip], [3.04, -.18, .95, .42], [3.13, .16, 1.32, .24], [3.3, .4, 1.5, .4, out], [3.37, .42, 1.42, .44], [3.5, .4, 1.5, .4], [4.0, .4, 1.5, .4], [4.12, .36, 1.3, .34], [4.24, .62, 1.72, .22, out], [4.4, .52, 1.5, .3], [4.48, .44, 1.28, .34, out], [4.64, .42, 1.42, .3], [4.8, .4, 1.38, .3]],
   // Front foot: lifts for the wind-up and plants out towards the beast.
-  footL: [[0, -.14, 0, .02], [1.55, -.14, 0, .02], [1.64, -.2, .1, .02], [1.73, -.14, 0, .02, fall], [2.72, -.14, 0, .02], [2.86, -.12, .2, .12], [RELEASE, -.2, 0, .3, fall], [3.25, -.2, 0, .3], [3.4, -.14, .1, .1], [3.5, -.14, 0, .02]],
-  footR: [[0, .14, 0, -.02], [.95, .14, 0, -.02], [1.02, .16, .1, -.02], [1.14, .18, 0, -.02, fall], [1.72, .18, 0, -.02], [1.81, .1, .1, -.02], [1.9, .14, 0, -.02, fall], [2.9, .14, 0, -.02], [3.0, .18, 0, -.02], [3.1, .16, .12, .05], [3.2, .14, 0, 0, fall]],
+  footL: [[0, -.14, 0, .02], [1.55, -.14, 0, .02], [1.64, -.2, .1, .02], [1.73, -.14, 0, .02, fall], [2.72, -.14, 0, .02], [2.86, -.12, .2, .12], [RELEASE, -.2, 0, .3, fall], [3.25, -.2, 0, .3], [3.4, -.14, .1, .1], [3.5, -.14, 0, .02, fall], [4.14, -.14, 0, .02], [4.28, -.18, .2, .02, out], [4.43, -.17, 0, .05, fall]],
+  footR: [[0, .14, 0, -.02], [.95, .14, 0, -.02], [1.02, .16, .1, -.02], [1.14, .18, 0, -.02, fall], [1.72, .18, 0, -.02], [1.81, .1, .1, -.02], [1.9, .14, 0, -.02, fall], [2.9, .14, 0, -.02], [3.0, .18, 0, -.02], [3.1, .16, .12, .05], [3.2, .14, 0, 0, fall], [4.14, .14, 0, 0], [4.28, .2, .26, -.06, out], [4.43, .17, 0, -.02, fall]],
   face: [
-    [0, mood({ smile: -.1, brow: -.5, lookX: -.6 })],
-    [.4, mood({ smile: -.2, brow: -.6, lookX: -1 })],
-    [.85, mood({ smile: -.2, brow: -.5, lookX: -.3 })],
+    [0, mood({ smile: -.1, worry: 0.6, lookX: -.6 })],
+    [.4, mood({ smile: -.2, worry: 0.8, lookX: -1 })],
+    [.85, mood({ smile: -.2, worry: 0.6, lookX: -.3 })],
     [.95, mood({ jaw: .9, smile: -.3, brow: 1, wide: 1, lookX: -.2, lookY: .5 }), whip],
     [1.2, mood({ jaw: .55, smile: -.4, brow: .9, wide: .8, lookX: -.2, lookY: .5 })],
     [1.5, mood({ jaw: .15, smile: -.5, brow: -.8, wide: .3, lookX: -.5 })],
@@ -1432,11 +2031,20 @@ const Y = {
     [2.88, mood({ smile: -.2, brow: -1, jaw: .3, lookX: -1 })],
     [RELEASE, mood({ jaw: .9, smile: .2, brow: -.8, lookX: -1 }), whip],
     [3.15, mood({ jaw: .3, smile: .4, brow: .3, wide: .4, lookX: -1, lookY: .2 })],
-    [3.28, mood({ smile: .8, brow: .5, lookX: -.4 })],
-    [SHUT, mood({ smile: .9, brow: .8, wide: .3, lookX: -.2 })],
-    [4.2, mood({ smile: 1, brow: .6, lookX: 0 })],
-    [4.32, mood({ jaw: .7, smile: 1, brow: 1, blink: .8 })],
-    [4.6, mood({ jaw: .3, smile: 1, brow: .6 })],
+    [3.28, mood({ smile: .8, brow: .5, lookX: -.6 })],
+    // The slam makes him start and flinch; then he tells it, with a look
+    // back at the gate that his eyes begin.
+    [SHUT, mood({ smile: .2, brow: .9, wide: 1, lookX: -.8 }), whip],
+    [3.38, mood({ smile: -.2, brow: -.4, blink: 1 })],
+    [3.5, mood({ smile: .9, brow: .8, wide: .3, lookX: .1 })],
+    [3.58, mood({ smile: .9, brow: .5, lookX: -.9 })],
+    [3.76, mood({ smile: 1, brow: .9, wide: .2, lookX: -.7 })],
+    [3.85, mood({ smile: 1, brow: .7, lookX: .2 })],
+    [4.0, mood({ smile: 1, brow: .5, lookX: 0 })],
+    [4.12, mood({ smile: 1, brow: -.5, blink: .5 })],
+    [4.23, mood({ jaw: .95, smile: 1, brow: 1, blink: 1 }), out],
+    [4.45, mood({ jaw: .7, smile: 1, brow: .9, blink: 1 })],
+    [4.6, mood({ jaw: .45, smile: 1, brow: .7 })],
   ],
 };
 
@@ -1458,6 +2066,15 @@ const B = {
   hand: [[0, 1.05, 2.1, .7], [LUNGE, 1.05, 2.1, .7], [1.07, 1.25, 2.45, .35, out], [1.5, 1.2, 2.3, .3], [1.7, .4, 1.15, .6], [2.3, .42, 1.2, .55], [2.5, .5, 1.5, .5], [2.64, .85, 2.75, .45, out], [2.95, .9, 2.65, .5], [HIT + .07, .45, 2.0, 1.25, out], [3.3, .5, 2.2, 1.3]],
   curl: [[.8, .45], [1.05, .3, out], [1.5, .35], [1.7, .7], [2.5, .7], [2.64, .25, out], [2.95, .3], [HIT + .07, .6]],
 };
+
+// How far the kid's curls, cap and rucksack lag behind him at `t` on a
+// send-off's tracks: each chases his height, his tip forward and his turn.
+function trailing(tracks, t) {
+  const height = time => keys(time, tracks.y) - keys(time, tracks.crouch);
+  const tip = time => keys(time, tracks.lean) + keys(time, tracks.nod) * .6;
+  const spin = time => keys(time, tracks.yaw) + keys(time, tracks.turn) * .6;
+  return { bounce: (chase(height, t) - height(t)) * 9, swing: (chase(tip, t) - tip(t)) * 2.4, side: (chase(spin, t, 150, 8) - spin(t)) * .8 };
+}
 
 function createGateScene(container, title) {
   const stage = createStage(container);
@@ -1544,6 +2161,17 @@ function createGateScene(container, title) {
     const shake = pulse(t, 1.12, 1.58);
     p.sway = Math.sin(t * 47) * .012 * shake;
     p.tilt += Math.sin(t * 39) * .03 * shake;
+    // Reporting in, he talks with all of him: a dip and a nod on each word,
+    // his weight from one foot to the other, and breath in between.
+    const telling = smooth(range(t, 3.46, 3.56)) * (1 - smooth(range(t, 3.92, 4.02)));
+    const word = Math.max(pulse(t, 3.48, 3.64), pulse(t, 3.66, 3.82), pulse(t, 3.84, 3.99)) * telling;
+    const shift = Math.sin((t - 3.46) * 4.6) * telling;
+    p.crouch += .035 * word;
+    p.nod += .14 * word;
+    p.lean += .03 * word + Math.sin(t * 5.2) * .012;
+    p.sway += .03 * shift;
+    p.tilt += .07 * shift;
+    p.twist += .1 * shift;
     keysV(t, Y.left, hands[0]);
     keysV(t, Y.right, hands[1]);
     // The torch sweeps the woods while the kid creeps about.
@@ -1551,15 +2179,19 @@ function createGateScene(container, title) {
     hands[0].y += Math.sin(t * 50) * .01 * shake;
     // Gimme fingers while the page flies in.
     hands[1].y += Math.sin(t * 20) * .04 * pulse(t, 2.05, 2.42);
-    hands[1].x += Math.sin(t * 15) * .05 * pulse(t, 4.25, 4.5);
+    hands[1].x += Math.sin(t * 15) * .05 * pulse(t, 4.15, 4.4);
+    hands[1].y += .03 * word;
+    hands[0].z += .06 * word;
     keysV(t, Y.footL, feet[0]);
     keysV(t, Y.footR, feet[1]);
     poseKid(kid, p, hands, feet);
     const f = sample(Y.face, t, face);
-    f.jaw = Math.max(f.jaw, chatter(t, SHUT, 4.15));
-    f.blink = Math.max(f.blink, pulse(t, .62, .72), pulse(t, 3.9, 4.0));
+    f.jaw = Math.max(f.jaw, chatter(t, 3.46, 4.04));
+    f.blink = Math.max(f.blink, pulse(t, .62, .72), pulse(t, 3.8, 3.9));
     kid.face(f);
     kid.bobble.rotation.set(wobble(t, .95, 14, 4) * .5 + wobble(t, RELEASE, 12, 4) * .4 + wobble(t, 4.3, 14, 4) * .4, 0, wobble(t, 2.9, 10, 4) * .4);
+    // His curls, cap and rucksack trail his jumps, nods and turns, and settle.
+    kid.loose(trailing(Y, t));
   }
 
   // How far the beast has gone from the page to its den, and from there to
@@ -1579,6 +2211,12 @@ function createGateScene(container, title) {
     b.roll = Math.sin(t * 43) * .03 * roar;
     for (const key of ['crouch', 'lean', 'turn', 'bloom']) b[key] = keys(t, B[key]);
     b.nod = keys(t, B.face) - b.lean;
+    // It heaves as it roars, its chest pumping, and its head trails its body:
+    // when the back swings, the bud lags and catches up.
+    b.crouch += Math.sin(t * 9) * .07 * roar;
+    b.lean += Math.sin(t * 9 + 1.2) * .1 * roar;
+    const bend = time => keys(time, B.lean);
+    b.nod += bound((chase(bend, t, 160, 9) - bend(t)) * 1.3, .35);
     // It casts about behind the page before it finds the way through.
     b.turn += Math.sin(t * 11) * .22 * (1 - range(t, .7, .9));
     b.flutter = t * 46;
@@ -1588,8 +2226,12 @@ function createGateScene(container, title) {
     const curl = keys(t, B.curl);
     beast.arms.forEach((arm, i) => {
       const { side } = arm;
-      keysV(t, B.hand, wrist);
+      // The far arm follows the near one a beat late and a little lower, so
+      // the two never move as a mirrored pair.
+      keysV(t - i * .07, B.hand, wrist);
       wrist.x *= side;
+      wrist.y -= i * .12;
+      wrist.z += i * .1;
       wrist.y += Math.sin(t * 40 + i) * .03 * roar;
       wrist.z += side * Math.sin(gallop) * .45 * running;
       beast.root.localToWorld(wrist);
@@ -1613,7 +2255,11 @@ function createGateScene(container, title) {
     });
     beast.legs.forEach((leg, i) => {
       const swing = gallop + i * Math.PI;
-      beast.step(leg, stride[i].set(leg.side * .2, Math.max(0, Math.cos(swing)) * .3 * running + back * .5, Math.sin(swing) * .5 * running + back * .7));
+      // It steps into the lunge, one foot and then the other, instead of
+      // sliding forward on planted feet.
+      const lunge = smooth(range(t, .78 + i * .1, .98 + i * .1)) * (1 - smooth(range(t, 1.3, 1.6)));
+      const lift = pulse(t, .78 + i * .1, .98 + i * .1) * .25;
+      beast.step(leg, stride[i].set(leg.side * .2, Math.max(0, Math.cos(swing)) * .3 * running + back * .5 + lift, Math.sin(swing) * .5 * running + back * .7 + lunge * .55));
     });
   }
 
@@ -1628,23 +2274,23 @@ function createGateScene(container, title) {
     // The torch points ahead and a little down, at the beast through the
     // wind-up, and up with the fist at the end.
     const aimBeast = pulse(t, 2.62, 3.15);
-    const punch = smooth(range(t, 4.22, 4.34));
+    const punch = smooth(range(t, 4.12, 4.24));
     carry(kid, torch, kid.left, [mix(.25 - Math.sin(t * 2.2) * .05, -.1, aimBeast) - punch * 1.6, mix(-.25 + Math.sin(t * 1.3) * .25, .9, aimBeast) * (1 - punch) - range(t, .95, 1.05) * .4 * (1 - range(t, 1.6, 1.9)), 0]);
     shine(1 - .7 * pulse(t, .94, 1.1) - .5 * punch);
 
-    // The walkie-talkie hangs on the vest until the throwing hand fetches it.
+    // The walkie-talkie hangs on the jacket until the throwing hand fetches it.
     const drawn = t >= 3.13;
     if (drawn) {
-      carry(kid, radio.walkie, kid.right, [.1, -1.25, .12]);
+      carry(kid, radio.walkie, kid.right, [-.2, -1.25, .12]);
       radio.walkie.position.y -= .04;
     } else {
-      kid.chest.localToWorld(holster.set(.14, .22, .27));
+      kid.chest.localToWorld(holster.set(.17, .03, .26));
       kid.root.worldToLocal(holster);
       radio.walkie.position.copy(holster);
       radio.walkie.rotation.set(-.1, .5, -.15);
     }
     radio.aerial(.25 + .75 * out(range(t, 3.14, 3.26)), wobble(t, 3.14, 16, 4) * .9 + Math.sin(t * 7) * .06 + wobble(t, 4.3, 16, 4) * .5, wobble(t, 3.2, 12, 4) * .5 + Math.sin(t * 5) * .04);
-    radio.lamp(chatter(t, SHUT, 4.15) > 0 ? 1 : 0);
+    radio.lamp(chatter(t, 3.46, 4.04) > 0 ? 1 : 0);
 
     poseBeast(t);
     beast.root.visible = t < 3.3;
@@ -1756,16 +2402,16 @@ const R = {
   // close for the second try, out again, back for the call, up for joy.
   right: [[0, .32, 1.0, .18], [.6, .32, 1.05, .22], [.95, .22, 1.6, .32], [1.5, .22, 1.6, .32], [1.62, .22, 1.45, .48], [2.05, .22, 1.45, .48], [2.4, .18, 1.62, .3], [2.85, .18, 1.62, .3], [2.95, .24, 1.45, .5], [COPY - .04, .2, 1.62, .32], [3.5, .2, 1.62, .32], [3.66, .4, 2.0, .2, out], [3.82, .36, 1.7, .25], [4.04, .42, 2.05, .2, out], [4.3, .32, 1.55, .3]],
   face: [
-    [0, mood({ smile: -.1, brow: -.5, lookX: -1 })],
-    [.35, mood({ smile: -.1, brow: -.5, lookX: 1 })],
-    [.7, mood({ smile: 0, brow: -.3, lookX: -.4 })],
+    [0, mood({ smile: -.1, worry: 0.5, lookX: -1 })],
+    [.35, mood({ smile: -.1, worry: 0.5, lookX: 1 })],
+    [.7, mood({ smile: 0, worry: 0.3, lookX: -.4 })],
     [.9, mood({ smile: .3, brow: .3 })],
     [1.5, mood({ smile: .2, brow: .2 })],
-    [1.62, mood({ smile: -.3, brow: -.6, lookY: 1, lookX: .3 })],
-    [2.0, mood({ smile: -.5, brow: -.8, lookY: .9, lookX: -.5 })],
-    [2.12, mood({ smile: -.6, brow: -1, blink: .6 })],
-    [2.32, mood({ smile: -.3, brow: -.6, lookY: -.2 })],
-    [2.85, mood({ smile: -.2, brow: -.4 })],
+    [1.62, mood({ smile: -.3, worry: 0.6, lookY: 1, lookX: .3 })],
+    [2.0, mood({ smile: -.5, worry: 0.8, lookY: .9, lookX: -.5 })],
+    [2.12, mood({ smile: -.6, worry: 1, blink: .6 })],
+    [2.32, mood({ smile: -.3, worry: 0.6, lookY: -.2 })],
+    [2.85, mood({ smile: -.2, worry: 0.4 })],
     [2.95, mood({ smile: -.4, brow: .9, wide: 1, lookY: 1 })],
     [COPY, mood({ smile: .6, brow: .9, wide: .6, lookY: .6, lookX: -1 })],
     [3.5, mood({ smile: .9, brow: .8, wide: .5, lookY: .6, lookX: 1 })],
@@ -1823,6 +2469,8 @@ function createCallScene(container) {
     f.blink = Math.max(f.blink, pulse(t, .5, .6), pulse(t, 2.6, 2.7));
     kid.face(f);
     kid.bobble.rotation.set(wobble(t, 3.68, 12, 4) * .5 + wobble(t, 4.04, 12, 4) * .5, 0, Math.sin(t * 60) * .1 * rattle);
+    // His curls, cap and rucksack trail his jumps, nods and turns, and settle.
+    kid.loose(trailing(R, t));
 
     // Held out to listen, turned to the mouth to talk.
     const toMouth = Math.max(smooth(range(t, .9, 1.0)) * (1 - smooth(range(t, 1.5, 1.62))), smooth(range(t, 2.35, 2.42)) * (1 - smooth(range(t, 2.86, 2.95))), smooth(range(t, COPY - .1, COPY)) * (1 - smooth(range(t, 3.55, 3.66))));
@@ -1905,9 +2553,9 @@ const M = {
   // flick to send it.
   right: [[0, .32, .9, .35], [.9, .32, .9, .35], [1.05, .26, 1.25, -.1], [1.2, .24, 1.3, -.18], [1.35, .36, 1.6, .2, out], [1.5, .3, 1.35, .4], [SLAP, .02, .95, .52, whip], [1.75, .06, .95, .55], [1.9, .1, .8, .72, out], [2.3, .2, .9, .5], [MAP_LANDS, .45, 1.25, .45, out], [2.75, .32, 1.1, .6], [2.95, .2, .9, .72], [3.1, .3, .85, .62], [3.22, .4, 1.6, .55, whip], [3.6, .38, 1.4, .45]],
   face: [
-    [0, mood({ smile: -.1, brow: -.5, lookX: -1, lookY: -.3 })],
-    [.4, mood({ smile: -.1, brow: -.5, lookX: 1, lookY: -.3 })],
-    [.75, mood({ smile: 0, brow: -.3, lookX: -.5 })],
+    [0, mood({ smile: -.1, worry: 0.5, lookX: -1, lookY: -.3 })],
+    [.4, mood({ smile: -.1, worry: 0.5, lookX: 1, lookY: -.3 })],
+    [.75, mood({ smile: 0, worry: 0.3, lookX: -.5 })],
     [.9, mood({ smile: .4, brow: .4 })],
     [1.15, mood({ smile: .4, brow: .2, lookX: .8 })],
     [1.35, mood({ smile: .9, brow: .9, jaw: .4 })],
@@ -2097,9 +2745,11 @@ function createMapScene(container, title) {
     f.blink = Math.max(f.blink, pulse(t, .6, .7), pulse(t, 2.0, 2.1));
     kid.face(f);
     kid.bobble.rotation.set(wobble(t, SLAP, 12, 4) * .5 + wobble(t, MAP_LANDS + .1, 12, 4) * .5 + wobble(t, 3.42, 12, 4) * .4, 0, 0);
+    // His curls, cap and rucksack trail his jumps, nods and turns, and settle.
+    kid.loose(trailing(M, t));
 
-    // The walkie-talkie rides on the vest; the torch lights the boulder.
-    kid.chest.localToWorld(at.set(.14, .22, .27));
+    // The walkie-talkie clips to the jacket; the torch lights the boulder.
+    kid.chest.localToWorld(at.set(.17, .03, .26));
     radio.walkie.position.copy(kid.root.worldToLocal(at));
     radio.walkie.rotation.set(-.1, .5, -.15);
     radio.aerial(.25, wobble(t, SLAP, 14, 4) * .5 + Math.sin(t * 6) * .05, wobble(t, MAP_LANDS + .1, 12, 4) * .4);
@@ -2407,10 +3057,13 @@ function createRideScene(container) {
       lookX: t > 4.5 ? .5 : t < 1.2 ? .8 : 0,
     }));
     kid.bobble.rotation.set(wobble(t, 1.42, 10, 4) * .4 + wobble(t, 2.25, 12, 4) * .5 + Math.sin(t * 9) * .1, 0, Math.sin(t * 7) * .1);
+    // On the bike his curls and rucksack bounce with the pedalling and swing
+    // back as he pulls the wheelie.
+    kid.loose({ bounce: Math.sin(t * 16) * .2 * (1 - stopped), swing: (p.lean - .38) * .4, side: p.turn * -.2 });
 
     carry(kid, torch, kid.left, [mix(.1, -1.2, punch) + Math.sin(t * 12) * .2 * stopped, mix(0, -.3, punch), 0]);
     shine(1);
-    kid.chest.localToWorld(at.set(.14, .22, .27));
+    kid.chest.localToWorld(at.set(.17, .03, .26));
     radio.walkie.position.copy(kid.root.worldToLocal(at));
     radio.walkie.rotation.set(-.1, .5, -.15);
     radio.aerial(.25, wobble(t, 2.25, 14, 4) * .6 + Math.sin(t * 8) * .1, Math.sin(t * 5) * .1);

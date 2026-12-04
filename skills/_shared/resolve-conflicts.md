@@ -58,8 +58,14 @@ repeat that line to the user and leave the stash alone.
   identity, and moves the conflicted journal into its resolution claim. It
   follows a default branch that moved forward while the conflict waited, and
   adopts a run branch that only merged the default branch in, updating the
-  queue entry itself; any other drift is refused. Never remove and re-add the
-  queue entry to pick up a new head. A
+  queue entry itself. A branch that took the default branch in and also has
+  new work is not this approval's merge any more: the claim prints
+  `cleared the merge conflict`, the run is back at Ship review, and this turn
+  ends after `orc-delivery-authority reverify --run-dir <run-dir>`; Merge to
+  main waits for the user's fresh approval. A branch that moved but lacks the
+  default branch is refused with the `orc-sync-main` command that clears it,
+  the one case where merging the default branch into the run branch is right.
+  Never remove and re-add the queue entry to pick up a new head. A
   direct immediate merge has no queue claim but receives the same journal and
   identity validation. Keep any queue claim throughout resolution and
   verification. Redo the no-ff merge from the validated default checkout,
@@ -70,10 +76,14 @@ repeat that line to the user and leave the stash alone.
   metadata or remove the queue entry.
   If intent is ambiguous/unsafe or checks remain red, abort a live merge,
   restore the helper-recorded target HEAD and clean worktree, then run
-  `orc-merge-main <run-id> --release-resolution`. Release retains queue-head
-  membership, clears only this attempt's claim, and restores escalated
-  conflict evidence so Remove/Cancel and a later explicit Resolve remain
-  safe. A claim or release failure is itself an escalation; never continue
+  `orc-merge-main <run-id> --release-resolution --reason '<why>'`, adding
+  `--superseded` when nothing on the run branch should land (every change is
+  already on the default branch or was reversed there). Release retains
+  queue-head membership, clears only this attempt's claim, and restores
+  escalated conflict evidence so Remove/Cancel and a later explicit Resolve
+  remain safe. The run's bar shows the reason with **Close run** and
+  **Remove from queue** (Close run leads with `--superseded`), so the reply
+  names the reason and gives no "Next:" step of its own for those. A claim or release failure is itself an escalation; never continue
   without proven exclusive ownership.
 - log one `decisions.jsonl` row (files conflicted, how resolved).
   If resolution turns out to be genuinely unsafe (incompatible intents with

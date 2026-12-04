@@ -1,0 +1,12 @@
+{
+  "apiVersion": 1,
+  "id": "rex",
+  "name": "Rex",
+  "version": "1.0.0",
+  "description": "Runs Orc's terminals in Rex, so its tabs show in Rex.app too. Needs Rex installed. Off until you turn it on.",
+  "icon": "icon.png",
+  "pairedSwitch": false,
+  "contributes": {
+    "terminal": "terminal.py"
+  }
+}

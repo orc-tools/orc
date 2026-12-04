@@ -100,7 +100,7 @@
   flex: 1 1 100%; height: 62px; margin-top: 2px;
   background-color: var(--comic-strip-gold); border-color: var(--comic-strip-frame);
 }
-@media (min-width: 701px) {
+@media (min-width: 701px) and (min-height: 501px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {
   :root[data-comic-strip][data-sidebar-collapsed] #sidebar-head::after { display: none; }
 }
 :root[data-comic-strip] .nc-title::before {
@@ -446,7 +446,7 @@
   animation: comic-strip-land .5s cubic-bezier(.2, 1.3, .4, 1) .3s both;
 }
 /* On phones the note tools are above the board, so the foot can use the dock's space. */
-@media (max-width: 700px) {
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   .nc-scroll:has(> .nc-notes) > .comic-strip-foot { margin-bottom: 0; }
 }
 .comic-strip-tier { position: relative; display: block; width: 100%; height: 100%; overflow: visible; }
@@ -588,7 +588,7 @@
   box-shadow: 2px 2px 0 var(--comic-strip-shadow); color: var(--text); font-size: 9.5px;
 }
 
-@media (max-width: 700px) {
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   :root[data-comic-strip] .nc-title::before { aspect-ratio: 3.5; max-height: 15vh; }
   :root[data-comic-strip] #head::after {
     display: block; height: clamp(28px, 6vh, 50px); margin: 0 0 8px;

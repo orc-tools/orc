@@ -18,13 +18,13 @@
 // run; the card then counts only the rows still showing, and a hidden check
 // comes back once the agent reports it again.
 import { CARD_CHEVRON, animateCardFold, cardPreference, flipCardPreference, selectingTextIn, wireCardHead } from './chat-card.js';
-import { announce, esc, fileUrl } from './core.js';
+import { announce, esc, fileUrl, keepRecent } from './core.js';
 
 // Each status and how a count of it reads: one word, or one for one check and
 // another for more.
-const CHECK_WORDS = [['pass', 'passed'], ['fixed', 'fixed'], ['fail', 'failed'], ['main', ['fails on main', 'fail on main']],
+const CHECK_WORDS = [['pass', 'passed'], ['fixed', 'fixed'], ['answered', 'answered'], ['fail', 'failed'], ['main', ['fails on main', 'fail on main']],
   ['fixing', 'being fixed'], ['skip', 'skipped'], ['running', 'running'], ['unfinished', 'not finished']];
-const CHECK_NAMES = { pass: 'Passed', fixed: 'Fixed', fail: 'Failed', main: 'Fails on main too', fixing: 'Being fixed',
+const CHECK_NAMES = { pass: 'Passed', fixed: 'Fixed', answered: 'Answered', fail: 'Failed', main: 'Fails on main too', fixing: 'Being fixed',
   skip: 'Skipped', running: 'Running', unfinished: 'Not finished' };
 const counted = (status, count) => {
   const word = CHECK_WORDS.find(([key]) => key === status)[1];
@@ -34,15 +34,20 @@ const counted = (status, count) => {
 // A check still marked running once the agent has stopped never finished, so
 // it reads as that instead of spinning for good. A failure that happens on
 // main too gets its own status, `main`. A failure with a run started to fix
-// it is `fixing` while that run works and `fixed` once it merged (serve.py's
-// check_fix_run). Only the statuses Orc reports come in: `main`, `fixing`,
-// `fixed` and `unfinished` are its own words for them.
+// it is `fixing` while that run works, `fixed` once it merged, and `answered`
+// once it ended as an answer instead (serve.py's check_fix_run), so a check a
+// run already looked into does not offer Fix it again. Only the statuses Orc
+// reports come in: `main`, `fixing`, `fixed`, `answered` and `unfinished` are
+// its own words for them.
 function settledChecks(checks, working) {
   return (checks || []).filter(check => check && ['pass', 'fail', 'skip', 'running'].includes(check.status))
     .map(check => {
       if (check.status === 'running' && !working) return { ...check, status: 'unfinished' };
       if (check.status !== 'fail') return check;
-      if (check.fix && typeof check.fix.id === 'string') return { ...check, status: check.fix.state === 'merged' ? 'fixed' : 'fixing' };
+      if (check.fix && typeof check.fix.id === 'string') {
+        const status = { merged: 'fixed', answered: 'answered' }[check.fix.state] || 'fixing';
+        return { ...check, status };
+      }
       if (check.onMain === true) {
         const { relatedFix, ...rest } = check;
         return relatedFix && typeof relatedFix.id === 'string'
@@ -59,7 +64,7 @@ const chatChecks = (checks, working, { show = true } = {}) => (show ? failedChec
 
 // What the list adds up to.
 function checksSummary(checks) {
-  const counts = { pass: 0, fixed: 0, fail: 0, main: 0, fixing: 0, skip: 0, running: 0, unfinished: 0 };
+  const counts = { pass: 0, fixed: 0, answered: 0, fail: 0, main: 0, fixing: 0, skip: 0, running: 0, unfinished: 0 };
   for (const check of checks) counts[check.status] += 1;
   const parts = except => CHECK_WORDS.filter(([status]) => counts[status] && status !== except)
     .map(([status]) => counted(status, counts[status]));
@@ -75,7 +80,7 @@ function checksSummary(checks) {
     return { state: 'main', title, count: parts('main').join(' · '), pills };
   }
   if (counts.fixing) return { state: 'fixing', title: named('fixing'), count: parts('fixing').join(' · '), pills };
-  const first = ['pass', 'fixed'].find(status => counts[status]) || 'skip';
+  const first = ['pass', 'fixed', 'answered'].find(status => counts[status]) || 'skip';
   return { state: 'done', title: [named(first), ...parts(first)].join(' · '), count: '', pills };
 }
 
@@ -93,6 +98,8 @@ const SPINNER = CHECK_MARK('<circle class="run-check-track" cx="8" cy="8" r="6.5
 const CHECK_MARKS = {
   pass: TICK,
   fixed: TICK,
+  // A run answered it rather than changing anything: two lines of text.
+  answered: CHECK_MARK(`${CHECK_RING}<path d="M5.2 6.8h5.6M5.2 9.4h3.6"/>`),
   fail: CHECK_MARK(`${CHECK_RING}<path d="M5.6 5.6l4.8 4.8M10.4 5.6l-4.8 4.8"/>`),
   main: CHECK_MARK(`${CHECK_RING}<path d="M8 4.6v4.1"/><circle cx="8" cy="11.2" r=".55" fill="currentColor"/>`),
   fixing: SPINNER,
@@ -145,13 +152,14 @@ function checkRowHtml(runId, check, { hideable = false } = {}) {
   // fixing names that run first, linked. When another build in the same repo
   // looks like it is already fixing an on-main failure, flag it beside the mark.
   const onMain = check.status === 'main' ? CHECK_NAMES.main : '';
-  const fixing = check.status === 'fixing' || check.status === 'fixed';
-  const fixedIn = fixing ? `${check.status === 'fixed' ? 'Fixed' : 'Being fixed'} in ${check.fix.title || check.fix.id}` : '';
+  const fixing = ['fixing', 'fixed', 'answered'].includes(check.status);
+  const fixVerb = { fixed: 'Fixed', answered: 'Answered' }[check.status] || 'Being fixed';
+  const fixedIn = fixing ? `${fixVerb} in ${check.fix.title || check.fix.id}` : '';
   const related = check.status === 'main' && check.relatedFix ? check.relatedFix : null;
   const relatedVerb = related ? (related.state === 'merged' ? 'Possibly fixed' : 'Possibly being fixed') : '';
   const relatedIn = related ? `${relatedVerb} in ${related.title || related.id}` : '';
   const lead = onMain ? `<span class="run-check-on-main">${onMain}</span>`
-    : fixing ? `<span class="run-check-fix">${check.status === 'fixed' ? 'Fixed' : 'Being fixed'} in <a href="#${encodeURIComponent(check.fix.id)}" data-focus-key="fix-run:${esc(check.id)}">${esc(check.fix.title || check.fix.id)}</a></span>` : '';
+    : fixing ? `<span class="run-check-fix">${fixVerb} in <a href="#${encodeURIComponent(check.fix.id)}" data-focus-key="fix-run:${esc(check.id)}">${esc(check.fix.title || check.fix.id)}</a></span>` : '';
   const relatedLead = related
     ? `<span class="run-check-related-fix"${related.state === 'merged' ? ' data-state="merged"' : ''}>${relatedVerb} in <a href="#${encodeURIComponent(related.id)}" data-focus-key="related-fix:${esc(check.id)}">${esc(related.title || related.id)}</a></span>` : '';
   const said = [onMain || fixedIn, relatedIn, detail].filter(Boolean);
@@ -175,21 +183,23 @@ export const checkRowsHtml = (runId, checks, options) => checks.map(check => che
 // The rows hidden from Chat's card, by run, kept in this browser like the
 // card's fold. Each hidden check keeps the report it was hidden at, so a new
 // report of it (its own time, or a new result) brings it back.
+const HIDDEN_RUNS_MAX = 128;
 const hiddenKey = runId => `orc-checks-hidden:${runId}`;
 const hiddenRuns = new Map();
 const reportOf = check => JSON.stringify([check.status, check.detail || '', check.updatedAt || '']);
 
 function hiddenChecks(runId) {
-  if (!hiddenRuns.has(runId)) {
+  let entry = hiddenRuns.get(runId);
+  if (!entry) {
     let saved;
     try { saved = JSON.parse(localStorage.getItem(hiddenKey(runId))); } catch {}
-    hiddenRuns.set(runId, saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {});
+    entry = saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {};
   }
-  return hiddenRuns.get(runId);
+  return keepRecent(hiddenRuns, runId, entry, HIDDEN_RUNS_MAX);
 }
 
 function saveHiddenChecks(runId, hidden) {
-  hiddenRuns.set(runId, hidden);
+  keepRecent(hiddenRuns, runId, hidden, HIDDEN_RUNS_MAX);
   try {
     if (Object.keys(hidden).length) localStorage.setItem(hiddenKey(runId), JSON.stringify(hidden));
     else localStorage.removeItem(hiddenKey(runId));
@@ -215,6 +225,7 @@ function splitHidden(runId, view) {
 }
 
 // The rows the reader opened in Chat's card, by run, for as long as Orc is open.
+const OPEN_ROWS_MAX = 64;
 const openRows = new Map();
 
 // On a wide card each row is cut to one line. A row whose name or result is cut
@@ -246,8 +257,8 @@ function markCheckRows(list, runId) {
 function toggleCheckRow(row, runId) {
   if (!row?.hasAttribute('data-expandable')) return;
   const open = !row.hasAttribute('data-open');
-  if (!openRows.has(runId)) openRows.set(runId, new Set());
-  openRows.get(runId)[open ? 'add' : 'delete'](row.dataset.checkId);
+  const opened = keepRecent(openRows, runId, openRows.get(runId) || new Set(), OPEN_ROWS_MAX);
+  opened[open ? 'add' : 'delete'](row.dataset.checkId);
   row.toggleAttribute('data-open', open);
   row.querySelector('.run-check-label').setAttribute('aria-expanded', String(open));
 }

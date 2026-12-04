@@ -28,6 +28,11 @@ model with `orc-record-model <run-dir> planning orchestrator <model> inherited`.
    review.
 2. **Research before you write.** Read the repository instructions and enough
    code to answer every factual question yourself. Never ask the user a fact.
+   When the code to change lives in another configured Orc project than the
+   run's, move the run there with
+   `orc-run-project --run-dir <run-dir> --repo <absolute-project-root>` and
+   say so in one line, so the plan page and Start work build in the right
+   project. Never open a second run for it.
 3. **Ask first only when something blocks the plan.** A choice blocks it when
    the request reads two materially different ways and a wrong guess makes
    the plan useless. Then publish one round per **Rounds** in

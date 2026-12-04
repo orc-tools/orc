@@ -1,5 +1,5 @@
 import { refresh, showSendingAnswers, reflectRunChange } from './panel-navigation.js';
-import { $, CLARIFICATION_PAGE, PLANNING_PAGE, announce, esc, holdInert, runs, setRuns, showToast } from './core.js';
+import { $, CLARIFICATION_PAGE, announce, esc, holdInert, runs, setRuns, showToast } from './core.js';
 import { ASSET_ICONS, clipUrl, clockTime } from './assets-panel.js';
 import { clipError, clipPlayback, onClipChange, onClipTime, playClips, setClipsPaused, stopClips } from './clip-player.js';
 import { attachmentUrl } from './chat-timeline.js';
@@ -42,10 +42,6 @@ const amImagesLabel = count => `${count} image${count === 1 ? '' : 's'}`;
 function amPlanningRound(run) {
   return !!run && isPlanTabHidden(run.meta) && !isPlanningComplete(run.meta)
     && run.files.some(file => file.path === PLANNING_QUESTIONS);
-}
-
-export function questionsPage(run) {
-  return amPlanningRound(run) ? PLANNING_PAGE : CLARIFICATION_PAGE;
 }
 
 function amPrReviewRound(run) {
@@ -244,7 +240,7 @@ function amDraftWhere(comment) {
 // are cut short here; the walk shows all of it.
 function amDraftFirstHtml(question, title) {
   const body = question.draft?.body || question.comment?.body || '';
-  return `<p class="am-invite-title">${title}</p>${amDraftWhere(question.comment)}${body ? `<blockquote class="am-invite-quote">${amInlineCode(body)}</blockquote>` : ''}`;
+  return `<p class="am-invite-title">${title}</p>${amDraftWhere(question.comment)}${body ? `<blockquote class="am-invite-quote">${amCommentBodyHtml(body)}</blockquote>` : ''}`;
 }
 
 // A lone choice question is answered on the card itself. A written answer, a
@@ -314,7 +310,7 @@ function amCardHtml(run, set) {
   </div>`;
   }
   const firstHtml = draft ? amDraftFirstHtml(first, label)
-    : `<div class="am-invite-title">${label}</div>${who}<p>${esc(amCommentText(first))}</p>`;
+    : `<div class="am-invite-title">${label}</div>${who}<blockquote class="am-invite-quote">${amCommentBodyHtml(amCommentText(first))}</blockquote>`;
   return `<div class="am-invite" role="region" aria-label="${draft ? 'Drafted review comments' : 'Review comments'} from ${esc(agent)}">
     ${head}
     <div class="am-invite-first">${firstHtml}</div>
@@ -396,12 +392,13 @@ function amPaintCard(host, run, entry) {
   // The card lands after the conversation has drawn; a reader at the end of
   // it keeps following down to the card.
   const scroller = host.closest('.chat-scroll');
-  const following = scroller && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
+  const following = scroller && !scroller._chatFollowEnd && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
   host.hidden = !entry.set && !entry.error;
   host.innerHTML = inline ? amInlineCardHtml(run, entry.set, entry.answers, '', false)
     : entry.set ? amCardHtml(run, entry.set)
     : entry.error ? `<div class="am-invite"><p class="am-invite-error" role="alert">${esc(entry.error)}</p></div>` : '';
-  if (following) scroller.scrollTop = scroller.scrollHeight;
+  if (scroller?._chatFollowEnd) scroller._chatFollowEnd();
+  else if (following) scroller.scrollTop = scroller.scrollHeight;
   const start = host.querySelector('[data-answer-mode-start]');
   if (start) start.onclick = () => openAnswerMode(run.id, start, null, { other: inline });
   if (inline) amWireInlineCard(host, run, entry);
@@ -923,7 +920,7 @@ function amCommentHtml(question, id) {
   }).join('')}</pre>` : '';
   const author = comment.author || 'A reviewer';
   return `<p class="am-comment-meta"><span class="am-avatar" aria-hidden="true">${esc(author.charAt(0).toUpperCase())}</span><strong>${esc(author)}</strong>${where}${comment.url ? `<a class="am-comment-link" href="${esc(comment.url)}" target="_blank" rel="noopener">View on GitHub</a>` : ''}</p>
-    <blockquote class="am-comment" id="${id}">${amParagraphs(comment.body)}</blockquote>${hunk}`;
+    <blockquote class="am-comment" id="${id}">${amCommentBodyHtml(comment.body)}</blockquote>${hunk}`;
 }
 
 // The comment Orc drafted, in a box to edit before it goes in the review.
@@ -1041,9 +1038,16 @@ function amParagraphs(text) {
   return String(text).trim().split(/\n{2,}/).map(part => `<p>${amInlineCode(part).replace(/\n/g, '<br>')}</p>`).join('');
 }
 
-// An agent's reply reads as Markdown, through the safe reader for text that is
-// not Orc's own; what you typed stays exactly as typed.
+// An agent's reply or a reviewer's comment reads as Markdown, through the safe
+// reader for text that is not Orc's own; what you typed stays exactly as typed.
 const amReplyHtml = text => outsideMarkdownHtml(text, { newTab: true }) ?? amParagraphs(text);
+
+// GitHub hides HTML comments, such as a review bot's finding markers, but
+// shows them as written inside code.
+const amHideHtmlComments = text => String(text ?? '').split(/(```[\s\S]*?(?:```|$)|`[^`\n]+`)/)
+  .map((part, index) => index % 2 ? part : part.replace(/<!--[\s\S]*?(?:-->|$)/g, '')).join('').trim();
+
+const amCommentBodyHtml = text => amReplyHtml(amHideHtmlComments(text));
 
 function amThreadHtml(question) {
   const messages = amThreadMessages(question);

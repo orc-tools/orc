@@ -1,7 +1,6 @@
 """Resolve the enabled application package's Rails provider."""
 
 import json
-from pathlib import Path
 import re
 
 from app_plugins import Registry, package_file

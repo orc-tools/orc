@@ -15,7 +15,7 @@ aside {
    desktop sidebar. Two ids out-rank each theme's own box for the head, the
    search row and the footer. The strip keeps Show sidebar and New
    conversation at the top and Settings at the bottom, all one size. */
-@media (min-width: 701px) {
+@media (min-width: 701px) and (min-height: 501px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {
   [data-sidebar-collapsed] #run-sidebar { width: 44px; }
   [data-sidebar-collapsed] #run-sidebar > :not(#sidebar-head, #search-wrap, #sidebar-footer),
   [data-sidebar-collapsed] #run-sidebar #sidebar-head > :not(#sidebar-collapse),
@@ -611,14 +611,15 @@ orc-chip[hidden] { display: none; }
 :is(#run-menu, #chat-link-menu, #image-menu, #cmdk-menu, .orc-menu)[hidden] { display: none; }
 /* Image actions can open over the full-screen lightbox (z-index 1000). */
 #image-menu { z-index: 1010; }
-:is(#run-menu, #chat-link-menu, #image-menu, #cmdk-menu, .orc-menu) button {
+:is(#run-menu, #chat-link-menu, #image-menu, #cmdk-menu, .orc-menu) :is(button, a[role="menuitem"]) {
   display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%;
   padding: 7px 10px; border: 0; border-radius: 6px; background: none;
   color: var(--heading); font: inherit; font-size: 13px; text-align: left; cursor: var(--orc-cursor-pointer, pointer); position: relative;
+  box-sizing: border-box; text-decoration: none;
 }
-:is(#run-menu, #chat-link-menu, #image-menu, #cmdk-menu, .orc-menu) button:hover, :is(#run-menu, #chat-link-menu, #image-menu, #cmdk-menu, .orc-menu) button:focus-visible { background: var(--chip); }
-:is(#run-menu, #chat-link-menu, #image-menu, #cmdk-menu, .orc-menu) button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
-:is(#run-menu, #chat-link-menu, #image-menu, #cmdk-menu, .orc-menu) button[aria-disabled="true"] { color: var(--muted-strong); cursor: default; }
+:is(#run-menu, #chat-link-menu, #image-menu, #cmdk-menu, .orc-menu) :is(button, a[role="menuitem"]):hover, :is(#run-menu, #chat-link-menu, #image-menu, #cmdk-menu, .orc-menu) :is(button, a[role="menuitem"]):focus-visible { background: var(--chip); }
+:is(#run-menu, #chat-link-menu, #image-menu, #cmdk-menu, .orc-menu) :is(button, a[role="menuitem"]):focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+:is(#run-menu, #chat-link-menu, #image-menu, #cmdk-menu, .orc-menu) :is(button, a[role="menuitem"])[aria-disabled="true"] { color: var(--muted-strong); cursor: default; }
 :is(#run-menu, .orc-menu) button.is-danger:not([aria-disabled="true"]) { color: var(--red-text); }
 /* Labels start 10px in; only a menu with a tick item makes room for the ✓. */
 :is(#run-menu, #chat-link-menu, #image-menu, #cmdk-menu, .orc-menu):has([aria-checked]) button { padding-left: 26px; }

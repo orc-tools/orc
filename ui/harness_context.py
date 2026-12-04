@@ -83,7 +83,9 @@ def delegation_context(meta, config_dir=None):
     return delegation_policy.hook_context(meta)
 
 
-def ship_when_done_context(meta, run_dir, config_dir):
+def ship_when_done_context(meta, run_dir, config_dir=None):
+    """Which Ship gate command fits the run's delivery choice as saved right now."""
+    config_dir = _config_dir(run_dir=run_dir, config_dir=config_dir)
     if (not run_dir or not delegation_policy.active(meta)
             or meta.get("route") in run_relationships.NON_BUILD_ROUTES + ("orchestration-worker",)
             or Path(run_dir).name != meta.get("runId")):
@@ -141,6 +143,7 @@ def turn_policy(meta, *, run_dir=None, config_dir=None):
              "" if unplaced else code_ownership.hook_context(meta, cfg),
              power_mode.hook_context(meta.get("runId") if isinstance(meta, dict) else None, meta),
              chat_settings.hook_context(meta),
+             "" if unplaced else project_settings.deploy_command_hook_context(meta, cfg),
              project_settings.pr_push_hook_context(meta, cfg)]
     return "\n\n".join(part for part in parts if part) + agent_browser.hook_context(meta)
 
@@ -315,6 +318,13 @@ def answer_follow_up_context(meta, text, *, run_dir=None, config_dir=None):
         return _flashcard_follow_up(rid, target_dir, target_meta, message)
     reopenable = (not question) and run_relationships.can_reopen_merged(
         target_meta, run_dir=target_dir)
+    # An answer with no project continues as a No project run.
+    try:
+        unplaced = question and run_relationships.question_has_no_project(
+            run_relationships.read_store(_config_dir(run_dir=run_dir, config_dir=config_dir)),
+            rid, target_meta)
+    except run_relationships.RelationshipStoreError:
+        unplaced = no_project(target_meta)
     curl = "curl -sS -X POST http://127.0.0.1:4173/runs/%s/follow-up -H 'Content-Type: application/json' --data %s"
     work = {"text": message, **({"takeOver": True} if (question or reopenable) else {})}
     work_curl = curl % (rid, shlex.quote(json.dumps(work)))
@@ -359,7 +369,8 @@ def answer_follow_up_context(meta, text, *, run_dir=None, config_dir=None):
         "do not print a link or stop. Follow the reply's `instructions` from here on, "
         "as the run's Orc context. Then "
         % ("reopened for this fix" if reopenable else "switched to a build")
-        + _build_continued_answer(rid, target_dir, reopened=reopenable) + "\n"
+        + _build_continued_answer(rid, target_dir, reopened=reopenable,
+                                  no_project=unplaced) + "\n"
     )
     if reopenable:
         work_section = (
@@ -494,7 +505,17 @@ def _flashcard_follow_up(rid, run_dir, meta, message):
              run_dir=run_dir)
 
 
-def _build_continued_answer(rid, run_dir, *, reopened=False):
+def _build_continued_answer(rid, run_dir, *, reopened=False, no_project=False):
+    if no_project:
+        return ("carry on as `/orc:run --launch-run %s`, a No project run: do the work in this "
+                "conversation, in its own folder %s, with no branch, worktree or pull request, "
+                "and never run `orc-worktree start-minimal`. Its request is %s and this "
+                "conversation. When the work is done, settle the run at Done with "
+                "`orc-record-delivery --run-dir %s --no-diff --summary \"<what completed>\" "
+                "--title \"<title>\"`. If the work turns out to need a repository, stop and "
+                "say which project to start it in, rather than picking one."
+                % (rid, run_relationships.run_workspace(run_dir), os.path.join(
+                    run_dir, run_relationships.FOLLOW_UP_BRIEF), run_dir))
     branch_note = (
         " using a fresh branch name off the default branch (distinct from any previously merged branch)"
         if reopened else ""
@@ -530,7 +551,8 @@ def continued_answer_context(meta, run_dir):
             "change run, and it has not entered Build, so first "
         )
     return intro % rid + _build_continued_answer(
-        rid, run_dir or os.path.join(_runs_dir(), rid), reopened=reopened)
+        rid, run_dir or os.path.join(_runs_dir(), rid), reopened=reopened,
+        no_project=no_project(meta))
 
 
 def turn_prompt(meta, text, policy=None, *, rescue_checkpoint=None, run_dir=None, config_dir=None,

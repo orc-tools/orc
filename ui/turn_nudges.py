@@ -8,6 +8,7 @@ import headless_session
 import run_chat
 import run_lifecycle
 import run_tasks
+import run_wait
 
 SHIP_NUDGE_FILE = ".ship-gate-nudged"
 QUESTION_NUDGE_FILE = ".question-form-nudged"
@@ -51,6 +52,9 @@ def evaluate_turn_exit_nudge(run_dir, meta, *, config_dir=None):
     if not isinstance(meta, dict) or not headless_session.is_headless(meta):
         return None
     if meta.get("status") != "running" or not _minimal_shell_candidate(run_dir, meta):
+        return None
+    # A run waiting for another run to merge stopped on purpose; Orc resumes it.
+    if run_wait.active(meta) is not None:
         return None
     turn = headless_session.turn_state(str(run_dir))
     if (not turn or turn.get("state") != "idle"

@@ -1,5 +1,6 @@
 import { HARNESS_MARKS } from './agent-marks.js';
 import { launchToggleTooltip } from './control-tooltip.js';
+import { PHONE_MEDIA } from './layout-media.js';
 
 const NUMBER_WORDS = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
 
@@ -37,7 +38,7 @@ class OrcAccountToggle extends HTMLElement {
         button.other { border-color: color-mix(in srgb, var(--accent) 55%, transparent); background: color-mix(in srgb, var(--accent) 10%, transparent); color: var(--heading); }
         .mark { display: inline-flex; }
         .mark svg { width: 14px; height: 14px; flex: none; }
-        @media (max-width: 700px) { button { min-width: 44px; height: 44px; } }
+        @media ${PHONE_MEDIA} { button { min-width: 44px; height: 44px; } }
         button { transition: background-color .15s ease-out, border-color .15s ease-out, color .15s ease-out; }
         @media (forced-colors: active) {
           button.other { border-color: Highlight; }

@@ -113,7 +113,7 @@
    punched down its outer edge beside a perforated tear line, and by night it
    is the tube's dark border. The strip is the sidebar's own padding, so the
    run list stays clear of it. */
-@media (min-width: 701px) {
+@media (min-width: 701px) and (min-height: 501px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {
   :root[data-phosphor] #run-sidebar { position: relative; box-sizing: border-box; padding-left: 16px; }
   :root[data-phosphor] #run-sidebar::before {
     content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 16px;
@@ -307,7 +307,7 @@
 :root[data-phosphor] textarea:not(.newconv-prompt textarea) { position: relative; z-index: 1; }
 /* The side panel rises too, so the scene never lies over a PR body's
    screenshots. On a phone the panel is already a sheet over everything. */
-@media not all and (max-width: 900px) {
+@media (min-width: 901px) and (min-height: 501px), (min-width: 901px) and (pointer: fine), (min-width: 901px) and (pointer: none) {
   :root[data-phosphor] #run-diff { z-index: 1; }
 }
 /* The loops below run for as long as the mode is on, so each is linear and

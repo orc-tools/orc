@@ -1,6 +1,7 @@
-import { esc, fileUrl, runs } from './core.js';
+import { esc, fileUrl, keepRecent, runs } from './core.js';
 import { runModelLabel } from './launch-options.js';
 
+const CONTROL_TASKS_MAX = 40;
 const controlTaskSnapshots = new Map();
 const finishedTaskStates = new Set(['completed', 'failed', 'cancelled']);
 
@@ -92,7 +93,7 @@ export function bindControlTasks(run, container, readOnly = false) {
     const data = await response.json();
     if (typeof data.enabled !== 'boolean' || !Array.isArray(data.tasks)) throw new Error('Could not read tasks. Refresh to retry.');
     snapshot = data;
-    controlTaskSnapshots.set(id, data);
+    keepRecent(controlTaskSnapshots, id, data, CONTROL_TASKS_MAX);
   };
   const draw = () => {
     if (!container.isConnected) return;
