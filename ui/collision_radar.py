@@ -391,15 +391,39 @@ def trial_merge(
     real_repo = canonical_repo(repo)
     if not real_repo or not source_head:
         return empty
-    branch = target_branch or default_branch(real_repo)
+    if target_branch:
+        branch = target_branch
+        target_head = ref_sha(real_repo, f"refs/heads/{branch}")
+    else:
+        branch, target_head = default_branch_head(real_repo)
     if not branch:
         return empty
-    target_head = ref_sha(real_repo, f"refs/heads/{branch}")
-    resolved_source = ref_sha(real_repo, source_head)
-    if not target_head or not resolved_source:
+    if not target_head:
         return {**empty, "targetBranch": branch, "targetHead": target_head}
+    rules = repo_generated_rules(real_repo, config_dir=config_dir)
+    r_digest = rules_digest(rules)
+    raw_source = source_head.strip() if isinstance(source_head, str) else ""
+    if SHA_RE.fullmatch(raw_source):
+        cache_key = (real_repo, target_head, raw_source.lower(), r_digest)
+        with _CACHE_LOCK:
+            cached = _TRIAL_MERGE_CACHE.get(cache_key)
+            if cached is not None:
+                _TRIAL_MERGE_CACHE.move_to_end(cache_key)
+                return dict(cached)
+
+    resolved_source = ref_sha(real_repo, source_head)
+    if not resolved_source:
+        return {**empty, "targetBranch": branch, "targetHead": target_head}
+    cache_key = (real_repo, target_head, resolved_source.lower(), r_digest)
+    if resolved_source.lower() != raw_source.lower():
+        with _CACHE_LOCK:
+            cached = _TRIAL_MERGE_CACHE.get(cache_key)
+            if cached is not None:
+                _TRIAL_MERGE_CACHE.move_to_end(cache_key)
+                return dict(cached)
+
     if is_ancestor(real_repo, resolved_source, target_head):
-        return {
+        verdict = {
             "conflictsWithMain": False,
             "conflictFiles": [],
             "regeneratedFiles": [],
@@ -407,13 +431,11 @@ def trial_merge(
             "targetHead": target_head,
             "contained": True,
         }
-    rules = repo_generated_rules(real_repo, config_dir=config_dir)
-    cache_key = (real_repo, target_head, resolved_source, rules_digest(rules))
-    with _CACHE_LOCK:
-        cached = _TRIAL_MERGE_CACHE.get(cache_key)
-        if cached is not None:
-            _TRIAL_MERGE_CACHE.move_to_end(cache_key)
-            return dict(cached)
+        with _CACHE_LOCK:
+            _TRIAL_MERGE_CACHE[cache_key] = dict(verdict)
+            while len(_TRIAL_MERGE_CACHE) > TRIAL_CACHE_LIMIT:
+                _TRIAL_MERGE_CACHE.popitem(last=False)
+        return verdict
 
     res = run_git(
         real_repo,

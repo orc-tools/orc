@@ -7,7 +7,7 @@
 
 import { $, announce, esc, runById, showToast, toast } from './core.js';
 import { bindContextMenu, hideContextMenu, placeContextMenu } from './context-menu.js';
-import { checkoutPathOnDisk, revealInFileManagerLabel } from './finder.js';
+import { checkoutPathOnDisk, revealInFileManagerLabel, revealInFinder } from './finder.js';
 
 const assetMenu = $('assets-menu');
 const renameDialog = $('asset-rename-dialog');
@@ -29,8 +29,11 @@ export const assetsMenuAvailable = () => !(window.ORC_INSTANCE?.remote || window
 // (serve.py's `place`) and its full path on this Mac. A plan's mockup is a
 // file in the plan run's folder.
 function assetHome(run, asset) {
-  if (asset.planRun || asset.runFolder) {
-    const owner = asset.planRun || run.id;
+  if (asset.external) {
+    return { runId: run.id, place: 'external', onDisk: asset.diskPath || asset.path };
+  }
+  if (asset.planRun || asset.sourceRun || asset.runFolder) {
+    const owner = asset.planRun || asset.sourceRun || run.id;
     const runsDir = window.ORC_INSTANCE?.runsDir;
     return { runId: owner, place: 'run', onDisk: runsDir ? `${runsDir}/${owner}/${asset.path}` : null };
   }
@@ -57,6 +60,12 @@ const splitName = name => {
 // its name, since Orc pairs it with what was built by name.
 function assetRows(run, asset, hooks) {
   const home = assetHome(run, asset);
+  if (asset.external) {
+    return [
+      home.onDisk && { label: revealInFileManagerLabel(), run: () => revealInFinder(home.onDisk) },
+      { label: 'Copy path', copy: home.onDisk || asset.path, copied: 'Copied path' },
+    ].filter(Boolean);
+  }
   const present = !asset.removed;
   const changeable = present && !asset.mockup;
   return [
@@ -72,14 +81,23 @@ function assetRows(run, asset, hooks) {
 // A merged run's document is on the main checkout's branch, which Orc never
 // commits to, so it is only opened, saved, shown and copied; so is one while
 // the run merges, and one the base already had (serve.py's `htmlDocsNew`).
+// A plan run's standalone HTML page lives in its run folder
+// (`htmlDocsPlace === 'run'`) and can also be renamed or deleted without a
+// git branch, while an answered question's documents stay read-only.
 function docRows(run, path) {
   const status = run.meta?.status;
+  const inRun = run.meta?.htmlDocsPlace === 'run';
+  const inPlan = inRun && run.meta?.route === 'planning-session';
   const merged = ['merged', 'merged-to-parent'].includes(status);
-  const changeable = !merged && !['merging', 'merging-to-parent'].includes(status)
-    && (run.meta?.htmlDocsNew || []).includes(path);
+  const changeable = inPlan
+    || (!inRun && !merged && !['merging', 'merging-to-parent'].includes(status)
+      && (run.meta?.htmlDocsNew || []).includes(path));
   const main = run.meta?.mainRepoPath;
-  const onDisk = merged && main ? `${main.replace(/\/$/, '')}/${path}` : checkoutPathOnDisk(run, path);
-  const home = { runId: run.id, place: 'checkout', onDisk, doc: true };
+  const runsDir = window.ORC_INSTANCE?.runsDir;
+  const onDisk = inRun
+    ? (runsDir ? `${runsDir.replace(/\/$/, '')}/${run.id}/${path}` : null)
+    : (merged && main ? `${main.replace(/\/$/, '')}/${path}` : checkoutPathOnDisk(run, path));
+  const home = { runId: run.id, place: inRun ? 'run' : 'checkout', onDisk, doc: true };
   const asset = { path };
   return [
     { label: 'Open in browser', run: () => postAsset(home, path, 'open') },
@@ -178,6 +196,7 @@ document.addEventListener('contextmenu', event => {
 for (const gesture of ['wheel', 'touchmove']) document.addEventListener(gesture, () => closeAssetMenu(), { passive: true });
 
 const committedOn = run => `Committed on ${run.meta?.branch || 'the run’s branch'}`;
+const commitsBranch = home => home.doc && home.place === 'checkout';
 
 function showRenameStatus(message, error = false) {
   renameStatus.textContent = message;
@@ -220,7 +239,12 @@ renameForm.addEventListener('submit', async event => {
     // The file is renamed even when the dialog closed while it waited.
     target.hooks.renamed(target.asset, path);
     announce(`Renamed to ${path.split('/').pop()}`);
-    if (target.home.doc) toast(`Renamed to ${path.split('/').pop()}`, { tone: 'success', description: committedOn(target.run) });
+    if (target.home.doc) {
+      toast(`Renamed to ${path.split('/').pop()}`, {
+        tone: 'success',
+        description: commitsBranch(target.home) ? committedOn(target.run) : undefined,
+      });
+    }
     if (assetDialogTarget !== target) return;
     target.returnPath = path;
     renameDialog.close();
@@ -239,7 +263,7 @@ function openDelete(run, asset, home, hooks) {
   deleteDialog.setAttribute('heading', home.doc ? 'Delete document?' : 'Delete asset?');
   $('asset-delete-name').textContent = asset.path.split('/').pop();
   $('asset-delete-where').textContent = (toTrash ? ' moves to the Trash' : ' will be permanently deleted')
-    + (home.doc ? ', and the run’s branch commits its removal.' : '.');
+    + (commitsBranch(home) ? ', and the run’s branch commits its removal.' : '.');
   deleteConfirm.textContent = toTrash ? 'Move to Trash' : 'Delete';
   deleteConfirm.disabled = false;
   deleteDialog.show();
@@ -256,7 +280,7 @@ deleteConfirm.addEventListener('click', async () => {
     target.returnPath = null;
     target.hooks.deleted(target.asset);
     toast(deleted === 'trash' ? `Moved ${name} to the Trash` : `Deleted ${name}`,
-      { tone: 'success', description: target.home.doc ? committedOn(target.run) : undefined });
+      { tone: 'success', description: commitsBranch(target.home) ? committedOn(target.run) : undefined });
   } catch (error) {
     toast(`Could not delete ${name}`, { tone: 'error', description: error.message });
   }

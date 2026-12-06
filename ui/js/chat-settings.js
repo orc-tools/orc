@@ -7,11 +7,11 @@
 // every other browser and device follows it too.
 
 import { applyUiConfig } from './panel-navigation.js';
+import { afterFirstPaint } from './core.js';
 import { fetchConfigData } from './config-data.js';
 import { pullHostTheme } from './host-theme.js';
 import { animationsOff, factoryVisualsEnabled, onFactoryVisualsChange, onReducedMotionChange, setAnimationsOff, setFactoryVisualsEnabled } from './motion.js';
-import { showSidebarUsage } from './provider-usage.js';
-import { onSendOffsChange, sendOffsEnabled, setSendOffsEnabled } from './send-offs.js';
+import { onSendOffsChange, sendOffsEnabled, setSendOffsEnabled } from './send-offs-state.js';
 import { liveEventsConnected, onLiveEvent } from './live-events.js';
 
 const POLL_MS = 4000;
@@ -46,7 +46,8 @@ function followPrefs(prefs) {
 async function followConfig() {
   const data = await fetchConfigData({ fresh: true });
   applyUiConfig(data.config);
-  showSidebarUsage(globalThis.ORC_SHOW_USAGE !== false);
+  const panel = document.getElementById('sidebar-usage');
+  if (panel) panel.hidden = globalThis.ORC_SHOW_USAGE === false;
 }
 
 // Applies whatever moved since the last revision this page saw. The first
@@ -129,7 +130,8 @@ export function startChatSettings() {
   onReducedMotionChange(() => pushLocal('animations'));
   onSendOffsChange(() => pushLocal('sendOffs'));
   onLiveEvent('chat-settings', () => poll({ force: true }));
-  poll();
+  if (typeof afterFirstPaint === 'function') afterFirstPaint(() => poll());
+  else poll();
   setInterval(() => {
     if (document.hidden) return;
     const interval = liveEventsConnected() && settingsPushedByServer ? POLL_SSE_MS : POLL_MS;

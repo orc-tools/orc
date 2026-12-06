@@ -22,13 +22,13 @@ def binary(override_env=None):
     return (override_env and os.environ.get(override_env)) or headless_session.agent_binary("claude")
 
 
-def ask(request, *, noun, consequence, timeout, override_env=None, run=subprocess.run):
+def ask(request, *, noun, consequence, timeout, override_env=None, run=subprocess.run, model=MODEL):
     """Claude's reply to ``request``, stripped. ``noun`` names the reply
     and ``consequence`` explains what the caller cannot do without Claude Code."""
     command = binary(override_env)
     if not shutil.which(command):
         raise QuickError("Claude Code is not installed, %s." % consequence)
-    argv = [command, "-p", "--model", MODEL, "--effort", "low", "--tools", "",
+    argv = [command, "-p", "--model", model, "--effort", "low", "--tools", "",
             "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence",
             "--output-format", "text"]
     env = headless_session.child_env(os.environ)

@@ -648,11 +648,17 @@ function typingFx(event) {
   if (!typingRaf) typingRaf = requestAnimationFrame(flushTypingFx);
 }
 
-export function startTypingFx() {
-  typingCalm = matchMedia('(prefers-reduced-motion: reduce), (forced-colors: active)');
-  if (typeof window !== 'undefined' && window.addEventListener) {
-    window.addEventListener('orc-theme-painted', invalidateTypingCaches);
-    window.addEventListener('resize', invalidateTypingCaches);
+let typingFxStarted = false;
+
+export function startTypingFx(initialEvent = null) {
+  if (!typingFxStarted) {
+    typingFxStarted = true;
+    typingCalm = matchMedia('(prefers-reduced-motion: reduce), (forced-colors: active)');
+    if (typeof window !== 'undefined' && window.addEventListener) {
+      window.addEventListener('orc-theme-painted', invalidateTypingCaches);
+      window.addEventListener('resize', invalidateTypingCaches);
+    }
+    document.addEventListener('input', typingFx, { capture: true, passive: true });
   }
-  document.addEventListener('input', typingFx, { capture: true, passive: true });
+  if (initialEvent) typingFx(initialEvent);
 }

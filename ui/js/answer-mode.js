@@ -1,14 +1,22 @@
-import { refresh, showSendingAnswers, reflectRunChange } from './panel-navigation.js';
-import { $, CLARIFICATION_PAGE, announce, esc, holdInert, runs, setRuns, showToast } from './core.js';
-import { ASSET_ICONS, clipUrl, clockTime } from './assets-panel.js';
+import { reflectRunChange, refresh, showSendingAnswers } from './panel-navigation.js';
+import { $, announce, esc, holdInert, runs, showToast } from './core.js';
+import { ASSET_ICONS, clipUrl, clockTime } from './assets-state.js';
 import { clipError, clipPlayback, onClipChange, onClipTime, playClips, setClipsPaused, stopClips } from './clip-player.js';
 import { attachmentUrl } from './chat-timeline.js';
 import { knownHarness } from './harnesses.js';
 import { ATTACH_ICON, IMAGE_ACCEPT, limitTrayImages, trayImages } from './prompt-composer.js';
 import { prRoundCardPending, syncPrRoundCard } from './pr-round-card.js';
 import { loadPrReview, prDraftFile, prReviewCardPending, prReviewState, reloadPrReview, syncPrReviewCard } from './pr-review-card.js';
-import { isPlanningComplete, isPlanTabHidden } from './run-presentation.js';
 import { outsideMarkdownHtml } from './user-markdown.js';
+import {
+  amAskHolds, amAskHoldsByRun, amQuestionsKey, holdSentAnswers, markSentQuestions,
+  pendingQuestionKey, questionsPending, registerAnswerModeHooks, releaseSentQuestions,
+  settleSentQuestions,
+} from './answer-mode-state.js';
+export {
+  amAskHolds, holdSentAnswers, markSentQuestions, pendingQuestionKey,
+  questionsPending, releaseSentQuestions, settleSentQuestions,
+};
 
 // Answer mode: the questions a run waits on (Clarification, a planning
 // round, or a PR feedback round's review comments), one step at a time over everything but the run list. The chat
@@ -16,17 +24,11 @@ import { outsideMarkdownHtml } from './user-markdown.js';
 // The server reads the gate's own questions file and sends through the gate,
 // so an answer from here is the answer the gate page would have sent.
 
-const PLANNING_QUESTIONS = 'planning-questions.json';
-// skills/orc-pr's feedback round asks about each new review comment here
-// before it changes anything. The run is done, so the round's own state, not
-// its phase, says the questions are open (serve.py pr_answers_pending).
-const PR_QUESTIONS = 'pr-review-questions.json';
 const AM_DRAFTS = 'orc-answer-mode:';
 const AM_ASK = /^About question (\d+)(?: \(([^)]*)\))?:\s*([\s\S]*)$/;
 const AM_ASK_POLL_MS = 2500;
 // The agent's turn can run on a little after its reply reaches the chat.
 const AM_REPLY_SETTLE_MS = 30000;
-const AM_SENT_HOLD_MS = 30000;
 const AM_BACK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>';
 const AM_LINK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg>';
 const AM_LETTERS = 'abcdefghi';
@@ -36,38 +38,6 @@ const AM_IMAGES_MAX = 4;
 // What an answer made only of images reads as: IMAGES_ONLY in ui/question_sets.py.
 const AM_IMAGES_ONLY = '(an image, no words)';
 const amImagesLabel = count => `${count} image${count === 1 ? '' : 's'}`;
-
-// A planning session whose Planning tab is still hidden asks its rounds here,
-// the same way Clarification does.
-function amPlanningRound(run) {
-  return !!run && isPlanTabHidden(run.meta) && !isPlanningComplete(run.meta)
-    && run.files.some(file => file.path === PLANNING_QUESTIONS);
-}
-
-function amPrReviewRound(run) {
-  return !!run && run.meta.prFeedback?.state === 'awaiting-answers'
-    && run.files.some(file => file.path === PR_QUESTIONS);
-}
-
-// Orc's drafted review of someone else's PR waits on Answer mode while its
-// card model says "drafting" (and until that model has loaded).
-export function questionsPending(run) {
-  if (prDraftFile(run)) return run.meta.status === 'awaiting-gate' && ['unknown', 'drafting'].includes(prReviewState(run));
-  if (amPrReviewRound(run)) return run.meta.status === 'awaiting-gate';
-  if (amPlanningRound(run)) return run.meta.phase === 'planning' && run.meta.status === 'awaiting-gate';
-  return !!run?.files.some(file => file.path === CLARIFICATION_PAGE && file.size > 0)
-    && run.meta.phase === 'clarification' && run.meta.status === 'awaiting-gate';
-}
-
-function amQuestionsKey(run) {
-  // The draft file changes under an Ask that redrafts a comment; the walk
-  // stays open through that.
-  if (prDraftFile(run)) return JSON.stringify([run.id, 'pr-draft']);
-  const paths = [CLARIFICATION_PAGE, 'clarification-questions.json',
-    'clarification/clarification-questions.json', PLANNING_QUESTIONS, PR_QUESTIONS];
-  return JSON.stringify([run.id, run.meta.planning?.round ?? null, run.meta.prFeedback?.round ?? null, paths.map(path =>
-    run.files.find(file => file.path === path)?.size ?? null)]);
-}
 
 function amAgentName(meta) {
   return meta?.harness === 'codex' ? 'Codex' : knownHarness(meta?.harness)?.label || 'Claude';
@@ -81,138 +51,18 @@ async function amFetchQuestionSet(runId, answerId = null) {
   return body;
 }
 
-// ---------- answers on their way ----------
-
-// Sending closes the gate or answers the open question on the server, but the
-// run list only says so after the agent processes the message and the next scan
-// lands. Until a list agrees, the run reads here as it will there: working,
-// nothing to answer.
-const amSent = new Map();
-
-export function pendingQuestionKey(run) {
-  const meta = run?.meta;
-  // Codex questions stay on their card until Codex acknowledges the answer.
-  if (!meta?.pendingQuestion || meta.harness === 'codex') return null;
-  return JSON.stringify(meta.pendingQuestion);
-}
-
-function amSentRow(run, sent) {
-  const meta = { ...run.meta, sessionActivity: 'running' };
-  if (sent.gateKey) meta.status = 'running';
-  if (sent.pendingKey) {
-    delete meta.pendingQuestion;
-    delete meta.questionCount;
-    if (!meta.secretRequests) delete meta.waitingOnYou;
-  }
-  return { ...run, meta };
-}
-
-// Active asks from Answer mode: while the agent replies, the run list reads
-// the run as working, but the questions stay open in both Answer mode and
-// the chat card until the agent finishes (or the questions change / an
-// ordinary chat message or answer send replaces them).
-const amAskHoldsByRun = new Map();
-
-function amHasQuestions(run) {
-  return !!run && questionsPending({ ...run, meta: { ...run.meta, status: 'awaiting-gate' } });
-}
-
-export function amAskHolds(run) {
-  const hold = run && amAskHoldsByRun.get(run.id);
-  if (!hold) return false;
-  if (run.meta.status !== 'running' || run.meta.phase !== hold.phase || !amHasQuestions(run)) return false;
-  return hold.waiting || hold.sawRunning || Date.now() < hold.settleUntil;
-}
-
-function amSyncAskHolds(list) {
-  if (!amAskHoldsByRun.size) return;
-  for (const [runId, hold] of [...amAskHoldsByRun]) {
-    const run = list.find(item => item.id === runId);
-    if (!run || run.meta.phase !== hold.phase || !amHasQuestions(run)) {
-      amAskHoldsByRun.delete(runId);
-      continue;
+registerAnswerModeHooks({
+  onCardClear: runId => amCards.delete(runId),
+  onAskRunning: runId => {
+    if (am?.runId === runId && !am.askTimer) am.askTimer = setTimeout(amLoadThreads, 0);
+  },
+  onAskSettled: runId => {
+    if (am?.runId === runId) {
+      clearTimeout(am.askTimer);
+      am.askTimer = setTimeout(amLoadThreads, 0);
     }
-    if (run.meta.status === 'running') {
-      const firstRunning = !hold.sawRunning;
-      hold.sawRunning = true;
-      if (firstRunning && am?.runId === runId && !am.askTimer) {
-        am.askTimer = setTimeout(amLoadThreads, 0);
-      }
-      continue;
-    }
-    if (hold.sawRunning) {
-      amAskHoldsByRun.delete(runId);
-      if (am?.runId === runId) {
-        clearTimeout(am.askTimer);
-        am.askTimer = setTimeout(amLoadThreads, 0);
-      }
-      continue;
-    }
-    if (!hold.waiting && Date.now() >= hold.settleUntil) {
-      amAskHoldsByRun.delete(runId);
-    }
-  }
-}
-
-export function markSentQuestions(runId) {
-  const run = runs.find(item => item.id === runId);
-  const gate = !!run && (questionsPending(run) || amAskHolds(run));
-  amAskHoldsByRun.delete(runId);
-  const pendingKey = pendingQuestionKey(run);
-  if (!gate && !pendingKey) return null;
-  const previous = amSent.get(runId);
-  if (previous) clearTimeout(previous.timer);
-  const sent = {
-    gatePhase: gate ? run.meta.phase : null,
-    gateKey: gate ? amQuestionsKey(run) : null,
-    pendingKey,
-    listed: previous ? previous.listed : run,
-    timer: null,
-  };
-  amSent.set(runId, sent);
-  setRuns(runs.map(item => item === run ? amSentRow(run, sent) : item));
-  reflectRunChange(runId);
-  return sent;
-}
-
-export function releaseSentQuestions(runId, sent) {
-  // A list that showed the questions gone, or a new round open, dropped the hold.
-  if (!sent || amSent.get(runId) !== sent) return;
-  clearTimeout(sent.timer);
-  amSent.delete(runId);
-  setRuns(runs.map(item => item.id === runId ? sent.listed : item));
-  reflectRunChange(runId);
-}
-
-export function settleSentQuestions(runId, sent) {
-  if (!sent || amSent.get(runId) !== sent) return;
-  if (sent.gateKey) amCards.delete(runId);
-  clearTimeout(sent.timer);
-  // An agent can reopen the same questions without a list ever showing them
-  // closed, and they must not stay hidden then.
-  sent.timer = setTimeout(() => releaseSentQuestions(runId, sent), AM_SENT_HOLD_MS);
-}
-
-export function holdSentAnswers(list) {
-  amSyncAskHolds(list);
-  if (!amSent.size) return list;
-  return list.map(run => {
-    const sent = amSent.get(run.id);
-    if (!sent) return run;
-    const gateOpen = !!sent.gateKey && questionsPending(run)
-      && run.meta.phase === sent.gatePhase && amQuestionsKey(run) === sent.gateKey;
-    const pendingOpen = !!sent.pendingKey && pendingQuestionKey(run) === sent.pendingKey;
-    if (gateOpen || pendingOpen) {
-      sent.gateKey = gateOpen ? sent.gateKey : null;
-      sent.pendingKey = pendingOpen ? sent.pendingKey : null;
-      sent.listed = run;
-      return amSentRow(run, sent);
-    }
-    clearTimeout(sent.timer);
-    amSent.delete(run.id);
-    return run;
-  });
-}
+  },
+});
 
 // ---------- the chat card ----------
 
@@ -1744,16 +1594,4 @@ document.addEventListener('keydown', event => {
 window.addEventListener('resize', () => { if (am) placeAnswerMode(); });
 window.addEventListener('hashchange', () => {
   if (am && decodeURIComponent(location.hash.slice(1).split('/')[0] || '') !== am.runId) closeAnswerMode({ restoreFocus: false });
-});
-
-document.addEventListener('click', event => {
-  const chip = event.target.closest?.('#links .questions-chip');
-  if (!chip) return;
-  const runId = decodeURIComponent(location.hash.slice(1).split('/')[0] || '');
-  if (runId) openAnswerMode(runId, chip);
-});
-
-document.addEventListener('click', event => {
-  const button = event.target.closest?.('[data-view-questions]');
-  if (button) openAnswerMode(button.dataset.questionRun, button, button.dataset.viewQuestions);
 });

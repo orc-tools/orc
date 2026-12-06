@@ -71,6 +71,10 @@ LOOKUP_RETRY_SECONDS = 2.0
 # run moves on to another one.
 SAVED_LINK = ".transcript-%s.jsonl"
 SAVED_TRANSCRIPT = SAVED_LINK + ".gz"
+# Apps whose conversations Orc imports, by the name a session history entry
+# records them under, and the divider between that conversation and Orc's.
+IMPORT_SOURCES = {"t3code": "t3code"}
+IMPORTED_DIVIDER = "Imported from %s. New messages continue in a fresh session"
 RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,200}\Z")
 SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{7,127}\Z")
 COMMAND_NAME = re.compile(r"<command-name>\s*(/?[^<\s]+)\s*</command-name>")
@@ -1849,9 +1853,14 @@ def _history_transcript(entry, run_dir=None):
     retained = entry.get("retainedTranscript")
     if isinstance(retained, str) and retained:
         candidate = Path(retained)
+        # A conversation imported from another app is kept in the format
+        # of the agent whose reader parses it, which can differ from its own.
+        reader_harness = entry.get("transcriptFormat")
+        if reader_harness not in ("claude", "codex"):
+            reader_harness = prev_harness
         try:
             if candidate.is_file() and candidate.stat().st_size > 0:
-                return prev_harness, candidate
+                return reader_harness, candidate
         except OSError:
             pass
     if prev_harness in ("claude", "codex"):
@@ -1904,15 +1913,17 @@ def _history_items(meta, superseded, current_path=None, harness_run_dir=None):
             and target_account != entry.get("claudeAccount")
         )
         token = entry.get("token") or str(pos)
+        imported_from = entry.get("importedFrom")
         divider = {
             "id": "switch:%s" % token,
             "kind": "model-switch",
             "at": entry.get("supersededAt"),
             "harness": target_harness,
-            "text": _switch_divider_text(
-                target_harness, target_model, target_effort,
-                target_account if account_changed else None,
-            ),
+            "text": (IMPORTED_DIVIDER % IMPORT_SOURCES[imported_from]
+                     if imported_from in IMPORT_SOURCES else _switch_divider_text(
+                         target_harness, target_model, target_effort,
+                         target_account if account_changed else None,
+                     )),
         }
         if target_model:
             divider["model"] = target_model

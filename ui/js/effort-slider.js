@@ -146,6 +146,16 @@ class OrcEffortSlider extends HTMLElement {
     this.value = effortControlState().value;
   }
 
+  connectedCallback() {
+    for (const prop of ['selection', 'value', 'ultraAvailable']) {
+      if (Object.prototype.hasOwnProperty.call(this, prop)) {
+        const value = this[prop];
+        delete this[prop];
+        this[prop] = value;
+      }
+    }
+  }
+
   get value() {
     return this.options[Number(this.input.value)][0];
   }

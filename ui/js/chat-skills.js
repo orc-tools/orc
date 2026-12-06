@@ -1,6 +1,8 @@
 // The composer's `/` skill and `@` run pickers, and the pills that mark a
 // skill or a run named in the draft.
 import { esc, presentRun, stateText } from './core.js';
+import { COMMAND, findSkill, foldSkill } from './chat-skills-state.js';
+export { findSkill, skillRefsHtml } from './chat-skills-state.js';
 import { runProject } from './filters.js';
 import { bindHoverCard, hideHoverCard, showHoverCard } from './hover-card.js';
 import { MENTION_PAD, RUN_REF, mentionAt, onRunsChange, padRunRefs, runCardHtml, runMentionsIn, runRefIn, searchRuns, unpadRunRefs } from './run-refs.js';
@@ -33,29 +35,8 @@ function caretBounds(area) {
   return bounds;
 }
 
-// Trailing sentence punctuation is not part of the name: "run /orc:review."
-const COMMAND = /(?<=^|\s)\/([\w:.-]*\w)(?=[.,!?;:)]*(?:\s|$))/g;
 // A command written inside backticks is text the user quoted, not a skill.
 const namesCommand = text => matchesOutsideCode(text, COMMAND).length > 0;
-
-// Plugin skills are named `orc:review`, but people type `orc-review`.
-const fold = text => text.toLowerCase().replaceAll(':', '-');
-
-export function findSkill(skills, name) {
-  if (!skills || !name) return null;
-  const exact = skills.find(skill => skill.name === name);
-  if (exact) return exact;
-  const folded = skills.filter(skill => fold(skill.name) === fold(name));
-  return folded.length === 1 ? folded[0] : null;
-}
-
-// Wraps each command in already-escaped text that names a known skill.
-export function skillRefsHtml(html, lookup) {
-  return html.replace(COMMAND, (command, name) => {
-    const skill = lookup(name);
-    return skill ? `<span class="chat-skill-ref" data-skill-ref="${esc(skill.name)}" tabindex="0">${command}</span>` : command;
-  });
-}
 
 function skillCardHtml(skill, name) {
   const label = `/${skill?.name || name}`;
@@ -202,7 +183,7 @@ const RUN_TYPED = /(?:^|\s)@((?:[^\s@][^\n@]{0,99})?)$/;
 // only finds and marks runs, as a plan's boxes do; `surface` is the
 // positioned box that holds the pills and the popup when it is not the
 // composer's `.newconv-prompt`.
-export function bindChatSkills(area, source, { onCatalog, skills: findsSkills = true, ownRun: own, surface: holder } = {}) {
+export function bindChatSkills(area, source, { onCatalog, skills: findsSkills = true, ownRun: own, surface: holder, registerKeydown = null } = {}) {
   const getUrl = typeof source === 'function' ? source : () => `/api/runs/${encodeURIComponent(source)}/skills`;
   // The run whose chat this is has nothing to gain from naming itself.
   const ownRun = own ?? (typeof source === 'string' ? source : '');
@@ -276,7 +257,7 @@ export function bindChatSkills(area, source, { onCatalog, skills: findsSkills = 
     // Typing on past a finished `@Title` is the message, not a search.
     const done = !skill && mentionAt(before, start + 1, mentioned);
     if (done && typed[1].length > done.title.length) return null;
-    return skill ? { kind: 'skills', term: fold(skill[1]), start } : { kind: 'runs', term: typed[1], start };
+    return skill ? { kind: 'skills', term: foldSkill(skill[1]), start } : { kind: 'runs', term: typed[1], start };
   };
   const close = () => {
     popup.hidden = true;
@@ -320,14 +301,14 @@ export function bindChatSkills(area, source, { onCatalog, skills: findsSkills = 
     }
     const term = typed.term;
     const rank = skill => {
-      const name = fold(skill.name);
+      const name = foldSkill(skill.name);
       if (name === term) return 0;
       if (name.startsWith(term)) return 1;
       if (name.includes(term)) return 2;
       return 3;
     };
     matches = (catalog || [])
-      .filter(skill => fold(`${skill.name} ${skill.description}`).includes(term))
+      .filter(skill => foldSkill(`${skill.name} ${skill.description}`).includes(term))
       .sort((a, b) => rank(a) - rank(b));
     show('skills', matches.map((skill, index) => `<li id="${idPrefix}-skill-${index}" role="option" aria-selected="false">
       <strong>/${esc(skill.name)}</strong><span title="${esc(skill.description || '')}">${esc(skill.description || 'Choose this skill and describe what you need.')}</span></li>`).join(''),
@@ -428,7 +409,7 @@ export function bindChatSkills(area, source, { onCatalog, skills: findsSkills = 
   const observer = new ResizeObserver(position);
   observer.observe(area);
   signal.addEventListener('abort', () => observer.disconnect(), { once: true });
-  area.addEventListener('keydown', event => {
+  const onKeydown = event => {
     if (popup.hidden || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
     if (event.key === 'Escape') {
       event.preventDefault();
@@ -446,7 +427,9 @@ export function bindChatSkills(area, source, { onCatalog, skills: findsSkills = 
       event.stopImmediatePropagation();
       select((active + (event.key === 'ArrowDown' ? 1 : -1) + matches.length) % matches.length);
     }
-  });
+  };
+  if (registerKeydown) registerKeydown(onKeydown);
+  else area.addEventListener('keydown', onKeydown);
   // Keep focus on the draft so a pointer selection survives its blur handler.
   popup.addEventListener('pointerdown', event => event.preventDefault());
   const indexOf = event => [...list.children].indexOf(event.target.closest('[role="option"]'));

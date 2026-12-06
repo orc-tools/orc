@@ -105,6 +105,13 @@ def _idle(process):
     return len(ancestors) == 1 and ancestors[0].get("pid") == child.get("pid")
 
 
+def _is_dev_log_tail(window, process):
+    """Fallback for pre-existing dev server log tabs opened before logTabs existed."""
+    return (window.get("label") == "dev server"
+            and isinstance(process, dict)
+            and ((process.get("foreground") or {}).get("name") or "").lower() == "tail")
+
+
 class RexProvider:
     id = "rex"
     panel = PANEL
@@ -467,6 +474,18 @@ class RexProvider:
                 raise RexCommandUnconfirmed(str(error), window, block) from error
         return window, block
 
+    def _remember_log_tab(self, scope, window_id):
+        if not window_id:
+            return
+        with self.lock:
+            entry = self._registry()["scopes"].get(scope)
+            if not entry:
+                return
+            log_tabs = entry.setdefault("logTabs", [])
+            if window_id not in log_tabs:
+                log_tabs.append(window_id)
+                self._save_registry()
+
     def ensure_log_tab(self, scope, cwd, log_path, label, workspace_label=None, project=None):
         """A tab following `log_path`, such as a dev server's log, opened once
         per workspace and behind the tab on screen: Orc keeps running the
@@ -477,12 +496,14 @@ class RexProvider:
             view = self.views.get(session_id) or {}
             found = next((window for window in view.get("windows") or [] if window.get("label") == label), None)
         if found:
+            self._remember_log_tab(scope, found["window_id"])
             return found["window_id"], _window_block(found)
         control = self._require()
         try:
             window, block = self._new_window(control, session_id, cwd, label, focus=False)
         except rex_api.RexError as error:
             raise RexProviderError(str(error)) from error
+        self._remember_log_tab(scope, window)
         self._changed()
         try:
             control.block("write", session_id, block, {"data": "tail -n 2000 -F %s\r" % _quote(log_path)})
@@ -583,21 +604,31 @@ class RexProvider:
         if entry:
             self.close_workspace(entry["sessionId"])
 
-    def busy(self, tab_id=None, workspace_id=None):
+    def busy(self, tab_id=None, workspace_id=None, *, ignore_log_tabs=False):
         """Whether a terminal of the tab, or of any tab in the workspace, runs
         something besides its shell. True when Rex cannot say."""
         try:
             control = self._require(start=False)
+            log_tabs = set()
             if workspace_id:
                 session_id = workspace_id
                 with self.lock:
                     windows = list((self.views.get(workspace_id) or {}).get("windows") or [])
+                    if ignore_log_tabs:
+                        entry = next((e for e in self._registry()["scopes"].values()
+                                      if isinstance(e, dict) and e.get("sessionId") == workspace_id), None)
+                        log_tabs = set((entry or {}).get("logTabs") or ())
             else:
                 session_id, window = self._owner(tab_id)
                 windows = [window]
             for window in windows:
+                if ignore_log_tabs and window.get("window_id") in log_tabs:
+                    continue
                 for block in _blocks(window):
-                    if not _idle(control.block("process", session_id, block["block_id"])):
+                    proc = control.block("process", session_id, block["block_id"])
+                    if not _idle(proc):
+                        if ignore_log_tabs and workspace_id and not log_tabs and _is_dev_log_tail(window, proc):
+                            continue
                         return True
         except (rex_api.RexError, run_terminal.ProviderError, KeyError):
             return True
@@ -655,13 +686,20 @@ class RexProvider:
     # Rex.app.
 
     def open_app(self, workspace_id, tab_id=None):
-        """Shows a workspace in Rex.app, on `tab_id` or its active tab."""
+        """Shows a workspace in Rex.app, on `tab_id` or its active tab, and
+        hands that terminal's size to Rex.app: Orc's panel stops sizing it
+        until someone types there again."""
         control = self._require()
         if tab_id:
             try:
                 control.call("session.focus_window", {"session_id": workspace_id, "window_id": tab_id})
             except rex_api.RexError as error:
                 raise RexProviderError(str(error)) from error
+        block = self._shown_block(workspace_id, tab_id)
+        with self.lock:
+            shell = self.client_shell
+        if shell and block:
+            shell.yield_block(workspace_id, block)
         suffix = workspace_id.split(":", 1)[-1]
         script = ('tell application id "%s"\n activate\n show (first session whose id ends with "%s")\nend tell'
                   % (rex_api.BUNDLE_ID, suffix.replace('"', "")))
@@ -671,6 +709,26 @@ class RexProvider:
             raise RexProviderError("Rex.app did not open: %s" % error) from error
         if done.returncode:
             raise RexProviderError("Rex.app did not open: %s" % (done.stderr.strip() or done.returncode))
+
+
+    def _shown_block(self, session_id, tab_id=None):
+        """The block Rex.app shows for a session: `tab_id`'s, else the active tab's."""
+        with self.lock:
+            view = self.views.get(session_id) or {}
+        windows = view.get("windows") or []
+        wanted = tab_id or view.get("active_window_id")
+        window = next((item for item in windows if item["window_id"] == wanted), None)
+        return _window_block(window) if window else None
+
+    def block_owner(self, session_id, block_id):
+        """The client that sizes a block, as Rex's view of its session says, or None."""
+        with self.lock:
+            view = self.views.get(session_id) or {}
+        for window in view.get("windows") or []:
+            for block in _blocks(window):
+                if block["block_id"] == block_id:
+                    return block.get("owner")
+        return None
 
 
 def _attach(control, session_id):
@@ -715,6 +773,9 @@ class RexClient:
         self.session_id = None
         self.block_id = None
         self.owned = False
+        # Blocks Rex.app holds: the panel shows them but leaves their size to
+        # Rex.app until someone types in the panel.
+        self.yielded = set()
         self.stream = None
         # Output is dropped while a tab's screen is first read, which holds it.
         self.loading = False
@@ -773,7 +834,17 @@ class RexClient:
 
     def owner_changed(self, owner):
         control = self.rex.control
-        self.owned = control is not None and owner == control.client_id
+        mine = control is not None and owner == control.client_id
+        with self.lock:
+            self.owned = mine
+            if owner and not mine and self.block_id is not None:
+                self.yielded.add(self.block_id)
+
+    def yield_block(self, session_id, block_id):
+        """Leaves a block's size to Rex.app, which is showing it."""
+        with self.lock:
+            self.yielded.add(block_id)
+        self.work.put(("disown", session_id, block_id))
 
     # The worker.
 
@@ -802,6 +873,8 @@ class RexClient:
         someone used wins, as in Rex itself."""
         if self.block_id is None:
             return
+        with self.lock:
+            self.yielded.discard(self.block_id)
         if not self.owned:
             control.call("session.own_block", {"session_id": self.session_id, "block_ids": [self.block_id],
                                                "mode": "take"})
@@ -810,8 +883,21 @@ class RexClient:
         control.block("resize", self.session_id, self.block_id, {"columns": cols, "rows": rows})
 
     def _resize(self):
-        if self.block_id is not None:
+        """Sizes the terminal to the panel, unless Rex.app holds it: a panel
+        that only re-fits is not someone using it, so that size waits for
+        the next keystroke."""
+        with self.lock:
+            held = self.block_id in self.yielded
+        if self.block_id is not None and not held:
             self._take(self._control())
+
+    def _disown(self, session_id, block_id):
+        with self.lock:
+            mine = self.owned and (session_id, block_id) == (self.session_id, self.block_id)
+            if mine:
+                self.owned = False
+        if mine:
+            self._control().call("session.disown_block", {"session_id": session_id, "block_ids": [block_id]})
 
     def _write(self, data):
         if self.block_id is None:
@@ -834,7 +920,13 @@ class RexClient:
             self._show(RESET + b"\r\n  No Rex tab is open here.\r\n")
             return
         control = self._control()
-        self._take(control)
+        owner = self.rex.block_owner(*target)
+        with self.lock:
+            if owner and owner != control.client_id:
+                self.yielded.add(target[1])
+            held = target[1] in self.yielded
+        if not held:
+            self._take(control)
         ready = threading.Event()
         with self.lock:
             self.loading = True

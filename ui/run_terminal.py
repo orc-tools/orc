@@ -64,6 +64,18 @@ def shell_indexes(run_id):
                       if owner == run_id and isinstance(index, int) and shell.proc.poll() is None)
 
 
+def shell_owners():
+    """Run IDs that currently have at least one open built-in shell."""
+    if _HOST_DIR:
+        reply = _rpc({"op": "owners"}, start=False)
+        if reply and reply.get("ok"):
+            return list(reply.get("owners") or [])
+        return []
+    with _SHELL_LOCK:
+        return sorted({owner for (owner, index), shell in _SHELLS.items()
+                       if isinstance(index, int) and shell.proc.poll() is None})
+
+
 def accept_key(key: str) -> str:
     digest = hashlib.sha1((key + WS_GUID).encode()).digest()
     return base64.b64encode(digest).decode()
@@ -579,6 +591,26 @@ def shell_busy(run_id, index):
     return bool(shell and shell.proc.poll() is None and shell.busy())
 
 
+def any_shell_busy(run_id):
+    """Whether any built-in shell for `run_id` has a foreground command running."""
+    indexes = shell_indexes(run_id)
+    if not indexes:
+        return False
+    for index in indexes:
+        if _use_host(index):
+            reply = _rpc({"op": "busy", "owner": run_id, "index": index}, start=False)
+            if not reply or not reply.get("ok"):
+                return True
+            if reply.get("busy"):
+                return True
+        else:
+            with _SHELL_LOCK:
+                shell = _SHELLS.get((run_id, index))
+            if shell and shell.proc.poll() is None and shell.busy():
+                return True
+    return False
+
+
 def close_terminal(run_id, index=1):
     if _use_host(index):
         reply = _rpc({"op": "close", "owner": run_id, "index": index}, start=False)
@@ -588,6 +620,15 @@ def close_terminal(run_id, index=1):
     if shell:
         shell.close()
     return shell is not None
+
+
+def close_run_terminals(run_id):
+    """Close every open built-in shell for `run_id` and return how many closed."""
+    closed = 0
+    for index in shell_indexes(run_id):
+        if close_terminal(run_id, index):
+            closed += 1
+    return closed
 
 
 def close_all():

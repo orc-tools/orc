@@ -482,3 +482,120 @@ label.qa-url { cursor: text; }
 @media (max-width: 720px) {
   .text-stage[open] { inset: 0; border: 0; border-radius: 0; }
 }
+
+/* ---------- API tab: requests from the app's spec, sent from a form ---------- */
+.qa-kind.api { color: var(--orc-cyan-text); }
+.qa-api { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--bg); }
+.qa-api[hidden] { display: none; }
+.api-address:focus-within { border-color: var(--accent); }
+/* The method reads as text, as in the mockup: no box and no arrow. */
+.api-method-pick { flex: none; appearance: none; -webkit-appearance: none; font: 600 12px var(--orc-font-mono); color: var(--heading); background: none;
+  border: 0; padding: 0 8px 0 0; margin: 0; border-right: 1px solid var(--qa-line); border-radius: 0; height: 18px; line-height: 18px;
+  cursor: var(--orc-cursor-pointer, pointer); }
+.api-method-pick:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.api-host { color: var(--heading); flex: none; }
+.api-path { flex: 1 1 auto; width: 0; min-width: 0; font: inherit; color: var(--muted-strong); background: none; border: 0; padding: 0; margin: 0; outline: none; }
+.api-path:focus { color: var(--heading); }
+.api-target { display: inline-flex; align-items: center; flex: none; height: 30px; padding: 3px; border-radius: 8px; background: var(--code); border: 1px solid var(--qa-line); }
+.api-target button { border: 0; background: none; color: var(--muted-strong); font-size: 12px; font-weight: 550; line-height: 20px; padding: 0 10px; border-radius: 5px; }
+.api-target button[aria-pressed="true"] { background: var(--chip); color: var(--heading); }
+.api-target button:disabled { opacity: .5; }
+.api-askbar { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 14px 14px 12px; border-bottom: 1px solid var(--qa-line); }
+.api-ask { display: flex; align-items: center; gap: 8px; margin: 0; }
+.api-ask-field { flex: 1; min-width: 0; height: 34px; padding: 0 12px; border-radius: 8px; background: var(--code); border: 1px solid var(--border);
+  color: var(--heading); font: inherit; font-size: 13px; outline: none; }
+.api-ask-field::placeholder { color: var(--placeholder); }
+.api-ask-field:focus { border-color: var(--accent); }
+.api-model { height: 34px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--panel); color: var(--text); font: inherit; font-size: 12.5px; }
+.api-ask .qa-btn { height: 34px; }
+.api-filled { margin: 0 2px; font-size: 12px; color: var(--muted-strong); }
+.api-filled b { color: var(--heading); font-weight: 600; }
+.api-filled.bad { color: var(--orc-red-text); }
+.api-main { flex: 1; min-height: 0; display: flex; }
+.api-list { width: 288px; flex: none; border-right: 1px solid var(--qa-line); padding: 14px 10px; display: flex; flex-direction: column; gap: 10px; min-height: 0; overflow: auto; }
+.api-find { display: flex; align-items: center; gap: 8px; height: 30px; margin: 0 4px; padding: 0 10px; border-radius: 8px; background: var(--code);
+  border: 1px solid var(--qa-line); color: var(--muted-strong); flex: none; }
+.api-find:focus-within { border-color: var(--accent); }
+.api-find input { flex: 1; min-width: 0; border: 0; background: none; padding: 0; color: var(--heading); font: inherit; font-size: 12.5px; outline: none; }
+.api-find input::placeholder { color: var(--placeholder); }
+.api-find svg, .api-group svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+.api-from { margin: 0 6px; font-size: 11.5px; color: var(--muted-strong); line-height: 1.45; overflow-wrap: anywhere; }
+.api-from .bad { color: var(--orc-red-text); }
+.api-groups, .api-reqs { list-style: none; margin: 0; padding: 0; }
+.api-reqs { margin-bottom: 6px; }
+.api-group { width: 100%; display: flex; align-items: center; gap: 6px; padding: 5px 6px; border: 0; border-radius: 6px; background: none; color: var(--heading);
+  font: inherit; font-weight: 600; font-size: 12.5px; text-align: left; }
+.api-group svg { width: 12px; height: 12px; color: var(--muted-strong); }
+.api-group-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.api-count { margin-left: auto; color: var(--muted-strong); font-weight: 500; font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.api-req { width: 100%; display: flex; align-items: baseline; gap: 4px; padding: 5px 8px 5px 24px; border: 0; border-radius: 6px; background: none;
+  color: var(--text); font: inherit; font-size: 12.5px; text-align: left; }
+.api-req:hover, .api-group:hover { background: var(--chip); }
+.api-req.on { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--heading); font-weight: 550; }
+.api-req-name { min-width: 0; overflow-wrap: anywhere; }
+/* Methods stay neutral: green, yellow and red mean a status in Orc. */
+.api-method { font-family: var(--orc-font-mono); font-size: 10.5px; font-weight: 700; letter-spacing: .02em; width: 44px; flex: none; color: var(--muted-strong); }
+.api-req.on .api-method { color: var(--heading); }
+.api-none { padding: 6px; font-size: 12px; color: var(--muted-strong); }
+.api-showall { margin: 4px 6px; font-size: 12px; }
+.api-folder-form { margin: 0 6px; display: flex; flex-direction: column; gap: 8px; font-size: 11.5px; color: var(--muted-strong); }
+.api-folder-form label { display: flex; flex-direction: column; gap: 6px; }
+.api-folder-form input { height: 30px; padding: 0 10px; border-radius: 6px; background: var(--code); border: 1px solid var(--qa-line); color: var(--heading); font-size: 12px; }
+.api-folder-form div { display: flex; gap: 6px; }
+.api-work { flex: 1; min-width: 0; min-height: 0; padding: 18px 24px 20px; display: flex; flex-direction: column; gap: 16px; overflow: auto; }
+.api-title { margin: 0; display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.api-title h2 { margin: 0; font-size: 15px; font-weight: 650; color: var(--heading); }
+.api-title p { margin: 0; font-size: 12.5px; color: var(--muted-strong); }
+.api-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--qa-line); flex: none; }
+.api-tabs button { border: 0; background: none; padding: 6px 10px 8px; font-size: 12.5px; font-weight: 550; color: var(--muted-strong);
+  border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.api-tabs button[aria-selected="true"] { color: var(--heading); border-bottom-color: var(--accent); }
+.api-tabs span { color: var(--muted-strong); font-weight: 500; font-variant-numeric: tabular-nums; margin-left: 3px; }
+.api-tabpanel { margin-top: -4px; display: flex; flex-direction: column; gap: 12px; }
+.api-fields { display: grid; grid-template-columns: 150px minmax(0, 300px) minmax(0, 1fr); gap: 8px 12px; align-items: center; }
+.api-fields label { font-size: 12px; color: var(--heading); overflow-wrap: anywhere; }
+.api-input { height: 30px; min-width: 0; padding: 0 10px; border-radius: 6px; background: var(--code); border: 1px solid var(--qa-line);
+  font-size: 12px; color: var(--heading); outline: none; }
+.api-input::placeholder { color: var(--placeholder); }
+.api-input:focus { border-color: var(--accent); }
+.api-input.filled { border-color: color-mix(in srgb, var(--accent) 60%, var(--border)); }
+.api-input-hint { font-size: 12px; color: var(--muted-strong); }
+.api-fields small, .api-hrow small, .api-addsecret small { font-size: 12px; color: var(--muted-strong); }
+.api-hrows { display: grid; grid-template-columns: 16px 170px minmax(0, 300px) minmax(0, 1fr); gap: 8px 12px; align-items: center; }
+.api-hrow { display: contents; }
+.api-hrow.off > :not(.api-tick):not(small) { opacity: .55; }
+.api-tick { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+.api-secret-value { display: flex; align-items: center; gap: 8px; overflow: hidden; white-space: nowrap; color: var(--muted-strong); }
+.api-secret { font-family: var(--orc-font-sans); font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 4px; background: var(--chip); color: var(--heading); }
+.api-blank { display: flex; align-items: center; color: var(--placeholder); }
+.api-addsecret { grid-column: 2 / -1; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0; }
+.api-addsecret label { display: flex; align-items: center; gap: 8px; font: 12px var(--orc-font-mono); color: var(--heading); }
+.api-bodybar { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--muted-strong); }
+.api-bodybar .api-target { margin-left: auto; height: 28px; }
+.api-bodybar .api-target button { line-height: 18px; }
+.api-json { min-height: 140px; resize: vertical; padding: 12px 14px; border-radius: 8px; background: var(--code); border: 1px solid var(--qa-line);
+  color: var(--heading); font-size: 12px; line-height: 1.6; outline: none; }
+.api-json:focus { border-color: var(--accent); }
+.api-quiet { margin: 0; font-size: 12.5px; color: var(--muted-strong); }
+.api-answer-head { display: flex; align-items: baseline; gap: 10px; font-size: 12.5px; color: var(--muted-strong); font-variant-numeric: tabular-nums; flex: none; }
+.api-answer-head b { font-weight: 650; }
+.api-answer-head b.ok { color: var(--orc-green-text); }
+.api-answer-head b.bad { color: var(--orc-red-text); }
+.api-answer-head h3 { margin: 0 6px 0 0; font-size: 10.5px; text-transform: uppercase; letter-spacing: .07em; color: var(--muted-strong); font-weight: 600; }
+.api-answer-head .qa-inline-link { margin-left: auto; }
+/* As tall as the answer, up to the space left; a long one scrolls inside. */
+.api-answer { flex: 0 1 auto; min-height: 64px; margin: -8px 0 0; padding: 14px 16px; border-radius: 8px; background: var(--qa-tail);
+  border: 1px solid var(--qa-line); font: 12px/1.7 var(--orc-font-mono); color: var(--text); overflow: auto; white-space: pre; }
+.api-answer.none { flex: none; min-height: 0; font: 12.5px/1.5 var(--orc-font-sans); color: var(--muted-strong); white-space: pre-wrap; }
+.api-answer .k { color: var(--orc-cyan-text); }
+.api-answer .s, .api-answer .n { color: var(--heading); }
+@media (max-width: 760px) {
+  .api-main { flex-direction: column; overflow: auto; }
+  .api-list { width: auto; max-height: 40vh; border-right: 0; border-bottom: 1px solid var(--qa-line); }
+  .api-work { overflow: visible; padding: 16px; }
+  .api-fields { grid-template-columns: minmax(0, 1fr); }
+  .api-hrows { grid-template-columns: 16px minmax(0, 1fr); }
+  .api-hrows small, .api-hrows .api-secret-value, .api-hrows select, .api-hrows [data-header-value], .api-hrows .api-blank { grid-column: 2; }
+  .api-ask { flex-wrap: wrap; }
+  .api-ask-field { flex-basis: 100%; }
+}

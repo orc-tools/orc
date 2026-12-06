@@ -24,21 +24,27 @@ function fractal(size, seed, octaves) {
   const out = new Float32Array(size * size);
   let amplitude = 1, total = 0;
   for (const cells of octaves) {
-    const grid = Array.from({ length: cells * cells }, next);
+    const grid = new Float64Array(cells * cells);
+    for (let i = 0; i < grid.length; i += 1) grid[i] = next();
     for (let y = 0; y < size; y += 1) {
       const gy = y / size * cells, iy = Math.floor(gy), fy = gy - iy, sy = fy * fy * (3 - 2 * fy);
+      const row0 = (iy % cells) * cells, row1 = ((iy + 1) % cells) * cells;
+      const outRow = y * size;
       for (let x = 0; x < size; x += 1) {
         const gx = x / size * cells, ix = Math.floor(gx), fx = gx - ix, sx = fx * fx * (3 - 2 * fx);
-        const at = (i, j) => grid[(j % cells) * cells + (i % cells)];
-        const top = at(ix, iy) + (at(ix + 1, iy) - at(ix, iy)) * sx;
-        const bottom = at(ix, iy + 1) + (at(ix + 1, iy + 1) - at(ix, iy + 1)) * sx;
-        out[y * size + x] += (top + (bottom - top) * sy) * amplitude;
+        const ix0 = ix % cells, ix1 = (ix + 1) % cells;
+        const g00 = grid[row0 + ix0], g10 = grid[row0 + ix1];
+        const g01 = grid[row1 + ix0], g11 = grid[row1 + ix1];
+        const top = g00 + (g10 - g00) * sx;
+        const bottom = g01 + (g11 - g01) * sx;
+        out[outRow + x] += (top + (bottom - top) * sy) * amplitude;
       }
     }
     total += amplitude;
     amplitude *= .5;
   }
-  return out.map(value => value / total);
+  for (let i = 0; i < out.length; i += 1) out[i] /= total;
+  return out;
 }
 
 function paint(size, pixel) {
@@ -46,9 +52,14 @@ function paint(size, pixel) {
   canvas.width = canvas.height = size;
   const ctx = canvas.getContext('2d');
   const image = ctx.createImageData(size, size);
+  const data = image.data;
   for (let i = 0; i < size * size; i += 1) {
     const [r, g, b] = pixel(i);
-    image.data.set([r, g, b, 255], i * 4);
+    const o = i * 4;
+    data[o] = r;
+    data[o + 1] = g;
+    data[o + 2] = b;
+    data[o + 3] = 255;
   }
   ctx.putImageData(image, 0, 0);
   return canvas;
@@ -185,37 +196,57 @@ function texture(canvas, repeat, color = false) {
   return map;
 }
 
+const lumpyCache = new Map();
+
 function lumpy(seed, amount) {
-  const shape = new THREE.SphereGeometry(1, 22, 16);
-  const position = shape.attributes.position;
-  const next = random(seed);
-  const phase = Array.from({ length: 6 }, () => next() * Math.PI * 2);
-  for (let i = 0; i < position.count; i += 1) {
-    const x = position.getX(i), y = position.getY(i), z = position.getZ(i);
-    const swell = 1 + amount * (
-      Math.sin(x * 2.6 + phase[0]) * Math.sin(y * 2.2 + phase[1]) * Math.sin(z * 2.9 + phase[2])
-      + .45 * Math.sin(x * 5.1 + phase[3]) * Math.sin(y * 4.7 + phase[4]) * Math.sin(z * 5.3 + phase[5]));
-    position.setXYZ(i, x * swell, y * swell, z * swell);
+  const cacheKey = `${seed}:${amount}`;
+  let cached = lumpyCache.get(cacheKey);
+  if (!cached) {
+    const shape = new THREE.SphereGeometry(1, 22, 16);
+    const position = shape.attributes.position;
+    const next = random(seed);
+    const phase = Array.from({ length: 6 }, () => next() * Math.PI * 2);
+    for (let i = 0; i < position.count; i += 1) {
+      const x = position.getX(i), y = position.getY(i), z = position.getZ(i);
+      const swell = 1 + amount * (
+        Math.sin(x * 2.6 + phase[0]) * Math.sin(y * 2.2 + phase[1]) * Math.sin(z * 2.9 + phase[2])
+        + .45 * Math.sin(x * 5.1 + phase[3]) * Math.sin(y * 4.7 + phase[4]) * Math.sin(z * 5.3 + phase[5]));
+      position.setXYZ(i, x * swell, y * swell, z * swell);
+    }
+    shape.computeVertexNormals();
+    // Seam and pole vertices are duplicated, so average their normals or the
+    // seam shows as a crease.
+    const normal = shape.attributes.normal;
+    const shared = new Map();
+    for (let i = 0; i < position.count; i += 1) {
+      const key = `${Math.round(position.getX(i) * 1e4)},${Math.round(position.getY(i) * 1e4)},${Math.round(position.getZ(i) * 1e4)}`;
+      if (!shared.has(key)) shared.set(key, []);
+      shared.get(key).push(i);
+    }
+    const sum = new THREE.Vector3();
+    const tmp = new THREE.Vector3();
+    for (const indices of shared.values()) {
+      if (indices.length < 2) continue;
+      sum.set(0, 0, 0);
+      for (const i of indices) sum.add(tmp.fromBufferAttribute(normal, i));
+      sum.normalize();
+      for (const i of indices) normal.setXYZ(i, sum.x, sum.y, sum.z);
+    }
+    cached = {
+      position: position.array,
+      normal: normal.array,
+      uv: shape.attributes.uv.array,
+      index: shape.index.array,
+    };
+    shape.dispose();
+    lumpyCache.set(cacheKey, cached);
   }
-  shape.computeVertexNormals();
-  // Seam and pole vertices are duplicated, so average their normals or the
-  // seam shows as a crease.
-  const normal = shape.attributes.normal;
-  const shared = new Map();
-  for (let i = 0; i < position.count; i += 1) {
-    const key = [position.getX(i), position.getY(i), position.getZ(i)].map(v => Math.round(v * 1e4)).join();
-    if (!shared.has(key)) shared.set(key, []);
-    shared.get(key).push(i);
-  }
-  const sum = new THREE.Vector3();
-  for (const indices of shared.values()) {
-    if (indices.length < 2) continue;
-    sum.set(0, 0, 0);
-    indices.forEach(i => sum.add(new THREE.Vector3().fromBufferAttribute(normal, i)));
-    sum.normalize();
-    indices.forEach(i => normal.setXYZ(i, sum.x, sum.y, sum.z));
-  }
-  return shape;
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(cached.position, 3));
+  geometry.setAttribute('normal', new THREE.BufferAttribute(cached.normal, 3));
+  geometry.setAttribute('uv', new THREE.BufferAttribute(cached.uv, 2));
+  geometry.setIndex(new THREE.BufferAttribute(cached.index, 1));
+  return geometry;
 }
 
 export function createOrc() {

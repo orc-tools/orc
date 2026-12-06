@@ -75,7 +75,8 @@ export function pickSource(sources, wanted) {
 export function logsSummary(sources) {
   const running = sources.filter(source => source.state === 'running').length;
   const failed = sources.filter(source => source.state === 'failed').length;
-  if (!sources.length) return 'No server has written a log yet';
+  // With no logs the page's empty card says so, and the line under the heading stays blank.
+  if (!sources.length) return '';
   return [`${running} running`, failed ? `${failed} failed` : '', 'live'].filter(Boolean).join(' · ');
 }
 // END TESTABLE: server log sources
@@ -84,6 +85,9 @@ export const serverLogsHref = id => `#servers/logs/${encodeURIComponent(id)}`;
 export const runLogsHref = runId => `#servers/logs/run/${encodeURIComponent(runId)}`;
 
 let active = false;
+// True once the first Servers snapshot has arrived, so the page does not call
+// itself empty while it is still loading.
+let loaded = false;
 let sources = [];
 let wanted = null;
 let current = null;
@@ -125,8 +129,13 @@ function renderList() {
   list.innerHTML = groups.size
     ? [...groups].map(([group, rows]) => `<div class="server-logs-group" role="group" aria-label="${esc(group)}">
         <div class="server-logs-group-name">${esc(group)}</div>${rows.map(sourceRow).join('')}</div>`).join('')
-    : `<p class="server-logs-empty">${sources.length ? 'No server matches.' : 'No server has written a log yet. Start one from Servers.'}</p>`;
+    : sources.length ? '<p class="server-logs-empty">No server matches.</p>' : '';
   $('server-logs-summary').textContent = logsSummary(sources);
+  // No server has written a log yet: one card in place of the two empty panes and the search.
+  const none = loaded && !sources.length;
+  $('server-logs-none').hidden = !none;
+  $('server-logs-grid').hidden = none;
+  $('server-logs-search').closest('.servers-search').hidden = none;
 }
 
 function paneHead() {
@@ -251,6 +260,7 @@ async function refreshList() {
     const snapshot = await response.json();
     if (listRequest !== request || !active) return;
     sources = serverLogSources(snapshot);
+    loaded = true;
     const kept = current && sources.find(source => source.id === current.id);
     pick(kept || pickSource(sources, wanted));
     $('server-logs-error').textContent = '';
@@ -275,7 +285,12 @@ function build(view) {
       <h2 id="server-logs-heading" tabindex="-1">Server logs</h2><p id="server-logs-summary" class="servers-note"></p></div>
     <div class="servers-header-actions"><label class="servers-search"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg><input id="server-logs-search" type="search" placeholder="Search servers…" aria-label="Search servers" autocomplete="off" spellcheck="false"></label></div></header>
     <p id="server-logs-error" class="servers-note" role="status"></p>
-    <div class="server-logs-grid">
+    <section id="server-logs-none" class="servers-section servers-empty-state" aria-labelledby="server-logs-none-title" hidden>
+      <div class="servers-empty-lead"><div><h3 id="server-logs-none-title">No server logs yet</h3>
+        <p>A dev server's output is kept here from the moment it starts, so you can still read it after it stops. Start one from Servers and it joins this list.</p></div>
+        <a class="settings-btn-inline servers-primary" href="#servers">Open Servers</a></div>
+    </section>
+    <div id="server-logs-grid" class="server-logs-grid">
       <nav id="server-logs-list" class="server-logs-list" aria-label="Servers with logs"></nav>
       <section class="server-logs-pane" aria-labelledby="server-logs-title">
         <div id="server-logs-head" class="server-logs-head" hidden><div class="server-logs-head-text"><h3 id="server-logs-title"></h3><p id="server-logs-meta"></p></div>

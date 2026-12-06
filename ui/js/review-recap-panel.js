@@ -6,7 +6,7 @@
 
 import { $, CHAT_KEY, esc, fileUrl } from './core.js';
 import { closeSidePanelSheet } from './panel-navigation.js';
-import { reviewTabAvailable, reviewTabHref } from './pr-review-card.js';
+import { reviewTabAvailable, reviewTabHref } from './pr-review-state.js';
 
 const POSTED = { REQUEST_CHANGES: 'Changes requested', COMMENT: 'Commented', APPROVE: 'Approved' };
 const OPEN_STATUSES = ['awaiting-gate', 'running'];

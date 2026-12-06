@@ -53,7 +53,16 @@ _TITLE = re.compile(r"^#\s+\S")
 _FRONT_MATTER = re.compile(r"\A---\s*\n.*?\n---\s*(?:\n|\Z)", re.S)
 _IMAGE = re.compile(r"!\[([^\]]*)\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 _LINK = re.compile(r"(?<!!)\[([^\]]*)\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
+_LINK_WITH_TITLE = re.compile(r"(?<!!)\[([^\]]*)\]\(([^)\s]+)(\s+\"[^\"]*\")?\)")
 _WORD = re.compile(r"[^\W_]+(?:['’.-][^\W_]+)*")
+_HTML_PAGE = re.compile(r"\.html?$", re.I)
+ORC_OWNED_HTML = frozenset({
+    "clarification/clarification.html", "plan.html",
+    "planning/planning.html", "mvp/mvp.html",
+    "review.html", "audit.html", "build-review.html", "qa-review.html",
+    "recap/recap.html", "review/recap.html", "present/present.html", "ship/ship.html",
+    "pr-comments.html", "notion-comments.html",
+})
 
 
 def _outline(text):
@@ -265,6 +274,91 @@ def check(text, run_dir=None):
     return problems
 
 
+def _held(root, base, target, *, must_exist=True):
+    """Resolve a local link target inside `root` from `base`, or None."""
+    path = target.split("?")[0].split("#")[0]
+    if not _local(target) or not path:
+        return None
+    real = os.path.realpath(os.path.join(base, path))
+    if not real.startswith(root + os.sep):
+        return None
+    if must_exist and not os.path.isfile(real):
+        return None
+    return real
+
+
+def html_pages(text, run_dir, *, must_exist=True):
+    """Local HTML pages linked from a plan's prose, in reading order, as
+    paths relative to `run_dir`. Fenced blocks, paths outside `run_dir`,
+    Orc's own lifecycle HTML pages, `## Mockup` sections, and pages under
+    `planning/mockups/` are excluded."""
+    root = os.path.realpath(run_dir)
+    base = os.path.join(root, "planning")
+    _title, intro, sections = _outline(_FRONT_MATTER.sub("", text))
+    chunks = [intro] + [body for key, _name, body in sections if key != "mockup"]
+    found, seen = [], set()
+    for chunk in chunks:
+        if not chunk:
+            continue
+        prose = _fences(chunk)[0]
+        for _label, target in _LINK.findall(prose):
+            path = target.split("?")[0].split("#")[0]
+            if not _HTML_PAGE.search(path):
+                continue
+            real = _held(root, base, target, must_exist=must_exist)
+            if real is None:
+                continue
+            rel = os.path.relpath(real, root).replace(os.sep, "/")
+            lower = rel.lower()
+            if lower in ORC_OWNED_HTML or lower.startswith("planning/mockups/") or rel in seen:
+                continue
+            seen.add(rel)
+            found.append(rel)
+    return found
+
+
+def rewrite_html_page(text, run_dir, old_rel, new_rel):
+    """Rewrite prose Markdown links that resolve to `old_rel` inside `run_dir`
+    to point at `new_rel`, keeping prefixes, queries, fragments, titles, YAML
+    front matter, and fenced code blocks intact."""
+    root = os.path.realpath(run_dir)
+    base = os.path.join(root, "planning")
+    front = _FRONT_MATTER.match(text)
+    head = front.group(0) if front else ""
+    body = text[len(head):]
+    new_name = os.path.basename(new_rel)
+
+    def _replace(match):
+        label, target, title_part = match.group(1), match.group(2), match.group(3) or ""
+        path_part = target.split("?")[0].split("#")[0]
+        suffix = target[len(path_part):]
+        real = _held(root, base, target, must_exist=False)
+        if real is not None and os.path.relpath(real, root).replace(os.sep, "/") == old_rel:
+            if "/" in path_part:
+                new_path_part = path_part.rsplit("/", 1)[0] + "/" + new_name
+            else:
+                new_path_part = new_name
+            return f"[{label}]({new_path_part}{suffix}{title_part})"
+        return match.group(0)
+
+    fence = ""
+    out = []
+    for row in body.splitlines(keepends=True):
+        stripped = row.rstrip("\r\n")
+        mark = _FENCE.match(stripped)
+        if mark and not fence:
+            fence = mark.group(1)[0]
+            out.append(row)
+        elif mark and fence == mark.group(1)[0] and not stripped.strip().strip(fence):
+            fence = ""
+            out.append(row)
+        elif fence:
+            out.append(row)
+        else:
+            out.append(_LINK_WITH_TITLE.sub(_replace, row))
+    return head + "".join(out)
+
+
 def mockups(text, run_dir):
     """The mockups a plan shows, for the run that builds it: each one's label,
     the screen today, the mockup's picture and its HTML, as paths in the run
@@ -272,23 +366,16 @@ def mockups(text, run_dir):
     root = os.path.realpath(run_dir)
     base = os.path.join(root, "planning")
 
-    def held(target):
-        path = target.split("?")[0].split("#")[0]
-        if not _local(target) or not path:
-            return None
-        real = os.path.realpath(os.path.join(base, path))
-        return real if real.startswith(root + os.sep) and os.path.isfile(real) else None
-
     found = []
     _title, _intro, sections = _outline(_FRONT_MATTER.sub("", text))
     for key, _name, body in sections:
         if key != "mockup":
             continue
-        pages = [path for path in (held(target) for _text, target in _LINK.findall(body))
+        pages = [path for path in (_held(root, base, target) for _text, target in _LINK.findall(body))
                  if path and path.endswith(".html")]
         today = None
         for _alt, target in _IMAGE.findall(body):
-            path = held(target)
+            path = _held(root, base, target)
             if path is None:
                 continue
             if "/shots/before/" in path.replace(os.sep, "/"):

@@ -30,7 +30,10 @@ MAX_ARGUMENTS = 16 * 1024
 
 STEPS_FILE = "qa/steps.json"
 RESULTS_FILE = "qa/results.json"
-KINDS = ("page", "command", "mcp")
+KINDS = ("page", "command", "mcp", "api")
+# The methods an API step may name; the API tab sends the same ones.
+API_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")
+MAX_API_QUERY = 40
 # Where the steps came from: the pull request's own QA section, or the diff
 # when it had none, which the QA window says above the steps.
 SOURCES = ("pr-body", "diff")
@@ -205,6 +208,8 @@ def _step(raw, number, taken):
         if re.search(r"[\x00-\x08\x0a-\x1f\x7f]", command):
             raise QaError("%s: command must be one line" % where)
         step["command"] = command
+    elif kind == "api":
+        step["api"] = _api_request(raw.get("api"), where)
     else:
         call = raw.get("mcp")
         if not isinstance(call, dict):
@@ -220,6 +225,33 @@ def _step(raw, number, taken):
             raise QaError("%s: mcp.path must start with one /" % where)
         step["mcp"] = {"tool": tool, "arguments": arguments, **({"path": path} if path else {})}
     return step
+
+
+def _api_request(call, where):
+    """An API step's request: method, path, query and body, as the API tab
+    opens it. Headers stay out: sign-in comes from the person's Secrets."""
+    if not isinstance(call, dict):
+        raise QaError("%s: api must be an object with a method and a path" % where)
+    method = str(call.get("method") or "GET").upper()
+    if method not in API_METHODS:
+        raise QaError("%s: api.method must be one of %s" % (where, ", ".join(API_METHODS)))
+    path = call.get("path")
+    if not root_relative(path) or len(path) > MAX_COMMAND:
+        raise QaError("%s: api.path must start with one / and name a route in the app" % where)
+    query = call.get("query", {})
+    if not isinstance(query, dict) or len(query) > MAX_API_QUERY or not all(
+            isinstance(key, str) and key and isinstance(value, (str, int, float, bool)) for key, value in query.items()):
+        raise QaError("%s: api.query must map names to values" % where)
+    request = {"method": method, "path": path}
+    if query:
+        request["query"] = {key: value if isinstance(value, str) else json.dumps(value) for key, value in query.items()}
+    if "body" in call and call["body"] is not None:
+        if method in ("GET", "HEAD"):
+            raise QaError("%s: a %s request has no body" % (where, method))
+        if len(json.dumps(call["body"])) > MAX_ARGUMENTS:
+            raise QaError("%s: api.body is too large" % where)
+        request["body"] = call["body"]
+    return request
 
 
 def validate(document):
@@ -364,6 +396,10 @@ def step_hash(step):
     """What a result was recorded against. A step that is rewritten loses its
     result: the verdict was about other words."""
     fields = {key: step.get(key) for key in ("kind", "title", "do", "expect", "path", "command", "mcp")}
+    if step.get("api") is not None:
+        # Only API steps carry it, so older steps keep the hash their result
+        # was recorded against.
+        fields["api"] = step["api"]
     if step.get("group") == EDGE:
         # Only edge cases carry these, so a QA step keeps the hash its
         # result was recorded against before groups existed.

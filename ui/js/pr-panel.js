@@ -5,20 +5,23 @@
 // (ui/run_pull_request.py) and is read-only, because pr_body_edit_blocker
 // refuses the save.
 
-import { chatTabAvailable } from './chat-timeline.js';
+import { chatTabAvailable, mediaReferencePath } from './chat-timeline.js';
 import { revealDiffPanel, chatWorkingOn } from './panel-navigation.js';
 import { resolvePrUrls } from './pr-badge.js';
 import { detailsTag } from './details-tag.js';
 import { formatDuration } from './activity-model.js';
 import { LINEAR_MARK_SVG } from './agent-marks.js';
-import { $, artifactUrl, esc, externalizeLinks, fileUrl, mediaSignature, prPushPending, resolveRelativeUrls, PR_BODY_RE, prBodySlug } from './core.js';
+import { $, artifactUrl, esc, externalizeLinks, fileUrl, mediaSignature, prPushPending, resolveRelativeUrls, runById, prBodySlug } from './core.js';
 import { openRunFile, fileReferenceLines, fileReferencePath } from './files-panel.js';
 import { checksSectionHtml } from './run-checks.js';
 import { agentWorking, isLocalReviewRun, shipMergingButtonHtml, shipMergingLabel } from './run-presentation.js';
 import { loadReviewRecap, openYourReview, reviewRecapParts } from './review-recap-panel.js';
 import { loadPrReview, prDraftFile } from './pr-review-card.js';
 import { rememberGithubPrBody, rememberLocalPrBody } from './pr-body-assets.js';
-import { loadRunDiffFiles } from './assets-panel.js';
+import { openRunAsset } from './secondary-screens.js';
+import { loadRunDiffFiles } from './assets-state.js';
+import { prBodyPaths, prPanelAvailable } from './pr-panel-state.js';
+export { prBodyPaths, prPanelAvailable };
 
 let prPanelShow = () => {};
 export function showPrPanel(run) { return prPanelShow(run); }
@@ -35,19 +38,6 @@ const APPROVED_ICON = '<svg width="11" height="11" viewBox="0 0 24 24" fill="non
 // The same tick inside a chip whose text already says it passed.
 const APPROVED_MARK = APPROVED_ICON.replace('aria-label="Approved" role="img"', 'aria-hidden="true"');
 const ARROW_LEFT_ICON = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-label="receives changes from" role="img"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg>';
-
-export function prBodyPaths(run) {
-  return (run?.files || []).map(file => file.path)
-    .filter(path => path === 'pr-body.md' || PR_BODY_RE.test(path))
-    .sort((a, b) => (a === 'pr-body.md' ? -1 : b === 'pr-body.md' ? 1 : a.localeCompare(b)));
-}
-
-export function prPanelAvailable(run) {
-  // A review's published recap is its result, with or without a PR.
-  if (isLocalReviewRun(run?.meta) && run.meta.review?.resultDigest) return true;
-  return prBodyPaths(run).length > 0 || resolvePrUrls(run?.meta).urls.length > 0
-    || (Array.isArray(run?.meta?.deliveryHistory) && run.meta.deliveryHistory.length > 0);
-}
 
 const PR_BODY_LOCKED_STATUSES = ['merged', 'merged-to-parent', 'cancelled'];
 
@@ -236,24 +226,43 @@ function sanitizePrDom(root, { allowRelative = false } = {}) {
 function bindFileReferences(root, runId, { editable = false, signal } = {}) {
   const decorate = () => {
     root.querySelectorAll('code').forEach(code => {
-      const path = !code.closest('pre, a') && fileReferencePath(code.textContent);
+      const inBlock = code.closest('pre, a');
+      const path = !inBlock && fileReferencePath(code.textContent);
+      const asset = !inBlock && !path && mediaReferencePath(code.textContent);
       if (path) {
         if (code.dataset.fileReference === path) return;
+        code.removeAttribute('data-asset-reference');
         code.dataset.fileReference = path;
         code.setAttribute('role', 'link');
         code.setAttribute('tabindex', '0');
         code.setAttribute('title', 'Open in Files');
         code.setAttribute('contenteditable', 'false');
-      } else if (code.hasAttribute('data-file-reference')) {
-        for (const name of ['data-file-reference', 'role', 'tabindex', 'title', 'contenteditable']) code.removeAttribute(name);
+      } else if (asset) {
+        if (code.dataset.assetReference === asset) return;
+        code.removeAttribute('data-file-reference');
+        code.dataset.assetReference = asset;
+        code.setAttribute('role', 'link');
+        code.setAttribute('tabindex', '0');
+        code.setAttribute('title', 'Open in Assets');
+        code.setAttribute('contenteditable', 'false');
+      } else if (code.hasAttribute('data-file-reference') || code.hasAttribute('data-asset-reference')) {
+        for (const name of ['data-file-reference', 'data-asset-reference', 'role', 'tabindex', 'title', 'contenteditable']) code.removeAttribute(name);
       }
     });
   };
   const activate = event => {
     if (event.type === 'keydown' && event.key !== 'Enter') return;
     const target = event.type === 'keydown' ? document.activeElement : event.target;
-    const code = target?.closest('[data-file-reference]');
+    const code = target?.closest('[data-file-reference], [data-asset-reference]');
     if (!code || !root.contains(code)) return;
+    if (code.hasAttribute('data-asset-reference')) {
+      const asset = mediaReferencePath(code.textContent);
+      if (!asset) return;
+      event.preventDefault();
+      event.stopPropagation();
+      openRunAsset(runById(runId), asset);
+      return;
+    }
     const path = fileReferencePath(code.textContent);
     if (!path) return;
     event.preventDefault();
@@ -945,11 +954,11 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
     const ready = run.meta?.lifecycleVersion === 4 && run.meta.phase === 'ship'
       && run.meta.status === 'awaiting-gate' && paths.length > 0;
     if (!paths.length && !resolvePrUrls(run.meta).urls.length && !isLocalReviewRun(run.meta)) {
-      const note = ['complete', ...PR_BODY_LOCKED_STATUSES].includes(run.meta?.status)
-        ? 'No pull request. This run finished without one.'
-        : 'No pull request yet. The draft will appear here when it is ready, followed by pull request details once published.';
+      const [note, why] = ['complete', ...PR_BODY_LOCKED_STATUSES].includes(run.meta?.status)
+        ? ['No pull request', 'This run finished without one.']
+        : ['No pull request yet', 'Its draft shows here when the run reaches Ship.'];
       const history = deliveryHistoryHtml(run, state);
-      body.innerHTML = `<div class="run-diff-note" role="status"><p>${note}</p></div>${history ? `<div class="pr-content">${history}</div>` : ''}`;
+      body.innerHTML = `<div class="run-diff-note" role="status"><p><strong>${note}</strong></p><p class="run-diff-why">${why}</p></div>${history ? `<div class="pr-content">${history}</div>` : ''}`;
       return;
     }
     const merging = chatTabAvailable(run) ? '' : shipMergingLabel(run.meta);

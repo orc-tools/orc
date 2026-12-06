@@ -39,7 +39,7 @@ export function compactSetupNotice(project = '', esc = value => String(value ?? 
 // Saves a project's Live dev server through config.json, as Settings does,
 // and refuses to replace one saved meanwhile.
 export async function saveProjectDevServer(project, values) {
-  const response = await fetch('/api/config', { cache: 'no-store' });
+  const response = await fetch('/api/config', { cache: 'no-store', headers: { 'X-Orc-Config-Scope': 'slim' } });
   if (!response.ok) throw new Error('Could not read the project settings.');
   const { config, configMtime } = await response.json();
   const entry = config?.repos?.[project];

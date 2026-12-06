@@ -24,13 +24,13 @@ import {
   copyMcpScope, forgetMcpScope, mcpFetchJson, mcpMounted, mountMcpInspector, pickMcpServer, reloadMcp, selectMcpServer,
   unmountMcp,
 } from '/js/mcp-tab.js';
-import { andList, changeNotice, openAgentEditor, pastedUrl, removeFromAgents, syncServers } from './agent-servers.js';
+import { ICON_ATTRS, MCP_CLIENT_ICON, andList, changeNotice, openAgentEditor, pastedUrl, removeFromAgents, syncServers } from './agent-servers.js';
 import { forgetEnvChat, mountEnvChat, unmountEnvChat } from './env-chat.js';
 import {
   closeDialogHtml, closingLoses, environmentBarHtml, environmentId, environmentLabel, environmentsHtml, isEnvironment,
   pickerHtml,
 } from './environment.js';
-import { HOME, candidatesHtml, homeHtml, membersText, projectName, serversHtml } from './projects.js';
+import { HOME, candidatesHtml, homeHtml, membersText, projectEmptyHtml, projectName, serversHtml } from './projects.js';
 
 const HASH = 'mcp-client';
 const SCOPE = ':mcp-client';
@@ -39,9 +39,6 @@ const SIBLING_VIEWS = [
   'empty', 'head', 'tabs', 'version-banner', 'content', 'settings-view', 'changelog-view', 'new-view',
   'stats-view', 'gallery-view', 'servers-view', 'bots-view', 'welcome-view', 'run-times',
 ];
-const ICON_ATTRS = 'width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
-// A plug: the client end of a connection.
-export const MCP_CLIENT_ICON = `<svg ${ICON_ATTRS}><path d="M9 3v4M15 3v4"/><path d="M6.5 7h11v3.5a5.5 5.5 0 0 1-11 0z"/><path d="M12 16v5"/></svg>`;
 const CLOSE_ICON = `<svg ${ICON_ATTRS}><path d="M6 6l12 12M18 6 6 18"/></svg>`;
 const BACK_ICON = `<svg ${ICON_ATTRS}><path d="M15 6l-6 6 6 6"/></svg>`;
 const TABS_KEY = 'orcMcpClientTabs';
@@ -287,6 +284,7 @@ function shellHtml() {
           <orc-button variant="ghost" size="compact" data-mcpc="pick-servers">Or pick one from your projects</orc-button>
         </div>
       </div>
+      <div class="mcpc-project-empty" hidden></div>
       <div class="mcpc-crumb" hidden><orc-button variant="ghost" size="compact" data-mcpc="back">${BACK_ICON}All servers</orc-button></div>
       <div class="mcpc-inspector" hidden></div>
       <div class="mcpc-env-chat" hidden></div>
@@ -317,26 +315,30 @@ function focusOn(node) {
 }
 
 // Shows the open tab's pane: the Projects page, a project's or environment's
-// server list, the first-server prompt of an empty environment, or the
-// inspector. An environment's tab has its bar above and its chat beside.
+// server list, the first-server prompt of an empty project or environment,
+// or the inspector. An environment's tab has its bar above and its chat beside.
 function paintPanels() {
   if (!section) return;
   const tab = currentTab();
   const view = tab ? viewOf(tab.id) : NO_VIEW;
   const environment = Boolean(tab && isEnvironment(tab.project));
   const listed = Boolean(tab && !tab.server);
-  const prompt = listed && environment && view.loaded && !view.error && !view.servers.length && view.canManage;
+  const empty = listed && view.loaded && !view.error && !view.servers.length;
+  const prompt = empty && environment && view.canManage;
+  const projectPrompt = empty && !environment && Boolean(view.project);
   const pane = name => section.querySelector(`.mcpc-${name}`);
   section.querySelector('#mcpc-panel').dataset.kind = environment ? 'environment' : tab ? 'project' : 'home';
   pane('sub').hidden = Boolean(tab?.server);
   pane('home').hidden = Boolean(tab);
   // Only this Mac can open an environment, so a paired device is not offered one.
   pane('start').hidden = !listing?.canManage;
-  pane('list').hidden = !listed || prompt;
+  pane('list').hidden = !listed || prompt || projectPrompt;
   pane('empty').hidden = !prompt;
+  pane('project-empty').hidden = !projectPrompt;
   pane('crumb').hidden = pane('inspector').hidden = !tab?.server;
   pane('env-bar').hidden = pane('env-chat').hidden = !environment || !view.environment;
   if (!tab) setHtml(pane('home-panels'), `${homeHtml(listing, listingError)}${environmentsHtml(listing?.environments)}`);
+  else if (projectPrompt) setHtml(pane('project-empty'), projectEmptyHtml(view, globalServers()));
   else if (listed && !prompt) setHtml(pane('list'), serversHtml(view, environment));
   if (environment && view.environment) {
     setHtml(pane('env-bar'), environmentBarHtml(view.environment, { canManage: view.canManage }));
@@ -344,10 +346,27 @@ function paintPanels() {
       onChange: reply => chatStarted(tab, reply) });
   } else unmountEnvChat();
   const actions = section.querySelector('.mcpc-head-actions');
-  // The Projects page's panels and an environment's own bar hold their buttons.
-  const html = !environment && listed && view.project && view.canManage ? `${view.servers.some(server => server.lacks?.length) ? '<orc-button variant="ghost" size="compact" data-mcpc="sync-all">Sync all</orc-button>' : ''}<orc-button size="compact" data-mcpc="add-agent-server">Add server</orc-button>` : '';
+  // The Projects page's panels and an environment's own bar hold their buttons,
+  // and an empty project's prompt has its own Add server.
+  const html = !environment && listed && view.project && view.canManage && !projectPrompt ? `${view.servers.some(server => server.lacks?.length) ? '<orc-button variant="ghost" size="compact" data-mcpc="sync-all">Sync all</orc-button>' : ''}<orc-button size="compact" data-mcpc="add-agent-server">Add server</orc-button>` : '';
   if (actions.innerHTML !== html) actions.innerHTML = html;
   paintTabs();
+}
+
+// How many servers Global gives every project, once the Projects listing is read.
+function globalServers() {
+  const global = listing?.projects.find(project => project.kind === 'global');
+  return Number.isInteger(global?.servers) ? global.servers : 0;
+}
+
+// An empty project's prompt: the URL typed there opens Add server on it.
+function addFromPrompt() {
+  const input = section.querySelector('#mcpc-project-url');
+  const url = pastedUrl(input?.value);
+  if (!url) return showError('project', "Paste the server's URL, starting with https:// or http://.");
+  showError('project', '');
+  input.value = '';
+  addToAgents(url);
 }
 
 // A chat that starts adds to what its environment lists.
@@ -489,7 +508,7 @@ function headerRowHtml(header = {}, index) {
   return `<div class="mcpc-header-row" data-index="${index}">
     <input type="text" class="mcpc-header-name" value="${esc(header.name || '')}" placeholder="Authorization" aria-label="Header name" autocomplete="off" spellcheck="false"${saved ? ' data-saved="true"' : ''}>
     <input type="password" class="mcpc-header-value" placeholder="${saved ? 'Saved. Leave blank to keep it' : 'Bearer …'}" aria-label="Header value" autocomplete="off" spellcheck="false">
-    <orc-icon-button size="compact" label="Remove header" data-mcpc="remove-header"><svg ${ICON_ATTRS}><path d="M6 6l12 12M18 6 6 18"/></svg></orc-icon-button>
+    <orc-icon-button size="compact" label="Remove header" data-mcpc="remove-header">${CLOSE_ICON}</orc-icon-button>
   </div>`;
 }
 
@@ -667,13 +686,13 @@ function agentsChanged(tab, reply, verb, was = '', unchanged) {
   if (activeId === tab.id) show();
 }
 
-// The open project's add form, with `url` already in it.
-function addToAgents(url = '') {
+// The open project's add form, with `url` already in it, or on Command.
+function addToAgents(url = '', kind = 'url') {
   const tab = currentTab();
   if (!tab) return;
   const view = viewOf(tab.id);
   if (!view.project || !view.canManage) return;
-  openAgentEditor(agentDialog(), { project: view.project, agents: view.agents, url, taken: takenNames(view),
+  openAgentEditor(agentDialog(), { project: view.project, agents: view.agents, url, kind, taken: takenNames(view),
     done: (reply, verb) => agentsChanged(tab, reply, verb) });
 }
 
@@ -1286,6 +1305,9 @@ function onClick(event) {
   else if (action === 'back') closeServer(currentTab());
   else if (action === 'add-project') openAddProject();
   else if (action === 'add-agent-server') addToAgents();
+  else if (action === 'prompt-add') addFromPrompt();
+  else if (action === 'prompt-add-command') addToAgents('', 'command');
+  else if (action === 'open-global') openProject('global');
   else if (action === 'edit-agent-server') editOnAgents(currentTab(), target.dataset.server);
   else if (action === 'sync') sync(currentTab(), target.dataset.server);
   else if (action === 'trash') trash(currentTab(), target.dataset.server);
@@ -1317,6 +1339,9 @@ function onKeydown(event) {
   if (event.target.id === 'mcpc-quick-url') {
     event.preventDefault();
     quickAdd();
+  } else if (event.target.id === 'mcpc-project-url') {
+    event.preventDefault();
+    addFromPrompt();
   } else if (event.target.id === 'mcpc-start-url') {
     event.preventDefault();
     tryServer();

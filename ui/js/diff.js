@@ -4,6 +4,10 @@ import { readSessionDraft, saveSessionDraft } from './session-draft.js';
 // Diff and Markdown renderers shared by the artifact reader and side panels.
 
 
+const JUMP_CHEVRON_ICON = '<svg class="diff-jump-chevron" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m6 9 6 6 6-6"/></svg>';
+const VIEWED_CHECK_ICON = '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3.2 8.4 6.5 11.7 12.8 4.8"/></svg>';
+const VIEWED_UNCHECK_ICON = '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" focusable="false"><rect x="2.5" y="2.5" width="11" height="11" rx="2.5"/></svg>';
+const JUMP_PENDING_ICON = '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="4.8"/></svg>';
 const COMMENT_ICON = '<svg viewBox="0 0 256 256" fill="currentColor" aria-hidden="true" focusable="false">' +
   '<path d="M142,128a10,10,0,1,1-10-10A10,10,0,0,1,142,128ZM88,118a10,10,0,1,0,10,10A10,10,0,0,0,88,118Zm88,0a10,10,0,1,0,10,10A10,10,0,0,0,176,118Zm54,6a98.11,98.11,0,0,1-98,98H48a14,14,0,0,1-14-14V124a98,98,0,0,1,196,0Zm-12,0a86,86,0,0,0-172,0v84a2,2,0,0,0,2,2h84A86.1,86.1,0,0,0,218,124Z"/></svg>';
 const COPY_ICON = '<svg viewBox="0 0 256 256" fill="currentColor" aria-hidden="true" focusable="false">' +
@@ -11,7 +15,7 @@ const COPY_ICON = '<svg viewBox="0 0 256 256" fill="currentColor" aria-hidden="t
 const COPIED_ICON = '<svg viewBox="0 0 256 256" fill="currentColor" aria-hidden="true" focusable="false">' +
   '<path d="M229.66,77.66l-128,128a8,8,0,0,1-11.32,0l-56-56a8,8,0,0,1,11.32-11.32L96,188.69,218.34,66.34a8,8,0,0,1,11.32,11.32Z"/></svg>';
 import { mediaKind } from './chat-timeline.js';
-import { mediaUrl } from './assets-panel.js';
+import { mediaUrl } from './assets-state.js';
 import { clipPlayback, onClipChange, stopClips } from './clip-player.js';
 import { $, announce, esc, fileUrl, submitChord } from './core.js';
 // ---------- Diff view (@pierre/diffs) ----------
@@ -445,6 +449,48 @@ let diffVirtualizer = null;
 let diffWorkerPool = null;
 let diffWorkerIdleTimer = null;
 let diffActiveRunId = null;
+let diffActiveScope = 'turn';
+let diffViewedState = { viewed: {}, updated: new Set() };
+let diffJumpOpen = false;
+let diffJumpQuery = '';
+let diffJumpActiveIdx = 0;
+let diffJumpCurrentPath = null;
+let diffJumpOutsideBound = false;
+
+const DIFF_VIEWED_KEY = runId => `orcDiffViewed:${runId}`;
+function diffReadViewed(runId, scope) {
+  if (!runId) return { viewed: {}, updated: new Set() };
+  try {
+    const raw = JSON.parse(localStorage.getItem(DIFF_VIEWED_KEY(runId)) || 'null');
+    const bucket = raw?.[scope];
+    if (!bucket || typeof bucket !== 'object') return { viewed: {}, updated: new Set() };
+    const viewed = bucket.viewed && typeof bucket.viewed === 'object' ? { ...bucket.viewed } : {};
+    const updated = new Set(Array.isArray(bucket.updated) ? bucket.updated : []);
+    return { viewed, updated };
+  } catch {
+    return { viewed: {}, updated: new Set() };
+  }
+}
+
+function diffSaveViewed(runId, scope, state) {
+  if (!runId) return;
+  try {
+    const key = DIFF_VIEWED_KEY(runId);
+    const all = JSON.parse(localStorage.getItem(key) || 'null') || {};
+    const hasViewed = Object.keys(state.viewed).length > 0;
+    const hasUpdated = state.updated.size > 0;
+    if (hasViewed || hasUpdated) {
+      all[scope] = {
+        viewed: state.viewed,
+        updated: [...state.updated],
+      };
+    } else {
+      delete all[scope];
+    }
+    if (Object.keys(all).length) localStorage.setItem(key, JSON.stringify(all));
+    else localStorage.removeItem(key);
+  } catch {}
+}
 // Where the whole patch downloads from: { url, name }.
 let diffDownload = null;
 // A few previews read their length up front; a diff full of them waits for
@@ -553,6 +599,59 @@ function diffEnsureCacheKey(file) {
   return key;
 }
 // END TESTABLE: content cache key
+
+// BEGIN TESTABLE: diff viewed state
+function diffFileSignature(file) {
+  if (file.fileDiff) {
+    return `${diffEnsureCacheKey(file)}|${file.status}|${file.adds}|${file.dels}|${file.omitted || 0}|${file.binary ? 1 : 0}|${file.fileDiff.prevObjectId || ''}|${file.fileDiff.newObjectId || ''}`;
+  }
+  if (file.rawPatch) {
+    let h1 = 2166136261;
+    let h2 = 2768478513;
+    h1 = diffHashUpdate(h1, file.rawPatch);
+    h2 = diffHashUpdate(h2 ^ file.rawPatch.length, file.rawPatch);
+    return `raw:${file.newPath}:${file.status}:${file.adds}:${file.dels}:${file.rawPatch.length}:${(h1 >>> 0).toString(16)}:${(h2 >>> 0).toString(16)}`;
+  }
+  return `meta:${file.newPath}:${file.status}:${file.adds}:${file.dels}`;
+}
+
+function diffReconcileViewedState(saved, files) {
+  const viewed = { ...(saved?.viewed || {}) };
+  const updated = new Set(saved?.updated || []);
+  const newlyUpdated = [];
+  let changed = false;
+  for (const file of files) {
+    const savedSig = viewed[file.newPath];
+    if (!savedSig) continue;
+    const sig = file.sig ?? diffFileSignature(file);
+    if (savedSig !== sig) {
+      delete viewed[file.newPath];
+      updated.add(file.newPath);
+      newlyUpdated.push(file.newPath);
+      changed = true;
+    }
+  }
+  return { viewed, updated, newlyUpdated, changed };
+}
+
+function diffFilterJumpFiles(files, query) {
+  const q = String(query || '').trim().toLowerCase();
+  if (!q) return files;
+  return files.filter(file =>
+    file.newPath.toLowerCase().includes(q)
+    || (file.oldPath && file.oldPath.toLowerCase().includes(q)));
+}
+
+function diffViewedSummary(files, viewedMap) {
+  const totalCount = files.length;
+  const viewedCount = files.filter(file => Boolean(viewedMap?.[file.newPath])).length;
+  return {
+    viewedCount,
+    totalCount,
+    label: viewedCount > 0 ? `${viewedCount}/${totalCount} viewed` : '',
+  };
+}
+// END TESTABLE: diff viewed state
 
 function diffFilesHaveSameContent(prevFile, nextFile) {
   if (prevFile.newPath !== nextFile.newPath
@@ -685,6 +784,37 @@ function diffBindFileActions(c) {
       button.classList.add('is-copied');
       announce(`Copied path ${button.dataset.path}`);
       setTimeout(() => { button.innerHTML = COPY_ICON; button.classList.remove('is-copied'); }, 1200);
+    });
+  });
+  c.querySelectorAll('.diff-file-viewed').forEach(button => {
+    if (button.dataset.viewedBound) return;
+    button.dataset.viewedBound = 'true';
+    button.addEventListener('click', () => {
+      const path = button.dataset.path;
+      const file = diffActiveFiles.find(candidate => candidate.newPath === path);
+      const card = button.closest('.diff-file');
+      const details = card?.querySelector(':scope > .diff-file-details');
+      if (!file || !card || !details) return;
+      const nextViewed = !diffViewedState.viewed[path];
+      if (nextViewed) {
+        diffViewedState.viewed[path] = diffFileSignature(file);
+        diffViewedState.updated.delete(path);
+        diffCollapsedPaths.add(path);
+        details.open = false;
+      } else {
+        delete diffViewedState.viewed[path];
+        diffCollapsedPaths.delete(path);
+        details.open = true;
+      }
+      diffSaveViewed(diffActiveRunId, diffActiveScope, diffViewedState);
+      diffSyncCardViewed(card, path);
+      diffSyncViewedTally(c, diffActiveFiles);
+      diffSyncFoldButton(c.querySelector('#run-diff-tools'));
+      if (diffJumpOpen) diffRenderJumpList(c);
+      const { viewedCount, totalCount } = diffViewedSummary(diffActiveFiles, diffViewedState.viewed);
+      announce(nextViewed
+        ? `Marked ${path} as viewed (${viewedCount} of ${totalCount})`
+        : `Marked ${path} as unviewed`);
     });
   });
 }
@@ -908,7 +1038,19 @@ export function diffHiddenFindCounts(root, pattern) {
   return counts;
 }
 
+export function closeDiffJump(restoreFocus = false) {
+  const c = $('run-diff');
+  const panel = c?.querySelector('#diff-jump-panel');
+  const trigger = c?.querySelector('#diff-jump-trigger');
+  const wasOpen = diffJumpOpen || Boolean(panel && !panel.hidden);
+  diffJumpOpen = false;
+  if (panel) panel.hidden = true;
+  if (trigger) trigger.setAttribute('aria-expanded', 'false');
+  if (restoreFocus && wasOpen) trigger?.focus();
+}
+
 export function clearDiffViews() {
+  closeDiffJump(false);
   diffCloseComposer();
   for (const view of diffViews) { try { view.cleanUp(); } catch (err) {} }
   diffViews = [];
@@ -966,6 +1108,7 @@ function diffBindReview(c, files) {
     toolbarToggle.dataset.reviewBound = 'true';
     toolbarToggle.addEventListener('click', () => {
       diffReviewState.open = !diffReviewState.open;
+      if (diffReviewState.open) closeDiffJump(false);
       diffSaveReview();
       const currentPanel = c.querySelector('.diff-review-panel');
       currentPanel.hidden = !diffReviewState.open;
@@ -1317,7 +1460,198 @@ function diffWantsHost(f) {
 }
 
 function diffStatsHtml(f) {
-  return (f.adds || f.dels) ? `<span class="diff-stat-add">+${f.adds}</span> <span class="diff-stat-del">−${f.dels}</span>` : '';
+  const inner = (f.adds || f.dels) ? `<span class="diff-stat-add">+${f.adds}</span> <span class="diff-stat-del">−${f.dels}</span>` : '';
+  return `<span class="diff-file-stats">${inner}</span>`;
+}
+
+function diffViewedButtonHtml(f, isViewed) {
+  return `<button type="button" class="diff-file-viewed${isViewed ? ' is-viewed' : ''}" ` +
+    `data-path="${esc(f.newPath)}" aria-pressed="${isViewed}" ` +
+    `aria-label="Mark ${esc(f.newPath)} as viewed">` +
+    `${isViewed ? VIEWED_CHECK_ICON : VIEWED_UNCHECK_ICON}<span>Viewed</span></button>`;
+}
+
+function diffSyncCardViewed(card, path) {
+  const head = card.querySelector('.diff-file-head');
+  const meta = head?.querySelector('.diff-file-meta');
+  const existingChip = head?.querySelector('.diff-updated-chip');
+  const isUpdated = diffViewedState.updated.has(path);
+  if (isUpdated && !existingChip && meta) {
+    meta.insertAdjacentHTML('beforebegin', '<span class="diff-updated-chip">Updated</span>');
+  } else if (!isUpdated && existingChip) {
+    existingChip.remove();
+  }
+  const btn = card.querySelector('.diff-file-viewed');
+  if (!btn) return;
+  const isViewed = Boolean(diffViewedState.viewed[path]);
+  btn.classList.toggle('is-viewed', isViewed);
+  btn.setAttribute('aria-pressed', String(isViewed));
+  btn.innerHTML = `${isViewed ? VIEWED_CHECK_ICON : VIEWED_UNCHECK_ICON}<span>Viewed</span>`;
+}
+
+function diffSyncViewedTally(c, files) {
+  const tally = c.querySelector('#run-diff-viewed');
+  if (!tally) return;
+  const { label } = diffViewedSummary(files, diffViewedState.viewed);
+  tally.textContent = label;
+  tally.hidden = !label;
+}
+
+function diffDetectCurrentPath(c) {
+  const body = c.querySelector('#run-diff-body');
+  if (!body) return diffActiveFiles[0]?.newPath || null;
+  const bodyTop = body.getBoundingClientRect().top;
+  const cards = [...body.querySelectorAll(':scope > .diff-files > .diff-file')];
+  const visible = cards.find(card => card.getBoundingClientRect().bottom > bodyTop + 8);
+  return visible?.dataset.path || diffActiveFiles[0]?.newPath || null;
+}
+
+function diffSyncJumpActiveRow(c) {
+  const list = c.querySelector('#diff-jump-list');
+  if (!list) return;
+  const rows = [...list.querySelectorAll('.diff-jump-row')];
+  if (!rows.length) return;
+  diffJumpActiveIdx = ((diffJumpActiveIdx % rows.length) + rows.length) % rows.length;
+  rows.forEach((row, idx) => row.classList.toggle('is-active', idx === diffJumpActiveIdx));
+  rows[diffJumpActiveIdx]?.scrollIntoView({ block: 'nearest' });
+}
+
+function diffRenderJumpList(c) {
+  const list = c.querySelector('#diff-jump-list');
+  const empty = c.querySelector('#diff-jump-empty');
+  if (!list || !empty) return;
+  const matches = diffFilterJumpFiles(diffActiveFiles, diffJumpQuery);
+  if (!matches.length) {
+    list.innerHTML = '';
+    list.hidden = true;
+    empty.hidden = false;
+    empty.textContent = diffJumpQuery.trim() ? `No files match “${diffJumpQuery.trim()}”.` : 'No changed files.';
+    return;
+  }
+  empty.hidden = true;
+  list.hidden = false;
+  if (diffJumpActiveIdx >= matches.length || diffJumpActiveIdx < 0) diffJumpActiveIdx = 0;
+  list.innerHTML = matches.map((file, idx) => {
+    const isViewed = Boolean(diffViewedState.viewed[file.newPath]);
+    const isCurrent = file.newPath === diffJumpCurrentPath;
+    const isActive = idx === diffJumpActiveIdx;
+    const isUpdated = diffViewedState.updated.has(file.newPath);
+    const { dir, base } = diffPathParts(file.newPath);
+    const updatedHtml = isUpdated ? '<span class="diff-updated-chip">Updated</span>' : '';
+    const statsHtml = (file.adds || file.dels)
+      ? `<span class="diff-jump-stats"><span class="diff-stat-add">+${file.adds}</span><span class="diff-stat-del">−${file.dels}</span></span>`
+      : '';
+    return `<button type="button" class="diff-jump-row${isViewed ? ' is-viewed' : ''}${isCurrent ? ' is-current' : ''}${isActive ? ' is-active' : ''}" ` +
+      `data-jump-path="${esc(file.newPath)}" data-jump-index="${idx}"${isCurrent ? ' aria-current="true"' : ''}>` +
+      `<span class="diff-jump-mark${isViewed ? ' is-done' : ''}" aria-hidden="true">${isViewed ? VIEWED_CHECK_ICON : JUMP_PENDING_ICON}</span>` +
+      `<span class="sr-only">${isViewed ? 'Viewed: ' : 'Not viewed: '}</span>` +
+      `<span class="diff-jump-path"><span class="diff-dir">${esc(dir)}</span><span class="diff-base"><bdi dir="ltr">${esc(base)}</bdi></span></span>` +
+      `${updatedHtml}${statsHtml}</button>`;
+  }).join('');
+}
+
+function diffJumpToFile(c, path) {
+  closeDiffJump(false);
+  const body = c.querySelector('#run-diff-body');
+  const card = body && [...body.querySelectorAll(':scope > .diff-files > .diff-file')].find(el => el.dataset.path === path);
+  if (!body || !card) return;
+  const details = card.querySelector(':scope > .diff-file-details');
+  if (details && !details.open) {
+    details.open = true;
+    diffCollapsedPaths.delete(path);
+    diffSyncFoldButton(c.querySelector('#run-diff-tools'));
+  }
+  body.scrollTop = Math.max(0, body.scrollTop + (card.getBoundingClientRect().top - body.getBoundingClientRect().top));
+  card.querySelector('.diff-file-head')?.focus({ preventScroll: true });
+  announce(`Jumped to ${path}`);
+}
+
+function openDiffJump(c) {
+  const panel = c.querySelector('#diff-jump-panel');
+  const trigger = c.querySelector('#diff-jump-trigger');
+  const filter = c.querySelector('#diff-jump-filter');
+  if (!panel || !trigger || !filter) return;
+  const reviewPanel = c.querySelector('.diff-review-panel');
+  if (diffReviewState.open && reviewPanel) {
+    diffReviewState.open = false;
+    reviewPanel.hidden = true;
+    c.querySelector('.diff-review-toggle')?.setAttribute('aria-expanded', 'false');
+    diffSaveReview();
+  }
+  diffJumpCurrentPath = diffDetectCurrentPath(c);
+  diffJumpQuery = '';
+  filter.value = '';
+  const n = diffActiveFiles.length;
+  filter.placeholder = `Filter ${n} file${n === 1 ? '' : 's'}…`;
+  const currentIdx = diffActiveFiles.findIndex(file => file.newPath === diffJumpCurrentPath);
+  diffJumpActiveIdx = currentIdx >= 0 ? currentIdx : 0;
+  diffJumpOpen = true;
+  panel.hidden = false;
+  trigger.setAttribute('aria-expanded', 'true');
+  diffRenderJumpList(c);
+  filter.focus();
+}
+
+function diffBindJump(c) {
+  const trigger = c.querySelector('#diff-jump-trigger');
+  if (trigger && !trigger.dataset.jumpBound) {
+    trigger.dataset.jumpBound = 'true';
+    trigger.addEventListener('click', () => {
+      if (diffJumpOpen) closeDiffJump(true);
+      else openDiffJump(c);
+    });
+  }
+  const panel = c.querySelector('#diff-jump-panel');
+  if (panel && !panel.dataset.jumpBound) {
+    panel.dataset.jumpBound = 'true';
+    const filter = panel.querySelector('#diff-jump-filter');
+    const list = panel.querySelector('#diff-jump-list');
+    filter?.addEventListener('input', () => {
+      diffJumpQuery = filter.value;
+      diffJumpActiveIdx = 0;
+      diffRenderJumpList(c);
+    });
+    list?.addEventListener('click', event => {
+      const row = event.target.closest('.diff-jump-row');
+      if (row) diffJumpToFile(c, row.dataset.jumpPath);
+    });
+    panel.addEventListener('keydown', event => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        closeDiffJump(true);
+        return;
+      }
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        const rows = [...(list?.querySelectorAll('.diff-jump-row') || [])];
+        if (!rows.length) return;
+        event.preventDefault();
+        diffJumpActiveIdx += event.key === 'ArrowDown' ? 1 : -1;
+        diffSyncJumpActiveRow(c);
+        if (list?.contains(document.activeElement)) rows[diffJumpActiveIdx]?.focus();
+        return;
+      }
+      if (event.key === 'Enter' && document.activeElement === filter) {
+        const rows = list?.querySelectorAll('.diff-jump-row');
+        const active = rows?.[diffJumpActiveIdx];
+        if (active) {
+          event.preventDefault();
+          diffJumpToFile(c, active.dataset.jumpPath);
+        }
+      }
+    });
+    orcRegisterOverlayCloser('diff-jump', () => closeDiffJump(false));
+  }
+  if (!diffJumpOutsideBound) {
+    diffJumpOutsideBound = true;
+    document.addEventListener('pointerdown', event => {
+      if (!diffJumpOpen) return;
+      const jumpPanel = $('diff-jump-panel');
+      const jumpTrigger = $('diff-jump-trigger');
+      if (jumpPanel?.contains(event.target) || jumpTrigger?.contains(event.target)) return;
+      closeDiffJump(false);
+    });
+  }
 }
 
 function diffRenderFile(f, idx) {
@@ -1333,6 +1667,9 @@ function diffRenderFile(f, idx) {
   }
   const chipDef = DIFF_CHIP[f.status];
   const chip = chipDef ? `<orc-chip class="diff-chip" variant="${chipDef[1]}">${chipDef[0]}</orc-chip>` : '';
+  const isViewed = Boolean(diffViewedState.viewed[f.newPath]);
+  const isUpdated = diffViewedState.updated.has(f.newPath);
+  const updatedChip = isUpdated ? '<span class="diff-updated-chip">Updated</span>' : '';
   const stats = diffStatsHtml(f);
   const body = !diffHasHunks(f) ? diffNoLinesHtml(f)
     : f.defer && !diffLoadedPaths.has(f.newPath) ? diffDeferredHtml(f, idx) : diffHostHtml(f, idx);
@@ -1346,10 +1683,10 @@ function diffRenderFile(f, idx) {
     // — otherwise the disclosure announces every icon's label as its own name
     `<summary class="diff-file-head" aria-labelledby="${pathId}">` +
     `<svg class="diff-chevron" aria-hidden="true" width="10" height="10" viewBox="0 0 10 10"><path d="M2 1 L7 5 L2 9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>` +
-    `<span class="diff-path" id="${pathId}">${pathHtml}</span>${chip}` +
+    `<span class="diff-path" id="${pathId}">${pathHtml}</span>${chip}${updatedChip}` +
     `<span class="diff-file-meta">${diffFileActionsHtml(f)}` +
     `<button type="button" class="diff-file-action diff-file-comment" data-file-index="${idx}" aria-label="Comment on whole file ${esc(f.newPath)}">` +
-    `${COMMENT_ICON}</button>${stats}</span>` +
+    `${COMMENT_ICON}</button>${stats}${diffViewedButtonHtml(f, isViewed)}</span>` +
     `</summary>${body}</details></div>`;
 }
 
@@ -1430,8 +1767,13 @@ function diffBindCardControls(c, root) {
       const file = diffActiveFiles[idx];
       const card = button.closest('.diff-file');
       if (!file || !card) return;
+      const prevSig = diffFileSignature(file);
       diffLoadedPaths.add(file.newPath);
       diffEnsureFileDiff(diffsApi, file);
+      if (diffViewedState.viewed[file.newPath] === prevSig) {
+        diffViewedState.viewed[file.newPath] = diffFileSignature(file);
+        diffSaveViewed(diffActiveRunId, diffActiveScope, diffViewedState);
+      }
       button.closest('.diff-deferred').outerHTML = diffHostHtml(file, idx);
       diffMountFile(c, diffActiveFiles, card.querySelector('.diff-host'), diffActiveMode, diffActiveWrap);
       // the button is gone, so focus stays in the card on its header
@@ -1453,12 +1795,11 @@ function diffSyncCardIndex(card, idx) {
 }
 
 function diffSyncCardStats(card, file) {
-  const meta = card.querySelector('.diff-file-meta');
-  const commentBtn = meta?.querySelector('.diff-file-comment');
-  if (!meta || !commentBtn) return;
-  while (commentBtn.nextSibling) commentBtn.nextSibling.remove();
-  const stats = diffStatsHtml(file);
-  if (stats) commentBtn.insertAdjacentHTML('afterend', stats);
+  const statsEl = card.querySelector('.diff-file-stats');
+  if (!statsEl) return;
+  statsEl.innerHTML = (file.adds || file.dels)
+    ? `<span class="diff-stat-add">+${file.adds}</span> <span class="diff-stat-del">−${file.dels}</span>`
+    : '';
 }
 
 function diffCreateCardElement(file, idx) {
@@ -1483,6 +1824,14 @@ function diffSyncTruncatedNotice(body, filesContainer, noticeHtml) {
 function diffReconcileFiles(c, body, tools, nextFiles, noticeHtml) {
   const filesContainer = body.querySelector(':scope > .diff-files');
   diffSyncTruncatedNotice(body, filesContainer, noticeHtml);
+
+  const reconciled = diffReconcileViewedState(diffViewedState, nextFiles);
+  if (reconciled.changed) {
+    diffViewedState = { viewed: reconciled.viewed, updated: reconciled.updated };
+    diffSaveViewed(diffActiveRunId, diffActiveScope, diffViewedState);
+  }
+  const newlyUpdatedSet = new Set(reconciled.newlyUpdated);
+  for (const path of newlyUpdatedSet) diffCollapsedPaths.delete(path);
 
   const prevByPath = new Map();
   const cards = [...filesContainer.querySelectorAll(':scope > .diff-file')];
@@ -1530,8 +1879,13 @@ function diffReconcileFiles(c, body, tools, nextFiles, noticeHtml) {
       Object.defineProperty(prevFile, 'hunks', Object.getOwnPropertyDescriptor(nextFile, 'hunks'));
       diffEnsureCacheKey(prevFile);
       nextFiles[idx] = prevFile;
+      if (newlyUpdatedSet.has(prevFile.newPath)) {
+        const details = entry.card.querySelector(':scope > .diff-file-details');
+        if (details) details.open = true;
+      }
       diffSyncCardStats(entry.card, prevFile);
       diffSyncCardIndex(entry.card, idx);
+      diffSyncCardViewed(entry.card, prevFile.newPath);
       if (filesContainer.children[idx] !== entry.card) {
         filesContainer.insertBefore(entry.card, filesContainer.children[idx] || null);
       }
@@ -1561,9 +1915,12 @@ function diffReconcileFiles(c, body, tools, nextFiles, noticeHtml) {
   diffSyncFoldButton(tools);
   diffBindReview(c, diffActiveFiles);
   diffBindFileActions(c);
+  diffSyncViewedTally(c, diffActiveFiles);
+  diffBindJump(c);
+  if (diffJumpOpen) diffRenderJumpList(c);
 }
 
-function renderDiffPatch(api, text, c, runId, { truncated, downloadUrl, downloadName }) {
+function renderDiffPatch(api, text, c, runId, { truncated, downloadUrl, downloadName, scope = diffActiveScope }) {
   try {
     diffsApi = api;
     const files = parseDiffPatch(api, text);
@@ -1577,8 +1934,11 @@ function renderDiffPatch(api, text, c, runId, { truncated, downloadUrl, download
     const totalAdds = files.reduce((n, f) => n + f.adds, 0);
     const totalDels = files.reduce((n, f) => n + f.dels, 0);
     const fileCount = `${files.length} file${files.length === 1 ? '' : 's'}`;
-    summary.innerHTML = `${fileCount} ` +
-      `<span class="diff-stat-add">+${totalAdds}</span> <span class="diff-stat-del">−${totalDels}</span>`;
+    summary.innerHTML =
+      `<button type="button" class="diff-jump-trigger" id="diff-jump-trigger" ` +
+      `aria-expanded="${diffJumpOpen}" aria-haspopup="dialog" aria-controls="diff-jump-panel">` +
+      `<span>${fileCount}</span>${JUMP_CHEVRON_ICON}</button> ` +
+      `<span class="diff-summary-stats"><span class="diff-stat-add">+${totalAdds}</span> <span class="diff-stat-del">−${totalDels}</span></span>`;
     const notice = truncated
       ? `<p class="diff-truncated" role="status">Showing the first ${fileCount}: the full diff is over 8 MB. ` +
         `<a href="${esc(downloadUrl)}" download="${esc(downloadName)}">Download full diff</a></p>`
@@ -1586,6 +1946,7 @@ function renderDiffPatch(api, text, c, runId, { truncated, downloadUrl, download
     const nextMode = diffReadSetting('orcDiffMode', ['unified', 'split'], 'unified');
     const nextWrap = diffReadSetting('orcDiffWrap', ['on', 'off'], 'off') === 'on';
     const canReconcile = runId != null && diffActiveRunId === runId
+      && diffActiveScope === scope
       && Boolean(body.querySelector(':scope > .diff-files'))
       && Boolean(tools.querySelector('[data-diff-fold]'));
 
@@ -1600,9 +1961,20 @@ function renderDiffPatch(api, text, c, runId, { truncated, downloadUrl, download
 
     clearDiffViews();
     diffActiveRunId = runId;
+    diffActiveScope = scope;
     diffActiveFiles = files;
     diffActiveMode = nextMode;
     diffActiveWrap = nextWrap;
+
+    const reconciled = diffReconcileViewedState(diffViewedState, files);
+    if (reconciled.changed) {
+      diffViewedState = { viewed: reconciled.viewed, updated: reconciled.updated };
+      diffSaveViewed(runId, scope, diffViewedState);
+    }
+    for (const path of reconciled.newlyUpdated) diffCollapsedPaths.delete(path);
+    for (const file of files) {
+      if (diffViewedState.viewed[file.newPath]) diffCollapsedPaths.add(file.newPath);
+    }
 
     const scrollTop = body.scrollTop;
     const folded = files.every(f => diffCollapsedPaths.has(f.newPath));
@@ -1647,32 +2019,47 @@ function renderDiffPatch(api, text, c, runId, { truncated, downloadUrl, download
     diffMountFiles(c, files, nextMode, nextWrap);
     diffBindReview(c, files);
     diffBindFileActions(c);
+    diffSyncViewedTally(c, files);
+    diffBindJump(c);
     return true;
   } catch (e) {
     return false;
   }
 }
 
-export function renderDiffPanel(api, text, runId, { truncated = false, proof = null, downloadUrl = fileUrl(runId, 'diff.patch'), downloadName = 'diff.patch' } = {}) {
+export function renderDiffPanel(api, text, runId, { truncated = false, proof = null, downloadUrl = fileUrl(runId, 'diff.patch'), downloadName = 'diff.patch', scope } = {}) {
   const c = $('run-diff');
+  const resolvedScope = scope ?? (diffReviewState.runId === runId ? diffActiveScope : 'turn');
   if (diffReviewState.runId !== runId) {
     clearDiffViews();
     diffReviewState = diffReadReview(runId);
     diffCollapsedPaths = new Set();
     diffLoadedPaths = new Set();
+    diffActiveScope = resolvedScope;
+    diffViewedState = diffReadViewed(runId, resolvedScope);
+  } else if (diffActiveScope !== resolvedScope) {
+    closeDiffJump(false);
+    diffCollapsedPaths = new Set();
+    diffActiveScope = resolvedScope;
+    diffViewedState = diffReadViewed(runId, resolvedScope);
   }
   diffReviewState.proof = proof;
   // Like T3 Code, size alone never drops the styled view: big files wait
   // behind Load diff, and plain text is only for a patch the library can't
   // format or a first file that alone passes the byte limit.
   const complete = truncated ? diffCompleteFiles(text) : text;
-  if (api && complete && renderDiffPatch(api, complete, c, runId, { truncated, downloadUrl, downloadName })) {
+  if (api && complete && renderDiffPatch(api, complete, c, runId, { truncated, downloadUrl, downloadName, scope: resolvedScope })) {
     diffReopenWriting(c);
     return;
   }
   clearDiffViews();
   const large = truncated && !complete;
   c.querySelector('#run-diff-summary').textContent = large ? 'Large diff' : 'Plain-text diff';
+  const viewedTally = c.querySelector('#run-diff-viewed');
+  if (viewedTally) {
+    viewedTally.textContent = '';
+    viewedTally.hidden = true;
+  }
   c.querySelector('#run-diff-tools').innerHTML = '';
   renderTextPreview(c.querySelector('#run-diff-body'), text, {
     message: (large ? 'Large diff shown as paged plain text. '

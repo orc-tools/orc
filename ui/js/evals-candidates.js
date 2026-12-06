@@ -1,5 +1,7 @@
 import { esc } from './dom-text.js';
 import { harnessFor } from './harnesses.js';
+import { evalsPanelHtml } from './evals-state.js';
+export { evalsPanelHtml };
 
 // The Evals builder under the composer: one row per candidate, each with the
 // launch controls the composer has for a single run, and its own prompt when
@@ -9,19 +11,6 @@ import { harnessFor } from './harnesses.js';
 const OWN_PROMPT_ICON = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
 const REMOVE_ICON = '<svg width="10" height="10" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 3l6 6M9 3l-6 6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
 const FAST_UNAVAILABLE = 'Fast mode is unavailable for this agent';
-
-export const evalsPanelHtml = `
-  <section id="nc-evals-panel" class="nc-evals" aria-labelledby="nc-evals-title" hidden>
-    <header class="nc-evals-head">
-      <h3 id="nc-evals-title">Evals</h3>
-      <p class="nc-evals-hint">Each row runs the prompt in its own worktree. The judge compares them once all have finished.</p>
-      <orc-menu class="nc-evals-lineups" label="Lineups" size="compact"><span slot="trigger">Lineups</span><div class="nc-evals-lineup-items"></div></orc-menu>
-      <span class="nc-evals-count" role="status"></span>
-    </header>
-    <p class="nc-evals-lineup-note" hidden></p>
-    <ol class="nc-evals-rows" aria-label="Candidates"></ol>
-    <button type="button" class="nc-evals-add"><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 2v8M2 6h8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>Add candidate</button>
-  </section>`;
 
 function candidateRow(key) {
   const row = document.createElement('li');

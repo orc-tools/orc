@@ -1,3 +1,4 @@
+import { createApiClient } from './qa-api-tab.js';
 import { createToolTabs } from './qa-tool-tabs.js';
 import { copyPageImage } from './qa-browser-capture.js';
 // The QA window (ui/qa.html, served at /qa/<run-id>): a run's QA steps beside
@@ -628,6 +629,7 @@ function stepMeta(step) {
   let detail;
   if (verdict === 'fail' && step.result?.note) detail = step.result.note;
   else if (shots) detail = plural(shots, 'screenshot');
+  else if (step.kind === 'api' && step.api) detail = `${step.api.method} ${step.api.path}`;
   else if (step.kind === 'mcp') {
     const diffs = step.result?.mcp?.differences;
     detail = verdict && diffs ? (diffs.length ? plural(diffs.length, 'difference') : 'No differences') : 'Same call to both, then the difference';
@@ -660,7 +662,7 @@ function previousHtml(step, full) {
   return `<div class="qa-label">Last time</div><div class="qa-say">${verdictWord(previous.verdict)}${previous.note ? ` · <span class="qa-note">${escapeHtml(previous.note)}</span>` : ''}</div>
     ${shots.length ? `<div class="qa-shots">${shots.map(shot => `<span class="qa-shot"><a href="${escapeHtml(shot.url)}" target="_blank" rel="noopener"><img src="${escapeHtml(shot.url)}" alt="Earlier screenshot ${escapeHtml(shot.path)}"></a></span>`).join('')}</div>` : ''}`;
 }
-const KIND = { page: ['page', 'Page'], command: ['cmd', 'Command'], mcp: ['mcp', 'MCP'] };
+const KIND = { page: ['page', 'Page'], command: ['cmd', 'Command'], mcp: ['mcp', 'MCP'], api: ['api', 'API'] };
 
 function currentBody(step) {
   const result = step.result || {};
@@ -670,6 +672,7 @@ function currentBody(step) {
   const error = state.errors['verdict:' + step.id] || state.errors['note:' + step.id] || state.errors['shot:' + step.id] || state.errors['cmd:' + step.id] || state.errors['retest:' + step.id];
   return `${step.why ? `<div class="qa-label">Why check this</div><div class="qa-say">${inlineMarkdown(step.why)}</div>` : ''}
     ${step.kind === 'command' ? `<div class="qa-label">Command</div><div class="qa-fullcmd mono">${escapeHtml(step.command || '')}</div>` : ''}
+    ${step.kind === 'api' && step.api ? `<div class="qa-label">Request</div><div class="qa-fullcmd mono">${escapeHtml(`${step.api.method} ${step.api.path}`)}</div>` : ''}
     ${step.do ? `<div class="qa-label">Do this</div><div class="qa-say">${inlineMarkdown(step.do)}</div>` : ''}
     ${step.expect ? `<div class="qa-label">You should see</div><div class="qa-say">${inlineMarkdown(step.expect)}</div>` : ''}
     ${result.note && !editing ? `<div class="qa-label">Note</div><div class="qa-say qa-note">${escapeHtml(result.note)}</div>` : ''}
@@ -1437,9 +1440,14 @@ function paneStep() {
   return { id: tab.id, kind: 'page', url: state.data?.app?.url || steps().find(row => row.url)?.url };
 }
 
+// One API client serves every API step, so what the tester changed on a step
+// stays while they look at another tab.
+let apiStep = null;
+
 function renderPane() {
   const step = state.data && !state.missing ? paneStep() : null;
   if (!pageView.isConnected) pane.append(pageView, otherView);
+  if (apiStep) apiStep.element.hidden = true;
   if (tabs.active.element) {
     pageView.hidden = otherView.hidden = true;
     tabs.place(null);
@@ -1461,6 +1469,17 @@ function renderPane() {
   }
   pane.dataset.kind = step.kind;
   const sameStep = otherView.dataset.step === step.id;
+  if (step.kind === 'api') {
+    pageView.hidden = otherView.hidden = true;
+    if (!apiStep) {
+      apiStep = createApiClient({ runId, chip: true });
+      pane.append(apiStep.element);
+    }
+    apiStep.element.hidden = false;
+    apiStep.show(step);
+    tabs.place(apiStep.toolbar);
+    return;
+  }
   if (step.kind === 'page') {
     pageView.hidden = false;
     otherView.hidden = true;

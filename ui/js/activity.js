@@ -1,28 +1,24 @@
 import { newRequestId } from './request-id.js';
+import { loadStyles } from './lazy-css.js';
 import { ATTACH_ACCEPT } from './prompt-composer.js';
 import { matchingRunDescription, showRepeatPrompt } from './repeat-prompt.js';
 import { focusChatComposer } from './chat.js';
 import { bindActivityNavigation, orcCloseOverlays } from './panel-navigation.js';
 import { cachedConfigData, fetchConfigData, normPath } from './config-data.js';
 import './account-toggle.js';
-import { showServers, hideServers } from './servers.js';
-import { hideSkills, interceptSkillsRoute } from './skills-manager.js';
+import { bindDictation, cancelDictation, canFinishDictation, ensureLaunchControls, finishDictation, hideServers, hideSkills, hideWelcome, interceptSkillsRoute, maybeOpenWelcome, showServers, showWelcome } from './secondary-screens.js';
 import { appPluginsSettled, beforePluginRoute, hidePluginViews, isPluginOverlayRoute, showPluginView, pluginViewFamily } from './app-plugins.js';
-import './effort-slider.js';
 import './fast-toggle.js';
 import { fitLaunchBar } from './launch-bar-fit.js';
 import './permission-toggle.js';
 import './evals-toggle.js';
-import { EVALS_REPORT } from './evals-panel.js';
-import { evalsPanelHtml } from './evals-candidates.js';
+import { EVALS_REPORT, evalsPanelHtml } from './evals-state.js';
 import './cloud-toggle.js';
-import './model-picker.js';
 import { launchModels, mountLaunchSelection, projectCloudAvailability } from './launch-selection.js';
 import { bindPromptComposer, composerText, promptComposerHtml } from './prompt-composer.js';
-import { bindDictation, cancelDictation, canFinishDictation, finishDictation } from './dictation.js';
 import { iconButtonTooltip } from './control-tooltip.js';
-import { bindChatSkills } from './chat-skills.js';
-import { shortcutMatches } from './shortcuts.js';
+import { bindChatSkills } from './chat-skills-state.js';
+import { SHORTCUT_IS_MAC, shortcutMatches } from './shortcuts.js';
 // orc-ui: Activity view (#stats), new-conversation composer, and shell router.
 
 import { openRun } from './artifact.js';
@@ -30,20 +26,19 @@ import { renderEmptyStateSlot } from './theme-components.js';
 import { factoryShowing, unmountFactory } from './secondary-screens.js';
 import { themeAllowsCharacterMotion } from './character-motion.js';
 import { parentAgent } from './control.js';
-import { $, CHAT_KEY, announce, esc, focusRunDestination, gateNoun, isOrcApp, isQuestionRun, mergeWrappingUpUntil, queueBuildsOnlyOf, runningLabel, reviewsForRun, runById, runs, sessionActivity, setFocusRunDestination, setPowerMode, setQueueBuildsOnly, setRuns, showsMergedTerminalLabel, carrySoundState, soundKindForStates, soundStateOf, statusActivity, toast, CONTROL_KEY } from './core.js';
+import { $, CHAT_KEY, announce, esc, focusRunDestination, gateNoun, isOrcApp, isQuestionRun, markFirstPaintReady, mergeWrappingUpUntil, queueBuildsOnlyOf, runningLabel, reviewsForRun, runById, runs, sessionActivity, setFocusRunDestination, setPowerMode, setQueueBuildsOnly, setRuns, showsMergedTerminalLabel, carrySoundState, soundKindForStates, soundStateOf, statusActivity, toast, CONTROL_KEY } from './core.js';
 import { activateSidebarRun, focusControl, releaseOpenRunRow, renderList, syncPriorityRuns, syncSettledRuns } from './filters.js';
 import { noteSidebarEvent, pruneSidebarEvents } from './sidebar-edge-cue.js';
 import { ncAgents, ncLaunchBackend, ncLaunchUnavailableReason, offersPermissionSwitch, permissionPreference } from './launch-options.js';
 import { quietNow } from './quiet.js';
 import { playSound, setEventSounds } from './sound.js';
-import { holdSentAnswers } from './answer-mode.js';
-import { holdPostedReviews } from './pr-review-card.js';
+import { holdSentAnswers } from './answer-mode-state.js';
+import { holdPostedReviews } from './pr-review-state.js';
 import { planOf } from './run-presentation.js';
 import { modelIsHidden } from './model-catalog.js';
-import { holdManualSteps, noteFollowUpStarted } from './manual-steps.js';
+import { holdManualSteps, noteFollowUpStarted } from './manual-steps-state.js';
 import { holdPlanStarts } from './plan-starts.js';
 import { launchAttempts } from './launch-attempts.js';
-import { mountVerificationCard, verificationCardHtml } from './verification-setup.js';
 import { mountPlanBuilds } from './plan-builds.js';
 import { composeTicketPrompt } from './tickets.js';
 import { addPromptTicket, clearPromptTickets, mountPromptTickets, planContextPrompt, promptMeeting, promptPlanContext, promptTickets, removePromptTicket, restorePromptTickets, setPromptMeeting, setPromptPlanContext, setPromptThemeGuidance, themeGuidance, themePrompt, updatePromptTicket } from './prompt-tickets.js';
@@ -53,7 +48,6 @@ import { sceneLeft } from './page-scene.js';
 import { canChangeScreen, changeScreen, screenSwapped } from './screen-change.js';
 import { setCostCurrency } from './currency.js';
 import { offerShipWhenDone, prPushActionOf, projectSettingsTargetHash, setSettingsViewActive, settingsData, settingsDirty, settingsRenderedHash, settingsViewActive } from './settings-state.js';
-import { hideWelcome, maybeOpenWelcome, showWelcome } from './agent-accounts.js';
 
 let activityPageMod = null;
 let activityPageGen = 0;
@@ -66,9 +60,9 @@ function showStats(focusHeading) {
   $('new-view').hidden = true; $('gallery-view').hidden = true;
   if ($('bots-view')) $('bots-view').hidden = true;
   $('run-times').hidden = true;
-  $('stats-view').hidden = false;
   const gen = ++activityPageGen;
   const mount = mod => {
+    $('stats-view').hidden = false;
     mod.mountActivityPage($('stats-view'));
     if (focusHeading) $('stats-view').querySelector('h2')?.focus();
   };
@@ -76,9 +70,9 @@ function showStats(focusHeading) {
     mount(activityPageMod);
     return;
   }
-  import('./activity-page.js').then(mod => {
+  Promise.all([import('./activity-page.js'), loadStyles(['/activity.css', '/waterfall.css'])]).then(([mod]) => {
     activityPageMod = mod;
-    if (gen === activityPageGen && !$('stats-view').hidden) mount(mod);
+    if (gen === activityPageGen) mount(mod);
   }).catch(() => {});
 }
 function hideStats() {
@@ -95,7 +89,7 @@ function showGallery(cameFrom) {
     scenesMod.showGallery(cameFrom);
     return;
   }
-  import('./scenes.js').then(mod => {
+  Promise.all([import('./scenes.js'), loadStyles(['/animations-gallery.css', '/settings.css'])]).then(([mod]) => {
     scenesMod = mod;
     if (gen === scenesGen && location.hash === '#gallery') mod.showGallery(cameFrom);
   }).catch(() => {});
@@ -110,7 +104,10 @@ let settingsPageMod = null;
 let settingsPagePromise = null;
 let settingsLoadGen = 0;
 function loadSettingsPage() {
-  return settingsPageMod ? Promise.resolve(settingsPageMod) : (settingsPagePromise ??= import('./settings-page.js').then(mod => {
+  return settingsPageMod ? Promise.resolve(settingsPageMod) : (settingsPagePromise ??= Promise.all([
+    import('./settings-page.js'),
+    loadStyles(['/settings.css']),
+  ]).then(([mod]) => {
     settingsPageMod = mod;
     return mod;
   }, err => {
@@ -330,6 +327,15 @@ function ncSaveStartChoice(build) {
   ncBuildNow = build;
   try { localStorage.setItem(NC_START_CHOICE_KEY, build ? 'build' : 'plan'); } catch (_) {}
 }
+function ncApplyStartChoice(build, { focusPrompt = false } = {}) {
+  ncSaveStartChoice(build);
+  ncSyncIntent();
+  const message = !build ? 'Plan first: Enter writes a plan.'
+    : ncAutoMergeOn() ? 'Build & ship: Enter skips the plan and ships when done.'
+    : 'Build now: Enter skips the plan and stops at Ship.';
+  announce(message);
+  if (focusPrompt) requestAnimationFrame(() => $('nc-prompt')?.focus());
+}
 
 // What the draft and the composer's other controls make Start launch, or null
 // when the Plan button's menu decides. A meeting makes its flashcard straight
@@ -472,7 +478,12 @@ function showNewConversation(presetRunId, focusPrompt) {
   }
   if (modelPickerRequested) {
     modelPickerRequested = false;
-    queueMicrotask(() => $('nc-model')?.open());
+    queueMicrotask(() => {
+      const picker = $('nc-model');
+      if (!picker) return;
+      if (typeof picker.open === 'function') picker.open();
+      else ensureLaunchControls().then(() => $('nc-model')?.open?.()).catch(() => {});
+    });
   }
   if (recoveringRun) ncLaunchFailed(launchAttempts.forRun(recoveringRun)?.error,
     launchAttempts.recover(recoveringRun, ncDraftMaterial()));
@@ -659,7 +670,7 @@ function buildNewConversation(view, presetAgent) {
           <span id="nc-newline-hint" class="nc-newline-hint">Shift+Enter for a new line</span>
         </div>
       </div>
-      ${verificationCardHtml}
+      <section id="nc-verify" class="nc-verify-card" aria-labelledby="nc-verify-title" hidden></section>
       ${evalsPanelHtml}
     </div>
     </div>
@@ -677,7 +688,43 @@ function buildNewConversation(view, presetAgent) {
   window.dispatchEvent(new CustomEvent('orc-newconv-ready', { detail: { root: view } }));
   ncSelection = mountLaunchSelection(view, { capabilities: ncLaunchEffort, presetAgent, accounts: ncClaudeAccounts });
   fitLaunchBar(view.querySelector('.nc-startbar-config'));
-  ncVerifyCard = mountVerificationCard(view, { start: ncStartVerificationSetup, name: ncProjectName, runsWith: ncVerificationRunsWith, canRun: ncLaunchable });
+  let realVerifyCard = null;
+  let verifyCardPromise = null;
+  let verifySyncSeq = 0;
+  let verifyLastOffer = null;
+  const loadVerifyCard = () => {
+    if (realVerifyCard) return Promise.resolve(realVerifyCard);
+    return (verifyCardPromise ??= import('./verification-setup.js').then(mod => {
+      realVerifyCard = mod.mountVerificationCard(view, {
+        start: ncStartVerificationSetup, name: ncProjectName, runsWith: ncVerificationRunsWith, canRun: ncLaunchable,
+      });
+      return realVerifyCard;
+    }, err => {
+      verifyCardPromise = null;
+      throw err;
+    }));
+  };
+  ncVerifyCard = {
+    sync(project) {
+      if (realVerifyCard) return realVerifyCard.sync(project);
+      if (!project || !ncLaunchable()) return Promise.resolve();
+      const seq = ++verifySyncSeq;
+      return loadVerifyCard().then(card => {
+        if (seq === verifySyncSeq && !verifyLastOffer) card.sync(project);
+      }).catch(() => {});
+    },
+    offer(projectPath, request) {
+      if (realVerifyCard) return realVerifyCard.offer(projectPath, request);
+      const seq = ++verifySyncSeq;
+      verifyLastOffer = { projectPath, request };
+      return loadVerifyCard().then(card => {
+        if (seq === verifySyncSeq) {
+          verifyLastOffer = null;
+          card.offer(projectPath, request);
+        }
+      }).catch(() => {});
+    },
+  };
   ncWasLaunchable = ncLaunchable();
   window.addEventListener('orc-plugins-changed', () => {
     ncSyncComposer?.();
@@ -736,12 +783,7 @@ function buildNewConversation(view, presetAgent) {
     ncSyncIntent();
   });
   start.querySelectorAll('[data-start-choice]').forEach(item => item.addEventListener('click', () => {
-    const build = item.dataset.startChoice === 'build';
-    ncSaveStartChoice(build);
-    ncSyncIntent();
-    announce(build ? 'Build now: Enter skips the plan and stops at Ship.' : 'Plan first: Enter writes a plan.');
-    // The menu hands focus back to its chevron; Enter there would reopen it.
-    requestAnimationFrame(() => prompt.focus());
+    ncApplyStartChoice(item.dataset.startChoice === 'build', { focusPrompt: true });
   }));
   const attachInput = $('nc-attach-input');
   $('nc-attach').addEventListener('click', () => attachInput.click());
@@ -1161,6 +1203,10 @@ function ncSyncIntent() {
   // release loses the click, and rewriting the hint has a screen reader say it
   // again.
   const set = (node, name, value) => { if (node.getAttribute(name) !== value) node.setAttribute(name, value); };
+  // Ship when done shows only beside a build: Plan first hands it to the
+  // plan page, where Start work offers it. Update before reading ncStartIntent()
+  // so ncAutoMergeOn() sees the current mode.
+  document.querySelector('.nc-startbar-auto-merge')?.toggleAttribute('data-plans', ncStartMode() !== 'orc');
   const intent = ncStartIntent();
   // While Start writes a plan, the model picker names the preset's planner.
   const picker = $('nc-model');
@@ -1174,9 +1220,6 @@ function ncSyncIntent() {
   // typed /orc:run, Evals or Ship when done already say. With no agent to
   // launch, the button connects one and the arrow has nothing to offer.
   const start = $('nc-start');
-  // Ship when done shows only beside a build: Plan first hands it to the
-  // plan page, where Start work offers it.
-  document.querySelector('.nc-startbar-auto-merge')?.toggleAttribute('data-plans', ncStartMode() !== 'orc');
   if (start) {
     const decides = launchable && !needsProject && ncStartChoiceDecides();
     if (start.hasAttribute('data-no-choice') === decides) start.toggleAttribute('data-no-choice', !decides);
@@ -2204,6 +2247,7 @@ export async function refresh({ force = false, openingHash } = {}) {
     setRuns(prevById ? reuseUnchangedRuns(merged, prevById) : merged);
     if (newConvInited && !$('new-view').hidden) ncRenderHeader();
     renderList({ trustRunRefs: !firstLoad });
+    if (firstLoad) markFirstPaintReady();
     appliedSnapshot = true;
 
     if (!firstLoad) {
@@ -2349,7 +2393,9 @@ const composerActive = () => !$('new-view').hidden && viewTransitionRouted;
 function orcOpenModelPicker() {
   orcCloseOverlays();
   if (composerActive() && $('nc-model')) {
-    $('nc-model').toggle();
+    const picker = $('nc-model');
+    if (typeof picker.toggle === 'function') picker.toggle();
+    else ensureLaunchControls().then(() => $('nc-model')?.toggle?.()).catch(() => {});
     return;
   }
   modelPickerRequested = true;
@@ -2367,10 +2413,30 @@ window.orcRunFastModeShortcut = orcToggleFastMode;
 // One step of the composer's effort, up or down; false outside the composer.
 function orcStepEffort(step) {
   if (!composerActive() || !$('nc-effort')) return false;
-  $('nc-effort').step(step);
+  const slider = $('nc-effort');
+  if (typeof slider.step === 'function') slider.step(step);
+  else ensureLaunchControls().then(() => $('nc-effort')?.step?.(step)).catch(() => {});
   return true;
 }
 window.orcStepEffort = orcStepEffort;
+
+function ncCanToggleBuildMode() {
+  const overlayOpen = [...document.querySelectorAll('orc-dialog[open], #lightbox.open')]
+    .some(el => (el.dialogEl ? el.dialogEl.open : true));
+  return composerActive()
+    && !overlayOpen
+    && ncLaunchable() && !ncNeedsProject() && !ncBusy && !ncForcedStartMode();
+}
+
+function orcToggleBuildMode() {
+  if (!ncCanToggleBuildMode()) return false;
+  const start = $('nc-start');
+  const wasOpen = Boolean(start?.open);
+  if (wasOpen) start.close?.('programmatic', false);
+  ncApplyStartChoice(!ncBuildNowChosen(), { focusPrompt: wasOpen });
+  return true;
+}
+window.orcToggleBuildMode = orcToggleBuildMode;
 
 
 // ⌘, / Ctrl+, toggles the Settings view: the first press opens it, the next
@@ -2677,6 +2743,16 @@ document.addEventListener('keydown', e => {
   if (!composerActive()) return;
   e.preventDefault();
   orcStepEffort(up ? 1 : -1);
+});
+
+// Switch between Plan first and Build now with ⌘B (Ctrl+B off a Mac).
+// Off a Mac the terminal keeps Ctrl+B for tmux, same as the side panel.
+document.addEventListener('keydown', e => {
+  if (e.defaultPrevented || e.isComposing || !shortcutMatches('build-mode', e)) return;
+  if (!SHORTCUT_IS_MAC && e.ctrlKey && $('run-terminal')?.contains(document.activeElement)) return;
+  if (!ncCanToggleBuildMode()) return;
+  e.preventDefault();
+  if (!e.repeat) orcToggleBuildMode();
 });
 
 document.addEventListener('keydown', e => {

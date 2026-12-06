@@ -1,3 +1,4 @@
+import { createApiClient } from './qa-api-tab.js';
 import { createShellTab } from './qa-shell-tab.js';
 
 function mcpFrame(runId) {
@@ -31,7 +32,7 @@ export function createToolTabs({ pane, runId, data, onSelect, onClose, updateCut
   const picker = document.createElement('div');
   picker.className = 'qa-tool-picker';
   picker.innerHTML = `<button type="button" class="qa-btn qa-glyph" aria-label="New tab" title="New tab" aria-expanded="false">+</button>
-    <div class="qa-tool-choices" data-qa-cutout hidden>${['Browser','MCP','Terminal'].map(type => `<button type="button">${type}</button>`).join('')}</div>`;
+    <div class="qa-tool-choices" data-qa-cutout hidden>${['Browser','API','MCP','Terminal'].map(type => `<button type="button">${type}</button>`).join('')}</div>`;
   const trigger = picker.firstElementChild;
   const choices = picker.lastElementChild;
 
@@ -117,6 +118,7 @@ export function createToolTabs({ pane, runId, data, onSelect, onClose, updateCut
     counts.set(kind, count);
     const tab = { id, kind, label: count === 1 ? kind : kind + ' ' + count };
     if (kind === 'MCP') Object.assign(tab, mcpFrame(runId));
+    if (kind === 'API') Object.assign(tab, createApiClient({ runId }));
     if (kind === 'Terminal') Object.assign(tab, createShellTab({ runId, tabId: id, data: data() }));
     if (tab.element) pane.append(tab.element);
     items.set(id, tab);

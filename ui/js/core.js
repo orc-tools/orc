@@ -547,9 +547,11 @@ function setSidebarCollapsed(collapsed) {
   button.title = label;
   if (changed) document.dispatchEvent(new CustomEvent('orc:sidebar-fold', { detail: { collapsed } }));
 }
+// Focus mode folds it too, over any saved choice, and saves nothing.
 function syncSidebarFold() {
   const choice = sidebarFoldChoice();
-  setSidebarCollapsed(choice === '1' || (choice !== '0' && windowFoldsSidebar()));
+  const focus = document.documentElement.hasAttribute('data-focus-mode');
+  setSidebarCollapsed(focus || choice === '1' || (choice !== '0' && windowFoldsSidebar()));
 }
 $('sidebar-collapse').onclick = () => {
   const collapse = !document.documentElement.hasAttribute('data-sidebar-collapsed');
@@ -563,6 +565,7 @@ $('sidebar-collapse').onclick = () => {
 narrowWindow.addEventListener('change', syncSidebarFold);
 panelSqueezesRun.addEventListener('change', syncSidebarFold);
 document.addEventListener('orc:side-panel', event => { sidePanelOpen = !!event.detail?.open; syncSidebarFold(); });
+document.addEventListener('orc:focus-mode', syncSidebarFold);
 syncSidebarFold();
 
 let sidebarSwipe = null;
@@ -817,11 +820,11 @@ function versionedRunUrl(url) {
   } catch { return url; }
 }
 
-// A plan's mockups/<label>.html or an answer's media/<label>.html link reads
+// A plan's mockups/<label>.html or an answer's media/<label>-mockup.html link reads
 // "Open in browser" with an arrow, whatever its text; run it before
 // resolveRelativeUrls, which rewrites the href.
-export function markMockupLinks(links, folder) {
-  const mockup = new RegExp(`^(?:\\./)?${folder}/[^?#/]+\\.html(?:[?#]|$)`, 'i');
+export function markMockupLinks(links, folder, { suffix = '' } = {}) {
+  const mockup = new RegExp(`^(?:\\./)?${folder}/[^?#/]+${suffix}\\.html(?:[?#]|$)`, 'i');
   links.forEach(link => {
     if (!mockup.test(link.getAttribute('href'))) return;
     link.classList.add('mockup-link');
@@ -935,6 +938,11 @@ export function externalizeLinks(container) {
   container.querySelectorAll('a[href]').forEach(a => {
     try {
       const url = new URL(a.getAttribute('href'), document.baseURI);
+      if (!a.querySelector?.('img') && url.origin === location.origin
+        && /^\/runs\/[^/]+\/.+\.(?:mp3|wav|ogg|oga|opus|m4a|aac|flac|mp4|m4v|webm|mov|ogv|png|jpe?g|webp|gif|bmp|avif)$/i.test(url.pathname)) {
+        if (!a.title) a.title = 'Open in Assets';
+        return;
+      }
       if (leavesOrcShell(url)) {
         a.target = '_blank';
         a.rel = 'noopener';
@@ -1219,3 +1227,39 @@ export const sessionStatusHtml = meta => {
     ? renderThemeHtmlSlot('statusLamp', { state: 'working', running: true, pulse: true, color: 'var(--green)', label }, stock, { part: 'status-lamp', state: 'working', srLabel: label })
     : stock;
 };
+
+let firstPaintReady = false;
+const firstPaintQueue = [];
+function scheduleIdleTask(fn) {
+  if (typeof requestIdleCallback === 'function') requestIdleCallback(() => fn(), { timeout: 500 });
+  else setTimeout(fn, 0);
+}
+export function markFirstPaintReady() {
+  if (firstPaintReady) return;
+  firstPaintReady = true;
+  const flush = () => {
+    while (firstPaintQueue.length) {
+      const fn = firstPaintQueue.shift();
+      scheduleIdleTask(fn);
+    }
+  };
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(flush);
+  else flush();
+}
+export function afterFirstPaint(fn, { timeout = 1500 } = {}) {
+  if (typeof fn !== 'function') return;
+  if (firstPaintReady) {
+    scheduleIdleTask(fn);
+    return;
+  }
+  let ran = false;
+  let timer = 0;
+  const run = () => {
+    if (ran) return;
+    ran = true;
+    if (timer) clearTimeout(timer);
+    try { fn(); } catch {}
+  };
+  firstPaintQueue.push(run);
+  if (timeout > 0) timer = setTimeout(run, timeout);
+}

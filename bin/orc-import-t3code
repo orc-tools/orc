@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""Import t3code's conversations into Orc as settled runs.
+
+    orc-import-t3code              import every conversation not yet in Orc
+    orc-import-t3code --dry-run    only count what an import would bring in
+    orc-import-t3code --json       print the result as JSON
+
+It asks the running orc-ui to import, as Settings' Migrate from t3code card
+does, so new projects are registered and the sidebar shows the runs at once.
+Orc only reads t3code's data (~/.t3/userdata/state.sqlite) and changes nothing
+there. Running it again skips conversations already imported.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+
+
+def port():
+    return int(os.environ.get("ORC_UI_PORT") or 4173)
+
+
+def post(dry_run):
+    url = "http://127.0.0.1:%d/api/t3code-import" % port()
+    request = urllib.request.Request(url, data=json.dumps({"dryRun": dry_run}).encode(), method="POST",
+                                     headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=600) as response:
+            return json.loads(response.read())
+    except urllib.error.HTTPError as exc:
+        try:
+            detail = json.loads(exc.read()).get("error") or str(exc)
+        except (ValueError, AttributeError):
+            detail = str(exc)
+        raise ValueError(detail) from exc
+    except urllib.error.URLError as exc:
+        raise ValueError("Orc could not be reached: %s. Start Orc and try again." % exc.reason) from exc
+
+
+def plural(count, word):
+    return "%d %s%s" % (count, word, "" if count == 1 else "s")
+
+
+def report(result, dry_run):
+    lines = []
+    if dry_run:
+        lines.append("Would import %s; %d already in Orc." % (
+            plural(result.get("wouldImport", 0), "conversation"), result.get("skipped", 0)))
+        return lines
+    lines.append("Imported %s from t3code." % plural(result.get("imported", 0), "conversation"))
+    if result.get("skipped"):
+        lines.append("Skipped %d already in Orc." % result["skipped"])
+    for path in result.get("projectsAdded") or []:
+        lines.append("Added project %s." % path)
+    for failure in result.get("failed") or []:
+        lines.append("Could not import %r: %s" % (failure.get("title"), failure.get("error")))
+    return lines
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Import t3code's conversations into Orc as settled runs.")
+    parser.add_argument("--dry-run", action="store_true", help="only count what an import would bring in")
+    parser.add_argument("--json", action="store_true", help="print the result as JSON")
+    args = parser.parse_args(argv)
+    try:
+        result = post(args.dry_run)
+    except ValueError as error:
+        print("orc-import-t3code: %s" % error, file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(result, indent=2))
+    else:
+        print("\n".join(report(result, args.dry_run)))
+    return 1 if result.get("failed") else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

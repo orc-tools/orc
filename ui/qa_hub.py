@@ -260,6 +260,7 @@ def failure(run_dir, number, step, stored):
     return {"id": step["id"], "number": number, "kind": step["kind"], "title": step["title"],
             "expect": step.get("expect"), "command": step.get("command"),
             "tool": step["mcp"]["tool"] if step["kind"] == "mcp" else None,
+            "request": "%s %s" % (step["api"]["method"], step["api"]["path"]) if step["kind"] == "api" else None,
             "note": note.strip()[:qa_steps.MAX_NOTE] or None, "page": page, "tail": tail,
             "differences": differences, "shots": shot_files(run_dir, stored.get("shots"))}
 
@@ -312,6 +313,8 @@ def _evidence(item, saw_label):
         lines.append("Page: %s" % _code(item["page"]))
     if item["kind"] == "command" and item["command"]:
         lines.append("Command: %s" % _code(item["command"]))
+    if item.get("request"):
+        lines.append("Request: %s" % _code(item["request"]))
     if item["differences"]:
         lines.append("Differences from main: %s" % "; ".join(item["differences"]))
     if item["tail"]:
@@ -780,6 +783,8 @@ def payload(run_dir, run_id, document, *, run, app, main, review, writing, mcp_s
         elif step["kind"] == "command":
             view["command"] = step["command"]
             view["sandbox"] = qa_sandbox.step_info(run_id, step["id"])
+        elif step["kind"] == "api":
+            view["api"] = step["api"]
         else:
             view["mcp"] = {"server": mcp_server, "method": "tools/call", "tool": step["mcp"]["tool"],
                            "arguments": step["mcp"]["arguments"], "request": call_request(step),

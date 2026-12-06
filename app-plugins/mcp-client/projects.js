@@ -2,7 +2,7 @@
 // markup. frontend.js owns the state and the clicks.
 import { esc } from '/js/core.js';
 import { harnessMark } from '/js/agent-marks.js';
-import { andList, ICON_ATTRS } from './agent-servers.js';
+import { andList, ICON_ATTRS, MCP_CLIENT_ICON } from './agent-servers.js';
 
 export const HOME = 'home';
 const GLOBAL = 'global';
@@ -173,6 +173,31 @@ export function serversHtml(view, environment = false) {
     : `Read from Claude and Codex. Pick a server with a URL to sign in and try its tools.${view.canManage ? ' Paste a URL anywhere on this page to add it.' : ''}`;
   return `<p class="mcpc-list-lead">${serverCount(view.servers.length)}. ${lead}</p>
     <ul class="mcpc-servers" aria-label="MCP servers">${view.servers.map(server => serverHtml(server, view.canManage)).join('')}</ul>`;
+}
+
+// A project's tab before it has a server: a URL to add, a local command, and
+// the servers every project already gets from Global. Global's own tab says
+// where its servers go instead. A paired device, which cannot add one, sees
+// the heading and the line about Global only.
+export function projectEmptyHtml(view, globalServers = 0) {
+  const { project } = view;
+  const global = project.kind === GLOBAL;
+  const heading = global ? 'No global MCP servers yet' : `No MCP servers in ${esc(project.name)} yet`;
+  const add = view.canManage ? `<p>${global ? "Paste a server's URL and choose which agents get it in every project."
+    : "Paste a server's URL and choose which agents get it."} Orc copies each config file before it changes it.</p>
+    <div class="mcpc-quick-add">
+      <input type="url" id="mcpc-project-url" placeholder="https://example.com/mcp" aria-label="URL of the MCP server to add" autocomplete="off" spellcheck="false">
+      <orc-button data-mcpc="prompt-add">Add server</orc-button>
+    </div>
+    <p class="mcpc-field-error" data-mcpc-error="project" hidden></p>
+    <orc-button variant="ghost" size="compact" data-mcpc="prompt-add-command">Or add a local command</orc-button>` : '';
+  const inherited = !global && globalServers > 0
+    ? `<p class="mcpc-empty-global">Agents in ${esc(project.name)} already get Global's ${serverCount(globalServers)}. <button type="button" class="mcpc-link" data-mcpc="open-global">Show Global</button></p>` : '';
+  return `<div class="mcpc-empty-card">
+    <span class="mcpc-empty-icon">${MCP_CLIENT_ICON}</span>
+    <h2>${heading}</h2>
+    ${add}${inherited}
+  </div>`;
 }
 
 export function membersText(server) {

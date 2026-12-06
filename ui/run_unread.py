@@ -113,6 +113,12 @@ def _project(row, previous, status, *, observing):
     return marks
 
 
+def tracked_ids(path):
+    """Run IDs currently holding unread/action state in ``path``."""
+    with _LOCK:
+        return frozenset(_load(path).keys())
+
+
 def observe(path, rows, raw_metas=None):
     with _LOCK:
         held = _load(path)
@@ -120,10 +126,24 @@ def observe(path, rows, raw_metas=None):
         for row in rows:
             run_id = row["id"]
             meta = row["meta"]
+            previous = held.get(run_id)
             # The sidebar calls a gate "running" while its agent writes.
             # Its durable status tells us whether the same gate is still open.
             status = (raw_metas or {}).get(run_id, {}).get("status", meta.get("status"))
-            marks = _project(row, held.get(run_id), status, observing=True)
+            if (previous is None
+                    and status not in ("running", "awaiting-gate", "escalated")
+                    and meta.get("sessionActivity") != "running"
+                    and "unread" not in meta
+                    and "unreadVersion" not in meta):
+                if status == "cancelled":
+                    continue
+                if (not meta.get("pendingQuestion")
+                        and not meta.get("secretRequestIds")
+                        and not meta.get("prReview")
+                        and not meta.get("manualSteps")
+                        and not (status == "merged" and meta.get("deploy"))):
+                    continue
+            marks = _project(row, previous, status, observing=True)
             if marks or status in ("running", "awaiting-gate", "escalated") or meta.get("sessionActivity") == "running":
                 runs[run_id] = marks
         if runs != held:

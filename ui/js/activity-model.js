@@ -31,6 +31,7 @@ const AXIS_STEPS = [1, 5, 15, MINUTE, 5 * MINUTE, 15 * MINUTE, HOUR, 4 * HOUR, 1
   24 * HOUR, 48 * HOUR, 96 * HOUR, 192 * HOUR];
 const FLOW_PROJECTS = 5;
 const PACE_ROWS = 6;
+const COST_MODELS = 4;
 // No project path or model name starts with a colon.
 export const OTHER_KEY = ':others';
 
@@ -224,6 +225,34 @@ export function figures(rows, earlier, span, buckets = 14) {
       change: before && before.timed ? change(now.median, before.median) : null,
       trend: trend.map(item => item.median),
     },
+  };
+}
+
+// What it cost: the priced runs' total with its change on the period before,
+// the typical run, the daily average over `days` (none for a single day), the
+// dearest models with bars measured against the first, and the dearest run.
+// `missing` counts the runs with no cost to add.
+export function costFigures(rows, earlier, days) {
+  const priced = rows.filter(row => row.cost > 0);
+  const sum = list => list.reduce((total, row) => total + (row.cost > 0 ? row.cost : 0), 0);
+  const total = sum(priced);
+  const byModel = new Map();
+  for (const row of priced) {
+    for (const [model, cost] of Object.entries(row.costModels || {})) byModel.set(model, (byModel.get(model) || 0) + cost);
+  }
+  const ranked = [...byModel].filter(([, cost]) => cost > 0).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  const rest = ranked.slice(COST_MODELS);
+  return {
+    total,
+    priced: priced.length,
+    missing: rows.length - priced.length,
+    typical: quantile(priced.map(row => row.cost).sort((a, b) => a - b), 0.5),
+    perDay: days > 1 ? total / days : null,
+    change: earlier ? change(total, sum(earlier)) : null,
+    models: ranked.slice(0, COST_MODELS).map(([key, cost]) => ({ key, cost, share: cost / ranked[0][1] })),
+    otherModels: rest.length,
+    otherCost: rest.reduce((all, [, cost]) => all + cost, 0),
+    top: priced.reduce((best, row) => !best || row.cost > best.cost ? row : best, null),
   };
 }
 

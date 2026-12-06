@@ -30,6 +30,7 @@ import { fileActionsSettingsHtml } from './files-panel.js';
 import { mountFileActionsSettings, unmountFileActionsSettings } from './files-browser-settings.js';
 import { MAXIMISE_ICON, copyButtonHtml, openTextStage } from './text-stage.js';
 import { mountStorageUsage, storageLimitOptionsHtml, storageUsageHtml, writeStorageLimit } from './storage-usage.js';
+import { mountT3codeImport, t3codeImportCardHtml } from './t3code-import.js';
 import { deactivateInstructions, instructionsPanelHtml, mountInstructionsSettings } from './instructions.js';
 import { activateOrchestrate, deactivateOrchestrate, orchestratePanelHtml } from './orchestrate.js';
 import { activateIntegrations, deactivateIntegrations, integrationsPanelHtml, writeIntegrations } from './integrations.js';
@@ -70,7 +71,7 @@ export async function loadSettings({ useCache = false } = {}) {
       '<p class="settings-loading pending-status" role="status">Loading settings…</p>', activeProject);
   }
   try {
-    const data = await fetchConfigData({ fresh: !useCache });
+    const data = await fetchConfigData({ fresh: !useCache, scope: 'full' });
     if (useCache && (revision !== settingsRevision || settingsDirty || settingsSaving)) return;
     // A refresh must not replace a control while the user is editing it.
     if (warm && $('settings-body')?.contains(document.activeElement) && !devServerSetupUnused()) return;
@@ -625,6 +626,7 @@ export function renderSettingsForm({ focusPlugin = null } = {}) {
       <p class="settings-hint" id="hint-auto-update">Orc installs each new release by itself while no run is working, then tells you what changed. Copies unpacked from a download can’t update themselves. Saved on this computer only.</p>
     </fieldset>
     </div>
+    ${t3codeImportCardHtml()}
     ${sessionBackendCardHtml(ui, settingsData.headlessAvailable)}
     ${qaChatCardHtml(ui)}
     ${costCurrencyCardHtml(ui)}
@@ -853,6 +855,7 @@ function wireSettingsEvents() {
     exportGo.disabled = !exportRows().some(el => el.checked);
   };
   mountStorageUsage();
+  mountT3codeImport();
   $('proj-export-btn').onclick = () => {
     exportList.innerHTML = sortSettingsProjects(settingsData.projects).map(p => {
       const runs = p.runCount || 0;

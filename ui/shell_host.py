@@ -531,6 +531,13 @@ class ShellHostServer:
             send_json_frame(conn, {"ok": True, "indexes": indexes})
             return
 
+        if op == "owners":
+            with self.lock:
+                owners = sorted({own for (own, idx), shell in self.shells.items()
+                                 if isinstance(idx, int) and shell.proc.poll() is None})
+            send_json_frame(conn, {"ok": True, "owners": owners})
+            return
+
         if op == "get":
             owner = req.get("owner")
             index = req.get("index")

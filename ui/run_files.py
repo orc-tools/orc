@@ -271,10 +271,10 @@ def read_image(roots: list[str], path: str, outside_ok=None) -> tuple[bytes, str
     return data, content_type
 
 
-def open_media(roots: list[str], path: str) -> tuple[BinaryIO, str]:
+def open_media(roots: list[str], path: str, outside_ok=None) -> tuple[BinaryIO, str]:
     """An image, audio or video file inside a root, opened for a ranged
     response. It has no size cap: the caller reads only the bytes asked for."""
-    return _open_media(roots, path, MEDIA_TYPES, "media", None)
+    return _open_media(roots, path, MEDIA_TYPES, "media", outside_ok)
 
 
 BLOB_OID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")

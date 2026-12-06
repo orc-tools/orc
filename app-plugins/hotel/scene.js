@@ -99,7 +99,6 @@ function hotel() {
   const face = new Mesh(new PlaneGeometry(2.8, 0.7), new MeshBasicMaterial({ map: sign, toneMapped: false }));
   face.position.set(0, 5.56, 0.47);
   building.add(face);
-  building.traverse(part => { if (part.isMesh) part.castShadow = true; });
   building.position.set(-5.1, 0, -5.6);
   building.rotation.y = 0.42;
   return { building, windows, guests };
@@ -148,7 +147,6 @@ function trolley() {
     suitcase.rotation.y = turn;
     cart.add(suitcase);
   }
-  cart.traverse(part => { if (part.isMesh) part.castShadow = true; });
   cart.position.set(5.0, 0, -5.4);
   cart.rotation.y = -0.5;
   return cart;
@@ -173,7 +171,6 @@ function palm() {
     hub.add(droop);
     tree.add(hub);
   }
-  tree.traverse(part => { if (part.isMesh) part.castShadow = true; });
   tree.position.set(7.6, 0, -8.2);
   return tree;
 }

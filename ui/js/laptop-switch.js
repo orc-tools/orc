@@ -25,26 +25,27 @@ export function laptopSwitchUrl(href, ticket) {
   return url.href;
 }
 
-// The cover grows until its drawn screen is the window, and the page, which
-// starts the size of that screen, grows with it about the same point. The
-// scale steps geometrically: a straight tween between the end scales would
-// let the page slide off the screen it is meant to be showing on.
+// The cover grows until its drawn screen covers the window, and the page,
+// which starts fitted inside that screen, grows with it about the same point.
+// Both scale evenly, so a tall window on a laptop-shaped screen shows
+// upright, with screen either side of it, rather than squashed. The scale
+// steps geometrically: a straight tween between the end scales would let the
+// page slide off the screen it is meant to be showing on.
 export function laptopDive(screen, windowSize) {
-  const scaleX = windowSize.width / screen.width;
-  const scaleY = windowSize.height / screen.height;
-  const vanishing = (scale, centre, middle) => (scale > 1.001 ? (scale * centre - middle) / (scale - 1) : middle);
-  const x = vanishing(scaleX, screen.left + screen.width / 2, windowSize.width / 2);
-  const y = vanishing(scaleY, screen.top + screen.height / 2, windowSize.height / 2);
+  const scale = Math.max(windowSize.width / screen.width, windowSize.height / screen.height);
+  const vanishing = (centre, middle) => (scale > 1.001 ? (scale * centre - middle) / (scale - 1) : middle);
+  const x = vanishing(screen.left + screen.width / 2, windowSize.width / 2);
+  const y = vanishing(screen.top + screen.height / 2, windowSize.height / 2);
   const cover = [];
   const page = [];
   for (let step = 0; step <= DIVE_STEPS; step++) {
     const along = step / DIVE_STEPS;
     cover.push({
-      transform: `scale(${scaleX ** along}, ${scaleY ** along})`,
+      transform: `scale(${scale ** along})`,
       opacity: Math.min(1, (1 - along) / (1 - DIVE_DISSOLVE_FROM)),
     });
     page.push({
-      transform: `scale(${scaleX ** (along - 1)}, ${scaleY ** (along - 1)})`,
+      transform: `scale(${scale ** (along - 1)})`,
       opacity: Math.min(1, along / DIVE_LIT_BY),
     });
   }

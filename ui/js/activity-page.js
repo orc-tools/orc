@@ -1,16 +1,23 @@
 import { normPath } from './config-data.js';
 import { $, announce, esc, isConflictResolutionPending, isQuestionRun, runs } from './core.js';
+import { costCurrency, exchangeRate, formatCostNow, formatWholeCostNow } from './currency.js';
 import { runProject } from './filters.js';
 import { effortLabel } from './launch-options.js';
 import { modelLabel } from './run-presentation.js';
-import { GROUPS, OTHER_KEY, OUTCOMES, RANGES, clockLabel, dayLabel, dayStartHour, figures, flowLayout, formatDuration, formatTotal, inSpan, joinRows, longDayLabel, matches, nearestPoint, paceLayout, placeRows, previousSpan, rangeSpan, rhythmLayout, ribbonPath, runStartMs, sparkPaths, spokenDuration } from './activity-model.js';
+import { GROUPS, OTHER_KEY, OUTCOMES, RANGES, clockLabel, costFigures, dayLabel, dayStartHour, figures, flowLayout, formatDuration, formatTotal, inSpan, joinRows, longDayLabel, matches, nearestPoint, paceLayout, placeRows, previousSpan, rangeSpan, rhythmLayout, ribbonPath, runStartMs, sparkPaths, spokenDuration } from './activity-model.js';
 
 const REQUEST_TIMEOUT_MS = 30000;
 // The server reads transcripts for about two seconds a request, so the next
 // request can follow at once.
 const PENDING_POLL_MS = 150;
+// A finished run's cost never changes and a live one's grows slowly, so the
+// runs poll asks for costs again only this often.
+const COSTS_EVERY_MS = 60000;
 const HOVER_REACH_PX = 26;
 const PHONE_WIDTH = 620;
+// The costs column sits beside When you worked only while the chart keeps its
+// legend on one line; in a narrower page it drops below.
+const BESIDE_WIDTH = 1040;
 const DAY_BARS = 26;
 const HOUR_BARS = 44;
 const NODE = 8;
@@ -18,11 +25,8 @@ const DIAMOND = 5;
 
 let active = false;
 let view = null;
-let request = null;
-let pollTimer = 0;
-let timingRows = null;
-let pending = 0;
-let failure = '';
+let timingRows = [];
+let costRuns = {};
 let filters = { range: '7d', project: '', outcome: '', model: '', effort: '', day: null };
 let group = 'model';
 let state = null;
@@ -110,9 +114,15 @@ function adoptTiming(timing, row) {
   };
 }
 
+// A run's cost at API prices, in all and by model, from /api/costs.
+function withCost(row) {
+  const cost = costRuns[row.id];
+  return cost ? { ...row, cost: cost.cost, costModels: cost.models } : row;
+}
+
 function compute() {
   const now = new Date();
-  const joined = joinRows(runs.map(listedRow).filter(Boolean), timingRows || [], adoptTiming);
+  const joined = joinRows(runs.map(listedRow).filter(Boolean), timingRows, adoptTiming).map(withCost);
   const startHour = dayStartHour(joined);
   const placed = placeRows(joined, startHour);
   const span = rangeSpan(filters.range, placed, now, startHour);
@@ -120,7 +130,9 @@ function compute() {
   const lit = scoped.filter(row => matches(row, filters));
   const before = filters.day === null ? previousSpan(filters.range, span) : null;
   const earlier = before ? inSpan(placed, before).filter(row => matches(row, filters)) : null;
-  return { any: placed.length > 0, startHour, span, scoped, lit, figures: figures(lit, earlier, span) };
+  // One picked day has no daily average to give.
+  const spend = costFigures(lit, earlier, filters.day === null ? span.days : 1);
+  return { any: placed.length > 0, startHour, span, scoped, lit, figures: figures(lit, earlier, span), spend };
 }
 
 // What a repaint would draw, so a poll that changed nothing leaves the page
@@ -128,10 +140,11 @@ function compute() {
 function signature(next) {
   let hash = 0;
   for (const row of next.scoped) {
-    const text = `${row.id}${row.outcome}${row.seconds ?? ''}${row.model.key}`;
+    const text = `${row.id}${row.outcome}${row.seconds ?? ''}${row.model.key}${row.cost ?? ''}`;
     for (let index = 0; index < text.length; index++) hash = (Math.imul(hash, 31) + text.charCodeAt(index)) | 0;
   }
-  return JSON.stringify([filters, group, next.span, next.startHour, next.scoped.length, hash, pending, failure, timingRows === null]);
+  return JSON.stringify([filters, group, next.span, next.startHour, next.scoped.length, hash,
+    ...[times, costs].flatMap(feed => [feed.pending, feed.failure, feed.loaded]), costCurrency(), exchangeRate()?.usdToGbp ?? null]);
 }
 
 // ---- headline figures ----
@@ -156,10 +169,13 @@ function figureHtml(label, value, aside, foot, trend) {
     <div class="act-figure-foot">${foot}</div>${sparkHtml(trend)}</div>`;
 }
 
+// A change set against the period before, or `otherwise` with none to compare.
+function versus(delta, otherwise) {
+  return delta && filters.range !== 'all' ? `${delta} the ${rangeOf().label} before` : otherwise;
+}
+
 function figuresHtml(data) {
-  const prior = filters.range === 'all' ? '' : `the ${rangeOf().label} before`;
-  const versus = (delta, otherwise) => delta && prior ? `${delta} ${prior}` : otherwise;
-  const reading = timingRows === null;
+  const reading = !times.loaded;
   const timedFoot = count => reading ? 'Reading run times…' : `Across ${plural(count, 'timed run')}`;
   return `<section class="act-figures" aria-label="Headline figures">
     ${figureHtml('Runs', String(data.runs.value), '', versus(deltaHtml(data.runs.change), `Across ${plural(new Set(state.lit.map(row => row.project.key)).size, 'project')}`), data.runs.trend)}
@@ -204,19 +220,69 @@ function legendHtml() {
     `<li><button type="button" class="act-key ${outcomeClass(outcome)}" data-pick="outcome" data-value="${outcome}" data-focus="key:${outcome}" aria-pressed="${filters.outcome === outcome}"><i aria-hidden="true"></i>${outcome} <b>${counts[outcome]}</b></button></li>`).join('')}</ul>`;
 }
 
-function statusHtml() {
-  if (failure) return `<span data-error="true"><span aria-hidden="true">⚠</span> ${esc(failure)}</span> <button type="button" id="act-retry" class="settings-btn-inline" data-focus="retry">Try again</button>`;
-  if (timingRows !== null && pending) return `Reading ${plural(pending, 'more run time')}…`;
+// A failed read with its way back, or how much of the read is still to come.
+function feedStatusHtml(feed, name, more) {
+  if (feed.failure) return `<span data-error="true"><span aria-hidden="true">⚠</span> ${esc(feed.failure)}</span> <button type="button" class="settings-btn-inline" data-retry="${name}" data-focus="retry:${name}">Try again</button>`;
+  if (feed.loaded && feed.pending) return `Reading ${plural(feed.pending, more)}…`;
   return '';
 }
 
+// Before the first run there is nothing to range over, so the page says what
+// it will chart and where to start one.
+function firstRunHtml() {
+  return `<section class="act-empty act-first" aria-labelledby="act-first-title">
+      <div><h3 id="act-first-title">No runs yet</h3>
+        <p>Activity charts every run: when you worked, where your runs ended up and how long they took. It fills in from your first one.</p></div>
+      <a class="settings-btn-inline act-first-start" href="#new" data-focus="first-run">New conversation</a>
+    </section>`;
+}
+
+const statusHtml = () => feedStatusHtml(times, 'times', 'more run time');
+
+// ---- what it cost ----
+
+// A total in the thousands drops its pence, as Year in review writes one.
+const costText = cost => cost >= 1000 ? formatWholeCostNow(cost) : formatCostNow(cost);
+
+function costStatusHtml(data) {
+  const status = feedStatusHtml(costs, 'costs', 'more run cost');
+  if (status || !costs.loaded || !data.priced || !data.missing) return status;
+  return `${plural(data.missing, 'run')} left out: no cost recorded.`;
+}
+
+function costsHtml(data) {
+  const status = `<p id="act-cost-status" class="act-status" role="status">${costStatusHtml(data)}</p>`;
+  const head = `<div><h3 id="act-costs-title">What it cost</h3><p class="act-hint">Estimated from tokens at API prices.</p></div>`;
+  const open = '<section class="act-panel act-costs" aria-labelledby="act-costs-title">';
+  if (!data.priced) {
+    const empty = !costs.loaded ? 'Reading run costs…' : costs.pending || costs.failure ? '' : 'No cost is recorded for these runs.';
+    return `${open}${head}${status}${empty ? `<p class="act-plot-empty">${empty}</p>` : ''}</section>`;
+  }
+  const typical = `${costText(data.typical)} for a typical run${data.perDay === null ? '' : `, ${costText(data.perDay)} a day`}`;
+  const models = data.models.map(item => `<li><span>${esc(modelOf(item.key).label)}</span><b>${costText(item.cost)}</b><div class="act-cost-bar" aria-hidden="true"><i style="width:${f(item.share * 100)}%"></i></div></li>`).join('');
+  const more = data.otherModels ? `<li><span>${plural(data.otherModels, 'other model')}</span><b>${costText(data.otherCost)}</b></li>` : '';
+  const delta = versus(deltaHtml(data.change, { goodWhen: 'down' }), '');
+  return `${open}${head}
+    <div class="act-cost-total">${costText(data.total)}</div>
+    ${delta ? `<div class="act-cost-foot">${delta}</div>` : ''}
+    <div class="act-cost-foot">${typical}</div>
+    <p class="act-cost-group" id="act-cost-models">By model</p>
+    <ul class="act-cost-list" aria-labelledby="act-cost-models">${models}${more}</ul>
+    ${status}
+    <div class="act-cost-top"><p class="act-cost-group">Most expensive run</p>
+      <a href="#${encodeURIComponent(data.top.id)}" data-focus="cost:top"><span>${esc(data.top.title)}</span><b>${costText(data.top.cost)}</b></a></div>
+  </section>`;
+}
+
 function emptyHtml() {
-  if (!state.any) return '<p class="act-empty">No runs yet. Your first run will appear here.</p>';
   const widen = filters.range !== 'all' ? '<button type="button" class="settings-btn-inline" data-range="all" data-focus="widen">Show all time</button>' : '';
   return `<p class="act-empty">No runs in ${filters.range === 'all' ? 'this selection' : `the last ${rangeOf().label}`}. ${widen}</p>`;
 }
 
 function pageHtml() {
+  if (!state.any) {
+    return `<div class="act"><header class="act-head"><div class="act-title"><h2 tabindex="-1" data-focus="heading">Activity</h2></div></header>${firstRunHtml()}</div>`;
+  }
   const rangeControl = `<orc-segmented id="act-range" label="Date range" value="${filters.range}">${
     RANGES.map(range => `<button type="button" value="${range.key}">${range.label}</button>`).join('')}</orc-segmented>`;
   const head = `<header class="act-head"><div class="act-title"><h2 tabindex="-1" data-focus="heading">Activity</h2>
@@ -225,11 +291,14 @@ function pageHtml() {
   const dayNote = state.startHour ? ` A day runs from ${clockLabel(state.startHour)}, so a late night stays with the day it began.` : '';
   return `<div class="act">${head}
     ${figuresHtml(state.figures)}
+    <div class="act-lead">
     <section class="act-panel act-rhythm" aria-labelledby="act-rhythm-title">
       <div class="act-panel-head"><div><h3 id="act-rhythm-title">When you worked</h3>
         <p class="act-hint">One mark per run, by day and time of day. A bigger dot worked longer, and a ring is a question.${dayNote}</p></div>${legendHtml()}</div>
       <div class="act-plot" id="act-rhythm" data-plot="rhythm" data-focus="plot:rhythm" tabindex="0" role="group" aria-label="${esc(`${plural(state.lit.length, 'run')} by day and time of day. Left and right arrows step through the runs, Enter opens one.`)}"></div>
     </section>
+    ${costsHtml(state.spend)}
+    </div>
     <div class="act-split">
       <section class="act-panel act-flow" aria-labelledby="act-flow-title">
         <div class="act-panel-head"><div><h3 id="act-flow-title">Where runs ended up</h3>
@@ -252,7 +321,8 @@ function pageHtml() {
 
 function rhythmSvg(width) {
   const phone = width < PHONE_WIDTH;
-  const height = phone ? 250 : 286;
+  // Tall enough that the costs column beside it leaves no gap under the chart.
+  const height = phone ? 250 : 320;
   const box = { left: 42, right: width - (phone ? 6 : HOUR_BARS + 16), top: DAY_BARS + 12, bottom: height - 22 };
   const layout = rhythmLayout(state.scoped, state.span, state.startHour, box, row => matches(row, filters));
   const gap = layout.column > 7 ? 2 : layout.column > 3 ? 1 : 0;
@@ -346,7 +416,7 @@ function paceSvg(width) {
   const timed = rows.filter(row => row.seconds > 0);
   if (!timed.length) {
     plots.pace = null;
-    return `<p class="act-plot-empty">${timingRows === null ? 'Reading run times…' : 'No finished runs with a working time here yet. A run is timed once it is merged or completed.'}</p>`;
+    return `<p class="act-plot-empty">${!times.loaded ? 'Reading run times…' : 'No finished runs with a working time here yet. A run is timed once it is merged or completed.'}</p>`;
   }
   const lanesCount = Math.min(6, new Set(timed.map(row => row[facet].key)).size);
   const rowHeight = Math.max(28, Math.min(46, Math.floor(208 / lanesCount)));
@@ -428,17 +498,19 @@ function render({ force = false } = {}) {
   state = next;
   hideTip();
   view.innerHTML = pageHtml();
+  const root = view.querySelector('.act');
+  root?.classList.toggle('act-wide', root.clientWidth >= BESIDE_WIDTH);
   drawPlots();
   sweep = false;
   view.scrollTop = top;
   restoreFocus(key);
   resizeWatch?.disconnect();
-  const root = view.querySelector('.act');
   if (root && 'ResizeObserver' in window) {
     let width = root.clientWidth;
     resizeWatch = new ResizeObserver(() => {
       if (root.clientWidth === width) return;
       width = root.clientWidth;
+      root.classList.toggle('act-wide', width >= BESIDE_WIDTH);
       hideTip();
       drawPlots();
     });
@@ -721,7 +793,8 @@ function onClick(event) {
     return;
   }
   if (target.closest('[data-range]')) { change({ range: target.closest('[data-range]').dataset.range }); return; }
-  if (target.closest('#act-retry')) { load(); return; }
+  const retry = target.closest('[data-retry]');
+  if (retry) { (retry.dataset.retry === 'costs' ? costs : times).load(); return; }
   if (target.closest('#act-rhythm')) {
     const at = rhythmAt(event);
     if (!at) return;
@@ -796,38 +869,56 @@ function onChange(event) {
   }
 }
 
-async function load() {
-  if (!active) return;
-  clearTimeout(pollTimer);
-  request?.abort();
-  const controller = new AbortController();
-  request = controller;
-  let timedOut = false;
-  const deadline = setTimeout(() => { timedOut = true; controller.abort(); }, REQUEST_TIMEOUT_MS);
-  failure = '';
-  try {
-    const response = await fetch('/api/timings', { cache: 'no-store', signal: controller.signal });
-    if (!response.ok) throw new Error(`Orc answered ${response.status}.`);
-    const body = await response.json();
-    if (request !== controller || !active) return;
-    // The first run times give the dots their sizes, so the charts sweep in with them.
-    if (timingRows === null) sweep = true;
-    timingRows = Array.isArray(body.runs) ? body.runs : [];
-    pending = Number(body.pending) || 0;
-    if (pending) pollTimer = setTimeout(load, PENDING_POLL_MS);
-  } catch (error) {
-    // A newer request, or leaving the page, aborted this one.
-    if (request !== controller || !active || (controller.signal.aborted && !timedOut)) return;
-    pending = 0;
-    timingRows = timingRows || [];
-    failure = `Run times could not be read. ${timedOut ? 'Orc took too long to answer.' : error.message || 'The request failed.'}`;
-  } finally {
-    clearTimeout(deadline);
-  }
-  request = null;
-  // Run times arriving in batches must not pull a chart from under the pointer.
-  if (!hot) render();
+// One read the server gives in batches: each answer says how many runs are
+// still to read, and the next request follows at once.
+function makeFeed(url, what, take) {
+  const feed = { request: null, timer: 0, pending: 0, failure: '', loaded: false, at: 0 };
+  feed.stop = () => {
+    clearTimeout(feed.timer);
+    feed.request?.abort();
+    feed.request = null;
+  };
+  feed.load = async () => {
+    if (!active) return;
+    feed.stop();
+    const controller = new AbortController();
+    feed.request = controller;
+    let timedOut = false;
+    const deadline = setTimeout(() => { timedOut = true; controller.abort(); }, REQUEST_TIMEOUT_MS);
+    feed.failure = '';
+    try {
+      const response = await fetch(url, { cache: 'no-store', signal: controller.signal });
+      if (!response.ok) throw new Error(`Orc answered ${response.status}.`);
+      const body = await response.json();
+      if (feed.request !== controller || !active) return;
+      take(body, feed);
+      feed.pending = Number(body.pending) || 0;
+      if (feed.pending) feed.timer = setTimeout(feed.load, PENDING_POLL_MS);
+    } catch (error) {
+      // A newer request, or leaving the page, aborted this one.
+      if (feed.request !== controller || !active || (controller.signal.aborted && !timedOut)) return;
+      feed.pending = 0;
+      feed.failure = `${what} could not be read. ${timedOut ? 'Orc took too long to answer.' : error.message || 'The request failed.'}`;
+    } finally {
+      clearTimeout(deadline);
+    }
+    feed.loaded = true;
+    feed.at = Date.now();
+    feed.request = null;
+    // Figures arriving in batches must not pull a chart from under the pointer.
+    if (!hot) render();
+  };
+  return feed;
 }
+
+const times = makeFeed('/api/timings', 'Run times', (body, feed) => {
+  // The first run times give the dots their sizes, so the charts sweep in with them.
+  if (!feed.loaded) sweep = true;
+  timingRows = Array.isArray(body.runs) ? body.runs : [];
+});
+const costs = makeFeed('/api/costs', 'Run costs', body => {
+  costRuns = body.runs && typeof body.runs === 'object' ? body.runs : {};
+});
 
 export function mountActivityPage(host) {
   if (!host) return;
@@ -845,9 +936,9 @@ export function mountActivityPage(host) {
   }
   const wasActive = active;
   active = true;
-  if (!wasActive) sweep = timingRows !== null;
+  if (!wasActive) sweep = times.loaded;
   render({ force: !wasActive });
-  if (!wasActive || !request) load();
+  for (const feed of [times, costs]) if (!wasActive || !feed.request) feed.load();
 }
 
 // The runs poll calls this. A repaint keeps focus and scroll, so only a reader
@@ -855,16 +946,16 @@ export function mountActivityPage(host) {
 export function refreshActivityPage() {
   if (!active || hot) return;
   render();
-  if (!request && !pending) load();
+  if (!times.request && !times.pending) times.load();
+  if (!costs.request && !costs.pending && Date.now() - costs.at >= COSTS_EVERY_MS) costs.load();
 }
 
 export function unmountActivityPage() {
   active = false;
   hot = null;
   painted = '';
-  clearTimeout(pollTimer);
-  request?.abort();
-  request = null;
+  times.stop();
+  costs.stop();
   resizeWatch?.disconnect();
   resizeWatch = null;
 }

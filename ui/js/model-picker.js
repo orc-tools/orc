@@ -293,7 +293,17 @@ class OrcModelPicker extends HTMLElement {
     };
   }
 
+  _upgradeProp(prop) {
+    if (Object.prototype.hasOwnProperty.call(this, prop)) {
+      const value = this[prop];
+      delete this[prop];
+      this[prop] = value;
+    }
+  }
+
   connectedCallback() {
+    this._upgradeProp('plans');
+    this._upgradeProp('selection');
     this.unsubscribeCatalog = subscribeModelCatalog(() => {
       this.renderSummary();
       if (this.details.open) this.redrawKeepingFocus({ listOnly: true });
@@ -897,7 +907,8 @@ class OrcModelPicker extends HTMLElement {
     } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       const rows = [...this.shadowRoot.querySelectorAll('.row')];
       const at = rows.indexOf(active?.closest('li')?.querySelector('.row'));
-      const next = event.key === 'ArrowDown' ? at + 1 : at - 1;
+      // Up from the search box wraps to the last option; up from the first option returns to search.
+      const next = event.key === 'ArrowDown' ? at + 1 : at < 0 ? rows.length - 1 : at - 1;
       event.preventDefault();
       this.panel.dataset.keyboard = '';
       if (next < 0) this.searchInput.focus();

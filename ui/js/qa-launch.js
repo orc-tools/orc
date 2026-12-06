@@ -3,7 +3,7 @@
 // else.
 import { showToast } from './toast.js';
 import { pluginEnabled } from './harnesses.js';
-import { isDone, isFinalReady, isOrchestrationWorker, isQaRun } from './run-presentation.js';
+import { isDone, isFinalReady, isOrchestrationWorker, isPlanningClosed, isPlanningComplete, isPlanTabHidden, isPlanningRun, isQaRun, isQuestionRun } from './run-presentation.js';
 
 const PULL_URL = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)\/?$/;
 const isPullRequestReview = meta => meta?.route === 'local-review' && PULL_URL.test(meta?.review?.prUrl || '');
@@ -33,16 +33,24 @@ export function qaAvailable(run) {
   return (run?.files || []).some(file => file?.path === 'qa/steps.json' || file?.path === 'pr-body.md');
 }
 
+export const docPlace = run => (run?.meta?.htmlDocsPlace === 'run' ? 'run' : 'checkout');
+const hasReadyPlan = meta => isPlanningRun(meta) && meta.status !== 'cancelled'
+  && !isPlanTabHidden(meta) && (isPlanningComplete(meta) || isPlanningClosed(meta));
+
 // A run whose diff only made HTML documents (serve.py's `htmlDocs`, such as
 // a slide deck) has nothing to walk in the QA window: its header offers each
 // document, which opens in the default browser on the host, instead. Steps
-// its agent published still mean QA.
+// its agent published still mean QA. A ready plan run's or answered question
+// run's standalone HTML pages live in its run folder and open directly over HTTP.
 export function runDocs(run) {
-  if (window.ORC_INSTANCE?.remote) return [];
   const meta = run?.meta;
-  if (isQaRun(meta) || isPullRequestReview(meta) || !hasReachedShip(meta)) return [];
+  if (!meta || isQaRun(meta) || isPullRequestReview(meta)) return [];
+  const list = Array.isArray(meta.htmlDocs) ? meta.htmlDocs.filter(path => typeof path === 'string' && path) : [];
+  if (!list.length) return [];
+  if (docPlace(run) === 'run') return (hasReadyPlan(meta) || isQuestionRun(run)) ? list : [];
+  if (window.ORC_INSTANCE?.remote || !hasReachedShip(meta)) return [];
   if ((run?.files || []).some(file => file?.path === 'qa/steps.json')) return [];
-  return Array.isArray(meta.htmlDocs) ? meta.htmlDocs.filter(path => typeof path === 'string' && path) : [];
+  return list;
 }
 
 async function openRunDoc(runId, path) {
@@ -90,6 +98,7 @@ document.addEventListener('click', event => {
   if (event.defaultPrevented || event.button !== 0) return;
   const doc = event.target.closest?.('[data-open-doc]');
   if (doc) {
+    if (doc.dataset.docPlace === 'run') return;
     event.preventDefault();
     openRunDoc(doc.dataset.runId, doc.dataset.openDoc);
     return;

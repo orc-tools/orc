@@ -128,6 +128,12 @@ export const VERIFICATION_DESTINATION_HINTS = {
 // accepted it; `name(project)` is the label the heading uses.
 export function mountVerificationCard(root, { start, name, runsWith, canRun = () => true }) {
   const card = root.querySelector('#nc-verify');
+  if (card && !card.querySelector('#nc-verify-title')) {
+    const tmp = document.createElement('div');
+    tmp.innerHTML = verificationCardHtml;
+    const populated = tmp.firstElementChild;
+    if (populated) card.replaceChildren(...populated.childNodes);
+  }
   const $ = id => card.querySelector(`#${id}`);
   const startButton = $('nc-verify-start');
   const dismissButton = $('nc-verify-dismiss');

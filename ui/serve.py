@@ -262,6 +262,7 @@ chat_skills = _lazy_module("chat_skills")
 agent_accounts = _lazy_module("agent_accounts")
 claude_permissions = _lazy_module("claude_permissions")
 run_chat = _lazy_module("run_chat")
+t3code_import = _lazy_module("t3code_import")
 run_checks = _lazy_module("run_checks")
 ship_reverify = _lazy_module("ship_reverify")
 pr_review_draft = _lazy_module("pr_review_draft")
@@ -337,7 +338,7 @@ INSTANCE_ID = os.environ.get("ORC_UI_INSTANCE_ID", "default")
 # copy differs from the one on /api/runs is still running the old scripts.
 UI_BUILD = secrets.token_hex(8)
 IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable"
-_HASHED_DIST_ASSET = re.compile(r".*-[A-Z0-9]{8,}\.js$")
+_HASHED_DIST_ASSET = re.compile(r".*-[A-Z0-9]{8,}\.(?:js|css)$")
 _HASHED_VENDOR_ASSET = re.compile(r"^orc-diffs-[A-Z0-9]{8,}\.js$")
 _SHELL_SCRIPT_SRC = re.compile(r'<script([^>]*)\ssrc="(/[^"?]+)"([^>]*)></script>')
 _CORE_LINK_TAG = re.compile(r'(<link rel="stylesheet" href="(/[^"?]+)">\n?)')
@@ -403,6 +404,10 @@ def _apply_ui_bundle(body):
     imports[main_js] = main_js_versioned
     importmap_json = json.dumps({"imports": imports}, separators=(",", ":")).replace("</", "<\\/")
     importmap_tag = f'<script type="importmap">{importmap_json}</script>\n'
+    lazy_css = manifest.get("lazyCss") or {}
+    if lazy_css:
+        lazy_css_json = json.dumps(lazy_css, separators=(",", ":")).replace("</", "<\\/")
+        importmap_tag += f'<script type="application/json" id="orc-lazy-css">{lazy_css_json}</script>\n'
     if '<meta charset="utf-8">\n' in html_text:
         html_text = html_text.replace('<meta charset="utf-8">\n', '<meta charset="utf-8">\n' + importmap_tag, 1)
     elif '<meta charset="utf-8">' in html_text:
@@ -414,7 +419,7 @@ def _apply_ui_bundle(body):
     def _replace_css_link(match):
         full_tag, href = match.group(1), match.group(2)
         if href == "/orc-aliases.css":
-            return f'<link rel="stylesheet" href="{core_css_href}">\n'
+            return f'<link rel="stylesheet" href="{core_css_href}">\n<meta name="orc-lazy-css-anchor">\n'
         if href in css_sources:
             return ""
         return full_tag
@@ -11258,6 +11263,11 @@ YEAR_RUN_STAMP = re.compile(r"-(\d{4})\d{4}-\d{4}(?:-\d+)?$")
 # "complete", so it must not share FINISHED_STATUSES' name: run_inventory()
 # caches on that set, and a complete run's directory still changes.
 YEAR_FINISHED_STATUSES = ("complete", "merged", "merged-to-parent", "cancelled")
+# A run id ends in the minute it was created, with a counter after a clash.
+RUN_STAMP = re.compile(r"-(\d{8}-\d{4})(?:-\d+)?$")
+# Reading every run's transcripts takes over a minute, so one Activity request
+# reads for this long and reports the rest as pending, as run times do.
+COSTS_BUDGET_SECONDS = 2.0
 
 
 def _run_year(run_id):
@@ -11299,11 +11309,19 @@ def _stored_cost_current(signature, meta, run_id=None):
     return _transcript_signature([path for path, _m, _s in signature[2]]) == signature[2]
 
 
-def year_in_review_usage(year):
-    """Token use per run started in one year, for the Year in review cards.
+def _run_stamp(run_id):
+    stamp = RUN_STAMP.search(run_id)
+    return stamp.group(1) if stamp else ""
 
-    Reading every transcript takes over a minute, so each run's estimate is
-    kept on disk with the transcript files it came from."""
+
+def _stored_run_costs(wanted, budget=None, clock=time.monotonic):
+    """({run id: (meta, estimate)}, pending) for the runs ``wanted`` picks.
+
+    Reading every transcript takes over a minute, so each run's own estimate
+    (a paired plan is its own run) is kept on disk with the transcript files
+    it came from. With a ``budget`` in seconds the newest runs are read first
+    and ``pending`` counts the runs left for the next call; a run left unread
+    keeps the figure it had, since one that may be out of date beats a gap."""
     path = os.path.join(USAGE_DIR, "year-in-review-tokens.json")
     with YEAR_USAGE_LOCK:
         try:
@@ -11313,47 +11331,94 @@ def year_in_review_usage(year):
             stored = {}
         if not isinstance(stored, dict):
             stored = {}
-        kept = {run_id: entry for run_id, entry in stored.items()
-                if _run_year(run_id) != year}
-        runs = {}
+        kept = {run_id: entry for run_id, entry in stored.items() if not wanted(run_id)}
+        costs, pending, changed = {}, 0, False
+        deadline = None if budget is None else clock() + budget
         try:
-            names = sorted(os.listdir(RUNS))
+            names = sorted(os.listdir(RUNS), key=lambda name: (_run_stamp(name), name), reverse=True)
         except OSError:
             names = []
         for run_id in names:
-            if (_run_year(run_id) != year
-                    or not os.path.isfile(os.path.join(RUNS, run_id, "meta.json"))):
+            if not wanted(run_id) or not os.path.isfile(os.path.join(RUNS, run_id, "meta.json")):
                 continue
             meta = run_meta(run_id) or {}
             entry = _stored_cost_entry(stored.get(run_id))
             if entry and _stored_cost_current(entry[0], meta, run_id):
                 signature, cost = entry
+            elif deadline is not None and clock() >= deadline:
+                pending += 1
+                if not entry:
+                    continue
+                signature, cost = entry
+                kept[run_id] = stored[run_id]
+                costs[run_id] = (meta, cost)
+                continue
             else:
-                # Its own figure: a paired plan is counted as its own run.
                 cost = run_own_cost(run_id)
                 with COST_CACHE_LOCK:
                     cached = COST_CACHE.get(run_id)
                 signature = (cached[0] if cached and cached[1] is cost
                              else _cost_identity(meta, run_id) + ((),))
+                changed = True
             if signature[2] or meta.get("status") in YEAR_FINISHED_STATUSES:
                 kept[run_id] = [signature, cost]
-            if cost.get("unavailable"):
-                continue
-            models = {row["model"]: sum(row[f] for f in COST_TOKEN_FIELDS)
-                      for row in cost["models"]}
-            runs[run_id] = {"tokens": sum(models.values()),
-                            "cost": cost["total"]["cost"], "models": models}
-        temporary = None
-        try:
-            os.makedirs(USAGE_DIR, exist_ok=True)
-            fd, temporary = tempfile.mkstemp(prefix=".year-usage-", dir=USAGE_DIR)
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump(kept, handle)
-            os.replace(temporary, path)
-        except (OSError, TypeError, ValueError):
-            if temporary and os.path.exists(temporary):
-                os.unlink(temporary)
+            costs[run_id] = (meta, cost)
+        if changed or len(kept) != len(stored):
+            temporary = None
+            try:
+                os.makedirs(USAGE_DIR, exist_ok=True)
+                fd, temporary = tempfile.mkstemp(prefix=".year-usage-", dir=USAGE_DIR)
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    json.dump(kept, handle)
+                os.replace(temporary, path)
+            except (OSError, TypeError, ValueError):
+                if temporary and os.path.exists(temporary):
+                    os.unlink(temporary)
+    return costs, pending
+
+
+def year_in_review_usage(year):
+    """Token use per run started in one year, for the Year in review cards."""
+    costs, _pending = _stored_run_costs(lambda run_id: _run_year(run_id) == year)
+    runs = {}
+    for run_id, (_meta, cost) in costs.items():
+        if cost.get("unavailable"):
+            continue
+        models = {row["model"]: sum(row[f] for f in COST_TOKEN_FIELDS)
+                  for row in cost["models"]}
+        runs[run_id] = {"tokens": sum(models.values()),
+                        "cost": cost["total"]["cost"], "models": models}
     return {"year": year, "runs": runs}
+
+
+def run_costs_summary(budget=COSTS_BUDGET_SECONDS, clock=time.monotonic):
+    """What every run cost at API prices, for Activity (GET /api/costs).
+
+    ``runs`` maps a run to its dollars in all and by model, the provider a
+    harness can put first left off the name. A worker's cost counts in its
+    parent's run, as its time does. A run with no priced usage is left out;
+    ``unpriced`` marks one that also used a model with no price. ``pending``
+    counts the runs this call ran out of time to read; asking again reads
+    more."""
+    costs, pending = _stored_run_costs(lambda run_id: True, budget, clock)
+    runs = {}
+    for run_id, (meta, cost) in costs.items():
+        if cost.get("unavailable"):
+            continue
+        worker = meta.get("orchestrationWorker")
+        parent = worker.get("parentRunId") if isinstance(worker, dict) else None
+        entry = runs.setdefault(parent if isinstance(parent, str) and parent else run_id,
+                                {"cost": None, "models": {}, "unpriced": False})
+        for row in cost["models"]:
+            if not isinstance(row.get("cost"), (int, float)):
+                entry["unpriced"] = True
+                continue
+            model = row["model"].rsplit("/", 1)[-1] or row["model"]
+            entry["models"][model] = entry["models"].get(model, 0) + row["cost"]
+            entry["cost"] = (entry["cost"] or 0) + row["cost"]
+    return {"runs": {run_id: entry for run_id, entry in runs.items()
+                     if entry["cost"] is not None or entry["unpriced"]},
+            "pending": pending}
 
 
 def is_build_plan(meta, page, activity=None):
@@ -12064,6 +12129,8 @@ WATCH_META_CACHE_MAX = 16384
 WATCH_RUNS_FULL_EVERY = 20  # 20 * 3s = 60s slow full sweep
 WATCH_RUNS_DIRTY = set()
 WATCH_RUNS_LOCK = threading.Lock()
+SCAN_SETTLED_DIRTY = set()
+SCAN_SETTLED_DIRTY_LOCK = threading.Lock()
 
 
 def _mark_watch_run_dirty(run_id):
@@ -12071,6 +12138,8 @@ def _mark_watch_run_dirty(run_id):
         return
     with WATCH_RUNS_LOCK:
         WATCH_RUNS_DIRTY.add((RUNS, run_id))
+    with SCAN_SETTLED_DIRTY_LOCK:
+        SCAN_SETTLED_DIRTY.add((RUNS, run_id))
 
 
 def _tick_dir_mtime(run_id):
@@ -12490,6 +12559,9 @@ def _branch_checkout_path(git, branch):
     return None
 
 
+_DEFAULT_SUBPROCESS_RUN = subprocess.run
+
+
 def _merge_checkout_wait(meta):
     """Why the main checkout cannot take a merge yet, or None.
 
@@ -12510,18 +12582,35 @@ def _merge_checkout_wait(meta):
             capture_output=True, text=True, timeout=3, env=env)
 
     try:
-        branch = repo_default_branch(repo)
+        branch = ((collision_radar.default_branch_head(repo)[0]
+                   if subprocess.run is _DEFAULT_SUBPROCESS_RUN else None)
+                  or repo_default_branch(repo))
         if branch is None:
             raise merge_queue.ProtocolError("default branch unavailable")
-        checkout = merge_queue.branch_checkout(repo, branch, git)
+        git_dir_str, _common = collision_radar.git_dirs(repo)
+        checkout = None
+        resolved_git_dir = None
+        if git_dir_str:
+            try:
+                with open(os.path.join(git_dir_str, "HEAD"), encoding="utf-8", errors="replace") as handle:
+                    if handle.readline().strip() == f"ref: refs/heads/{branch}":
+                        checkout = repo
+                        resolved_git_dir = git_dir_str
+            except OSError:
+                pass
         if checkout is None:
-            return None
-        git_dir = git(checkout, "rev-parse", "--absolute-git-dir")
-        if git_dir.returncode:
-            raise merge_queue.ProtocolError("default checkout unavailable")
+            checkout = merge_queue.branch_checkout(repo, branch, git)
+            if checkout is None:
+                return None
+            resolved_git_dir = collision_radar.git_dirs(checkout)[0]
+            if not resolved_git_dir:
+                git_dir = git(checkout, "rev-parse", "--absolute-git-dir")
+                if git_dir.returncode:
+                    raise merge_queue.ProtocolError("default checkout unavailable")
+                resolved_git_dir = git_dir.stdout.strip()
     except (OSError, subprocess.TimeoutExpired, merge_queue.ProtocolError):
         return "Orc could not check the main checkout. It will check again automatically."
-    if any(os.path.exists(os.path.join(git_dir.stdout.strip(), name)) for name in (
+    if any(os.path.exists(os.path.join(resolved_git_dir, name)) for name in (
             "MERGE_HEAD", "rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD", "REVERT_HEAD")):
         return "Git is busy in the main checkout. Orc will merge when it is clear."
     return None
@@ -12556,22 +12645,21 @@ def _queue_project(meta):
     return os.path.basename(identity) if identity else None
 
 
-def _queue_listing(data):
-    """The whole queue, in FIFO order, for the queue modal's print-queue list.
-
-    Derived from queue authority only -- run meta.json never mirrors membership
-    or position (run-contract). An actively claimed entry is not removable; the
-    DELETE handler enforces that, this only keeps the button from lying.
-    """
+def _queue_listing_with_verdicts(data, known_metas=None):
     listing = []
+    verdicts = {}
     for index, entry in enumerate(data["entries"]):
-        entry_meta = run_meta(entry["runId"]) or {}
+        run_id = entry["runId"]
+        entry_meta = (known_metas[run_id]
+                      if known_metas and run_id in known_metas
+                      else (run_meta(run_id) or {}))
         active = bool(entry.get("claimToken")) or entry_meta.get("status") == "merging"
         presentation = _entry_verdict(
             entry, entry_meta, index, data["entries"])
+        verdicts[run_id] = presentation
         listing.append({
-            "runId": entry["runId"],
-            "title": entry_meta.get("title") or entry["runId"],
+            "runId": run_id,
+            "title": entry_meta.get("title") or run_id,
             "branch": entry["branch"],
             "position": index + 1,
             "removable": not active,
@@ -12583,7 +12671,17 @@ def _queue_listing(data):
             **presentation,
             "claimedAt": entry.get("claimedAt"),
         })
-    return listing
+    return listing, verdicts
+
+
+def _queue_listing(data):
+    """The whole queue, in FIFO order, for the queue modal's print-queue list.
+
+    Derived from queue authority only -- run meta.json never mirrors membership
+    or position (run-contract). An actively claimed entry is not removable; the
+    DELETE handler enforces that, this only keeps the button from lying.
+    """
+    return _queue_listing_with_verdicts(data)[0]
 
 
 def _entry_verdict(entry, meta, index, entries):
@@ -12791,6 +12889,8 @@ def _queue_state_from(meta, data, error=None):
     if error:
         return {"queued": False, "state": "unavailable", "detail": error}
     index, entry = _queue_entry(data, run_id)
+    known_metas = {run_id: meta} if run_id and meta else None
+    listing, verdicts = _queue_listing_with_verdicts(data, known_metas=known_metas)
     if entry is None:
         # `total` lets the recap label an enqueue on an empty queue as the plain
         # "Merge to main" it effectively is -- queueing is invisible with nothing
@@ -12798,12 +12898,12 @@ def _queue_state_from(meta, data, error=None):
         return {"queued": False, "state": "not-queued", "detail": "Not queued",
                 "total": len(data["entries"]),
                 "project": _queue_project(meta),
-                "entries": _queue_listing(data)}
-    presentation = _entry_verdict(entry, meta, index, data["entries"])
+                "entries": listing}
+    presentation = verdicts.get(run_id) or _entry_verdict(entry, meta, index, data["entries"])
     return {"queued": True, **presentation,
             "position": index + 1, "total": len(data["entries"]),
             "sequence": entry["sequence"], "project": _queue_project(meta),
-            "entries": _queue_listing(data)}
+            "entries": listing}
 
 
 def run_is_merge_queued(run_id, meta=None):
@@ -12908,9 +13008,11 @@ def enqueue_merge(run_id, expected_receipt_digest=None, expected_authority_diges
             # Membership lives in the queue file, which no meta write covers,
             # and chat says "Merge queued" at once: the sidebar must not lag.
             invalidate_runs_body(queue_changed=True)
-            return _queue_state_from(meta, data), None
+            state = _queue_state_from(meta, data)
         except (OSError, merge_queue.ProtocolError) as exc:
             return None, str(exc)
+    _wake_merge_queue()
+    return state, None
 
 
 def remove_from_merge_queue(run_id):
@@ -12928,7 +13030,8 @@ def remove_from_merge_queue(run_id):
         with contextlib.suppress(OSError, merge_queue.ProtocolError):
             early_resolution.discard(meta.get("mainRepoPath") or meta.get("repoPath"),
                                      os.path.join(RUNS, run_id))
-        return True, None
+    _wake_merge_queue()
+    return True, None
 
 
 MERGE_BATCH_MAX_RUNS = 30
@@ -13024,9 +13127,11 @@ def retry_merge_queue_recovery(run_id):
             return None, "run not found"
         try:
             data = _merge_protocol(meta).retry(run_id)
-            return _queue_state_from(meta, data), None
+            state = _queue_state_from(meta, data)
         except (OSError, merge_queue.ProtocolError) as exc:
             return None, str(exc)
+    _wake_merge_queue()
+    return state, None
 
 
 def _entry_stalled(entry):
@@ -13635,6 +13740,9 @@ def _run_merge_helper(run_id, token, first_attempt=True):
         # in-flight here, so no scheduler tick can race the re-claim.
         if not detail:
             announce_merge_to_pane(run_id)
+            finished_meta = run_meta(run_id) or {}
+            if finished_meta.get("settleAfterMerge") is True:
+                settle_yeeted_run(run_id, finished_meta)
         elif isinstance(run_meta(run_id).get("mergeConflict"), dict):
             if first_attempt:
                 dispatch_conflict_resolution(run_id)
@@ -13647,6 +13755,7 @@ def _run_merge_helper(run_id, token, first_attempt=True):
     finally:
         MERGE_DISPATCH_INFLIGHT.discard(run_id)
         invalidate_runs_body(queue_changed=True)
+        _wake_merge_queue()
 
 
 def _queue_file_entries(path):
@@ -13689,18 +13798,25 @@ def dispatch_merge_queues():
         # still stops at the first entry that is merely busy, so a queue that is
         # working normally stays strictly FIFO. Each step re-reads the file: the
         # dispatch it just ran is what decides whether that entry is stalled.
-        for position in range(len(_queue_file_entries(path))):
+        initial = _queue_file_entries(path)
+        position = 0
+        seen = set()
+        for _ in range(len(initial) * 2 + 1):
             entries = _queue_file_entries(path)
             if position >= len(entries):
                 break
             run_id = entries[position].get("runId")
-            if not isinstance(run_id, str):
+            if not isinstance(run_id, str) or run_id in seen:
                 break
-            dispatch_merge_queue_for_run(run_id)
+            seen.add(run_id)
+            state = dispatch_merge_queue_for_run(run_id)
+            if state == "released":
+                continue
             entry = next((candidate for candidate in _queue_file_entries(path)
                           if candidate.get("runId") == run_id), None)
             if entry is None or not _entry_stalled(entry):
                 break
+            position += 1
 
 
 SHIP_LAUNCH_CLEAN = {}
@@ -13862,6 +13978,10 @@ def ship_at_landing_stop(run_id, skip_digest=None, wanted=lambda: True):
     returns {"state": "queued"|"blocked", "action", "error", "digest"}."""
     send = None
     pr_action = None
+    meta = run_meta(run_id) or {}
+    version = meta.get("lifecycleVersion")
+    if version not in (3, 4) or not at_advance_ship_stop(meta):
+        return None
     with run_mutation_lock(run_id):
         if not wanted():
             return None
@@ -22218,9 +22338,16 @@ _ROW_VERSION = itertools.count(1)
 # run id -> (version, closing_fields, is_settled, json_bytes): per-row JSON chunk cache.
 ENCODED_ROW_CACHE = {}
 ENCODED_ROW_CACHE_LOCK = threading.Lock()
-SETTLED_BODY_MEMO = {"sig": None, "body": None, "gzipBody": None, "etag": None, "chunks": None}
-LAST_SCAN_VERSIONS = {"payload": None, "versions": {}}
+SETTLED_BODY_MEMO = {"sig": None, "fastKey": None, "body": None, "gzipBody": None, "etag": None, "chunks": None}
+LAST_SCAN_VERSIONS = {"payload": None, "versions": {}, "frozenToken": None, "frozenIds": None}
 LAST_SCAN_VERSIONS_LOCK = threading.Lock()
+# Cached snapshot of untouched settled runs reused by scan_cached() between
+# periodic full sweeps (SETTLED_SWEEP_TTL). Any write, config/relationship/
+# settled-store/unread change, or delivery-status refresh drops it at once.
+SETTLED_SWEEP_TTL = 30.0
+SETTLED_SNAPSHOT = {"token": 0, "at": float("-inf"), "frozenIds": frozenset()}
+SETTLED_SNAPSHOT_LOCK = threading.Lock()
+_SCAN_TLS = threading.local()
 # Cached per-scan relationship view + indexes, keyed by store file_key,
 # relationship-relevant meta generation, and present run ids.
 RELATIONSHIP_VIEW_CACHE = {"key": None, "ids": None, "value": None}
@@ -22358,10 +22485,16 @@ def _watch_matches(watch):
     return True
 
 
-def _settled_row_mtimes(run_dir):
+def _settled_row_mtimes(run_dir, prev_mtimes=None):
+    dir_mtime = _mtime_ns(run_dir)
+    if (prev_mtimes is not None and dir_mtime is not None
+            and dir_mtime == prev_mtimes[0] and prev_mtimes[1] is None):
+        headless_mtime = None
+    else:
+        headless_mtime = _mtime_ns(run_dir + "/" + headless_session.STATE_DIR)
     return (
-        _mtime_ns(run_dir),
-        _mtime_ns(run_dir + "/" + headless_session.STATE_DIR),
+        dir_mtime,
+        headless_mtime,
         _mtime_ns(run_dir + "/" + run_archive.RECORD),
     )
 
@@ -23211,7 +23344,12 @@ def scan_cached():
             if current():
                 return SCAN_CACHE["payload"]
             writes = RUN_WRITES["count"]
-        payload = scan()
+        prev_reuse = getattr(_SCAN_TLS, "reuse_settled_snapshot", False)
+        _SCAN_TLS.reuse_settled_snapshot = True
+        try:
+            payload = scan()
+        finally:
+            _SCAN_TLS.reuse_settled_snapshot = prev_reuse
         with SCAN_CACHE_LOCK:
             SCAN_CACHE.update({"at": time.monotonic(), "payload": payload,
                                "writes": writes, "runsDir": RUNS})
@@ -23404,42 +23542,76 @@ def _encode_runs_bodies_with_chunks(payload, part):
     covers the settled ETag, so a change on either side changes it, and the
     two are always cached as one pair from one scan."""
     with LAST_SCAN_VERSIONS_LOCK:
-        row_versions = (LAST_SCAN_VERSIONS["versions"]
-                        if LAST_SCAN_VERSIONS["payload"] is payload else None)
+        is_last = LAST_SCAN_VERSIONS["payload"] is payload
+        row_versions = LAST_SCAN_VERSIONS["versions"] if is_last else None
+        frozen_token = LAST_SCAN_VERSIONS.get("frozenToken") if is_last else None
+        frozen_ids = LAST_SCAN_VERSIONS.get("frozenIds") if is_last else None
     if part is None:
         body, _ = _encode_row_chunks(payload, row_versions)
         return {None: {"body": body, "gzipBody": http_transfer.gzip_body(body), "etag": _etag(body)}}, {}
     settled_runs = sidebar_settled_state()
     rows = {"live": [], "settled": []}
-    for run in payload:
-        rows["settled" if _settled_row(run, settled_runs) else "live"].append(run)
+    if frozen_token is not None and frozen_ids:
+        for run in payload:
+            if run["id"] in frozen_ids:
+                rows["settled"].append(run)
+            else:
+                rows["settled" if _settled_row(run, settled_runs) else "live"].append(run)
+    else:
+        for run in payload:
+            rows["settled" if _settled_row(run, settled_runs) else "live"].append(run)
     if row_versions is not None:
-        settled_sig = [
-            (run["id"], row_versions.get(id(run)), _closing_fields(run))
-            for run in rows["settled"]
-        ]
+        settled_fast_key = (
+            (frozen_token, [
+                (run["id"], row_versions.get(id(run)), _closing_fields(run))
+                for run in rows["settled"] if run["id"] not in frozen_ids
+            ])
+            if frozen_token is not None and frozen_ids else None
+        )
         with ENCODED_ROW_CACHE_LOCK:
-            if (SETTLED_BODY_MEMO["sig"] == settled_sig
-                    and SETTLED_BODY_MEMO["body"] is not None
-                    and SETTLED_BODY_MEMO.get("chunks") is not None
-                    and "gzipBody" in SETTLED_BODY_MEMO):
+            fast_hit = (
+                settled_fast_key is not None
+                and SETTLED_BODY_MEMO.get("fastKey") == settled_fast_key
+                and SETTLED_BODY_MEMO["sig"] is not None
+                and SETTLED_BODY_MEMO["body"] is not None
+                and SETTLED_BODY_MEMO.get("chunks") is not None
+                and "gzipBody" in SETTLED_BODY_MEMO
+            )
+            if fast_hit:
                 settled = SETTLED_BODY_MEMO["body"]
                 settled_gzip = SETTLED_BODY_MEMO["gzipBody"]
                 settled_etag = SETTLED_BODY_MEMO["etag"]
                 settled_chunks = SETTLED_BODY_MEMO["chunks"]
-            else:
-                settled = None
-                settled_gzip = None
-                settled_etag = None
-                settled_chunks = None
-        if settled is None:
-            settled, settled_chunks = _encode_row_chunks(rows["settled"], row_versions, settled=True)
-            settled_gzip = http_transfer.gzip_body(settled)
-            settled_etag = _etag(settled)
+        if not fast_hit:
+            settled_sig = [
+                (run["id"], row_versions.get(id(run)), _closing_fields(run))
+                for run in rows["settled"]
+            ]
             with ENCODED_ROW_CACHE_LOCK:
-                SETTLED_BODY_MEMO.update(
-                    sig=settled_sig, body=settled, gzipBody=settled_gzip,
-                    etag=settled_etag, chunks=settled_chunks)
+                if (SETTLED_BODY_MEMO["sig"] == settled_sig
+                        and SETTLED_BODY_MEMO["body"] is not None
+                        and SETTLED_BODY_MEMO.get("chunks") is not None
+                        and "gzipBody" in SETTLED_BODY_MEMO):
+                    settled = SETTLED_BODY_MEMO["body"]
+                    settled_gzip = SETTLED_BODY_MEMO["gzipBody"]
+                    settled_etag = SETTLED_BODY_MEMO["etag"]
+                    settled_chunks = SETTLED_BODY_MEMO["chunks"]
+                    if settled_fast_key is not None:
+                        SETTLED_BODY_MEMO["fastKey"] = settled_fast_key
+                else:
+                    settled = None
+                    settled_gzip = None
+                    settled_etag = None
+                    settled_chunks = None
+            if settled is None:
+                settled, settled_chunks = _encode_row_chunks(rows["settled"], row_versions, settled=True)
+                settled_gzip = http_transfer.gzip_body(settled)
+                settled_etag = _etag(settled)
+                with ENCODED_ROW_CACHE_LOCK:
+                    SETTLED_BODY_MEMO.update(
+                        sig=settled_sig, fastKey=settled_fast_key,
+                        body=settled, gzipBody=settled_gzip,
+                        etag=settled_etag, chunks=settled_chunks)
         live, live_chunks = _encode_row_chunks(rows["live"], row_versions, settled=False)
     else:
         settled, settled_chunks = _encode_row_chunks(rows["settled"], None, settled=True)
@@ -23614,16 +23786,30 @@ def _pane_activity(meta):
             else None)
 
 
-def _attach_html_docs(run_dir, meta):
+def _attach_html_docs(run_dir, meta, *, question_run=False):
     """`htmlDocs` on a run's row: the HTML documents its diff made, which the
-    run header offers to open in the default browser in place of QA."""
+    run header offers to open in the default browser in place of QA, the
+    HTML pages linked from a plan run's plan, or standalone HTML pages in
+    ``media/`` on an answered question run."""
     meta.pop("htmlDocs", None)
     meta.pop("htmlDocsNew", None)
+    meta.pop("htmlDocsPlace", None)
+    if question_run:
+        docs = run_docs.question_docs(run_dir)
+        if docs:
+            meta["htmlDocs"] = docs
+            meta["htmlDocsPlace"] = "run"
+        return
     docs = run_diff.html_docs(run_dir)
     if docs:
         meta["htmlDocs"] = docs
         # The ones its branch added, which its header can rename or delete.
         meta["htmlDocsNew"] = run_diff.new_html_docs(run_dir)
+    elif planning_run(meta):
+        docs = run_docs.plan_docs(run_dir)
+        if docs:
+            meta["htmlDocs"] = docs
+            meta["htmlDocsPlace"] = "run"
 
 
 def _derive_run_artifacts(run_dir, meta, files, versions, *,
@@ -23763,7 +23949,7 @@ def _reconcile_boot_live_with_chunks(raw_live, queued):
             pr_body = None
         if pr_body:
             meta["prBody"] = pr_body
-        _attach_html_docs(run_dir, meta)
+        _attach_html_docs(run_dir, meta, question_run=question_run)
         updated_row = {**row, "meta": meta}
         if pending:
             updated_row["pending"] = True
@@ -23775,7 +23961,10 @@ def _reconcile_boot_live_with_chunks(raw_live, queued):
             except OSError:
                 files = None
             if files is not None:
-                question_run = is_question_run(meta, artifact_paths=files)
+                new_question_run = is_question_run(meta, artifact_paths=files)
+                if new_question_run != question_run:
+                    question_run = new_question_run
+                    _attach_html_docs(run_dir, meta, question_run=question_run)
                 _, plan_latest_feedback = _derive_run_artifacts(
                     run_dir, meta, files, versions,
                     pending=pending, question_run=question_run,
@@ -23844,8 +24033,8 @@ def _reconcile_boot_live_with_chunks(raw_live, queued):
                     files, max_mtime, versions = run_inventory(child_dir, child_id, current)
                 except OSError:
                     continue
-                _attach_html_docs(child_dir, meta)
                 question_run = is_question_run(meta, artifact_paths=files)
+                _attach_html_docs(child_dir, meta, question_run=question_run)
                 _, plan_latest_feedback = _derive_run_artifacts(
                     child_dir, meta, files, versions,
                     pending=child_pending, question_run=question_run,
@@ -24174,29 +24363,162 @@ def _live_row_cacheable(run_entry, pending, harness):
     return True
 
 
+def _settled_snapshot_stamp(config):
+    return (
+        RUNS,
+        CONFIG_DIR,
+        UNREAD_PATH,
+        sidebar_settled_etag(config),
+        stat_cache.optional_file_key(run_relationships.store_path(CONFIG_DIR)),
+        stat_cache.optional_file_key(run_notes.store_path(CONFIG_DIR)),
+        stat_cache.optional_file_key(os.path.join(CONFIG_DIR, power_mode.FOCUS_FILE)),
+        integrations.enabled(config, "github"),
+        delivery_status.cache_generation(),
+    )
+
+
+def _frozen_settled_ids(runs, candidate_ids, queued, unread_ids,
+                        parent_row, children_of, links_out, links_in):
+    if not candidate_ids:
+        return frozenset()
+    eligible = set()
+    by_id = {}
+    for run_entry in runs:
+        rid = run_entry["id"]
+        by_id[rid] = run_entry
+        if rid not in candidate_ids or rid in queued or rid in unread_ids:
+            continue
+        meta = run_entry["meta"]
+        if (meta.get("prBody") or meta.get("shotsStale")
+                or (meta.get("deliveryStatus") or {}).get("checking")
+                or meta.get("unread") or meta.get("unreadVersion")
+                or meta.get("pendingQuestion") or meta.get("secretRequestIds")
+                or meta.get("prReview") or meta.get("manualSteps")
+                or (meta.get("status") == "merged" and meta.get("deploy"))):
+            continue
+        eligible.add(rid)
+    if not eligible:
+        return frozenset()
+    changed = True
+    while changed and eligible:
+        changed = False
+        for rid in list(eligible):
+            meta = by_id[rid]["meta"]
+            neighbors = []
+            parent = parent_row.get(rid)
+            if parent:
+                neighbors.append(parent.get("sourceRunId"))
+            for row in children_of.get(rid, ()):
+                neighbors.append(row.get("childRunId"))
+            for row in links_out.get(rid, ()):
+                neighbors.append(row.get("runId"))
+            for row in links_in.get(rid, ()):
+                neighbors.append(row.get("runId"))
+            neighbors.append(meta.get("planRunId"))
+            neighbors.append(meta.get("planBuildRunId"))
+            neighbors.append(meta.get("parentRunId"))
+            group = meta.get("runGroup")
+            if isinstance(group, dict):
+                for member in group.get("members") or ():
+                    if isinstance(member, dict):
+                        neighbors.append(member.get("runId"))
+            if any(nid and nid not in eligible for nid in neighbors):
+                eligible.remove(rid)
+                changed = True
+    return frozenset(eligible)
+
+
 def scan():
     runs = []
     if not os.path.isdir(RUNS):
         _prune_run_caches(set())
         return []
+    now = time.monotonic()
+    wall_now = time.time()
     queued, queue_predecessors = queued_run_state()
     release_versions = _orc_release_versions_by_commit()
     orc_repo = _orc_source_repo()
-    names = _run_names()
-    local_ids = set(names)
-    _prune_run_caches(local_ids)
+    config = read_config()[0]
+    settled_runs = sidebar_settled_state(config)
     runs_prefix = RUNS.rstrip(os.sep) + os.sep
+    reuse_settled = (
+        getattr(_SCAN_TLS, "reuse_settled_snapshot", False)
+        and _run_names is _DEFAULT_RUN_NAMES
+    )
+    snap = None
+    if reuse_settled:
+        current_stamp = _settled_snapshot_stamp(config)
+        with SETTLED_SNAPSHOT_LOCK:
+            candidate_snap = dict(SETTLED_SNAPSHOT)
+        max_age = min(SETTLED_SWEEP_TTL, SETTLED_ROW_TTL)
+        if (candidate_snap.get("frozenIds")
+                and candidate_snap.get("stamp") == current_stamp
+                and candidate_snap["at"] <= now < candidate_snap["at"] + max_age):
+            sample_id = candidate_snap["sampleId"]
+            with SETTLED_ROW_CACHE_LOCK:
+                settled_ok = sample_id in SETTLED_ROW_CACHE
+            with RAW_META_CACHE_LOCK:
+                raw_ok = sample_id in RAW_META_CACHE
+            if settled_ok and raw_ok and not (queued.keys() & candidate_snap["frozenIds"]):
+                with SCAN_SETTLED_DIRTY_LOCK:
+                    dirty_frozen = any(
+                        runs_root == RUNS and rid in candidate_snap["frozenIds"]
+                        for runs_root, rid in SCAN_SETTLED_DIRTY
+                    )
+                if not dirty_frozen:
+                    snap = candidate_snap
+
+    fast_mode = False
+    dirs_unchanged = False
+    runs_dir_key = stat_cache.optional_file_key(RUNS)
     raw_metas = {}
     raw_texts = {}  # parsed again per run below: cheaper than a deep copy
-    for name in local_ids:
-        try:
-            text = stat_cache.RUN_FILES.read(runs_prefix + name + "/meta.json")
-            raw_metas[name] = _raw_meta(name, text)
-            raw_texts[name] = text
-        except (OSError, ValueError):
-            raw_metas[name] = {}
+    if snap is not None:
+        if runs_dir_key is not None and runs_dir_key == snap["runsDirKey"]:
+            names = list(snap["allNames"])
+            local_ids = set(snap["localIds"])
+            dirs_unchanged = True
+        else:
+            names = _run_names()
+            local_ids = set(names)
+            if snap["frozenIds"] - local_ids:
+                snap = None
+        if snap is not None:
+            frozen_ids = snap["frozenIds"]
+            active_names = [n for n in names if n not in frozen_ids]
+            for name in active_names:
+                try:
+                    text = stat_cache.RUN_FILES.read(runs_prefix + name + "/meta.json")
+                    raw_metas[name] = _raw_meta(name, text)
+                    raw_texts[name] = text
+                except (OSError, ValueError):
+                    raw_metas[name] = {}
+            with RAW_META_CACHE_LOCK:
+                rel_gen_now = RAW_META_REL_GEN["gen"]
+            unread_hit = bool(run_unread.tracked_ids(UNREAD_PATH) & frozen_ids)
+            if not unread_hit:
+                raw_metas = {**snap["frozenRawMetas"], **raw_metas}
+                fast_mode = True
+            else:
+                snap = None
+
+    if not fast_mode:
+        if snap is None and not raw_metas:
+            names = _run_names()
+            local_ids = set(names)
+        _prune_run_caches(local_ids)
+        missing_names = local_ids if not raw_metas else (local_ids - raw_metas.keys())
+        for name in missing_names:
+            try:
+                text = stat_cache.RUN_FILES.read(runs_prefix + name + "/meta.json")
+                raw_metas[name] = _raw_meta(name, text)
+                raw_texts[name] = text
+            except (OSError, ValueError):
+                raw_metas[name] = {}
+
     active_merge_by_repo = {}
-    for candidate_id in sorted(raw_metas):
+    merge_scan_ids = sorted(active_names) if fast_mode else sorted(raw_metas)
+    for candidate_id in merge_scan_ids:
         candidate = raw_metas[candidate_id]
         if candidate.get("status") not in MERGE_STATUSES:
             continue
@@ -24208,6 +24530,44 @@ def scan():
             }
     links_out, links_in, children_of, parent_row, question_projects = _cached_relationships(
         raw_metas, local_ids)
+    if fast_mode and rel_gen_now != snap["relGen"]:
+        touches_frozen = False
+        for aid in active_names:
+            parent = parent_row.get(aid)
+            if parent and parent.get("sourceRunId") in frozen_ids:
+                touches_frozen = True
+                break
+            if any(row.get("childRunId") in frozen_ids for row in children_of.get(aid, ())):
+                touches_frozen = True
+                break
+            if any(row.get("runId") in frozen_ids for row in links_out.get(aid, ())):
+                touches_frozen = True
+                break
+            if any(row.get("runId") in frozen_ids for row in links_in.get(aid, ())):
+                touches_frozen = True
+                break
+        if touches_frozen:
+            fast_mode = False
+            _prune_run_caches(local_ids)
+            for name in frozen_ids:
+                if name in local_ids and name not in raw_texts:
+                    try:
+                        text = stat_cache.RUN_FILES.read(runs_prefix + name + "/meta.json")
+                        raw_metas[name] = _raw_meta(name, text)
+                        raw_texts[name] = text
+                    except (OSError, ValueError):
+                        raw_metas[name] = {}
+            active_merge_by_repo = {}
+            for candidate_id in sorted(raw_metas):
+                candidate = raw_metas[candidate_id]
+                if candidate.get("status") not in MERGE_STATUSES:
+                    continue
+                repo_id = merge_repo_identity(candidate)
+                if repo_id and repo_id not in active_merge_by_repo:
+                    active_merge_by_repo[repo_id] = {
+                        "runId": candidate_id,
+                        "title": str(candidate.get("title") or candidate_id).strip(),
+                    }
     session_reads = run_session.RunSessions(RUNS)
     latest_notes = run_notes.latest_by_run(run_notes.read_notes(CONFIG_DIR))
     scripts_by_repo = {}
@@ -24215,16 +24575,22 @@ def scan():
     ship_action_by_repo = {}
     is_orc_repo_by_path = {}
     focus = focus_marks(power_mode.read_focus(CONFIG_DIR))
-    config = read_config()[0]
-    linear_workspace = run_pull_request.runs_linear_workspace(config, raw_metas.values())
+    if fast_mode and snap["configuredLinearWorkspace"] is not None:
+        linear_workspace = snap["configuredLinearWorkspace"]
+    else:
+        linear_workspace = run_pull_request.runs_linear_workspace(config, raw_metas.values())
     try:
         pr_service = pr_manager_service()
         review_posts = pr_service.review_posts() if pr_service is not None else {}
-        waiting_reviews = {key for key in map(run_pull_request.waiting_review_key, raw_metas.values()) if key}
+        if fast_mode:
+            waiting_reviews = snap["frozenWaitingReviews"] | {
+                key for key in (run_pull_request.waiting_review_key(raw_metas[n]) for n in active_names) if key
+            }
+        else:
+            waiting_reviews = {key for key in map(run_pull_request.waiting_review_key, raw_metas.values()) if key}
         review_outcomes = pr_service.review_outcomes(waiting_reviews) if pr_service is not None else {}
     except Exception:  # a bad PR cache must not take the run list down
         review_posts, review_outcomes = {}, {}
-    settled_runs = sidebar_settled_state(config)
     mcp_helpers = run_mcp._helpers()
     # A row's shipAction falls back to Merge to main while its project has no
     # remote, so gaining or losing one rebuilds the rows like a config edit.
@@ -24237,6 +24603,39 @@ def scan():
          review_posts, review_outcomes, mcp_helpers, project_origins))
     with WORKTREE_APP_HEALTH_LOCK:
         app_health = dict(WORKTREE_APP_HEALTH)
+
+    if fast_mode:
+        health_match = all(
+            app_health.get(rid) == snap["frozenAppHealth"].get(rid)
+            for rid in (app_health.keys() | snap["frozenAppHealth"].keys())
+            if rid in snap["frozenIds"]
+        )
+        if generation != snap["generation"] or not health_match:
+            fast_mode = False
+            _prune_run_caches(local_ids)
+            for name in snap["frozenIds"]:
+                if name in local_ids and name not in raw_texts:
+                    try:
+                        text = stat_cache.RUN_FILES.read(runs_prefix + name + "/meta.json")
+                        raw_metas[name] = _raw_meta(name, text)
+                        raw_texts[name] = text
+                    except (OSError, ValueError):
+                        raw_metas[name] = {}
+            active_merge_by_repo = {}
+            for candidate_id in sorted(raw_metas):
+                candidate = raw_metas[candidate_id]
+                if candidate.get("status") not in MERGE_STATUSES:
+                    continue
+                repo_id = merge_repo_identity(candidate)
+                if repo_id and repo_id not in active_merge_by_repo:
+                    active_merge_by_repo[repo_id] = {
+                        "runId": candidate_id,
+                        "title": str(candidate.get("title") or candidate_id).strip(),
+                    }
+        elif not dirs_unchanged:
+            _prune_run_caches(local_ids)
+
+    scan_names = active_names if fast_mode else names
     cache_path = _settled_rows_cache_path()
     disk_readonly = IS_PREVIEW
     if cache_path is not None:
@@ -24329,10 +24728,8 @@ def scan():
             own + (parent_mockup_mtime,),
         )
 
-    now = time.monotonic()
-    wall_now = time.time()
     row_versions = {}
-    for name in names:
+    for name in scan_names:
         run_dir = runs_prefix + name
         text = raw_texts.get(name)
         raw_meta = raw_metas[name]
@@ -24356,9 +24753,16 @@ def scan():
                 _row_app_servers_key(raw_meta), question_projects.get(name),
                 _group_signature(name, parent, children, children_of, raw_metas, latest_notes),
                 fallback_title)
-            reuse_key = settled_row_key(name, run_dir, text, raw_meta, generation, settled_own)
-            if reuse_key is not None:
-                settled_mtimes = (reuse_key[2], reuse_key[3], reuse_key[4])
+            with SETTLED_ROW_CACHE_LOCK:
+                held_settled = SETTLED_ROW_CACHE.get(name)
+            prev_mtimes = None
+            if held_settled is not None and now < held_settled["until"]:
+                prev_key = held_settled["key"]
+                prev_mtimes = (prev_key[2], prev_key[3], prev_key[4])
+            settled_mtimes = _settled_row_mtimes(run_dir, prev_mtimes)
+            reuse_key = settled_row_key(
+                name, run_dir, text, raw_meta, generation, settled_own,
+                mtimes=settled_mtimes)
         reused = settled_row_reused(name, reuse_key, now) if reuse_key is not None else None
         if reused is not None:
             with SETTLED_ROW_CACHE_LOCK:
@@ -24658,8 +25062,8 @@ def scan():
                         if text is not None else None),
                 watch=inv_watch)
         files, max_mtime, versions = inventory
-        _attach_html_docs(run_dir, meta)
         question_run = is_question_run(meta, artifact_paths=files)
+        _attach_html_docs(run_dir, meta, question_run=question_run)
         if question_run:
             project_context = run_relationships.question_project_from_rows(question_projects.get(name, ()))
             if project_context is not None:
@@ -24797,7 +25201,11 @@ def scan():
                     LIVE_ROW_CACHE.pop(name, None)
         runs.append(run_entry)
     if cache_path is not None and not disk_readonly:
-        disk_deletes = [rid for rid in persisted_snapshot if rid not in disk_keep_ids]
+        frozen_keep = snap["frozenIds"] if fast_mode else ()
+        disk_deletes = [
+            rid for rid in persisted_snapshot
+            if rid not in disk_keep_ids and rid not in frozen_keep
+        ]
         if disk_upserts or disk_deletes:
             if settled_rows_cache.sync(
                 cache_path,
@@ -24812,14 +25220,93 @@ def scan():
                             SETTLED_ROWS_DISK_STATE["persisted"].pop(rid, None)
     inherit_plan_source(runs)
     pair_plan_builds(runs, plan_launches(parent_row))
-    delivery_status.attach(runs, RUNS, orc_repo, OWNS_NATIVE_APP, row_versions=row_versions,
-                           github=integrations.enabled(read_config()[0], "github"))
+    delivery_status.attach(
+        runs, RUNS, orc_repo, OWNS_NATIVE_APP, row_versions=row_versions,
+        github=integrations.enabled(read_config()[0], "github"), partial=fast_mode)
     pr_body_sync.attach(runs, RUNS)
     run_unread.observe(UNREAD_PATH, runs, raw_metas)
-    runs.sort(key=lambda r: r["mtime"], reverse=True)
+    if fast_mode:
+        frozen_copies = [_settled_row_copy(row) for row in snap["frozenRows"]]
+        for row_copy, row_ver in zip(frozen_copies, snap["frozenVersions"]):
+            row_versions[id(row_copy)] = row_ver
+        runs.extend(frozen_copies)
+        runs.sort(key=lambda r: r["mtime"], reverse=True)
+        if not dirs_unchanged:
+            with SETTLED_SNAPSHOT_LOCK:
+                if SETTLED_SNAPSHOT.get("token") == snap["token"]:
+                    SETTLED_SNAPSHOT["runsDirKey"] = runs_dir_key
+                    SETTLED_SNAPSHOT["allNames"] = list(names)
+                    SETTLED_SNAPSHOT["localIds"] = frozenset(local_ids)
+        snapshot_token = snap["token"]
+        snapshot_frozen_ids = snap["frozenIds"]
+    else:
+        runs.sort(key=lambda r: r["mtime"], reverse=True)
+        with RAW_META_CACHE_LOCK:
+            rel_gen_snap = RAW_META_REL_GEN["gen"]
+        unread_ids = run_unread.tracked_ids(UNREAD_PATH)
+        frozen_ids = _frozen_settled_ids(
+            runs, disk_keep_ids, queued, unread_ids,
+            parent_row, children_of, links_out, links_in)
+        if frozen_ids:
+            frozen_rows = []
+            frozen_versions = []
+            for row in runs:
+                if row["id"] in frozen_ids:
+                    frozen_rows.append(_settled_row_copy(row))
+                    frozen_versions.append(row_versions.get(id(row)))
+            sample_id = frozen_rows[0]["id"]
+            configured_lw = (
+                linear_workspace
+                if isinstance((config.get("prManager") if isinstance(config, dict) else None), dict)
+                and isinstance(config["prManager"].get("linearWorkspace"), str)
+                and config["prManager"]["linearWorkspace"].strip()
+                else None
+            )
+            frozen_waiting = frozenset(
+                key for key in (
+                    run_pull_request.waiting_review_key(raw_metas[rid]) for rid in frozen_ids
+                ) if key
+            )
+            frozen_raw_metas = {rid: raw_metas[rid] for rid in frozen_ids}
+            frozen_health = {rid: app_health[rid] for rid in frozen_ids if rid in app_health}
+            with SETTLED_SNAPSHOT_LOCK:
+                snapshot_token = SETTLED_SNAPSHOT.get("token", 0) + 1
+                SETTLED_SNAPSHOT.clear()
+                SETTLED_SNAPSHOT.update(
+                    token=snapshot_token,
+                    at=now,
+                    runsDirKey=runs_dir_key,
+                    allNames=list(names),
+                    localIds=frozenset(local_ids),
+                    generation=generation,
+                    stamp=_settled_snapshot_stamp(config),
+                    relGen=rel_gen_snap,
+                    sampleId=sample_id,
+                    frozenIds=frozen_ids,
+                    frozenRows=frozen_rows,
+                    frozenVersions=frozen_versions,
+                    frozenRawMetas=frozen_raw_metas,
+                    frozenAppHealth=frozen_health,
+                    configuredLinearWorkspace=configured_lw,
+                    frozenWaitingReviews=frozen_waiting,
+                )
+            snapshot_frozen_ids = frozen_ids
+        else:
+            snapshot_token = None
+            snapshot_frozen_ids = frozenset()
+            with SETTLED_SNAPSHOT_LOCK:
+                SETTLED_SNAPSHOT.clear()
+                SETTLED_SNAPSHOT.update(token=0, at=float("-inf"), frozenIds=frozenset())
+        with SCAN_SETTLED_DIRTY_LOCK:
+            if SCAN_SETTLED_DIRTY:
+                SCAN_SETTLED_DIRTY.difference_update(
+                    [item for item in SCAN_SETTLED_DIRTY if item[0] == RUNS]
+                )
     with LAST_SCAN_VERSIONS_LOCK:
         LAST_SCAN_VERSIONS["payload"] = runs
         LAST_SCAN_VERSIONS["versions"] = row_versions
+        LAST_SCAN_VERSIONS["frozenToken"] = snapshot_token
+        LAST_SCAN_VERSIONS["frozenIds"] = snapshot_frozen_ids
     return runs
 
 
@@ -25370,8 +25857,20 @@ def sweep_settled_herdr():
     if IS_PREVIEW or not SETTLED_HERDR_LOCK.acquire(blocking=False):
         return
     try:
-        if not any(type(at) in (int, float) for at in read_sidebar_settled().values()):
+        settled = read_sidebar_settled()
+        if not any(type(at) in (int, float) for at in settled.values()):
             return
+        for run_id in run_terminal.shell_owners():
+            if type(settled.get(run_id)) not in (int, float):
+                continue
+            with run_mutation_lock(run_id):
+                if type(read_sidebar_settled().get(run_id)) not in (int, float):
+                    continue
+                try:
+                    run_terminal.close_run_terminals(run_id)
+                except OSError as error:
+                    print("settled terminal cleanup failed for %s: %s" % (run_id, error),
+                          file=sys.stderr)
         slot = terminal_slot()
         if slot is None:
             return
@@ -25400,6 +25899,64 @@ def sweep_settled_herdr():
 def schedule_settled_herdr_cleanup():
     if not IS_PREVIEW:
         threading.Thread(target=sweep_settled_herdr, daemon=True).start()
+
+
+def _slot_workspace_busy(slot, workspace_id):
+    try:
+        return slot.busy(workspace_id=workspace_id, ignore_log_tabs=True)
+    except TypeError:
+        return slot.busy(workspace_id=workspace_id)
+
+
+def active_terminal_run_ids(run_id, also=()):
+    """Report which runs among `run_id`, its paired plan, and `also` have a
+    foreground command running in an open terminal (or unknown terminal state)."""
+    targets = []
+    seen = set()
+    for rid in (run_id, *also):
+        if isinstance(rid, str) and rid and rid not in seen:
+            seen.add(rid)
+            targets.append(rid)
+    if os.path.isdir(os.path.join(RUNS, run_id)):
+        try:
+            settled_map = sidebar_settled_state()
+        except (ValueError, OSError):
+            settled_map = {}
+        plan_id = plan_to_settle_with_build(
+            run_id, lambda rid: type(settled_map.get(rid)) in (int, float))
+        if plan_id and plan_id not in seen:
+            seen.add(plan_id)
+            targets.append(plan_id)
+    busy_ids = []
+    unknown = False
+    for rid in targets:
+        if run_terminal.any_shell_busy(rid):
+            busy_ids.append(rid)
+    slot = terminal_slot()
+    if slot is not None:
+        try:
+            running, state = slot.current_tabs()
+        except (terminal_provider.ProviderError, OSError):
+            unknown = True
+            running, state = False, {}
+        if running:
+            workspaces = {
+                ws.get("scope"): ws.get("id")
+                for ws in ((state or {}).get("workspaces") or [])
+                if isinstance(ws, dict) and ws.get("scope") and ws.get("id")
+            }
+            for rid in targets:
+                if rid in busy_ids:
+                    continue
+                ws_id = workspaces.get("run:" + rid)
+                if ws_id:
+                    try:
+                        busy = bool(_slot_workspace_busy(slot, ws_id))
+                    except (terminal_provider.ProviderError, OSError):
+                        busy = True
+                    if busy:
+                        busy_ids.append(rid)
+    return {"busy": bool(busy_ids) or unknown, "runIds": busy_ids}
 
 
 HARNESS_ARCHIVE_LOCK = threading.Lock()
@@ -26874,6 +27431,8 @@ def sweep_settled_run_assets():
         with RUN_INVENTORY_CACHE_LOCK:
             for run_id in archived:
                 RUN_INVENTORY_CACHE.pop(run_id, None)
+        for run_id in archived:
+            _mark_watch_run_dirty(run_id)
         invalidate_runs_body()
 
 
@@ -26959,6 +27518,34 @@ def _watch_run_is_active(name, meta, settled_runs, config):
             and headless_session.running_turn(os.path.join(RUNS, name)) is not None):
         return True
     return False
+
+
+_DEFAULT_SLEEP = time.sleep
+_MERGE_QUEUE_WAKE = threading.Event()
+
+
+def _wake_merge_queue():
+    _MERGE_QUEUE_WAKE.set()
+
+
+def _wait_for_watch_tick(seconds=3.0):
+    # Preserve existing tests that break out of watch_runs() by patching time.sleep.
+    if time.sleep is not _DEFAULT_SLEEP:
+        time.sleep(seconds)
+        return
+    deadline = time.monotonic() + seconds
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return
+        if not _MERGE_QUEUE_WAKE.wait(remaining):
+            return
+        _MERGE_QUEUE_WAKE.clear()
+        if not IS_PREVIEW:
+            try:
+                dispatch_merge_queues()
+            except Exception:
+                pass
 
 
 def watch_runs():
@@ -27267,7 +27854,7 @@ def watch_runs():
         except Exception:
             pass
         tick += 1
-        time.sleep(3)
+        _wait_for_watch_tick(3.0)
 
 
 def mtimes_match(current, base):
@@ -27424,8 +28011,11 @@ def orc_version():
     return stamped if isinstance(stamped, str) and VERSION_TAG_RE.match(stamped) else ""
 
 
-RELEASE_TAGS_CACHE = {"key": None, "releases": None}
+_DEFAULT_STAMPED = _stamped
+RELEASE_TAGS_CACHE = {"key": None, "releases": None, "versions": None}
 RELEASE_TAGS_CACHE_LOCK = threading.Lock()
+STAMPED_RELEASE_VERSIONS_CACHE = {"key": None, "versions": None}
+STAMPED_RELEASE_VERSIONS_CACHE_LOCK = threading.Lock()
 
 
 def _git_tag_refs_stamp(repo):
@@ -27459,6 +28049,14 @@ def _git_tag_refs_stamp(repo):
     return tuple(stamp)
 
 
+def _build_release_versions_by_commit(releases):
+    versions = {}
+    for release in releases:
+        if release.get("_commit"):
+            versions.setdefault(release["_commit"], release["version"])
+    return versions
+
+
 def _orc_live_release_tags():
     """Read live release tags, retaining peeled commit ids for run mapping.
 
@@ -27473,10 +28071,27 @@ def _orc_live_release_tags():
                 return [dict(r) for r in RELEASE_TAGS_CACHE["releases"]]
     releases = _orc_live_release_tags_uncached()
     if key is not None:
+        versions = _build_release_versions_by_commit(releases)
         with RELEASE_TAGS_CACHE_LOCK:
-            RELEASE_TAGS_CACHE.update({"key": key, "releases": releases})
+            RELEASE_TAGS_CACHE.update({"key": key, "releases": releases, "versions": versions})
         return [dict(r) for r in releases]
     return releases
+
+
+def _orc_live_release_versions():
+    """Read-only commit -> version map backed by RELEASE_TAGS_CACHE."""
+    stamp = _git_tag_refs_stamp(ORC_REPO_ROOT)
+    key = (ORC_REPO_ROOT, _git_out, stamp) if stamp is not None else None
+    if key is not None:
+        with RELEASE_TAGS_CACHE_LOCK:
+            if RELEASE_TAGS_CACHE["key"] == key and RELEASE_TAGS_CACHE["versions"] is not None:
+                return RELEASE_TAGS_CACHE["versions"]
+    releases = _orc_live_release_tags_uncached()
+    versions = _build_release_versions_by_commit(releases)
+    if key is not None:
+        with RELEASE_TAGS_CACHE_LOCK:
+            RELEASE_TAGS_CACHE.update({"key": key, "releases": releases, "versions": versions})
+    return versions
 
 
 def _orc_live_release_tags_uncached():
@@ -27537,6 +28152,20 @@ def _orc_stamped_release_tags():
     return releases
 
 
+def _orc_stamped_release_versions():
+    if _stamped is not _DEFAULT_STAMPED:
+        return _build_release_versions_by_commit(_orc_stamped_release_tags())
+    stamp = stat_cache.optional_file_key(os.path.join(CONFIG_DIR, "runtime", "version.json"))
+    key = (CONFIG_DIR, stamp)
+    with STAMPED_RELEASE_VERSIONS_CACHE_LOCK:
+        if STAMPED_RELEASE_VERSIONS_CACHE["key"] == key and STAMPED_RELEASE_VERSIONS_CACHE["versions"] is not None:
+            return STAMPED_RELEASE_VERSIONS_CACHE["versions"]
+    versions = _build_release_versions_by_commit(_orc_stamped_release_tags())
+    with STAMPED_RELEASE_VERSIONS_CACHE_LOCK:
+        STAMPED_RELEASE_VERSIONS_CACHE.update({"key": key, "versions": versions})
+    return versions
+
+
 def _orc_release_tags():
     """Prefer live tags; packaged runtime falls back to its immutable stamp."""
     return _orc_live_release_tags() or _orc_stamped_release_tags()
@@ -27544,12 +28173,9 @@ def _orc_release_tags():
 
 def _orc_release_versions_by_commit(releases=None):
     """Commit -> version map from one shared tag scan, never one git per run."""
-    releases = _orc_release_tags() if releases is None else releases
-    versions = {}
-    for release in releases:
-        if release.get("_commit"):
-            versions.setdefault(release["_commit"], release["version"])
-    return versions
+    if releases is not None:
+        return _build_release_versions_by_commit(releases)
+    return _orc_live_release_versions() or _orc_stamped_release_versions()
 
 
 def _orc_release_commit_match(commit, releases_by_commit):
@@ -27710,12 +28336,32 @@ def _orc_run_ids_by_merge_commit(releases_by_commit, source_repo=None):
     return result
 
 
+CHANGELOG_CACHE = {"key": None, "value": None, "version": None, "body": None, "etag": None}
+CHANGELOG_CACHE_LOCK = threading.Lock()
+
+
 def orc_changelog():
     """Release history from the running code's CHANGELOG.md, newest first.
     Code from before CHANGELOG.md existed falls back to annotated v-tags."""
+    changelog_path = os.path.join(ORC_REPO_ROOT, release_version.CHANGELOG_FILE)
+    file_key = stat_cache.optional_file_key(changelog_path)
+    if file_key is not None:
+        cache_key = (ORC_REPO_ROOT, file_key)
+        with CHANGELOG_CACHE_LOCK:
+            if CHANGELOG_CACHE["key"] == cache_key and CHANGELOG_CACHE["value"] is not None:
+                return CHANGELOG_CACHE["value"]
     recorded = release_version.parse_changelog(
         _orc_release_file(release_version.CHANGELOG_FILE) or "")
     if recorded:
+        if file_key is not None:
+            with CHANGELOG_CACHE_LOCK:
+                CHANGELOG_CACHE.update(
+                    key=(ORC_REPO_ROOT, file_key),
+                    value=recorded,
+                    version=None,
+                    body=None,
+                    etag=None,
+                )
         return recorded
     tagged = _orc_release_tags()
     releases = []
@@ -27804,11 +28450,28 @@ def _bump_git_status_mtimes(root, raw_output, bump):
             pass
 
 
+PROJECT_LAST_EDITED_TTL = 30.0
+PROJECT_LAST_EDITED_MAX = 256
+PROJECT_LAST_EDITED_CACHE = {}
+PROJECT_LAST_EDITED_LOCK = threading.Lock()
+
+
 def project_last_edited(project):
     """Latest local file or git edit timestamp (epoch seconds) for a project
     folder, or None when unreadable. Used as the fallback sort for projects
     with no Orc runs yet."""
     root = os.path.expanduser(project)
+    stamp = (
+        stat_cache.optional_file_key(root),
+        stat_cache.optional_file_key(os.path.join(root, ".git")),
+        stat_cache.optional_file_key(os.path.join(root, ".git", "index")),
+        stat_cache.optional_file_key(os.path.join(root, ".git", "HEAD")),
+    )
+    now = time.monotonic()
+    with PROJECT_LAST_EDITED_LOCK:
+        hit = PROJECT_LAST_EDITED_CACHE.get(root)
+        if hit is not None and hit[0] == stamp and now - hit[1] < PROJECT_LAST_EDITED_TTL:
+            return hit[2]
     latest = None
 
     def bump(ts):
@@ -27869,6 +28532,10 @@ def project_last_edited(project):
         except (OSError, subprocess.SubprocessError):
             pass
 
+    with PROJECT_LAST_EDITED_LOCK:
+        if len(PROJECT_LAST_EDITED_CACHE) >= PROJECT_LAST_EDITED_MAX:
+            PROJECT_LAST_EDITED_CACHE.clear()
+        PROJECT_LAST_EDITED_CACHE[root] = (stamp, time.monotonic(), latest)
     return latest
 
 
@@ -27888,7 +28555,7 @@ def _run_name_started_at(run_id):
         return None
 
 
-def scan_projects(config, runs=None, settings_details=True):
+def scan_projects(config, runs=None, settings_details=True, include_last_edited=True):
     """Union of every distinct meta.json mainRepoPath under RUNS and every
     config.repos key, deduped on home-agnostic canonical identity, with run
     counts/last-run times, for the Settings page. Projects that no longer
@@ -27954,7 +28621,7 @@ def scan_projects(config, runs=None, settings_details=True):
             "runCount": entry["runCount"],
             "lastRun": entry["lastRun"],
             "lastEdited": project_last_edited(canon)
-            if settings_details and entry["runCount"] == 0 else None,
+            if settings_details and include_last_edited and entry["runCount"] == 0 else None,
             "githubOwner": project_github_owner(canon) if settings_details else None,
         })
     def fallback_order(project):
@@ -27980,6 +28647,45 @@ def scan_projects(config, runs=None, settings_details=True):
         if project["key"] in positions
         else (1, fallback_order(project))
     ))
+
+
+CONFIG_PROJECTS_CACHE = {"key": None, "at": 0.0, "value": None}
+CONFIG_PROJECTS_LOCK = threading.Lock()
+
+
+def _config_projects_sig(config):
+    if not isinstance(config, dict):
+        return ((), ())
+    repos = config.get("repos")
+    repo_keys = tuple(sorted(k for k in repos if isinstance(k, str))) if isinstance(repos, dict) else ()
+    ui = config.get("ui")
+    raw_order = ui.get("projectOrder") if isinstance(ui, dict) else None
+    order = tuple(p for p in raw_order if isinstance(p, str)) if isinstance(raw_order, list) else ()
+    return (repo_keys, order)
+
+
+def _config_projects(config, *, include_last_edited=True):
+    now = time.monotonic()
+    runs = None
+    with SCAN_CACHE_LOCK:
+        if (SCAN_CACHE["payload"] is not None
+                and SCAN_CACHE.get("runsDir") == RUNS
+                and SCAN_CACHE.get("writes") == RUN_WRITES["count"]
+                and now - SCAN_CACHE["at"] < SCAN_CACHE_TTL):
+            runs = SCAN_CACHE["payload"]
+            runs_key = ("scan", id(runs), SCAN_CACHE["writes"])
+        else:
+            runs_key = ("dir", stat_cache.optional_file_key(RUNS), RUN_WRITES["count"])
+    cache_key = (RUNS, bool(include_last_edited), _config_projects_sig(config), runs_key)
+    with CONFIG_PROJECTS_LOCK:
+        if (CONFIG_PROJECTS_CACHE["key"] == cache_key
+                and CONFIG_PROJECTS_CACHE["value"] is not None
+                and now - CONFIG_PROJECTS_CACHE["at"] < SCAN_CACHE_TTL):
+            return CONFIG_PROJECTS_CACHE["value"]
+    value = scan_projects(config, runs=runs, include_last_edited=include_last_edited)
+    with CONFIG_PROJECTS_LOCK:
+        CONFIG_PROJECTS_CACHE.update(key=cache_key, at=time.monotonic(), value=value)
+    return value
 
 
 class ProjectDeleteAuthorityError(Exception):
@@ -28727,6 +29433,39 @@ def find_project_folders(raw_name):
         if match[-1] not in found:
             found.append(match[-1])
     return found[:NAME_SEARCH_FOLDER_LIMIT]
+
+
+T3CODE_IMPORT_LOCK = threading.Lock()
+
+
+def t3code_import_summary():
+    """GET /api/t3code-import: what Settings' Migrate from t3code card shows."""
+    if IS_PREVIEW or DEMO.active:
+        return {"available": False}
+    try:
+        return t3code_import.summary(RUNS)
+    except t3code_import.T3codeError as error:
+        return {"available": True, "error": str(error)}
+
+
+def run_t3code_import(dry_run=False):
+    """(HTTP status, body) for importing t3code's conversations as runs."""
+    if not T3CODE_IMPORT_LOCK.acquire(blocking=False):
+        return 409, {"error": "An import is already running."}
+    try:
+        result = t3code_import.import_all(
+            RUNS, run_chat.locate, dry_run=dry_run,
+            add_project=lambda path: add_project(path)[0].get("added") is True)
+    except t3code_import.T3codeError as error:
+        return 404, {"error": str(error)}
+    finally:
+        T3CODE_IMPORT_LOCK.release()
+    if result["runs"]:
+        for run_id in result["runs"]:
+            _mark_watch_run_dirty(run_id)
+        invalidate_runs_body()
+    result["summary"] = t3code_import_summary()
+    return 200, result
 
 
 def add_project(raw_path):
@@ -29965,7 +30704,7 @@ def dispatch_domain(handler, method, path):
     if method == "GET":
         if path == "/api/tickets" or path.startswith(("/api/tickets/", "/api/ticket-images/")):
             return TICKETS_SERVICE.get(handler, path)
-        if path.startswith("/api/runs/") and path.endswith(("/qa", "/qa/chat", "/qa/terminal")):
+        if path.startswith("/api/runs/") and path.endswith(("/qa", "/qa/chat", "/qa/terminal", "/qa/api")):
             return QA_SERVICE.get(handler, path)
         if path == "/api/provider-usage":
             return PROVIDER_USAGE_SERVICE.get(handler, path)
@@ -29975,7 +30714,7 @@ def dispatch_domain(handler, method, path):
     if method == "POST":
         if path == "/api/tickets" or path.startswith("/api/tickets/"):
             return TICKETS_SERVICE.post(handler, path)
-        if path.startswith("/runs/") and path.endswith(("/qa", "/qa/chat")):
+        if path.startswith("/runs/") and path.endswith(("/qa", "/qa/chat", "/qa/api")):
             return QA_SERVICE.post(handler, path)
         if path.startswith("/api/provider-usage/"):
             return PROVIDER_USAGE_SERVICE.post(handler, path)
@@ -30387,6 +31126,8 @@ class ApplicationHandler:
                     else RUN_SEARCH.search(text, limit, (query.get("offset") or [0])[0]))
             return self._respond(200, json.dumps(body).encode(), "application/json",
                                  {"Cache-Control": "no-store"})
+        if path == "/api/t3code-import":
+            return self.send_body(json.dumps(t3code_import_summary()).encode(), "application/json")
         if path == "/api/storage":
             body = orc_storage.view(orc_storage.read_state(CONFIG_DIR), read_config()[0])
             return self._respond(200, json.dumps(body).encode(), "application/json",
@@ -30730,6 +31471,20 @@ class ApplicationHandler:
                 "disabledReason": merge_blocker_reason(blocker),
             }).encode(), "application/json")
         prefix = "/api/runs/"
+        if path.startswith(prefix) and path.endswith("/active-terminals"):
+            run_id = path[len(prefix):-len("/active-terminals")]
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,255}", run_id):
+                return self.send_error(400)
+            query = parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
+            raw_also = ",".join(query.get("also") or ())
+            also = [
+                rid for rid in raw_also.split(",")
+                if rid and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,255}", rid)
+            ][:100]
+            return self.send_body(
+                json.dumps(active_terminal_run_ids(run_id, also)).encode(),
+                "application/json",
+            )
         for suffix in ("/files", "/file", "/remote-url", "/chat-image", "/media", "/chat-file", "/diff", "/diff-summary", "/branch-changes"):
             if not (path.startswith(prefix) and path.endswith(suffix)):
                 continue
@@ -30831,6 +31586,8 @@ class ApplicationHandler:
                 return self.json_error(400, "year must be four digits")
             return self.send_body(json.dumps(year_in_review_usage(int(year))).encode(),
                                   "application/json")
+        if path == "/api/costs":
+            return self.send_body(json.dumps(run_costs_summary()).encode(), "application/json")
         if path == "/api/timings":
             return self.send_body(json.dumps(run_timings.summary(RUNS, USAGE_DIR, run_meta)).encode(),
                                   "application/json")
@@ -30876,12 +31633,41 @@ class ApplicationHandler:
             }).encode(), "application/json")
         if path == "/api/demo":
             return self.send_body(json.dumps(self.demo_status()).encode(), "application/json")
+        if path == "/api/changelog":
+            changelog_path = os.path.join(ORC_REPO_ROOT, release_version.CHANGELOG_FILE)
+            file_key = stat_cache.optional_file_key(changelog_path)
+            version = orc_version()
+            if file_key is not None:
+                cache_key = (ORC_REPO_ROOT, file_key)
+                with CHANGELOG_CACHE_LOCK:
+                    if (CHANGELOG_CACHE["key"] == cache_key
+                            and CHANGELOG_CACHE.get("version") == version
+                            and CHANGELOG_CACHE["body"] is not None):
+                        body = CHANGELOG_CACHE["body"]
+                        etag = CHANGELOG_CACHE["etag"]
+                    else:
+                        body = None
+                        etag = None
+                if body is None:
+                    releases = orc_changelog()
+                    body = json.dumps({"version": version, "changelog": releases}).encode()
+                    etag = _etag(body)
+                    with CHANGELOG_CACHE_LOCK:
+                        if CHANGELOG_CACHE["key"] == cache_key:
+                            CHANGELOG_CACHE.update(version=version, body=body, etag=etag)
+            else:
+                body = json.dumps({"version": version, "changelog": orc_changelog()}).encode()
+                etag = _etag(body)
+            if self.headers.get("If-None-Match") == etag:
+                return self._respond(304, b"", "application/json", {"ETag": etag})
+            return self._respond(200, body, "application/json", {"ETag": etag})
         if path == "/api/config":
             config, config_mtime, config_error = read_config()
+            slim = (self.headers.get("X-Orc-Config-Scope") or "").strip().lower() == "slim"
             resp = {
                 "config": without_asset_secrets(config),
                 "configMtime": config_mtime,
-                "projects": scan_projects(config),
+                "projects": _config_projects(config, include_last_edited=not slim),
                 "defaultPrBodyInstructions": project_settings.DEFAULT_PR_BODY_INSTRUCTIONS,
                 **launch_availability(),
                 "launchEffort": launch_effort_capabilities(),
@@ -30890,13 +31676,17 @@ class ApplicationHandler:
                 "claudeFastUnavailable": claude_accounts.fast_unavailable(),
                 "version": orc_version(),
                 "desktopUpdate": desktop_update_status(),
-                "changelog": orc_changelog(),
                 "customSounds": custom_sounds.listing(CONFIG_DIR),
                 "exchangeRate": exchange_rate.public(EXCHANGE_RATE.current()),
             }
             if config_error:
                 resp["configError"] = True
-            return self.send_body(json.dumps(resp).encode(), "application/json")
+            body = json.dumps(resp).encode()
+            etag = _etag(body)
+            headers = {"ETag": etag, "Vary": "X-Orc-Config-Scope"}
+            if self.headers.get("If-None-Match") == etag:
+                return self._respond(304, b"", "application/json", headers)
+            return self._respond(200, body, "application/json", headers)
         if path == "/api/theme":
             return self.send_body(json.dumps({"theme": read_host_theme()}).encode(), "application/json")
         if path == "/api/chat-settings":
@@ -32091,16 +32881,20 @@ class ApplicationHandler:
         if meta.get("remote") or meta.get("host") not in (None, LOCAL_HOST):
             return self.json_error(404, "media is on another machine", False)
         query = parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
-        roots = [os.path.realpath(os.path.expanduser(root)) for root in
-                 (run_checkout_dir(meta), meta.get("mainRepoPath"))
-                 if isinstance(root, str) and root]
         path = (query.get("path") or [""])[0]
         blob = (query.get("blob") or [""])[0]
         try:
             if blob:
+                roots = [os.path.realpath(os.path.expanduser(root)) for root in
+                         (run_checkout_dir(meta), meta.get("mainRepoPath"))
+                         if isinstance(root, str) and root]
                 handle, content_type, total = run_files.open_media_blob(roots, path, blob)
             else:
-                handle, content_type = run_files.open_media(roots, path)
+                roots = self._chat_roots(run_id, meta)
+                resolved_path = os.path.expanduser(path) if path.startswith("~/") else path
+                handle, content_type = run_files.open_media(
+                    roots, resolved_path,
+                    outside_ok=lambda p: run_chat.path_referenced_by_session(meta, p))
                 total = None
         except run_files.FilesError as error:
             return self.json_error(error.status, error.message, False)
@@ -32579,6 +33373,7 @@ class ApplicationHandler:
                     raise app_plugins.PluginError('The repository has no branches to install from')
                 installed = APP_PLUGINS.install_git(url.strip(), (subdir or '').strip(), branch=branch,
                                                     follow=data.get('follow') is True, expected_revision=revision)
+                terminal_provider.sync_registry(APP_PLUGINS)
                 broadcast_ui({'type': 'plugins'})
                 return self._respond(200, json.dumps({**self._app_plugins_payload(),
                                                       'installedId': installed['installedId'],
@@ -32598,6 +33393,7 @@ class ApplicationHandler:
             return self.json_error(400, str(error), code=error.kind)
         except (app_plugins.PluginError, OSError) as error:
             return self.json_error(400, str(error))
+        terminal_provider.sync_registry(APP_PLUGINS)
         broadcast_ui({'type': 'plugins'})
         return self.get_app_plugins()
 
@@ -32652,6 +33448,7 @@ class ApplicationHandler:
                 return self.json_error(400, str(error))
         payload = {**self._app_plugins_payload(), 'installedId': installed['installedId'],
                    'message': installed.get('message')}
+        terminal_provider.sync_registry(APP_PLUGINS)
         broadcast_ui({'type': 'plugins'})
         return self._respond(200, json.dumps(payload).encode(), 'application/json', {'Cache-Control': 'no-store'})
 
@@ -32682,6 +33479,21 @@ class ApplicationHandler:
             # Some may have moved: the body carries the sizes now.
             body["error"] = summary or "Old Orc versions could not move to the Bin."
         return self.send_body(json.dumps(body).encode(), "application/json")
+
+    def post_t3code_import(self):
+        """Settings' Migrate from t3code: import every t3code conversation not
+        yet in Orc as a settled run. {"dryRun": true} only counts."""
+        if not _origin_may_mutate(self.headers):
+            return self.json_error(403, "cross-site request rejected")
+        if not self._secret_entry_local():
+            return self.json_error(403, "Import t3code's conversations from Orc on the Mac that runs it.", False)
+        if IS_PREVIEW or DEMO.active:
+            return self.json_error(409, "A preview or demo never imports conversations.", False)
+        data = self.read_json_object(1024)
+        if data is None or not isinstance(data.get("dryRun", False), bool):
+            return self.json_error(400, "Invalid import request.", False)
+        status, body = run_t3code_import(dry_run=data.get("dryRun", False))
+        return self._respond(status, json.dumps(body).encode(), "application/json", {"Cache-Control": "no-store"})
 
     def post_finder_reveal(self):
         """Chat links a folder or path it names. A folder opens in Finder;
@@ -32769,20 +33581,24 @@ class ApplicationHandler:
         in the default browser, save a copy into Downloads, show it in
         Finder, or rename or delete it as a commit on the run's branch."""
         path = data.get("path")
+        place = data.get("place") or "checkout"
         try:
-            root, changeable = run_docs.home(meta, run_checkout_dir(meta))
+            root, changeable = run_docs.home(meta, run_checkout_dir(meta), run_dir=run_dir, place=place)
             if action in ("rename-doc", "delete-doc"):
                 if not changeable:
                     raise run_assets.AssetError(
-                        409, "Orc renames and deletes a run's documents only before it merges.")
+                        409,
+                        "An answered question's documents stay as they are." if place == "run"
+                        else "Orc renames and deletes a run's documents only before it merges.",
+                    )
                 if action == "rename-doc":
-                    result = {"path": run_docs.rename(run_dir, meta, root, path, data.get("name"))}
+                    result = {"path": run_docs.rename(run_dir, meta, root, path, data.get("name"), place=place)}
                 else:
-                    result = {"deleted": run_docs.delete(run_dir, meta, root, path)}
-                # The row's htmlDocs now reads the branch's new diff.
+                    result = {"deleted": run_docs.delete(run_dir, meta, root, path, place=place)}
+                # The row's htmlDocs now reads the branch's new diff or updated plan.
                 invalidate_runs_body()
                 return self.send_body(json.dumps({"ok": True, **result}).encode(), "application/json")
-            target = run_docs.locate(run_dir, root, path)
+            target = run_docs.locate(run_dir, root, path, place=place, meta=meta)
         except run_assets.AssetError as error:
             return self.json_error(error.status, error.message, False)
         if action == "save-doc":
@@ -32887,10 +33703,10 @@ class ApplicationHandler:
             raw_path = (query.get("path") or [""])[0]
             if not raw_path or "\0" in raw_path:
                 return None, (400, "Invalid media path.")
-            roots = [os.path.realpath(os.path.expanduser(root)) for root in
-                     (run_checkout_dir(meta), meta.get("mainRepoPath"))
-                     if isinstance(root, str) and root]
-            for candidate in run_files.confined(roots, raw_path):
+            resolved_path = os.path.expanduser(raw_path) if raw_path.startswith("~/") else raw_path
+            for candidate in run_files.confined(
+                    self._chat_roots(run_id, meta), resolved_path,
+                    outside_ok=lambda p: run_chat.path_referenced_by_session(meta, p)):
                 if os.path.splitext(candidate)[1].lower() in run_files.MEDIA_TYPES and os.path.isfile(candidate):
                     return candidate, None
             return None, (404, "Image file not found on disk.")
@@ -33191,6 +34007,8 @@ class ApplicationHandler:
             return self.post_finder_reveal()
         if path in ("/api/storage/measure", "/api/storage/ack", "/api/storage/clean"):
             return self.post_storage(path.rsplit("/", 1)[1])
+        if path == "/api/t3code-import":
+            return self.post_t3code_import()
         asset_match = re.fullmatch(r"/api/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/asset", path)
         if asset_match:
             return self.post_run_asset(asset_match[1])

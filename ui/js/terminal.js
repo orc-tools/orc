@@ -14,8 +14,10 @@ export const TERMINAL_ICON = '<svg width="16" height="16" viewBox="0 0 256 256" 
 // module test reads every top-level name as app-wide.
 let terminalOpen = false;
 let terminalToggle = () => {};
+let terminalOpenTab = () => {};
 export function isTerminalOpen() { return terminalOpen; }
 export function toggleTerminal() { terminalToggle(); }
+export function openTerminalTab(detail) { return terminalOpenTab(detail); }
 
 (() => {
   const HEIGHT_KEY = 'orcTerminalHeight';
@@ -173,6 +175,7 @@ export function toggleTerminal() { terminalToggle(); }
   function opensApp() { return provider?.opensApp === true; }
   function setProvider(next) {
     if (next && typeof next === 'object') provider = next;
+    else if (next === null) provider = null;
   }
   function shownWorkspace() { return herdrWorkspaces.find(item => item.focused) || null; }
 
@@ -906,7 +909,10 @@ export function toggleTerminal() { terminalToggle(); }
         ws.send(JSON.stringify({ type: 'resize', cols: tab.term.cols, rows: tab.term.rows }));
         tab.cwd = message.cwd || '';
         tab.live = true;
-        if (tab.kind === 'herdr') setProvider(message.provider);
+        if (tab.kind === 'herdr') {
+          setProvider(message.provider);
+          tab.providerId = provider?.id || null;
+        }
         setStatus(tab, '');
         renderStrip();
         if (restoreWorkspaceId && staged && tab.kind === 'herdr') {
@@ -1016,6 +1022,7 @@ export function toggleTerminal() { terminalToggle(); }
 
   async function buildTabs(target, state = null) {
     const client = herdrEntry()?.socket ? herdrEntry() : null;
+    const prevProviderId = client?.providerId ?? (provider?.id || null);
     resetTabs({ keep: client });
     // The client's cwd was the scope it connected for.
     if (client) client.cwd = '';
@@ -1025,7 +1032,12 @@ export function toggleTerminal() { terminalToggle(); }
     scope.key = listed.scope;
     const shells = listed.shells.map(index => ({ kind: 'shell', index }));
     if (listed.herdr) {
-      tabs = [client || { kind: 'herdr' }, ...shells];
+      const nextProviderId = provider?.id || null;
+      const sameProvider = !client || nextProviderId === prevProviderId;
+      if (!sameProvider) disposeTab(client);
+      const entry = sameProvider && client ? client : { kind: 'herdr' };
+      entry.providerId = nextProviderId;
+      tabs = [entry, ...shells];
       setHerdrState(listed.herdr);
       // Another scope's tabs, until herdr shows this one's workspace.
       if (shownWorkspace()?.scope !== scope.key) setHerdrTabs([], listed.herdr.sessionTabs);
@@ -1257,7 +1269,8 @@ export function toggleTerminal() { terminalToggle(); }
         return true;
       }
       if (!terminalOpen || currentScope()?.id !== target.id) return true;
-      if (scope?.id !== target.id || !tabs.length) {
+      const staleClosedHerdr = active?.kind === 'herdr' && !active.socket && Boolean(active.status) && !active.autoReconnect;
+      if (scope?.id !== target.id || !tabs.length || staleClosedHerdr) {
         if (!building || building.id !== target.id) {
           const promise = buildTabs(target, live);
           building = { id: target.id, promise };
@@ -1290,7 +1303,7 @@ export function toggleTerminal() { terminalToggle(); }
     if (await show() && terminalOpen && scope?.id === target?.id) onShown?.();
   }
 
-  async function openTerminalTab({ runId, index, herdrTab, warning } = {}) {
+  async function openTerminalTabInner({ runId, index, herdrTab, warning } = {}) {
     if (runId !== currentRunId()) return;
     if (stageMotion) await stageMotion;
     if (typeof herdrTab === 'string' && herdrTab) {
@@ -1317,9 +1330,10 @@ export function toggleTerminal() { terminalToggle(); }
       tab.term?.focus();
     });
   }
-  document.addEventListener('orc-open-terminal-tab', event => openTerminalTab(event.detail));
+  terminalOpenTab = openTerminalTabInner;
+  document.addEventListener('orc-open-terminal-tab', event => openTerminalTabInner(event.detail));
   window.addEventListener('message', event => {
-    if (event.origin === location.origin && event.data?.type === 'orc-open-terminal-tab') openTerminalTab(event.data);
+    if (event.origin === location.origin && event.data?.type === 'orc-open-terminal-tab') openTerminalTabInner(event.data);
   });
 
   function hide({ remember = true } = {}) {
@@ -1821,6 +1835,33 @@ export function toggleTerminal() { terminalToggle(); }
     attributes: true,
     attributeFilter: ['data-theme', 'data-fun-mode'],
   });
+  function activeTerminalPluginId() {
+    const plugins = (typeof window !== 'undefined' ? window : globalThis)?.ORC_APP_PLUGINS?.plugins;
+    if (!Array.isArray(plugins)) return null;
+    const found = plugins.find(plugin => plugin?.enabled && !plugin.error && plugin.contributes?.terminal);
+    return found?.id || null;
+  }
+  let terminalPluginId = activeTerminalPluginId();
+
+  async function onPluginsChanged() {
+    const nextPluginId = activeTerminalPluginId();
+    if (nextPluginId === terminalPluginId) return;
+    terminalPluginId = nextPluginId;
+    const wasOpen = terminalOpen;
+    const wasStaged = Boolean(staged);
+    const reopen = wasOpen ? currentScope() : null;
+    provider = null;
+    resetTabs();
+    if (!reopen) return;
+    const listed = await liveState(reopen);
+    if (!terminalOpen || currentScope()?.id !== reopen.id) return;
+    await buildTabs(reopen, listed);
+    if (!terminalOpen || scope?.id !== reopen.id) return;
+    activate(openingTab(), { connectShell: true });
+    if (wasStaged) renderTree();
+  }
+  window.addEventListener?.('orc-plugins-changed', onPluginsChanged);
+
   window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', retheme);
   window.addEventListener('resize', fitDock);
   new MutationObserver(() => {

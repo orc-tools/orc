@@ -5,7 +5,10 @@ import os
 import re
 from urllib.parse import parse_qs, urlsplit
 
+import api_client
+import keychain_secrets
 import local_review
+import project_settings
 import mcp_inspect
 import qa_chat
 import qa_hub
@@ -377,10 +380,109 @@ class Service:
             return handler.json_error(error.status, error.message)
         return handler._respond(200, json.dumps(chat).encode(), "application/json", {"Cache-Control": "no-store"})
 
+    # ---------- the API tab (ui/api_client.py) ----------
+
+    def _api_project(self, meta):
+        return project_settings.entry(meta.get("mainRepoPath") or meta.get("repoPath"), self.runtime["CONFIG_DIR"])
+
+    def _api_catalog(self, meta):
+        try:
+            saved = keychain_secrets.saved(self.runtime["CONFIG_DIR"])
+        except (OSError, ValueError):
+            saved = []
+        return api_client.catalog(self.runtime["run_checkout_dir"](meta), self._api_project(meta), saved)
+
+    def _api_bases(self, run_id, meta):
+        app, main = self.runtime["_qa_app_state"](run_id, meta), self.runtime["_qa_main_state"](meta)
+        return {"pr": app.get("url"), "main": main.get("url")}
+
+    def get_run_qa_api(self, handler, run_id):
+        """GET /api/runs/<id>/qa/api: every request the API tab lists."""
+        if handler._on_lan():
+            return handler.json_error(403, "QA runs on the computer Orc runs on.")
+        meta = self.runtime["run_meta"](run_id)
+        body = dict(self._api_catalog(meta), targets=self._api_targets(run_id, meta))
+        return handler._respond(200, json.dumps(body).encode(), "application/json", {"Cache-Control": "no-store"})
+
+    def _api_targets(self, run_id, meta):
+        app, main = self.runtime["_qa_app_state"](run_id, meta), self.runtime["_qa_main_state"](meta)
+        # The address the toolbar shows: scheme and host only, never a path
+        # or anything after it.
+        def origin(url):
+            parts = urlsplit(url or "")
+            return "%s://%s" % (parts.scheme, parts.netloc) if parts.scheme and parts.netloc else None
+        return {"pr": {"label": app.get("label"), "running": bool(app.get("url")), "origin": origin(app.get("url"))},
+                "main": {"label": "Main", "running": bool(main.get("url")), "origin": origin(main.get("url"))}}
+
+    def _api_save_folder(self, meta, path):
+        value = api_client.set_folder(path)
+        project = meta.get("mainRepoPath") or meta.get("repoPath")
+        if not project:
+            raise api_client.ApiError(409, "This run has no project to save a folder for.")
+        key = self.runtime["canonical_path"](project)
+
+        def transform(config):
+            repos = config.setdefault("repos", {})
+            target = os.path.realpath(os.path.expanduser(project))
+            name = next((existing for existing in repos
+                         if os.path.realpath(os.path.expanduser(existing)) == target), key)
+            entry = repos.setdefault(name, {})
+            if value:
+                entry[api_client.FOLDER_KEY] = value
+            else:
+                entry.pop(api_client.FOLDER_KEY, None)
+            return config
+        self.runtime["write_config_saved"](transform)
+
+    def post_run_qa_api(self, handler, run_id):
+        """POST /runs/<id>/qa/api: send a request, draft one from words, name
+        the project's collections folder, or copy a key from a collection's
+        .env into Orc's Secrets."""
+        if handler._on_lan():
+            return handler.json_error(403, "QA runs on the computer Orc runs on.")
+        if not os.path.isfile(os.path.join(self.runtime["RUNS"], run_id, "meta.json")):
+            return handler.json_error(404, "run not found", False)
+        data = handler.read_json_object(api_client.MAX_BODY_BYTES + 64 * 1024)
+        if data is None:
+            return handler.json_error(400, "expected a JSON object")
+        meta = self.runtime["run_meta"](run_id)
+        action = data.get("action")
+        try:
+            if action == "send":
+                body = api_client.send(data, self._api_bases(run_id, meta))
+            elif action == "draft":
+                body = api_client.draft(data, self._api_catalog(meta))
+            elif action == "folder":
+                self._api_save_folder(meta, data.get("path"))
+                body = dict(self._api_catalog(meta), targets=self._api_targets(run_id, meta))
+            elif action == "import-env":
+                if not handler._secret_entry_allowed():
+                    return None
+                config_dir = self.runtime["CONFIG_DIR"]
+
+                def save(name, value):
+                    # Copying never replaces a key the person already saved.
+                    if keychain_secrets.exists(name):
+                        raise api_client.ApiError(409, "%s is already in your Secrets." % name)
+                    keychain_secrets.save(name, value)
+                    keychain_secrets.remember(config_dir, name, run_id=run_id)
+                body = api_client.import_env(data, self._api_catalog(meta), save)
+            else:
+                return handler.json_error(400, "unknown API action")
+        except api_client.ApiError as error:
+            return handler.json_error(error.status, error.message, False)
+        except OSError as error:
+            return handler.json_error(503, str(error) or "Orc could not save that.", True)
+        except (TypeError, ValueError, AttributeError, KeyError):
+            # A request shaped wrongly. The message is fixed: a value in the
+            # exception could be a header the server filled from Secrets.
+            return handler.json_error(400, "Orc could not read that request.", False)
+        return handler.send_body(json.dumps(body).encode(), "application/json")
+
     def get(self, handler, path):
         if not path.startswith("/api/runs/"):
             return False
-        for suffix in ("/qa/chat", "/qa/terminal", "/qa"):
+        for suffix in ("/qa/chat", "/qa/terminal", "/qa/api", "/qa"):
             if path.endswith(suffix):
                 run_id = path[len("/api/runs/"):-len(suffix)]
                 if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", run_id):
@@ -391,6 +493,8 @@ class Service:
                     handler.send_error(404)
                 elif suffix == "/qa/terminal":
                     self.serve_qa_terminal(handler, run_id)
+                elif suffix == "/qa/api":
+                    self.get_run_qa_api(handler, run_id)
                 else:
                     payload = self.qa_payload(run_id, terminal_allowed=not handler._on_lan())
                     handler.send_body(json.dumps(payload).encode(), "application/json")
@@ -401,6 +505,10 @@ class Service:
         chat = re.fullmatch(r"/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/qa/chat", path)
         if chat:
             self.post_run_qa_chat(handler, chat[1])
+            return True
+        api = re.fullmatch(r"/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/qa/api", path)
+        if api:
+            self.post_run_qa_api(handler, api[1])
             return True
         qa = re.fullmatch(r"/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/qa", path)
         if qa:

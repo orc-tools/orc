@@ -17,9 +17,9 @@
 :root[data-view-transition]::view-transition-old(root) { z-index: 1; animation-name: orc-view-vanish; }
 :root[data-view-transition]::view-transition-new(root) { animation-name: orc-view-arrive; }
 @keyframes orc-view-vanish {
-  0% { transform: none; opacity: 1; filter: blur(0); animation-timing-function: cubic-bezier(.3, 0, .2, 1); }
-  25% { transform: scale(.985); opacity: 1; filter: blur(0); animation-timing-function: cubic-bezier(.5, 0, .75, .4); }
-  100% { transform: scale(.92); opacity: 0; filter: blur(10px); }
+  0% { transform: none; opacity: 1; animation-timing-function: cubic-bezier(.3, 0, .2, 1); }
+  25% { transform: scale(.985); opacity: 1; animation-timing-function: cubic-bezier(.5, 0, .75, .4); }
+  100% { transform: scale(.92); opacity: 0; }
 }
 @keyframes orc-view-arrive {
   0%, 25% { transform: scale(.985); animation-timing-function: cubic-bezier(.2, .6, .2, 1); }
@@ -51,17 +51,21 @@
 #laptop-switch.is-fading { opacity: 0; transition: opacity 200ms ease-out; }
 .laptop-switch-laptop { display: flex; flex-direction: column; align-items: center; margin-bottom: 16px; }
 /* A share of the window each way, so the drawn screen has the window's own
-   shape and the page lands on it undistorted. The border is as wide as its
-   radius, which leaves the inside corners square like the page's. */
+   shape, but never narrower than a laptop's: a phone's tall window would
+   draw a tall box, and the dive fits the page upright inside the wider
+   screen instead. The border is as wide as its radius, which leaves the
+   inside corners square like the page's. */
 .laptop-switch-screen {
   position: relative; overflow: hidden; box-sizing: content-box;
-  width: calc(var(--ls-share) * 1vw); height: calc(var(--ls-share) * 1vh); height: calc(var(--ls-share) * 1dvh);
+  width: max(calc(var(--ls-share) * 1vw), calc(var(--ls-share) * 1vh * 1.5));
+  width: max(calc(var(--ls-share) * 1vw), calc(var(--ls-share) * 1dvh * 1.5));
+  height: calc(var(--ls-share) * 1vh); height: calc(var(--ls-share) * 1dvh);
   border: 3px solid var(--ls-text); border-radius: 4px;
   background: color-mix(in srgb, var(--ls-accent) 10%, var(--ls-bg));
   transition: background-color 160ms ease-out;
 }
 .laptop-switch-screen::after {
-  content: ''; position: absolute; inset: 0; translate: -100% 0;
+  content: ''; position: absolute; inset: 0; transform: translateX(-100%);
   background: linear-gradient(100deg, transparent 18%, color-mix(in srgb, var(--ls-accent) 62%, transparent) 50%, transparent 82%);
   animation: laptop-switch-sweep 1600ms cubic-bezier(.45, 0, .25, 1) var(--laptop-switch-phase, 0ms) infinite;
   transition: opacity 120ms ease-out;
@@ -71,7 +75,7 @@
 }
 #laptop-switch.is-ready .laptop-switch-screen { background: color-mix(in srgb, var(--ls-accent) 42%, var(--ls-bg)); }
 #laptop-switch.is-ready .laptop-switch-screen::after { opacity: 0; }
-@keyframes laptop-switch-sweep { to { translate: 100% 0; } }
+@keyframes laptop-switch-sweep { to { transform: translateX(100%); } }
 @keyframes laptop-switch-pulse { from { opacity: .25; } to { opacity: .8; } }
 #laptop-switch-name { margin: 0; max-width: min(100%, 28ch); font-size: clamp(20px, 2.2vw, 26px); font-weight: 650; line-height: 1.25; overflow-wrap: anywhere; }
 #laptop-switch-note { margin: 0; font-size: 13px; line-height: 1.5; color: var(--ls-muted); }

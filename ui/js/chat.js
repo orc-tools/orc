@@ -5,51 +5,73 @@
 // whether they asked to see every step.
 
 import { refresh, restoreFailedLaunchPrompt, bindChatNavigation, revealDiffPanel, reflectRunChange, reportSeen } from './panel-navigation.js';
+import { cachedConfigData, fetchConfigData } from './config-data.js';
 import './account-toggle.js';
-import './effort-slider.js';
 import './fast-toggle.js';
-import './model-picker.js';
 import { undoSettingChange } from './chat-settings.js';
 import { SHIP_ACTION_SETTINGS_HASH, requestDeployCommandEdit, requestDevServerSetup } from './settings-state.js';
 import { pushPick, pushSplitHtml, setPushPick } from './push-split.js';
 import { $, CHAT_KEY, PLANNING_PAGE, announce, relativeStamp, calendarAvailable, esc, flashcardMeeting, FLASHCARD_ASK, isFlashcardRun, parseFlashcardPrompt, fileUrl, linkHtml, hasOwnedLivePane, isDone, isHeadlessRun, isQuestionRun, isReadOnlyRun, isShipReady, mergeWrappingUp, reviewsForRun, runState, runs, sessionStatus, showInCalendar, showToast, startWorkLabel, stateText } from './core.js';
 import { ATTACH_ACCEPT, autoGrow, bindPromptComposer, composerText, promptComposerHtml } from './prompt-composer.js';
-import { bindDictation, cancelDictation, canFinishDictation, finishDictation } from './dictation.js';
 import { shortcutHint, shortcutMatches } from './shortcuts.js';
-import { bindChatSkills, bindSkillRefs, skillRefsHtml } from './chat-skills.js';
+import { bindChatSkills, bindSkillRefs, skillRefsHtml } from './chat-skills-state.js';
 import { knownRun, runRefHtml, runRefsHtml, runRefsKey } from './run-refs.js';
 import { selectReview } from './review-panel.js';
 import { openQueueDialog, postOpenTerminal, resumeId } from './dialogs.js';
 import { openRunFile, fileReferencePath, fileReferenceLines } from './files-panel.js';
 import { bindChatLinkMenu } from './chat-link-menu.js';
 import { deployFixRequest, deployRowHtml, openDeployLog } from './deploy-card.js';
-import { ROWS_EARLIER, ROWS_SHOWN, attachmentUrl, chatRows, chatWorking, earlierToggleKey, failedExit, formatDuration, formatElapsed, hasDetail, isVideoAttachment, pairedChatRows, pausedLabel, runFolderClips, splitAttachments, stepToggleKey, summarizeWork, windowStart, workLabel, workLogState } from './chat-timeline.js';
-import { ncAgents, ncDefaultAgent, runModelLabel, sessionModelBadge, sessionModelBadgeHtml, switchDividerLabel } from './launch-options.js';
+import { ROWS_EARLIER, ROWS_SHOWN, TURN_OUTLINE_MIN, activeTurnIndex, attachmentUrl, chatRows, chatTurnOutline, chatWorking, earlierToggleKey, failedExit, formatDuration, formatElapsed, hasDetail, isVideoAttachment, mediaKind, mediaReferencePath, pairedChatRows, pausedLabel, runFolderClips, splitAttachments, stepToggleKey, summarizeWork, windowStart, workLabel, workLogState } from './chat-timeline.js';
+import { launchFastControlState, ncAgents, ncDefaultAgent, runModelLabel, sessionModelBadge, sessionModelBadgeHtml, switchDividerLabel } from './launch-options.js';
 import { knownHarness } from './harnesses.js';
 import { createLaunchSelection, launchModelFor, projectCloudAvailability } from './launch-selection.js';
-import { failedFirstLaunch, isSettledSession, rescueExpectedOwner, switchBlocker } from './run-rescue.js';
+import { failedFirstLaunch, isSettledSession, rescueExpectedOwner, switchBlocker } from './run-rescue-state.js';
 import { launchAttempts } from './launch-attempts.js';
 import { chatChecksReady, conflictResolutionWaitingText, modelLabel, deployHoldsRun, isConflictResolutionPending, isDraftingPlan, isMerged, isPlanReady, isPlanRevealPending, isPlanningComplete, isSidebarDone, manualStepsDue, openManualSteps, pairedPlanOf, hasOpenPullRequest, prBodyPending, prHasUnpushedCommits, prAddressBlocker, prAddressRequest, prNeedsAttention, prPushButton, reviewRequestName, prPushPending, prPushRequest, prRepliesPending, runWait, shipGateMissing, shipMergingButtonHtml, shipMergingLabel, shotsStaleText, showsWaitingOnYou, tasksRunning, tasksWaitingText, waitRunNames, waitingOnBackgroundTasks } from './run-presentation.js';
 import { planUnseen, revealPlan, revealedMeta } from './plan-reveal.js';
-import { feedbackBatchModel, feedbackBatchPreview, openNoteImages, planNotesCount, planNotesTurn, sentNotesHtml } from './plan-notes.js';
+import { feedbackBatchModel, feedbackBatchPreview, openNoteImages, planNotesCount, planNotesTurn, sentNotesHtml } from './plan-notes-model.js';
 import { clearRunWarning, isSettledByHand, settleWithScene, stepsWarningShown } from './filters.js';
 import { codexFollowupExtension } from './codex-followups.js';
 import { forkIntoComposer } from './control.js';
 import { subagentRowHtml, subagentSummary } from './chat-subagents.js';
 import { trackUsage } from './usage-tracking.js';
 import { CLOSE_ICON } from './toast.js';
-import { applyManualStepsCount, effectiveOpenSteps, manualStepsCard, releaseManualStepsHold, renderManualSteps } from './manual-steps.js';
+import { applyManualStepsCount, effectiveOpenSteps, manualStepsCard, releaseManualStepsHold } from './manual-steps-state.js';
 import { renderSecretRequests } from './secrets.js';
-import { renderChecksCard } from './run-checks.js';
-import { pendingQuestionKey, markSentQuestions, releaseSentQuestions, settleSentQuestions } from './answer-mode.js';
-import { notePrRoundPush, prRoundCardPending, repaintPrRoundCard } from './pr-round-card.js';
+import { pendingQuestionKey, markSentQuestions, releaseSentQuestions, settleSentQuestions } from './answer-mode-state.js';
+import { notePrRoundPush, prRoundCardPending, repaintPrRoundCard } from './pr-review-state.js';
 import { PUSH_KINDS, followReview, pushRowHtml } from './chat-push-events.js';
-import { assetCount, onRunDiffFiles, openAssetClips, runDiffFiles } from './assets-panel.js';
+import { ASSET_ICONS, assetCount, onRunDiffFiles, runDiffFiles } from './assets-state.js';
+import { openAssetClips, openRunAsset, bindDictation, cancelDictation, canFinishDictation, finishDictation, ensureLaunchControls } from './secondary-screens.js';
 import { textDiagramSvg } from './text-diagram.js';
 import { iconButtonTooltip } from './control-tooltip.js';
 import { USER_MARKDOWN_TOKENIZER, replaceOutsideCode } from './user-markdown.js';
 import { reducedMotion } from './motion.js';
 import { liveEventsWatchRun, onLiveEvent, setLiveChatRun } from './live-events.js';
+
+let manualStepsMod = null;
+let manualStepsLoading = null;
+function loadManualSteps() {
+  return manualStepsMod ? Promise.resolve(manualStepsMod) : (manualStepsLoading ??= import('./manual-steps.js').then(mod => {
+    manualStepsMod = mod;
+    return mod;
+  }, err => {
+    manualStepsLoading = null;
+    throw err;
+  }));
+}
+
+let runChecksMod = null;
+let runChecksLoading = null;
+function loadRunChecks() {
+  return runChecksMod ? Promise.resolve(runChecksMod) : (runChecksLoading ??= import('./run-checks.js').then(mod => {
+    runChecksMod = mod;
+    return mod;
+  }, err => {
+    runChecksLoading = null;
+    throw err;
+  }));
+}
 
 const AGENT_NAMES = { claude: 'Claude', codex: 'Codex' };
 // While the agent works the transcript grows every second or two; idle, a
@@ -114,6 +136,8 @@ const ICONS = {
   pause: ICON('<path d="M9 5v14"/><path d="M15 5v14"/>'),
   compact: ICON('<path d="M4 14h6v6"/><path d="M20 10h-6V4"/><path d="M14 10l7-7"/><path d="M3 21l7-7"/>'),
   down: ICON('<path d="M12 5v14"/><path d="M19 12l-7 7-7-7"/>'),
+  up: ICON('<path d="M12 19V5"/><path d="M5 12l7-7 7 7"/>'),
+  chevronDown: ICON('<path d="M6 9l6 6 6-6"/>'),
   file: ICON('<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>'),
   attach: ICON('<path d="M21 11.5l-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l8.6-8.6a3.7 3.7 0 0 1 5.2 5.2l-8.6 8.6a1.8 1.8 0 0 1-2.6-2.6l7.9-7.9"/>'),
 };
@@ -201,6 +225,10 @@ launchAttempts.subscribe(attempt => {
 function unmountChat() {
   const previous = mounted;
   if (!previous) return;
+  if (previous.turnSyncRaf) {
+    cancelAnimationFrame(previous.turnSyncRaf);
+    previous.turnSyncRaf = 0;
+  }
   cancelChatGlide();
   if (previous.list?.children.length > 0 && previous.session?.loaded) {
     previous.list.remove();
@@ -244,6 +272,23 @@ export function mountChat(run, container) {
   const questions = $('pending-q');
   container.innerHTML = `<section class="chat" data-part="chat" data-run-id="${esc(run.id)}" aria-label="Chat">
     <div class="chat-body">
+      <div class="chat-turns-nav" hidden>
+        <div class="chat-turns-pill" role="group" aria-label="Conversation turns">
+          <button type="button" class="chat-turns-step" data-turn-step="-1" aria-label="Previous turn" title="Previous turn">${ICONS.up}</button>
+          <button type="button" class="chat-turns-toggle" aria-haspopup="dialog" aria-expanded="false" aria-controls="chat-turns-popover">
+            <span class="chat-turns-label">Turns · <span class="chat-turns-pos"></span></span>
+            ${ICONS.chevronDown}
+          </button>
+          <button type="button" class="chat-turns-step" data-turn-step="1" aria-label="Next turn" title="Next turn">${ICONS.down}</button>
+        </div>
+        <div id="chat-turns-popover" class="chat-turns-popover" role="dialog" aria-label="Conversation turns" hidden>
+          <div class="chat-turns-pop-head">
+            <span class="chat-turns-pop-title">Conversation turns</span>
+            <span class="chat-turns-pop-count"></span>
+          </div>
+          <ol class="chat-turns-list"></ol>
+        </div>
+      </div>
       <div class="chat-scroll">
         <div class="chat-lane chat-rows" role="log" aria-live="off" aria-label="Conversation with ${esc(agent)}"></div>
       </div>
@@ -304,6 +349,14 @@ export function mountChat(run, container) {
   const reviews = root.querySelector('.chat-reviews');
   const composer = root.querySelector('.chat-composer');
   const stepsRow = root.querySelector('.chat-steps-row');
+  const turnsNav = root.querySelector('.chat-turns-nav');
+  const turnsToggle = root.querySelector('.chat-turns-toggle');
+  const turnsPos = root.querySelector('.chat-turns-pos');
+  const turnsPrev = root.querySelector('[data-turn-step="-1"]');
+  const turnsNext = root.querySelector('[data-turn-step="1"]');
+  const turnsPopover = root.querySelector('#chat-turns-popover');
+  const turnsCount = root.querySelector('.chat-turns-pop-count');
+  const turnsList = root.querySelector('.chat-turns-list');
   scroller.append(questions, $('answer-card'));
   // Attachments belong to this run's draft, not to whichever Chat the
   // shared textarea id happens to be in next.
@@ -311,6 +364,8 @@ export function mountChat(run, container) {
   mounted = {
     runId: run.id, root, session, run,
     scroller, list, jump, body, reviews, composer, stepsRow,
+    turnsNav, turnsToggle, turnsPos, turnsPrev, turnsNext, turnsPopover, turnsCount, turnsList,
+    turns: [], turnsHtml: '', turnsOpen: false, activeTurn: 0, firstShownIndex: 0, turnSyncRaf: 0,
     lastGutter: null, lastFloat: null, lastMaxScroll: 0,
     firstRow: canReuseList ? cachedList.firstRow : undefined,
     mergeRowIds: canReuseList ? new Set(cachedList.mergeRowIds) : new Set(),
@@ -670,6 +725,13 @@ function timeHtml(at) {
   return html;
 }
 
+function formatTurnClock(at) {
+  if (!at) return '';
+  const date = new Date(at);
+  if (Number.isNaN(date.getTime())) return '';
+  return (date.toDateString() === todayKey() ? TIME : DAY_TIME).format(date);
+}
+
 // A row's time in the left gutter, shown on hover or focus as a reply's is.
 function gutterTimeHtml(at) {
   const time = timeHtml(at);
@@ -689,6 +751,23 @@ function localHtmlPath(value) {
 function chatFileLink(path, text, lines) {
   const range = lines ? ` data-chat-file-lines="${lines.start}-${lines.end}"` : '';
   return `<a href="#${encodeURIComponent(mounted.runId)}/__chat__" data-chat-file="${esc(path)}"${range} title="Open in Files">${text}</a>`;
+}
+const ASSET_CHEVRON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>';
+function chatAssetLink(path, labelHtml = null) {
+  const kind = mediaKind(path) || 'image';
+  const name = path.replace(/\\/g, '/').split('/').pop() || path;
+  const label = labelHtml || esc(name);
+  return `<a href="#${encodeURIComponent(mounted.runId)}/__chat__" class="chat-asset-link" data-chat-asset="${esc(path)}" title="${esc(`Open in Assets — ${path}`)}"><span class="chat-asset-icon" aria-hidden="true">${ASSET_ICONS[kind] || ASSET_ICONS.image}</span><span class="chat-asset-label">${label}</span> <span class="chat-asset-cue">Assets${ASSET_CHEVRON}</span></a>`;
+}
+function chatMediaPath(value) {
+  const direct = mediaReferencePath(value);
+  if (direct) return direct;
+  const bare = mediaReferencePath(value, { allowBare: true });
+  if (!bare || !mounted?.run) return null;
+  const clean = bare.replace(/^\.\//, '');
+  const inRun = (mounted.run.files || []).some(file => file.path === clean);
+  const inDiff = (runDiffFiles(mounted.run) || []).some(file => file.path === clean);
+  return inRun || inDiff ? clean : null;
 }
 // Only paths under a real filesystem root link to Finder, so an API route
 // such as `/runs/x/open-in` stays code.
@@ -711,6 +790,7 @@ function finderTextHtml(html) {
     if (path) {
       const stop = path.match(/\.*$/)[0];
       const clean = path.slice(0, path.length - stop.length);
+      if (mediaKind(clean)) return `${lead}${chatAssetLink(clean)}${stop}`;
       return `${lead}${finderLinkHtml(clean, esc(clean))}${stop}`;
     }
     return place || suffix ? `${place || ''}${finderLinkHtml(`~/${folder}`, folder)}${suffix || ''}` : match;
@@ -810,6 +890,8 @@ function markdownParser(breaks, followups = false, user = false) {
         if (media && (mounted.run?.files || []).some(file => file.path === media)) {
           return linkHtml(fileUrl(mounted.runId, media), text);
         }
+        const asset = !href && mounted && chatMediaPath(token.href);
+        if (asset) return chatAssetLink(asset, token.text.trim() === token.href.trim() ? null : text);
         const file = mounted && fileReferencePath(token.href);
         const folder = mounted && !file && finderPath(token.href);
         return href ? linkHtml(href, text) : file ? chatFileLink(file, text, fileReferenceLines(token.href))
@@ -839,6 +921,8 @@ function markdownParser(breaks, followups = false, user = false) {
         if (mounted && localHtmlPath(value)) {
           return `<a href="#${encodeURIComponent(mounted.runId)}/__chat__" data-chat-html="${esc(value)}" title="Open in browser">${code}</a>`;
         }
+        const media = mounted && chatMediaPath(value);
+        if (media) return chatAssetLink(media);
         const file = mounted && fileReferencePath(value);
         if (file) return chatFileLink(file, code, fileReferenceLines(value));
         const folder = mounted && finderPath(value);
@@ -1427,6 +1511,25 @@ function rowSpecKey(row, context) {
     if (FEEDBACK_HANDOFF.test(text)) return null;
     return `${mounted?.runId || ''}|${day}|${skillsVersion}|${runRefsKey(item.text || '')}|${isFlashcardRun(mounted?.run) ? 1 : 0}|${context.agent}`;
   }
+  if (row.kind === 'work' && !row.log && !row.pinned) {
+    const items = row.items || [];
+    if (items.some(item => item.status === 'running')) return null;
+    const open = items.length > 1 && context.expanded.has(row.id);
+    const stepMask = items.length === 1 || open
+      ? items.map(item => (context.expanded.has(stepToggleKey(row.id, item.id)) ? '1' : '0')).join('')
+      : '';
+    return `${mounted?.runId || ''}|${open ? 1 : 0}|${stepMask}`;
+  }
+  if (row.kind === 'files') {
+    return `${row.fromDiff ? 1 : 0}|${row.hasDiff ? 1 : 0}|${row.assets ?? ''}|${row.tabAssets ?? ''}|${row.more ?? ''}|${row.count}`;
+  }
+  if (row.kind === 'plan') {
+    return `${mounted?.runId || ''}|${runRefsKey(row.item?.detail || '')}`;
+  }
+  if (row.kind === 'notice') {
+    const detailOpen = row.item?.detail && context.expanded.has(`notice:${row.id}`) ? 1 : 0;
+    return `${day}|${row.quota ? (context.canSwitch ? 1 : 0) : 0}|${detailOpen}`;
+  }
   return null;
 }
 
@@ -1450,7 +1553,10 @@ function rowSpec(row, context) {
   const key = rowSpecKey(row, context);
   if (key !== null) {
     const cached = rowSpecCache.get(row);
-    if (cached && cached.key === key) return cached.spec;
+    if (cached && cached.key === key) {
+      if (row.kind === 'files' && row.clips?.length) mounted?.cardClips.set(row.id, row.clips);
+      return cached.spec;
+    }
     const spec = { id: row.id, html: rowHtml(row, context) };
     rowSpecCache.set(row, { key, spec });
     return spec;
@@ -1793,66 +1899,207 @@ function reconcileRows(list, rows) {
   return changed;
 }
 
-// A classic scrollbar narrows the timeline but not the composer, which put
-// the composer's centred lane off by half its width. The composer pads its
-// right edge by the same amount, so both lanes centre on one line.
-function syncGutter() {
-  if (!mounted) return false;
-  const scroller = mounted.scroller;
-  const gutter = Math.max(0, scroller.offsetWidth - scroller.clientWidth);
-  if (mounted.lastGutter === gutter) return false;
-  mounted.lastGutter = gutter;
-  mounted.root.style.setProperty('--chat-scrollbar', `${gutter}px`);
-  return true;
-}
-
-// chat.css floats the steps row over the timeline, which then needs that much
-// room after its last message.
-function syncFloatingRow() {
-  if (!mounted) return false;
-  const row = mounted.stepsRow;
-  const floating = getComputedStyle(row).position === 'absolute';
-  const height = floating ? row.offsetHeight : 0;
-  if (mounted.lastFloat === height) return false;
-  mounted.lastFloat = height;
-  mounted.root.style.setProperty('--chat-float', `${height}px`);
-  return true;
-}
-
-// Switches .chat into single-container scroll when pinned cards and the reply
-// box exceed the height above a docked terminal. Uses the normal clamped height
-// in both states so entering and leaving overflow share the exact same threshold
-// and never oscillate.
-function syncComposerOverflow() {
-  if (!mounted) return false;
-  const { root, body, reviews, composer, stepsRow: row } = mounted;
-  const available = root.clientHeight;
-  if (available <= 0) return false;
-  const wasOverflow = root.hasAttribute('data-composer-overflow');
-  const outerY = (element, includeHeight = true) => {
-    if (!element || element.hidden) return 0;
-    const style = getComputedStyle(element);
-    const margins = (parseFloat(style.marginTop) || 0) + (parseFloat(style.marginBottom) || 0);
-    if (includeHeight) return element.offsetHeight + margins;
-    return margins + (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.borderBottomWidth) || 0);
-  };
-  let total = outerY(body, false) + outerY(reviews, true) + outerY(composer, true);
-  if (wasOverflow) {
-    total -= 12;
-    const cap = Math.min(window.innerHeight * 0.46, 440);
-    for (const card of composer.querySelectorAll('.chat-card:not([data-folded]):not(.chat-card-ghost)')) {
-      if (card.offsetHeight > cap) total -= (card.offsetHeight - cap);
-    }
-  } else if (row && getComputedStyle(row).position === 'absolute') {
-    total += row.offsetHeight;
+function turnMetaHtml(turn) {
+  const parts = [];
+  const clock = formatTurnClock(turn.at);
+  if (clock) parts.push(esc(clock));
+  if (turn.duration) parts.push(esc(turn.duration));
+  if (turn.files?.count) {
+    const label = `${turn.files.count} ${turn.files.count === 1 ? 'file' : 'files'}`;
+    parts.push(`${label} <span class="chat-turns-add">+${turn.files.additions}</span> <span class="chat-turns-del">−${turn.files.deletions}</span>`);
   }
-  const overflow = total > available + 1;
-  if (overflow !== wasOverflow) {
+  for (const badge of turn.badges || []) {
+    parts.push(`<span class="chat-turns-badge" data-tone="${esc(badge.tone)}">${esc(badge.text)}</span>`);
+  }
+  return parts.join(' <span aria-hidden="true">·</span> ');
+}
+
+function renderTurnsList() {
+  if (!mounted || !mounted.turnsOpen) return;
+  const { turns, turnsList } = mounted;
+  const html = turns.map((turn, idx) => `<li class="chat-turns-item">
+    <button type="button" data-turn-index="${idx}">
+      <span class="chat-turns-item-title">${turn.index} · ${esc(turn.prompt)}</span>
+      <span class="chat-turns-item-meta">${turnMetaHtml(turn)}</span>
+    </button>
+  </li>`).join('');
+  if (mounted.turnsHtml !== html) {
+    mounted.turnsHtml = html;
+    turnsList.innerHTML = html;
+  }
+  for (const button of turnsList.querySelectorAll('[data-turn-index]')) {
+    const current = Number(button.dataset.turnIndex) === mounted.activeTurn;
+    if (current) button.setAttribute('aria-current', 'true');
+    else button.removeAttribute('aria-current');
+  }
+}
+
+function setTurnsPopoverOpen(open, { restoreFocus = false } = {}) {
+  if (!mounted) return;
+  const next = Boolean(open) && mounted.turns.length >= TURN_OUTLINE_MIN;
+  if (mounted.turnsOpen === next) return;
+  mounted.turnsOpen = next;
+  mounted.turnsPopover.hidden = !next;
+  mounted.turnsToggle.setAttribute('aria-expanded', String(next));
+  if (next) {
+    renderTurnsList();
+    const available = mounted.body.clientHeight - 58;
+    if (available > 120) mounted.turnsPopover.style.maxHeight = `${Math.min(360, available)}px`;
+    else mounted.turnsPopover.style.removeProperty('max-height');
+    const active = mounted.turnsList.querySelector(`[data-turn-index="${mounted.activeTurn}"]`)
+      || mounted.turnsList.querySelector('[data-turn-index]');
+    active?.scrollIntoView?.({ block: 'nearest' });
+    active?.focus?.({ preventScroll: true });
+  } else {
+    mounted.turnsList.replaceChildren();
+    mounted.turnsHtml = '';
+    if (restoreFocus) mounted.turnsToggle.focus({ preventScroll: true });
+  }
+}
+
+function scheduleSyncActiveTurn() {
+  if (!mounted || mounted.turns.length < TURN_OUTLINE_MIN || mounted.turnSyncRaf) return;
+  mounted.turnSyncRaf = requestAnimationFrame(() => {
+    if (!mounted) return;
+    mounted.turnSyncRaf = 0;
+    syncActiveTurn();
+  });
+}
+
+function syncActiveTurn(forcedIndex = null) {
+  if (!mounted || mounted.turns.length < TURN_OUTLINE_MIN) return;
+  if (mounted.turnSyncRaf) {
+    cancelAnimationFrame(mounted.turnSyncRaf);
+    mounted.turnSyncRaf = 0;
+  }
+  const { scroller, list, turns, turnsPos, turnsPrev, turnsNext, turnsList } = mounted;
+  let index = forcedIndex;
+  if (index === null) {
+    const scrollerTop = scroller.getBoundingClientRect().top;
+    const byId = new Map();
+    for (const child of list.children) {
+      if (child.dataset.rowId) byId.set(child.dataset.rowId, child);
+    }
+    const offsets = turns.map(turn => {
+      const el = byId.get(turn.rowId);
+      if (el) return el.getBoundingClientRect().top - scrollerTop;
+      return turn.rowIndex < mounted.firstShownIndex ? -Infinity : Infinity;
+    });
+    index = activeTurnIndex(offsets, scroller.clientHeight, {
+      atTop: scroller.scrollTop <= 2,
+      atBottom: atEnd(scroller),
+    });
+  }
+  index = Math.max(0, Math.min(turns.length - 1, index));
+  mounted.activeTurn = index;
+  const posText = `${index + 1} / ${turns.length}`;
+  if (turnsPos.textContent !== posText) turnsPos.textContent = posText;
+  turnsPrev.disabled = index <= 0;
+  turnsNext.disabled = index >= turns.length - 1;
+  if (mounted.turnsOpen) {
+    for (const button of turnsList.querySelectorAll('[data-turn-index]')) {
+      const current = Number(button.dataset.turnIndex) === index;
+      if (current) button.setAttribute('aria-current', 'true');
+      else button.removeAttribute('aria-current');
+    }
+  }
+}
+
+function syncTurnNav() {
+  if (!mounted) return;
+  const { body, turnsNav, turnsCount, turns } = mounted;
+  const show = turns.length >= TURN_OUTLINE_MIN;
+  turnsNav.hidden = !show;
+  body.toggleAttribute('data-turns-nav', show);
+  if (!show) {
+    setTurnsPopoverOpen(false);
+    return;
+  }
+  const countText = `${turns.length} turns`;
+  if (turnsCount.textContent !== countText) turnsCount.textContent = countText;
+  if (mounted.turnsOpen) renderTurnsList();
+  syncActiveTurn();
+}
+
+function jumpToTurn(index) {
+  if (!mounted || !mounted.turns.length) return;
+  const targetIndex = Math.max(0, Math.min(mounted.turns.length - 1, index));
+  const turn = mounted.turns[targetIndex];
+  const { session, scroller, list, jump } = mounted;
+  cancelChatGlide();
+  session.follow = false;
+  let el = list.querySelector(`[data-row-id="${CSS.escape(turn.rowId)}"]`);
+  if (!el) {
+    session.wholeChat = true;
+    renderChat({ syncScroll: false });
+    el = list.querySelector(`[data-row-id="${CSS.escape(turn.rowId)}"]`);
+  }
+  if (!el) return;
+  const offset = el.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop - 48;
+  scroller.scrollTop = Math.max(0, Math.min(maxScrollOf(scroller), offset));
+  syncLastTop(scroller);
+  jump.hidden = atEnd(scroller);
+  syncActiveTurn(targetIndex);
+  announce(`Turn ${targetIndex + 1} of ${mounted.turns.length}`);
+}
+
+// Batches chat layout measurements before applying CSS/attribute writes:
+// composer overflow mode, classic scrollbar gutter (--chat-scrollbar), and
+// floating steps-row height (--chat-float).
+function syncChatLayout({ gutter = true } = {}) {
+  if (!mounted) return false;
+  const { root, scroller, body, reviews, composer, stepsRow: row } = mounted;
+  // Phase 1: layout reads.
+  const available = root.clientHeight;
+  let overflowChanged = false;
+  let overflow = false;
+  const wasOverflow = root.hasAttribute('data-composer-overflow');
+  if (available > 0) {
+    const outerY = (element, includeHeight = true) => {
+      if (!element || element.hidden) return 0;
+      const style = getComputedStyle(element);
+      const margins = (parseFloat(style.marginTop) || 0) + (parseFloat(style.marginBottom) || 0);
+      if (includeHeight) return element.offsetHeight + margins;
+      return margins + (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.borderBottomWidth) || 0);
+    };
+    let total = outerY(body, false) + outerY(reviews, true) + outerY(composer, true);
+    if (wasOverflow) {
+      total -= 12;
+      const cap = Math.min(window.innerHeight * 0.46, 440);
+      for (const card of composer.querySelectorAll('.chat-card:not([data-folded]):not(.chat-card-ghost)')) {
+        if (card.offsetHeight > cap) total -= (card.offsetHeight - cap);
+      }
+    } else if (row && getComputedStyle(row).position === 'absolute') {
+      total += row.offsetHeight;
+    }
+    overflow = total > available + 1;
+    overflowChanged = overflow !== wasOverflow;
+  }
+  const nextGutter = gutter ? Math.max(0, scroller.offsetWidth - scroller.clientWidth) : mounted.lastGutter;
+  const gutterChanged = gutter && nextGutter !== mounted.lastGutter;
+  const rowFloating = Boolean(row && getComputedStyle(row).position === 'absolute');
+  let nextFloat = rowFloating ? row.offsetHeight : 0;
+  let floatChanged = nextFloat !== mounted.lastFloat;
+
+  // Phase 2: style and attribute writes.
+  if (overflowChanged) {
     root.toggleAttribute('data-composer-overflow', overflow);
     if (!overflow) root.scrollTop = 0;
-    return true;
   }
-  return false;
+  if (gutterChanged) {
+    mounted.lastGutter = nextGutter;
+    root.style.setProperty('--chat-scrollbar', `${nextGutter}px`);
+  }
+  if (overflowChanged && row) {
+    const nextFloating = getComputedStyle(row).position === 'absolute';
+    nextFloat = nextFloating ? row.offsetHeight : 0;
+    floatChanged = nextFloat !== mounted.lastFloat;
+  }
+  if (floatChanged) {
+    mounted.lastFloat = nextFloat;
+    root.style.setProperty('--chat-float', `${nextFloat}px`);
+  }
+  return overflowChanged || gutterChanged || floatChanged;
 }
 
 function revealOpenedCard(root, card) {
@@ -2481,10 +2728,8 @@ function syncDeliveryBar(delivery) {
   if (!mounted.glide) recordChatScroll(scroller, session);
   syncComposer();
   syncDeliveryWidth(delivery);
-  const overflowChanged = syncComposerOverflow();
-  const gutterChanged = syncGutter();
-  const floatChanged = syncFloatingRow();
-  if (session.follow) scrollToEnd(false, { layoutChanged: overflowChanged || gutterChanged || floatChanged });
+  const layoutChanged = syncChatLayout();
+  if (session.follow) scrollToEnd(false, { layoutChanged });
   else if (!mounted.glide) jump.hidden = atEnd(scroller);
 }
 
@@ -2628,60 +2873,88 @@ function renderChat(options) {
     && !['cancelled', 'merging', 'merging-to-parent'].includes(meta.status)
     && !isReadOnlyRun(meta)
     && (mounted.view.mode === 'idle' || mounted.view.mode === 'working');
-  mounted.checksCard = renderChecksCard(checksHost, { runId, checks: session.data.checks || [], working,
-    show: chatChecksReady(meta, run.files || []),
-    onToggle: renderChat,
-    onAfterFold: () => {
-      recordChatScroll(scroller, session);
-      const overflowChanged = syncComposerOverflow();
-      const floatChanged = syncFloatingRow();
-      if (session.follow) scrollToEnd(false, { layoutChanged: overflowChanged || floatChanged });
-      else jump.hidden = atEnd(scroller);
-      if (!checksHost.hidden && !checksHost.hasAttribute('data-folded')) revealOpenedCard(root, checksHost);
-    },
-    // Red failures on an open run go back to this run's agent first; on-main
-    // failures and finished runs start a new run.
-    onFixInRun: canFixInRun ? text => sendFixRequest(runId, session, text, ['chat.fix-checks', 'Chat › Fix failed checks']) : null,
-    // A new run is noted on the checks it fixes so they show it until it merges.
-    onFixInNewRun: (text, checkIds) => {
-      trackUsage('chat.fix-checks-new-run', 'Chat › Fix failed checks in a new run');
-      forkIntoComposer(runId, text, { runId, checkIds });
-    },
-    // Confirming a flagged related build tracks it on the check just like Fix it.
-    onLinkFixRun: async links => {
-      trackUsage('chat.link-check-fix-run', 'Chat › Track existing fix run for failed check');
-      try {
-        const response = await fetch(`/runs/${encodeURIComponent(runId)}/check-fix`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ links }),
-        });
-        if (!response.ok) return;
-        const body = await response.json();
-        if (Array.isArray(body.checks)) {
-          session.data.checks = body.checks;
-          if (chatMounted(runId)) renderChat();
-          reflectRunChange(runId);
+  const checks = session.data.checks || [];
+  const showChecks = chatChecksReady(meta, run.files || []);
+  if (!showChecks || !checks.length) {
+    checksHost.hidden = true;
+    delete checksHost.dataset.folded;
+    delete checksHost.dataset.signature;
+    checksHost.replaceChildren();
+    mounted.checksCard = { open: false, fold() {} };
+  } else if (runChecksMod) {
+    mounted.checksCard = runChecksMod.renderChecksCard(checksHost, { runId, checks, working,
+      show: showChecks,
+      onToggle: renderChat,
+      onAfterFold: () => {
+        recordChatScroll(scroller, session);
+        const layoutChanged = syncChatLayout({ gutter: false });
+        if (session.follow) scrollToEnd(false, { layoutChanged });
+        else jump.hidden = atEnd(scroller);
+        if (!checksHost.hidden && !checksHost.hasAttribute('data-folded')) revealOpenedCard(root, checksHost);
+      },
+      // Red failures on an open run go back to this run's agent first; on-main
+      // failures and finished runs start a new run.
+      onFixInRun: canFixInRun ? text => sendFixRequest(runId, session, text, ['chat.fix-checks', 'Chat › Fix failed checks']) : null,
+      // A new run is noted on the checks it fixes so they show it until it merges.
+      onFixInNewRun: (text, checkIds) => {
+        trackUsage('chat.fix-checks-new-run', 'Chat › Fix failed checks in a new run');
+        forkIntoComposer(runId, text, { runId, checkIds });
+      },
+      // Confirming a flagged related build tracks it on the check just like Fix it.
+      onLinkFixRun: async links => {
+        trackUsage('chat.link-check-fix-run', 'Chat › Track existing fix run for failed check');
+        try {
+          const response = await fetch(`/runs/${encodeURIComponent(runId)}/check-fix`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ links }),
+          });
+          if (!response.ok) return;
+          const body = await response.json();
+          if (Array.isArray(body.checks)) {
+            session.data.checks = body.checks;
+            if (chatMounted(runId)) renderChat();
+            reflectRunChange(runId);
+          }
+        } catch { /* next poll reconciles */ }
+      } });
+  } else {
+    mounted.checksCard = { open: false, fold() {} };
+    loadRunChecks().then(() => {
+      if (mounted?.runId === runId && checksHost.isConnected) renderChat();
+    }).catch(() => {});
+  }
+  if (!steps.length) {
+    stepsHost.hidden = true;
+    delete stepsHost.dataset.folded;
+    delete stepsHost.dataset.signature;
+    stepsHost.replaceChildren();
+  } else {
+    const stepProps = {
+      runId, agent: chatAgentName(meta), steps, beforeDelivery: ready,
+      covered: ready && mounted.checksCard.open,
+      onUncover: () => mounted.checksCard.fold(), onToggle: renderChat,
+      onStartRun: step => {
+        trackUsage('chat.start-follow-up', 'Chat › Start a follow-up run');
+        forkIntoComposer(runId, `Follow-up: ${step.task}`, { runId, stepId: step.id });
+      },
+      onChanged: ({ steps, token }) => {
+        if (steps) session.data.manualSteps = steps;
+        if (!effectiveOpenSteps(runId, session.data.manualSteps)) clearRunWarning(runId, { kind: 'steps' });
+        reflectRunChange(runId);
+        if (token != null) {
+          refresh({ force: true }).finally(() => releaseManualStepsHold(runId, token));
         }
-      } catch { /* next poll reconciles */ }
-    } });
-  renderManualSteps(stepsHost, {
-    runId, agent: chatAgentName(meta), steps, beforeDelivery: ready,
-    covered: ready && mounted.checksCard.open,
-    onUncover: () => mounted.checksCard.fold(), onToggle: renderChat,
-    onStartRun: step => {
-      trackUsage('chat.start-follow-up', 'Chat › Start a follow-up run');
-      forkIntoComposer(runId, `Follow-up: ${step.task}`, { runId, stepId: step.id });
-    },
-    onChanged: ({ steps, token }) => {
-      if (steps) session.data.manualSteps = steps;
-      if (!effectiveOpenSteps(runId, session.data.manualSteps)) clearRunWarning(runId, { kind: 'steps' });
-      reflectRunChange(runId);
-      if (token != null) {
-        refresh({ force: true }).finally(() => releaseManualStepsHold(runId, token));
-      }
-    },
-  });
+      },
+    };
+    if (manualStepsMod) {
+      manualStepsMod.renderManualSteps(stepsHost, stepProps);
+    } else {
+      loadManualSteps().then(() => {
+        if (mounted?.runId === runId && stepsHost.isConnected) renderChat();
+      }).catch(() => {});
+    }
+  }
   // Settling would strand commits the PR is still missing, so push them first.
   const push = prHasUnpushedCommits(meta);
   // A turn that rewrote pr-body.md or retook its screenshots: one click puts
@@ -2826,6 +3099,11 @@ function renderChat(options) {
     canMessage: !session.sending && composerTakesMessage(mounted.view.mode),
     addressBlocker: prAddressBlocker(meta, session.sending),
     pushReview: followReview(runId, session.data.prUpdates || [], () => { if (mounted?.runId === runId) renderChat(); }) };
+  const rawChecks = session.data.checks || [];
+  const checksPassed = rawChecks.length > 0
+    && !rawChecks.some(c => c && (c.status === 'fail' || c.status === 'main' || c.status === 'running' || c.status === 'unfinished'))
+    && rawChecks.some(c => c && (c.status === 'pass' || c.status === 'fixed'));
+  const turnOutline = chatTurnOutline(rows, { working: liveTurn, shipReady: ready, checksPassed });
   const shipDiff = shipLine ? rows.findIndex(row => row.kind === 'files' && row.fromDiff && row.hasDiff) : -1;
   mounted.cardClips.clear();
   const shipFiles = shipDiff === -1 ? { media: '', diff: '' }
@@ -2842,6 +3120,8 @@ function renderChat(options) {
   }
   const glideTop = mounted.glide ? scroller.scrollTop : null;
   const first = firstShownRow(session, rows);
+  mounted.turns = turnOutline;
+  mounted.firstShownIndex = first;
   const shown = first ? [{ kind: 'earlier', id: 'earlier' }, ...rows.slice(first)] : rows;
   // A merge notice among rows the reader asked to see again is not news.
   const firstRow = shown[first ? 1 : 0]?.id;
@@ -2911,16 +3191,15 @@ function renderChat(options) {
     session.settled = !working;
   }
   syncComposer();
-  const overflowChanged = syncComposerOverflow();
-  const gutterChanged = syncGutter();
-  const floatChanged = syncFloatingRow();
+  const layoutChanged = syncChatLayout();
   revealLinkedMessage(session, root);
   if (newMergeNotice) scrollToEnd(true);
   else if (follow && session.follow) {
-    scrollToEnd(false, { layoutChanged: rowsChanged || overflowChanged || gutterChanged || floatChanged });
+    scrollToEnd(false, { layoutChanged: rowsChanged || layoutChanged });
   } else if (!mounted.glide) {
     jump.hidden = session.follow || atEnd(scroller);
   }
+  syncTurnNav();
   const openedCard = (!wasChecksOpen && !checksHost.hidden && !checksHost.hasAttribute('data-folded') && checksHost)
     || (!wasStepsOpen && !stepsHost.hidden && !stepsHost.hasAttribute('data-folded') && stepsHost)
     || (secretsHost.children.length > prevSecrets && secretsHost.lastElementChild)
@@ -2950,6 +3229,7 @@ function syncStampTicker(stamped) {
 }
 
 function syncTicker(working) {
+  if (working && tickTimer) return;
   clearInterval(tickTimer);
   tickTimer = 0;
   if (!working) return;
@@ -3028,31 +3308,38 @@ const chatConfigState = {
 // The server builds the reply from every run's metadata, too much to ask for
 // on each run the reader opens, so a mounted Chat reuses a recent copy.
 const CHAT_CONFIG_MAX_AGE_MS = 60_000;
+function applyChatConfigPayload(config) {
+  chatConfigState.raw = config || {};
+  chatConfigState.claudeAccounts = Array.isArray(config?.claudeAccounts) ? config.claudeAccounts : [];
+  chatConfigState.capabilities = config?.launchEffort || {};
+  chatConfigState.projects = Array.isArray(config?.projects) ? config.projects : [];
+  chatConfigState.loaded = true;
+  chatConfigState.loadedAt = Date.now();
+  if (mounted) {
+    if (mounted.session.switcherSelection) {
+      const prevAccount = mounted.session.switcherSelection.claudeAccount;
+      mounted.session.switcherSelection.refresh(chatConfigState.capabilities, chatConfigState.claudeAccounts);
+      if (prevAccount && chatConfigState.claudeAccounts.includes(prevAccount)) {
+        mounted.session.switcherSelection.choose({ claudeAccount: prevAccount }, { remember: false });
+      }
+      applyChatSwitcherProjectScope(mounted.session, mounted.run);
+    }
+    syncComposer();
+  }
+}
+
 async function ensureChatConfig({ maxAgeMs = Infinity } = {}) {
   if (chatConfigState.loading) return chatConfigState.loading;
   if (chatConfigState.loaded && Date.now() - chatConfigState.loadedAt < maxAgeMs) return chatConfigState;
+  const bootCached = !chatConfigState.loaded ? cachedConfigData() : null;
+  if (bootCached) {
+    applyChatConfigPayload(bootCached);
+    return chatConfigState;
+  }
   const request = (async () => {
     try {
-      const response = await fetch('/api/config', { cache: 'no-store' });
-      if (!response.ok) return chatConfigState;
-      const config = await response.json();
-      chatConfigState.raw = config || {};
-      chatConfigState.claudeAccounts = Array.isArray(config?.claudeAccounts) ? config.claudeAccounts : [];
-      chatConfigState.capabilities = config?.launchEffort || {};
-      chatConfigState.projects = Array.isArray(config?.projects) ? config.projects : [];
-      chatConfigState.loaded = true;
-      chatConfigState.loadedAt = Date.now();
-      if (mounted) {
-        if (mounted.session.switcherSelection) {
-          const prevAccount = mounted.session.switcherSelection.claudeAccount;
-          mounted.session.switcherSelection.refresh(chatConfigState.capabilities, chatConfigState.claudeAccounts);
-          if (prevAccount && chatConfigState.claudeAccounts.includes(prevAccount)) {
-            mounted.session.switcherSelection.choose({ claudeAccount: prevAccount }, { remember: false });
-          }
-          applyChatSwitcherProjectScope(mounted.session, mounted.run);
-        }
-        syncComposer();
-      }
+      const config = await fetchConfigData({ fresh: chatConfigState.loaded });
+      applyChatConfigPayload(config);
     } catch { /* Config unavailable; composer keeps its last known accounts. */ }
     finally {
       if (chatConfigState.loading === request) chatConfigState.loading = null;
@@ -3106,6 +3393,7 @@ function initChatSwitcherSelection(session, run) {
 function ensureChatSwitcherMounted(session) {
   const switcher = $('chat-switcher');
   if (!switcher || switcher.dataset.mounted === '1') return switcher;
+  ensureLaunchControls().catch(() => {});
   switcher.dataset.mounted = '1';
   switcher.innerHTML = `<div class="chat-switcher-controls">
     <orc-model-picker id="chat-model-picker" floating show-agent></orc-model-picker>
@@ -3191,8 +3479,10 @@ function renderChatSwitcher() {
   const showEffort = state.takesEffort || Boolean(state.fixedEffort);
   slider.hidden = !showEffort;
   if (showEffort) slider.selection = state;
+  const fastControl = launchFastControlState(state);
   fastToggle.selection = state;
-  fastToggle.hidden = !state.takesFast;
+  fastToggle.unavailable = fastControl.unavailable;
+  fastToggle.hidden = !fastControl.visible;
   const showAccount = value.agent === 'claude' && state.claudeAccounts.length > 1;
   accountField.hidden = !showAccount;
   if (showAccount) {
@@ -3200,7 +3490,14 @@ function renderChatSwitcher() {
       accountToggle.accounts = state.claudeAccounts;
     }
     accountToggle.value = selection.claudeAccount || state.claudeAccounts[0];
-    accountName.textContent = `~/${accountToggle.value}`;
+    const accountLabel = `~/${accountToggle.value}`;
+    const longestAccount = state.claudeAccounts.reduce(
+      (max, account) => Math.max(max, (`~/${account}`).length),
+      accountLabel.length,
+    );
+    accountName.style.setProperty('--account-name-ch', `${longestAccount}ch`);
+    accountName.textContent = accountLabel;
+    accountName.title = accountLabel.length > 24 ? accountLabel : '';
   }
   effortNotice.textContent = state.effortNotice || '';
   effortNotice.hidden = !state.effortNotice;
@@ -3249,14 +3546,17 @@ function openChatSwitcher({ focusPicker = false } = {}) {
   session.switcherOpen = true;
   ensureChatConfig();
   syncComposer();
-  syncComposerOverflow();
-  syncFloatingRow();
+  syncChatLayout({ gutter: false });
   revealOpenedCard(mounted.root, $('chat-switcher'));
-  queueMicrotask(() => {
+  const focusControl = () => {
     if (!mounted?.session.switcherOpen) return;
     if (focusPicker) $('chat-model-picker')?.shadowRoot?.querySelector('summary')?.focus({ preventScroll: true });
     else ($('chat-model-picker')?.shadowRoot?.querySelector('summary') || $('chat-switcher-submit'))?.focus({ preventScroll: true });
-  });
+  };
+  queueMicrotask(focusControl);
+  if (!customElements.get('orc-model-picker')) {
+    ensureLaunchControls().then(focusControl).catch(() => {});
+  }
 }
 
 function closeChatSwitcher({ restoreFocus = false } = {}) {
@@ -3266,8 +3566,7 @@ function closeChatSwitcher({ restoreFocus = false } = {}) {
   session.switcherOpen = false;
   session.switcherError = '';
   syncComposer();
-  syncComposerOverflow();
-  syncFloatingRow();
+  syncChatLayout({ gutter: false });
   if (restoreFocus) {
     const badge = $('chat-effort');
     if (badge && !badge.hidden && !badge.disabled) badge.focus({ preventScroll: true });
@@ -3964,7 +4263,16 @@ async function chatAction(action, button) {
     openAssetClips(run, mounted.cardClips.get(button.dataset.clipsRow));
     return;
   }
-  if (action === 'assets') { revealDiffPanel('assets'); return; }
+  if (action === 'assets') {
+    revealDiffPanel('assets');
+    const view = $('run-panel-assets');
+    if (view && !view.hidden) {
+      view.tabIndex = -1;
+      view.style.outline = 'none';
+      view.focus({ preventScroll: true });
+    }
+    return;
+  }
   if (action === 'retry') { retryTurn(runId, Number(button.dataset.turn), button); return; }
   if (action === 'stop-background') { stopChat(null, button, { backgroundOnly: true }); return; }
   if (action === 'deploy-log') { openDeployLog(runId, mounted.session.data.deploy); return; }
@@ -4204,18 +4512,48 @@ function wireChat(root, session) {
     }
     recordChatScroll(scroller, session);
     jump.hidden = session.follow || atEnd(scroller);
+    scheduleSyncActiveTurn();
   }, { passive: true });
   jump.addEventListener('click', () => scrollToEnd(true));
+  mounted.turnsToggle.addEventListener('click', () => {
+    setTurnsPopoverOpen(!mounted.turnsOpen);
+  });
+  mounted.turnsPrev.addEventListener('click', () => {
+    setTurnsPopoverOpen(false);
+    jumpToTurn(mounted.activeTurn - 1);
+  });
+  mounted.turnsNext.addEventListener('click', () => {
+    setTurnsPopoverOpen(false);
+    jumpToTurn(mounted.activeTurn + 1);
+  });
+  mounted.turnsList.addEventListener('click', event => {
+    const button = event.target.closest('[data-turn-index]');
+    if (!button) return;
+    const index = Number(button.dataset.turnIndex);
+    setTurnsPopoverOpen(false);
+    jumpToTurn(index);
+  });
+  const onTurnOutsidePointer = event => {
+    if (!mounted?.turnsOpen) return;
+    if (!mounted.turnsNav.contains(event.target)) setTurnsPopoverOpen(false);
+  };
+  const onTurnEscape = event => {
+    if (!mounted?.turnsOpen || event.key !== 'Escape') return;
+    event.preventDefault();
+    event.stopPropagation();
+    setTurnsPopoverOpen(false, { restoreFocus: true });
+  };
+  document.addEventListener('pointerdown', onTurnOutsidePointer);
+  document.addEventListener('keydown', onTurnEscape, true);
   // Expanding a row or an image loading changes the height without a render.
   // Composer and panel resizing can shrink the viewport without changing rows.
   const resizeObserver = new ResizeObserver(() => {
     if (!root.isConnected) return;
     if (!mounted.glide) recordChatScroll(scroller, session);
-    const overflowChanged = syncComposerOverflow();
-    const gutterChanged = syncGutter();
-    const floatChanged = syncFloatingRow();
-    if (session.follow) scrollToEnd(false, { layoutChanged: overflowChanged || gutterChanged || floatChanged });
+    const layoutChanged = syncChatLayout();
+    if (session.follow) scrollToEnd(false, { layoutChanged });
     else if (!mounted.glide) jump.hidden = atEnd(scroller);
+    scheduleSyncActiveTurn();
   });
   resizeObserver.observe(root);
   resizeObserver.observe(scroller);
@@ -4294,6 +4632,12 @@ function wireChat(root, session) {
         if (!response.ok) throw new Error(result.error || 'Could not open the page');
         announce('Opened in your browser');
       }).catch(error => announce(error.message));
+      return;
+    }
+    const assetLink = event.target.closest('[data-chat-asset]');
+    if (assetLink) {
+      event.preventDefault();
+      openRunAsset(mounted.run, assetLink.dataset.chatAsset);
       return;
     }
     const finder = event.target.closest('[data-chat-finder]');
@@ -4403,6 +4747,8 @@ function wireChat(root, session) {
   removalObserver.observe(removalParent, { childList: true, subtree: removalParent === document.body });
   return () => {
     delete scroller._chatFollowEnd;
+    document.removeEventListener('pointerdown', onTurnOutsidePointer);
+    document.removeEventListener('keydown', onTurnEscape, true);
     window.removeEventListener('orc-plugins-changed', onPluginsChanged);
     removalObserver.disconnect();
     resizeObserver.disconnect();

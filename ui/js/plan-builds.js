@@ -2,7 +2,7 @@
 // plan starts, and the Set up verification card's setup run.
 import { cachedConfigData, fetchConfigData } from './config-data.js';
 import { harnessEffortLevels } from './harnesses.js';
-import { isFastChoice, launchPermissionMode, launchTakesEffort, launchTakesPermissions, ncAgents, ncDefaultAgent, ncSupportsUltra, permissionDefaultSkips } from './launch-options.js';
+import { isFastChoice, launchFastControlState, launchPermissionMode, launchTakesEffort, launchTakesPermissions, ncAgents, ncDefaultAgent, ncSupportsUltra, permissionDefaultSkips } from './launch-options.js';
 import { launchPresets, subscribeLaunchPresets } from './launch-presets.js';
 import { syncModelCatalog } from './model-catalog.js';
 import { createLaunchSelection, effortControlState, launchModelFor, launchModelSelection } from './launch-selection.js';
@@ -112,8 +112,10 @@ export function mountPlanBuilds(host, { meta, labelId, label = 'Builds with', la
     }
     effort.hidden = !showEffort;
     effort.disabled = !state.takesEffort && Boolean(state.fixedEffort);
+    const fastControl = launchFastControlState(state);
     flag('fast').selection = state;
-    flag('fast').hidden = !state.takesFast;
+    flag('fast').unavailable = fastControl.unavailable;
+    flag('fast').hidden = !fastControl.visible;
     const { agent } = selection.value;
     flag('permission').checked = permissionFor(agent) === 'bypass';
     flag('permission').hidden = !launchTakesPermissions(agent);

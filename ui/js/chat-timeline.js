@@ -185,6 +185,35 @@ export function mediaKind(path) {
   return MEDIA_FILES.find(([, pattern]) => pattern.test(path))?.[0] || null;
 }
 
+// A media path Chat, PR bodies, or rendered documents can open in Assets:
+// local `file://` URLs unwrap to their path, while web/unsafe URLs, shell
+// command snippets, traversal (`..` / `.git`), and bare filenames (unless
+// `allowBare` is explicitly requested to match a run/diff file) are ignored.
+export function mediaReferencePath(value, { allowBare = false } = {}) {
+  if (typeof value !== 'string') return null;
+  let path = value.trim();
+  if (!path || /[\r\n\t\0<>"'`?*|]/.test(path)) return null;
+  if (/^file:\/\//i.test(path)) {
+    try {
+      const url = new URL(path);
+      if (url.hostname && url.hostname.toLowerCase() !== 'localhost') return null;
+      path = decodeURIComponent(url.pathname);
+    } catch {
+      return null;
+    }
+  } else if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(path)) {
+    return null;
+  }
+  path = path.replace(/\\/g, '/');
+  if (!path || /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(path)) return null;
+  if (path.split('/').some(part => part === '..' || part === '.git')) return null;
+  if (/\s-(?:[A-Za-z]|-)|(?:^|\s)(?:&&|\|\|)(?:\s|$)|;/.test(path)) return null;
+  if (/\s/.test(path) && !allowBare && !/^(?:\/|~\/|\.\/)/.test(path)) return null;
+  if (!mediaKind(path)) return null;
+  if (!allowBare && !path.includes('/')) return null;
+  return path;
+}
+
 // Per file in a run's diff.patch, in patch order. Only hunk lines count, so a
 // removed "--- x" line is a deletion, not a header. A media file carries its
 // kind, so the card can play it and the Assets tab can list it. One the diff
@@ -952,4 +981,91 @@ export function chatTabAvailable(run) {
   if (harness === 'codex') return !!meta.codexThreadId;
   if (knownHarness(harness)) return meta.sessionBackend === 'headless' || Boolean(meta.sessionRescue);
   return false;
+}
+
+export const TURN_OUTLINE_MIN = 3;
+
+function turnPromptSnippet(item) {
+  const { text, attachments } = splitAttachments(item?.text || '');
+  const collapsed = text.replace(/\s+/g, ' ').trim();
+  if (collapsed) return collapsed;
+  if (item?.promptFile?.body) {
+    const [first, ...rest] = item.promptFile.body.trim().split('\n');
+    const parent = /^#\s+(?:Context child|Follow-up):\s+(.+)$/.exec(first)?.[1];
+    const split = rest.findIndex(line => /^##\s/.test(line));
+    const request = parent && split > 0 ? rest.slice(0, split).join('\n').trim() : '';
+    const snippet = (request || first.replace(/^(?:#{1,6}|[-*+]|\d+[.)])\s+/, '')).replace(/\s+/g, ' ').trim();
+    if (snippet) return snippet;
+  }
+  if (item?.gateAnswers?.label) return `${item.gateAnswers.label} answers`;
+  const mediaCount = (attachments?.length || 0) + (Number(item?.imageCount) || 0);
+  if (mediaCount > 0) return `${mediaCount} attachment${mediaCount === 1 ? '' : 's'}`;
+  return 'Message';
+}
+
+function compactFoldDuration(label) {
+  if (!label) return '';
+  return String(label).replace(/^Worked for\s+/, 'Worked ');
+}
+
+// Summarizes each user-initiated turn in rendered chat rows for the turn outline.
+export function chatTurnOutline(rows, { working = false, shipReady = false, checksPassed = false } = {}) {
+  const turns = [];
+  let current = null;
+  (rows || []).forEach((row, rowIndex) => {
+    if (!row) return;
+    if (row.kind === 'user' && !row.item?.steer) {
+      current = {
+        index: turns.length + 1,
+        rowIndex,
+        rowId: row.id,
+        messageId: row.item?.id || null,
+        prompt: turnPromptSnippet(row.item),
+        at: row.item?.at || null,
+        duration: '',
+        files: null,
+        badges: [],
+      };
+      turns.push(current);
+      return;
+    }
+    if (!current) return;
+    if (row.kind === 'fold') {
+      if (!current.at && row.at) current.at = row.at;
+      if (!current.duration && row.label) current.duration = compactFoldDuration(row.label);
+    } else if (row.kind === 'assistant' && !current.at && row.item?.at) {
+      current.at = row.item.at;
+    } else if (row.kind === 'files' && row.count > 0) {
+      if (!current.files) {
+        current.files = { count: row.count, additions: row.additions || 0, deletions: row.deletions || 0 };
+      } else {
+        current.files.count += row.count;
+        current.files.additions += row.additions || 0;
+        current.files.deletions += row.deletions || 0;
+      }
+    }
+  });
+  const last = turns.at(-1);
+  if (last) {
+    if (working) {
+      last.badges.push({ tone: 'accent', text: 'Working' });
+    } else {
+      if (checksPassed) last.badges.push({ tone: 'green', text: 'Checks passed' });
+      if (shipReady) last.badges.push({ tone: 'orange', text: 'Ship ready' });
+    }
+  }
+  return turns;
+}
+
+// Picks which turn is currently in view from each turn's top offset relative to the scroller.
+export function activeTurnIndex(offsets, viewportHeight, { atTop = false, atBottom = false } = {}) {
+  if (!Array.isArray(offsets) || !offsets.length) return -1;
+  if (atTop && !atBottom) return 0;
+  if (atBottom) return offsets.length - 1;
+  const threshold = Math.min(112, Math.max(64, Math.round((Number(viewportHeight) || 0) * 0.16)));
+  let active = 0;
+  for (let i = 0; i < offsets.length; i += 1) {
+    if (offsets[i] <= threshold) active = i;
+  }
+  return active;
 }

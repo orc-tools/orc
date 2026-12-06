@@ -7,7 +7,8 @@ import { announce } from './dom-text.js';
 import { formatElapsed } from './chat-timeline.js';
 import { mcpErrorText, mcpEsc, mcpOutputHtml, mcpSame } from './mcp-output.js';
 
-export const MCP_KEY = '__mcp__';
+import { MCP_KEY, mcpTabAvailable } from './mcp-state.js';
+export { MCP_KEY, mcpTabAvailable };
 
 const MCP_SECTIONS = [
   { key: 'tools', label: 'Tools', capability: 'tools', noun: 'tools' },
@@ -35,8 +36,6 @@ const MCP_ACTION_LABELS = { tools: 'Call tool', resources: 'Read resource', prom
 const MCP_BUSY_LABELS = { tools: 'Calling…', resources: 'Reading…', prompts: 'Getting…' };
 
 // ---------- pure helpers (tests/test-mcp-tab.js runs them) ----------
-
-export const mcpTabAvailable = run => Number(run?.meta?.mcpServers) > 0;
 
 export function mcpSections(connection) {
   const capabilities = connection?.capabilities || {};

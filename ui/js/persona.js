@@ -43,4 +43,12 @@ export function paintFaces() {
 
 window.addEventListener('orc-theme-painted', paintFaces);
 window.addEventListener('orc-plugins-changed', paintFaces);
+// A face asked for while Orc restarted stays a broken box, since nothing asks
+// again. Setting the same src loads it afresh.
+document.addEventListener?.('orc-viewer-reconnected', () => {
+  for (const image of document.querySelectorAll('img[data-persona]')) {
+    const src = image.getAttribute('src');
+    if (src && image.complete && !image.naturalWidth) image.setAttribute('src', src);
+  }
+});
 paintFaces();

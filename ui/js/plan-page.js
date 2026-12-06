@@ -13,6 +13,8 @@ import { CHAT_KEY, PLANNING_PAGE, announce, dotHtml, esc, externalizeLinks, file
 import { markdownHtml, stripFrontMatter } from './markdown-render.js';
 import { mountPlanBuilds } from './plan-builds.js';
 import { mountPlanNotes } from './plan-notes.js';
+import { planPageShows } from './plan-page-state.js';
+export { planPageShows };
 import { paintShareArtifact, planShareMenu, refreshShareArtifact, sharePlan } from './plan-share.js';
 import { runModelLabel } from './launch-options.js';
 import { holdPlanStart, planStartAccepted, planStartFailed } from './plan-starts.js';
@@ -1140,10 +1142,6 @@ export function planMount(root, { planRun, viewer, layout, scroller, onPainted }
 
 let planPage = null;
 
-// Rounds still open keep the embedded page and its question form. A run a
-// plan started shows that plan in its own Plan tab.
-export const planPageShows = (run, key) => key === PLANNING_PAGE
-  && (isPlanningComplete(run?.meta) || isPlanBuiltInRun(run?.meta) || !!planOf(run, runs));
 export const planPageMounted = id => !!planPage && planPage.viewerId === id && planPage.root.isConnected;
 
 export function mountPlanPage(run, container, scrollTop = 0) {

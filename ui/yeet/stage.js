@@ -85,11 +85,11 @@ export function createRenderer(container) {
   return { renderer, canvas, software };
 }
 
-export function createStage(container) {
+export function createStage(container, options = {}) {
   const { renderer, canvas, software } = createRenderer(container);
   const scene = new Scene();
   let pmrem, environment;
-  if (!software) {
+  if (!software && options.environment !== false) {
     pmrem = new PMREMGenerator(renderer);
     const room = new RoomEnvironment();
     environment = pmrem.fromScene(room, .04);
@@ -107,11 +107,11 @@ export function createStage(container) {
   const key = new DirectionalLight(0xffe2b0, 3.4);
   key.position.set(-4, 8, 6);
   key.castShadow = true;
-  key.shadow.mapSize.set(1024, 1024);
+  key.shadow.mapSize.set(512, 512);
   Object.assign(key.shadow.camera, { left: -5, right: 5, top: 7, bottom: -2, near: 1, far: 24 });
   key.shadow.bias = -.0004;
   key.shadow.normalBias = .03;
-  key.shadow.radius = 4;
+  key.shadow.radius = 3;
   scene.add(key);
   const rim = new DirectionalLight(0xb4ee97, 3.2);
   rim.position.set(4, 4, -4);
@@ -141,13 +141,27 @@ export function createStage(container) {
   }
   const stage = {
     renderer, canvas, scene, camera, glow, key, floor,
-    // Hidden effects need their textures uploaded too; compiling alone leaves
-    // that work on the frame where they first appear.
+    // Hidden effects need their shaders compiled and textures uploaded too;
+    // compiling alone leaves that work on the frame where they first appear.
     warm(prerender) {
+      const hidden = [];
+      scene.traverse(object => {
+        if (!object.visible) {
+          hidden.push(object);
+          object.visible = true;
+        }
+      });
+      const restore = () => {
+        for (const object of hidden) object.visible = false;
+      };
       return renderer.compileAsync(scene, camera).then(() => {
+        restore();
         if (disposed) return;
         resources().maps.forEach(texture => renderer.initTexture(texture));
         prerender?.();
+      }, error => {
+        restore();
+        throw error;
       });
     },
     dispose(textures = []) {

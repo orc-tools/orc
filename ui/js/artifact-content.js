@@ -1,12 +1,11 @@
 import { artifactLoadCanWrite, commitArtifactRender, saveScroll } from './artifact-load.js';
 import { artifactHtml, markdownHtml } from './markdown-render.js';
-import { mountPlanPage, planPageShows, unmountPlanPage } from './plan-page.js';
-import { EVALS_REPORT, mountEvalsPage } from './evals-panel.js';
+import { planPageShows } from './plan-page-state.js';
+import { EVALS_REPORT } from './evals-state.js';
 import { onEvalsAction } from './dialogs.js';
-import { MCP_KEY, mountMcp, unmountMcp } from './mcp-tab.js';
-import { REVIEW_KEY } from './pr-review-card.js';
-import { mountReviewTab, unmountReviewTab } from './pr-review-tab.js';
-import { FACTORY_KEY, loadFactory, unmountFactory } from './secondary-screens.js';
+import { MCP_KEY } from './mcp-state.js';
+import { REVIEW_KEY } from './pr-review-state.js';
+import { FACTORY_KEY, loadFactory, mountEvalsPage, mountMcp, mountPlanPage, mountReviewTab, unmountFactory, unmountMcp, unmountPlanPage, unmountReviewTab } from './secondary-screens.js';
 import { CHAT_KEY, mountChat } from './chat.js';
 import { renderControlCenter } from './control.js';
 import { $, IMG, TAB_LABELS, VID, adrLabel, announce, artifactPageUnloading, esc, externalizeLinks, fileUrl, highlightSeverity, pendingArtifactFocus, renderedArtifactKey, resolveRelativeUrls, setPendingArtifactFocus, styleTldrs, syncArtifactTheme, versionedFileUrl, CONTROL_KEY } from './core.js';

@@ -57,7 +57,7 @@ async function load() {
   status.textContent = 'Loading…';
   list.innerHTML = '';
   try {
-    const res = await fetch('/api/config', { cache: 'no-store' });
+    const res = await fetch('/api/config', { cache: 'no-store', headers: { 'X-Orc-Config-Scope': 'slim' } });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     state = { config: data.config || {}, configMtime: data.configMtime, projects: Array.isArray(data.projects) ? data.projects : [] };

@@ -996,7 +996,8 @@ class MergeTransaction:
         self._save("record-git-merge", **changes)
         _checkpoint("GIT")
 
-    def finish(self, merge_head, *, background=False, post_merge=False, desktop_update=None):
+    def finish(self, merge_head, *, background=False, post_merge=False, desktop_update=None,
+               release_version=None):
         self._next_stage("finish")
         meta = self.queue.read_run(self.run_id)
         self._require_claim(meta)
@@ -1017,6 +1018,8 @@ class MergeTransaction:
             meta["postMergePending"] = True
         if desktop_update is not None:
             meta["desktopUpdate"] = desktop_update
+        if release_version:
+            meta["releaseVersion"] = release_version
         if self._record.get("gitHookStderr"):
             meta["mergeHookWarning"] = self._record["gitHookStderr"]
         self.queue._write_run(self.run_id, meta)

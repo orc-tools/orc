@@ -5,9 +5,11 @@ import { revealDiffPanel } from './panel-navigation.js';
 import { $, esc, showToast, toast } from './core.js';
 import { bindContextMenu, hideContextMenu, placeContextMenu } from './context-menu.js';
 import { fileActions, filesPanelAvailable, runFileAction, openRunFile } from './files-panel.js';
+import { assetPathOnDisk } from './assets-state.js';
+import { openRunAsset } from './secondary-screens.js';
 import { checkoutPathOnDisk, revealInFileManagerLabel } from './finder.js';
 
-const FILE_LINKS = '[data-chat-file], [data-chat-html], [data-chat-finder]';
+const FILE_LINKS = '[data-chat-file], [data-chat-html], [data-chat-finder], [data-chat-asset]';
 const linkMenu = $('chat-link-menu');
 let linkMenuTarget = null;
 
@@ -42,7 +44,15 @@ async function openInBrowser(runId, path) {
 }
 
 function fileLinkRows(link, run, revealInFinder) {
-  const { chatFile, chatHtml, chatFinder } = link.dataset;
+  const { chatFile, chatHtml, chatFinder, chatAsset } = link.dataset;
+  if (chatAsset !== undefined) {
+    const onDisk = assetPathOnDisk(run, chatAsset);
+    return [
+      { label: 'Open in Assets', run: () => openRunAsset(run, chatAsset) },
+      onDisk && { label: revealInFileManagerLabel(), run: () => revealInFinder(onDisk) },
+      { label: 'Copy path', copy: onDisk || chatAsset, copied: 'Copied path' },
+    ].filter(Boolean);
+  }
   const path = chatHtml ?? chatFile ?? chatFinder;
   const onDisk = checkoutPathOnDisk(run, path);
   // Finder links can name files outside the checkout.

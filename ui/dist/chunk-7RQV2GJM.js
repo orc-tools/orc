@@ -1,1 +1,0 @@
-function s(t){try{let e=JSON.parse(sessionStorage.getItem(t)||"null");return e&&typeof e=="object"?e:null}catch{return null}}function n(t,e){try{e?sessionStorage.setItem(t,JSON.stringify(e)):sessionStorage.removeItem(t)}catch{}}export{s as a,n as b};

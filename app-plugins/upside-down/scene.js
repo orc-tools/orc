@@ -11,9 +11,9 @@
 import {
   AdditiveBlending, BoxGeometry, BufferGeometry, CanvasTexture, CapsuleGeometry, CatmullRomCurve3, CircleGeometry,
   Color, ConeGeometry, CylinderGeometry, DoubleSide, Float32BufferAttribute, Group, IcosahedronGeometry,
-  InstancedMesh, LatheGeometry, Line, LineBasicMaterial, Matrix4, Mesh, MeshBasicMaterial, MeshPhysicalMaterial,
+  InstancedMesh, LatheGeometry, Line, LineBasicMaterial, Matrix4, Mesh, MeshBasicMaterial,
   MeshStandardMaterial, Object3D, OctahedronGeometry, PlaneGeometry, PointLight, Points, PointsMaterial, Quaternion,
-  RepeatWrapping, SphereGeometry, SpotLight, Sprite, SpriteMaterial, TorusGeometry, Vector2, Vector3,
+  RepeatWrapping, SphereGeometry, SpotLight, Sprite, SpriteMaterial, SRGBColorSpace, TorusGeometry, Vector2, Vector3,
 } from 'three';
 import { back, clamp, createStage, fall, keys, mix, out, pulse, range, smooth, whip, wobble } from '../../ui/yeet/stage.js';
 import { bendLimb, contactShadow, createFlecks, fling, keysV, paint, sample, wrap } from '../../ui/yeet/cast.js';
@@ -50,13 +50,28 @@ const mood = values => ({ ...FACE, ...values });
 // quite shut between them.
 const chatter = (t, a, b, rate = 17) => smooth(range(t, a, a + .06)) * (1 - smooth(range(t, b - .08, b))) * (.3 + .55 * Math.abs(Math.sin((t - a) * rate)) * (.7 + .3 * Math.sin((t - a) * rate * .37)));
 
+const cachedCanvases = new Map();
+function cachedTexture(key, width, height, draw, srgb = true) {
+  let canvas = cachedCanvases.get(key);
+  if (!canvas) {
+    canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    draw(canvas.getContext('2d'), width, height);
+    cachedCanvases.set(key, canvas);
+  }
+  const texture = new CanvasTexture(canvas);
+  if (srgb) texture.colorSpace = SRGBColorSpace;
+  return texture;
+}
+
 // A weight on a spring chasing `signal(time)`: where it is at `t`, having
 // set off at rest a moment earlier. It gives the same answer for the same
 // `t`, so a scene can still be drawn at any time, in any order.
-function chase(signal, t, stiffness = 240, damping = 8, lead = .7) {
+function chase(signal, t, stiffness = 240, damping = 8, lead = .6) {
   let at = t - lead, x = signal(at), v = 0;
   while (at < t - 1e-6) {
-    const h = Math.min(1 / 120, t - at);
+    const h = Math.min(1 / 45, t - at);
     at += h;
     v += ((signal(at) - x) * stiffness - v * damping) * h;
     x += v * h;
@@ -97,7 +112,7 @@ function spores(offset, map) {
 // Bark: pale with dark grooves running up it, so a trunk catches the moon in
 // streaks instead of as one flat band.
 function grooves() {
-  const texture = paint(256, 512, (ctx, w, h) => {
+  const texture = cachedTexture('grooves', 256, 512, (ctx, w, h) => {
     ctx.fillStyle = '#fff';
     ctx.fillRect(0, 0, w, h);
     for (let i = 0; i < 46; i++) {
@@ -170,7 +185,6 @@ function woods(barkMap) {
     const host = x === HOST.x;
     stand.add(tree(bark, x, z, height, i * 1.7, host ? 0 : 1, host ? HOST.girth : 1));
   });
-  stand.traverse(part => { part.castShadow = true; });
   const shade = new MeshBasicMaterial({ color: 0x11172a, transparent: true, opacity: 0.8 });
   for (let i = 0; i < 9; i++) stand.add(tree(shade, -13 + i * 3.3 + fract(i * 0.618) * 1.6, -17.5 - fract(i * 0.377) * 4, 9 + fract(i * 0.829) * 3, i * 2.1));
   return stand;
@@ -179,16 +193,14 @@ function woods(barkMap) {
 // A soft round falloff, for the gate's glow and the bulbs' halos: a plane
 // with a hard edge reads as a box.
 function falloff() {
-  const canvas = document.createElement('canvas');
-  canvas.width = canvas.height = 128;
-  const ctx = canvas.getContext('2d');
-  const fade = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
-  fade.addColorStop(0, 'rgba(255,255,255,1)');
-  fade.addColorStop(0.35, 'rgba(255,255,255,.45)');
-  fade.addColorStop(1, 'rgba(255,255,255,0)');
-  ctx.fillStyle = fade;
-  ctx.fillRect(0, 0, 128, 128);
-  return new CanvasTexture(canvas);
+  return cachedTexture('falloff', 128, 128, ctx => {
+    const fade = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
+    fade.addColorStop(0, 'rgba(255,255,255,1)');
+    fade.addColorStop(0.35, 'rgba(255,255,255,.45)');
+    fade.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = fade;
+    ctx.fillRect(0, 0, 128, 128);
+  }, false);
 }
 
 // Mist lying low between the trunks, so the trees stand in something and the
@@ -1494,7 +1506,7 @@ const UP = new Vector3(0, 1, 0);
 // running along every limb under it.
 function paintHide() {
   const wrapped = (w, draw) => { for (const dx of [0, -w, w]) draw(dx); };
-  const map = paint(256, 512, (ctx, w, h) => {
+  const map = cachedTexture('beast-hide-map', 256, 512, (ctx, w, h) => {
     ctx.fillStyle = '#7b6d70';
     ctx.fillRect(0, 0, w, h);
     for (let i = 0; i < 120; i++) {
@@ -1526,7 +1538,7 @@ function paintHide() {
       ctx.fillRect(fract(i * .618034) * w, fract(i * .754877) * h, 1.5, 1.5);
     }
   });
-  const bump = paint(256, 512, (ctx, w, h) => {
+  const bump = cachedTexture('beast-hide-bump', 256, 512, (ctx, w, h) => {
     ctx.fillStyle = '#808080';
     ctx.fillRect(0, 0, w, h);
     for (let i = 0; i < 90; i++) {
@@ -1555,7 +1567,7 @@ function paintHide() {
 // near black in the throat, raw red along it and paler at the tip, in wet
 // folds that run its length.
 function paintFlesh() {
-  return paint(128, 256, (ctx, w, h) => {
+  return cachedTexture('beast-flesh', 128, 256, (ctx, w, h) => {
     const along = ctx.createLinearGradient(0, h, 0, 0);
     [[0, '#2a040c'], [.16, '#6e0a1a'], [.4, '#b3182c'], [.72, '#cf3346'], [1, '#e2707a']].forEach(([at, colour]) => along.addColorStop(at, colour));
     ctx.fillStyle = along;
@@ -1599,21 +1611,22 @@ function petalPoint(s, w, face, out) {
 function createBeast() {
   const { map: hideMap, bump: hideBump } = paintHide();
   const fleshMap = paintFlesh();
-  const hide = new MeshPhysicalMaterial({
-    map: hideMap, bumpMap: hideBump, bumpScale: 2.6, roughness: .56, clearcoat: .5, clearcoatRoughness: .34, envMapIntensity: .7,
+  const hide = new MeshStandardMaterial({
+    map: hideMap, bumpMap: hideBump, bumpScale: 2.6, roughness: .42, metalness: .08, envMapIntensity: .85,
     emissive: 0xffffff, emissiveMap: hideMap, emissiveIntensity: .055,
   });
-  const horn = new MeshPhysicalMaterial({ color: 0x191314, roughness: .2, clearcoat: 1, clearcoatRoughness: .12, emissive: 0x191314, emissiveIntensity: .12 });
+  const horn = new MeshStandardMaterial({ color: 0x191314, roughness: .18, metalness: .15, emissive: 0x191314, emissiveIntensity: .12 });
   const ivory = new MeshStandardMaterial({ color: 0xe9dcc0, roughness: .3, emissive: 0xe9dcc0, emissiveIntensity: .16 });
-  const flesh = new MeshPhysicalMaterial({
-    map: fleshMap, roughness: .2, clearcoat: 1, clearcoatRoughness: .1, emissive: 0xffffff, emissiveMap: fleshMap, emissiveIntensity: .42, side: DoubleSide,
+  const flesh = new MeshStandardMaterial({
+    map: fleshMap, roughness: .16, metalness: .06, emissive: 0xffffff, emissiveMap: fleshMap, emissiveIntensity: .42, side: DoubleSide,
   });
-  const gum = new MeshPhysicalMaterial({ color: 0x4a0812, roughness: .4, clearcoat: .5, clearcoatRoughness: .25, envMapIntensity: .4, emissive: 0x7a0c1a, emissiveIntensity: .3, side: DoubleSide });
+  const gum = new MeshStandardMaterial({ color: 0x4a0812, roughness: .32, metalness: .05, envMapIntensity: .4, emissive: 0x7a0c1a, emissiveIntensity: .3, side: DoubleSide });
   const throat = new MeshBasicMaterial({ color: 0x100206, side: DoubleSide });
   const solid = mesh => { mesh.castShadow = true; return mesh; };
   const ball = new SphereGeometry(1, 18, 14);
-  const blob = (material, [sx, sy, sz], [x, y, z]) => {
-    const part = solid(new Mesh(ball, material));
+  const blob = (material, [sx, sy, sz], [x, y, z], castShadow = false) => {
+    const part = new Mesh(ball, material);
+    part.castShadow = castShadow;
     part.scale.set(sx, sy, sz);
     part.position.set(x, y, z);
     return part;
@@ -1675,7 +1688,7 @@ function createBeast() {
   for (const side of [-1, 1]) {
     const blade = blob(hide, [.105, .15, .035], [side * .15, .32, -.165]);
     blade.rotation.set(.12, side * .35, side * -.2);
-    const collar = solid(new Mesh(new CylinderGeometry(.017, .02, .27, 7).rotateZ(Math.PI / 2), hide));
+    const collar = new Mesh(new CylinderGeometry(.017, .02, .27, 7).rotateZ(Math.PI / 2), hide);
     collar.position.set(side * .165, .475, .11);
     collar.rotation.set(0, side * .42, side * -.12);
     chest.add(blade, collar);
@@ -1802,12 +1815,12 @@ function createBeast() {
       (thumb ? [.1, .08, .06] : [.17, .14, .11]).forEach((length, k, lengths) => {
         const joint = new Group();
         if (k) joint.position.x = lengths[k - 1];
-        joint.add(solid(new Mesh(bones[thumb ? 1 : 0][k], hide)), blob(hide, [.027 - k * .004, .026 - k * .004, .027 - k * .004], [0, 0, 0]));
+        joint.add(new Mesh(bones[thumb ? 1 : 0][k], hide), blob(hide, [.027 - k * .004, .026 - k * .004, .027 - k * .004], [0, 0, 0]));
         parent.add(joint);
         joints.push(joint);
         parent = joint;
       });
-      const nail = solid(new Mesh(talon, horn));
+      const nail = new Mesh(talon, horn);
       nail.position.x = thumb ? .05 : .1;
       nail.rotation.z = -.18;
       if (thumb) nail.scale.setScalar(.8);
@@ -1850,14 +1863,14 @@ function createBeast() {
       const toe = new Group();
       toe.position.set(Math.sin(splay) * .03, .035, .09);
       toe.rotation.y = -Math.PI / 2 + splay;
-      const nail = solid(new Mesh(toeNail, horn));
+      const nail = new Mesh(toeNail, horn);
       nail.position.x = .18;
       nail.rotation.z = -.25;
-      toe.add(solid(new Mesh(toeBone, hide)), nail);
+      toe.add(new Mesh(toeBone, hide), nail);
       foot.add(toe);
     }
     // A spur behind the heel.
-    const spur = solid(new Mesh(toeNail, horn));
+    const spur = new Mesh(toeNail, horn);
     spur.scale.setScalar(.6);
     spur.position.copy(HEEL);
     spur.rotation.set(0, Math.PI / 2, -.5);
@@ -2376,8 +2389,7 @@ function createGateScene(container, title) {
     target.y += Math.sin(s * Math.PI) * .25;
     return target;
   }
-  render(0);
-  return { ready: warm(), canvas, render, masksPage: true, dispose: () => dispose(textures) };
+  return { ready: warm(() => render(0)), canvas, render, masksPage: true, dispose: () => dispose(textures) };
 }
 
 // PR opened. Two tries on the walkie-talkie get nothing but static; on the
@@ -2513,8 +2525,7 @@ function createCallScene(container) {
     camera.position.y = camY + Math.sin(t * 75) * quake;
     renderer.render(scene, camera);
   }
-  render(0);
-  return { ready: warm(), canvas, render, dispose: () => dispose(textures) };
+  return { ready: warm(() => render(0)), canvas, render, dispose: () => dispose(textures) };
 }
 
 // Plan reveal. The map is slapped down on the boulder's sloping face at 1.62,
@@ -2837,8 +2848,7 @@ function createMapScene(container, title) {
     camera.position.y = camY + Math.sin(t * 75) * bounce * .6;
     renderer.render(scene, camera);
   }
-  render(0);
-  return { ready: warm(), canvas, render, dispose: () => dispose(textures) };
+  return { ready: warm(() => render(0)), canvas, render, dispose: () => dispose(textures) };
 }
 
 // A BMX: a small blue frame with yellow pads, knobbly tyres, high bars and
@@ -3085,8 +3095,7 @@ function createRideScene(container) {
     camera.position.y = camY + Math.sin(t * 75) * pulse(t, 2.22, 2.4) * .03;
     renderer.render(scene, camera);
   }
-  render(0);
-  return { ready: warm(), canvas, render, dispose: () => dispose(textures) };
+  return { ready: warm(() => render(0)), canvas, render, dispose: () => dispose(textures) };
 }
 
 export default {

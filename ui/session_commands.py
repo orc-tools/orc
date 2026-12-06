@@ -131,8 +131,11 @@ def _submit(run_dir: str | os.PathLike[str], text: str, *, user_turn: bool, on_e
                 raise run_rescue.RescueError("The rescue checkpoint is unavailable.")
             run_rescue.validate_checkpoint(candidate)
             rescue_checkpoint = candidate
-        turn_prompt_fn = module.turn_prompt if module is not None else harness_context.turn_prompt
-        text = turn_prompt_fn(meta, text, rescue_checkpoint=rescue_checkpoint, run_dir=run_dir)
+        if module is not None:
+            text = module.turn_prompt(meta, text, rescue_checkpoint=rescue_checkpoint, run_dir=run_dir)
+        else:
+            text = harness_context.turn_prompt(meta, text, rescue_checkpoint=rescue_checkpoint,
+                                               run_dir=run_dir, fresh_session=not resume)
     except headless_session.HeadlessBusy:
         return Delivery("definitely_unsent", (409, "the agent is still working, so the text was not sent"), busy=True)
     except run_rescue.RescueError as exc:

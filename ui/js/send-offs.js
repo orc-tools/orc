@@ -5,49 +5,23 @@
 // them off whatever the switch says, even for previews. The theme's scene
 // module draws the cast; Basics, which has none, draws its word and accent.
 import { onReducedMotionChange, reducedMotion } from './motion.js';
-import { claimScene, playingScene, releaseScene, restoreScroll, sceneLeft, staticClone, stillCopies } from './page-scene.js';
+import { claimScene, playingScene, releaseScene, restoreScroll, sceneLeft, staticBodyChild, stillCopies } from './page-scene.js';
 import { SCENES, sceneSpec, seamOutline, sendOffWord } from './scene-poses.js';
 import { preloadScenes } from './theme-scenes.js';
+import { SEND_OFFS_ENABLED_KEY, onSendOffsChange, sendOffsEnabled, setSendOffsDisabledHook, setSendOffsEnabled } from './send-offs-state.js';
+export { SEND_OFFS_ENABLED_KEY, onSendOffsChange, sendOffsEnabled, setSendOffsEnabled };
 
-export const SEND_OFFS_ENABLED_KEY = 'orcSendOffsEnabled';
-const SEND_OFFS_CHANGED = 'orc-send-offs-changed';
 const SUPPORTED = new Set(['yeet', 'pr']);
 const ended = () => ({ shown: Promise.resolve(), finished: Promise.resolve(), cancel() {} });
 
 let activeSendOff = null;
 
-function readSendOffsEnabled() {
-  try { return localStorage.getItem(SEND_OFFS_ENABLED_KEY) === '1'; }
-  catch { return false; }
-}
-
-export const sendOffsEnabled = () => readSendOffsEnabled();
+setSendOffsDisabledHook(() => activeSendOff?.cancel());
 
 const canPlay = force => !reducedMotion() && (force || sendOffsEnabled());
 export const hasSendOffs = () => canPlay();
 
 onReducedMotionChange(() => { if (reducedMotion()) activeSendOff?.cancel(); });
-
-export function onSendOffsChange(listener, { signal } = {}) {
-  window.addEventListener(SEND_OFFS_CHANGED, listener, { signal });
-}
-
-export function setSendOffsEnabled(enabled) {
-  const on = Boolean(enabled);
-  const was = sendOffsEnabled();
-  try {
-    if (on) localStorage.setItem(SEND_OFFS_ENABLED_KEY, '1');
-    else localStorage.removeItem(SEND_OFFS_ENABLED_KEY);
-  } catch {}
-  if (!on) activeSendOff?.cancel();
-  if (on !== was) window.dispatchEvent(new Event(SEND_OFFS_CHANGED));
-}
-
-window.addEventListener('storage', event => {
-  if (event.key !== SEND_OFFS_ENABLED_KEY) return;
-  if (!sendOffsEnabled()) activeSendOff?.cancel();
-  window.dispatchEvent(new Event(SEND_OFFS_CHANGED));
-});
 
 // Warms the theme's scenes before a button that plays one.
 export function preloadSendOffs(theme, { force = false } = {}) {
@@ -71,7 +45,8 @@ function send(name, { theme, queued = false, word, title: customTitle, force = f
   const shown = new Promise(resolve => { show = resolve; });
   const finished = new Promise(resolve => { finish = resolve; });
   const listeners = new AbortController();
-  let stage, layer, frame, endedFlag = false;
+  let stage, layer, frame, gl = null, endedFlag = false;
+  const drawing = [];
   const previousFocus = document.activeElement;
   let deadline = setTimeout(() => handle.cancel(), (spec.length + .85) * 1000);
 
@@ -86,6 +61,7 @@ function send(name, { theme, queued = false, word, title: customTitle, force = f
       listeners.abort();
       if (activeSendOff === handle) activeSendOff = null;
       releaseScene(finished);
+      while (drawing.length) gl?.deleteSync(drawing.shift());
       stage?.dispose();
       const restoreFocus = layer?.contains(document.activeElement);
       layer?.remove();
@@ -142,13 +118,14 @@ function send(name, { theme, queued = false, word, title: customTitle, force = f
       .orc-yeet-flash { position:absolute; z-index:4; top:0; bottom:0; left:50%; width:6px; margin-left:-3px;
         background:var(--orc-scene-flash); box-shadow:0 0 28px 10px var(--orc-scene-flash-glow); pointer-events:none; opacity:0; }
     </style><div class="orc-yeet-word" aria-hidden="true"></div><div class="orc-yeet-flash" aria-hidden="true"></div>`;
-    const papers = [-1, 1].map(side => {
+    const pageCopy = copyPage(left);
+    const papers = [-1, 1].map((side, index) => {
       const paper = document.createElement('div');
       paper.className = 'orc-yeet-paper';
       paper.inert = true;
       paper.setAttribute('aria-hidden', 'true');
       paper.style.clipPath = `polygon(${seamOutline(spec.seam, side).map(([x, y]) => `${x}% ${y}%`).join(',')})`;
-      paper.append(copyPage(left));
+      paper.append(index === 0 ? pageCopy : pageCopy.cloneNode(true));
       layer.append(paper);
       return paper;
     });
@@ -166,23 +143,82 @@ function send(name, { theme, queued = false, word, title: customTitle, force = f
       if (endedFlag) return;
       stage.render(0);
       const canvas = stage.canvas, wordEl = layer.querySelector('.orc-yeet-word'), flash = layer.querySelector('.orc-yeet-flash');
+      const last = {
+        papers: papers.map(() => ({ hidden: false, transform: '', opacity: '' })),
+        clip: '', zoom: '', wordHidden: true, wordTransform: '', wordOpacity: '0',
+        flashOpacity: '0', layerOpacity: '',
+      };
       const apply = pose => {
         papers.forEach((paper, index) => {
           const { x, y, rotate, scale, opacity } = pose.papers[index];
-          paper.style.transform = `translate(${x}%,${y}%) rotate(${rotate}deg) scale(${scale})`;
-          paper.style.opacity = String(opacity);
+          const prev = last.papers[index];
+          if (opacity <= 0) {
+            if (!prev.hidden) {
+              prev.hidden = true;
+              prev.opacity = '0';
+              paper.style.opacity = '0';
+              paper.style.display = 'none';
+            }
+            return;
+          }
+          if (prev.hidden) {
+            prev.hidden = false;
+            paper.style.display = '';
+          }
+          const transform = `translate(${x}%,${y}%) rotate(${rotate}deg) scale(${scale})`;
+          if (prev.transform !== transform) {
+            prev.transform = transform;
+            paper.style.transform = transform;
+          }
+          const op = String(opacity);
+          if (prev.opacity !== op) {
+            prev.opacity = op;
+            paper.style.opacity = op;
+          }
         });
         // A scene that hides itself behind the page needs no window cut for it.
-        canvas.style.clipPath = pose.reveal && !stage.masksPage ? `inset(${pose.reveal[0]}% ${pose.reveal[1]}%)` : 'none';
-        canvas.style.transform = pose.zoom === 1 ? '' : `scale(${pose.zoom})`;
-        wordEl.style.opacity = String(pose.word.opacity);
-        wordEl.style.transform = `rotate(${pose.word.rotate}deg) translateY(${pose.word.y}px) scale(${pose.word.scale})`;
-        flash.style.opacity = String(pose.flash);
-        layer.style.opacity = String(pose.layer);
+        const clip = pose.reveal && !stage.masksPage ? `inset(${pose.reveal[0]}% ${pose.reveal[1]}%)` : 'none';
+        if (last.clip !== clip) {
+          last.clip = clip;
+          canvas.style.clipPath = clip;
+        }
+        const zoom = pose.zoom === 1 ? '' : `scale(${pose.zoom})`;
+        if (last.zoom !== zoom) {
+          last.zoom = zoom;
+          canvas.style.transform = zoom;
+        }
+        if (pose.word.opacity <= 0) {
+          if (!last.wordHidden) {
+            last.wordHidden = true;
+            last.wordOpacity = '0';
+            wordEl.style.opacity = '0';
+          }
+        } else {
+          last.wordHidden = false;
+          const wordOp = String(pose.word.opacity);
+          if (last.wordOpacity !== wordOp) {
+            last.wordOpacity = wordOp;
+            wordEl.style.opacity = wordOp;
+          }
+          const wordTransform = `rotate(${pose.word.rotate}deg) translateY(${pose.word.y}px) scale(${pose.word.scale})`;
+          if (last.wordTransform !== wordTransform) {
+            last.wordTransform = wordTransform;
+            wordEl.style.transform = wordTransform;
+          }
+        }
+        const flashOp = String(pose.flash);
+        if (last.flashOpacity !== flashOp) {
+          last.flashOpacity = flashOp;
+          flash.style.opacity = flashOp;
+        }
+        const layerOp = String(pose.layer);
+        if (last.layerOpacity !== layerOp) {
+          last.layerOpacity = layerOp;
+          layer.style.opacity = layerOp;
+        }
       };
       let start;
-      const gl = stage.canvas.getContext('webgl2');
-      const drawing = [];
+      gl = stage.canvas.getContext('webgl2');
       const tick = now => {
         if (endedFlag) return;
         if (start === undefined) {
@@ -265,7 +301,8 @@ function copyPage(left) {
   const view = { left, top: 0, right: innerWidth, bottom: innerHeight };
   for (const node of document.body.children) {
     if (node.matches('script, style, template, iframe, .orc-yeet-scene, .orc-settle-scene, [role="menu"]')) continue;
-    copy.append(staticClone(node, view));
+    const child = staticBodyChild(node, view);
+    if (child) copy.append(child);
   }
   return copy;
 }

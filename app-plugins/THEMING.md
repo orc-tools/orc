@@ -488,6 +488,7 @@ Shadow-DOM `part` names exposed on `<orc-*>` design-system and composer controls
 | `[data-state]` | On run rows, status lamps, state tags, factory stage, and answer-mode markers |
 | `[data-unread]` | On a run row that stopped and has not been opened since |
 | `[data-sidebar-collapsed]` | On <html> while the sidebar is collapsed to its 44px strip on a wide window |
+| `[data-focus-mode]` | On <html> while Focus mode shows a run's chat and pull request in Basics, with the sidebar folded |
 | `[data-orc-shot]` | On <html> while Orc's own screenshots are taken; hold animations still |
 | `[data-tint]` | On a project-home sticky note: its paper tint (yellow, green, cyan, orange or purple) |
 | `[data-evals]` | On #new-view while the composer builds an eval: the Evals candidates take the board's place |

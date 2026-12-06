@@ -263,7 +263,7 @@ def enabled_module(registry, identifier, entry):
     return cached_module('orc_%s_' % identifier.replace('-', '_'), root, entry) if root else None
 
 
-def _validate_qa_browser(root, spec):
+def _validate_qa_browser(root, spec, *, _resolved_root=None):
     """Toolbar buttons and a page script for the QA window's browser, on the
     hosts the plugin names."""
     if not isinstance(spec, dict) or spec.keys() != {'hosts', 'script', 'buttons'}:
@@ -273,7 +273,7 @@ def _validate_qa_browser(root, spec):
         raise PluginError('QA browser hosts must be host names, where * stands for part of one label')
     if not str(spec['script']).endswith('.js'):
         raise PluginError('QA browser script must be a .js file')
-    package_file(root, spec['script'])
+    package_file(root, spec['script'], _resolved_root=_resolved_root)
     buttons = spec['buttons']
     if not isinstance(buttons, list) or not buttons or not all(
             isinstance(button, dict) and button.keys() == {'id', 'label'}
@@ -321,9 +321,10 @@ def relative_path(value):
     return path
 
 
-def package_file(root, value):
+def package_file(root, value, *, _resolved_root=None):
     path = root / relative_path(value)
-    if not path.is_file() or path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
+    resolved_root = _resolved_root if _resolved_root is not None else root.resolve()
+    if not path.is_file() or path.is_symlink() or not path.resolve().is_relative_to(resolved_root):
         raise PluginError('Missing or unsafe package file: ' + value)
     return path
 
@@ -333,7 +334,7 @@ def _nonempty_str_list(value, label):
         raise PluginError(label)
 
 
-def _validate_theme_declarative(root, theme):
+def _validate_theme_declarative(root, theme, *, _resolved_root=None):
     if 'favicon' in theme:
         fav = theme['favicon']
         if not isinstance(fav, str) or not fav.strip():
@@ -344,7 +345,7 @@ def _validate_theme_declarative(root, theme):
         else:
             if Path(fav).suffix.lower() not in ('.svg', '.png', '.ico'):
                 raise PluginError('Theme favicon file must be .svg, .png or .ico')
-            package_file(root, fav)
+            package_file(root, fav, _resolved_root=_resolved_root)
     if 'announce' in theme:
         ann = theme['announce']
         if isinstance(ann, str):
@@ -405,26 +406,81 @@ def trust(data):
     return 'no-code'
 
 
+_FORBIDDEN_PACKAGE_NAMES = frozenset({'.git', '.env', 'node_modules', '__pycache__'})
+_CATALOG_POLICY_LOCK = threading.RLock()
+_CATALOG_POLICY_CACHE = {}
+
+
+def _find_catalog_policy(base):
+    candidates = []
+    try:
+        with os.scandir(base) as entries:
+            for entry in entries:
+                if not entry.is_dir(follow_symlinks=True):
+                    continue
+                candidate = os.path.join(entry.path, 'catalog_policy.py')
+                try:
+                    st = os.stat(candidate)
+                except OSError:
+                    continue
+                if stat.S_ISREG(st.st_mode):
+                    candidates.append((entry.name, entry.path, (st.st_ino, st.st_size, st.st_mtime_ns)))
+    except OSError:
+        return None
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[0])
+    _, parent_dir, stamp = candidates[0]
+    return parent_dir, stamp
+
+
 def catalog_policy(root=ROOT):
     """Optional checkout-local catalog policy module, if one is present."""
-    for base in (Path(root).resolve(), ROOT):
-        for path in sorted(base.glob('*/catalog_policy.py')):
-            if path.is_file():
-                return cached_module('orc_catalog_policy_', path.parent, path.name)
-    return None
+    resolved_root = Path(root).resolve()
+    bases = (resolved_root,) if resolved_root == ROOT else (resolved_root, ROOT)
+    found = None
+    for base in bases:
+        found = _find_catalog_policy(base)
+        if found is not None:
+            break
+    if found is None:
+        return None
+    parent_dir, stamp = found
+    with _CATALOG_POLICY_LOCK:
+        cached = _CATALOG_POLICY_CACHE.get(parent_dir)
+        if cached is not None and cached[0] == stamp:
+            return cached[1]
+        module = cached_module('orc_catalog_policy_', parent_dir, 'catalog_policy.py')
+        _CATALOG_POLICY_CACHE[parent_dir] = (stamp, module)
+        return module
 
 
 def manifest(root):
     root = Path(root)
-    if root.is_symlink() or not root.is_dir():
-        raise PluginError('Package must be a real directory')
-    for path in root.rglob('*'):
-        if path.is_symlink() or not (path.is_dir() or path.is_file()):
-            raise PluginError('Packages cannot contain symlinks or special files: ' + str(path))
-        if path.name in ('.git', '.env', 'node_modules', '__pycache__'):
-            raise PluginError('Package contains local state: ' + str(path))
     try:
-        value = json.loads(package_file(root, 'orc-plugin.json').read_text())
+        root_stat = os.lstat(root)
+    except OSError:
+        raise PluginError('Package must be a real directory') from None
+    if stat.S_ISLNK(root_stat.st_mode) or not stat.S_ISDIR(root_stat.st_mode):
+        raise PluginError('Package must be a real directory')
+    pending = [str(root)]
+    while pending:
+        with os.scandir(pending.pop()) as entries:
+            for entry in entries:
+                try:
+                    info = entry.stat(follow_symlinks=False)
+                except OSError:
+                    raise PluginError('Packages cannot contain symlinks or special files: ' + entry.path) from None
+                mode = info.st_mode
+                if stat.S_ISLNK(mode) or not (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
+                    raise PluginError('Packages cannot contain symlinks or special files: ' + entry.path)
+                if entry.name in _FORBIDDEN_PACKAGE_NAMES:
+                    raise PluginError('Package contains local state: ' + entry.path)
+                if stat.S_ISDIR(mode):
+                    pending.append(entry.path)
+    resolved_root = root.resolve()
+    try:
+        value = json.loads(package_file(root, 'orc-plugin.json', _resolved_root=resolved_root).read_text())
     except (OSError, ValueError) as error:
         raise PluginError('Invalid orc-plugin.json: ' + str(error)) from error
     if not isinstance(value, dict) or type(value.get('apiVersion')) is not int or value['apiVersion'] < 1:
@@ -461,20 +517,20 @@ def manifest(root):
     if 'icon' in value:
         if not isinstance(value['icon'], str) or not value['icon'].lower().endswith('.png'):
             raise PluginError('Plugin icon must be a PNG')
-        package_file(root, value['icon'])
+        package_file(root, value['icon'], _resolved_root=resolved_root)
     contributions = value.get('contributes', {})
     if not isinstance(contributions, dict) or contributions.keys() - KINDS:
         raise PluginError('Unknown contribution kind')
     for key in ('frontend', 'backend', 'railsHelpers', 'worktreeServers', 'sendOffs', 'terminal'):
         if key in contributions:
-            package_file(root, contributions[key])
+            package_file(root, contributions[key], _resolved_root=resolved_root)
     commands = contributions.get('commands', {})
     if not isinstance(commands, dict):
         raise PluginError('Commands must map names to package paths')
     for name, target in commands.items():
         if not IDENTIFIER.fullmatch(name):
             raise PluginError('Invalid command name')
-        if not os.access(package_file(root, target), os.X_OK):
+        if not os.access(package_file(root, target, _resolved_root=resolved_root), os.X_OK):
             raise PluginError('Command must be executable: ' + name)
     rules = contributions.get('repositoryRules', {})
     if not isinstance(rules, dict):
@@ -482,21 +538,21 @@ def manifest(root):
     for owner, target in rules.items():
         if not IDENTIFIER.fullmatch(owner):
             raise PluginError('Invalid GitHub owner for repository rules: ' + owner)
-        package_file(root, target)
+        package_file(root, target, _resolved_root=resolved_root)
     guides = contributions.get('verificationGuides', {})
     if not isinstance(guides, dict):
         raise PluginError('Verification guides must map GitHub owner/repo names to package paths')
     for slug, target in guides.items():
         if not isinstance(slug, str) or not GITHUB_REPOSITORY.fullmatch(slug):
             raise PluginError('Invalid GitHub owner/repo for a verification guide: %s' % slug)
-        package_file(root, target)
+        package_file(root, target, _resolved_root=resolved_root)
     if 'pullRequestReviewer' in contributions:
         _validate_pull_request_reviewer(contributions['pullRequestReviewer'])
     skills = contributions.get('skills', [])
     if not isinstance(skills, list):
         raise PluginError('Skills must be a list of package directories')
     for target in skills:
-        package_file(root, str(relative_path(target) / 'SKILL.md'))
+        package_file(root, str(relative_path(target) / 'SKILL.md'), _resolved_root=resolved_root)
     external = contributions.get('externalService')
     if external is not None:
         required = {'files', 'pidFiles', 'stopCommand'}
@@ -515,9 +571,9 @@ def manifest(root):
             if not isinstance(command, list) or not command or not all(isinstance(arg, str) and arg for arg in command):
                 raise PluginError('External service requires an explicit ' + ('stop' if key == 'stopCommand' else 'start')
                                   + ' command')
-            package_file(root, command[0])
+            package_file(root, command[0], _resolved_root=resolved_root)
     if 'qaBrowser' in contributions:
-        _validate_qa_browser(root, contributions['qaBrowser'])
+        _validate_qa_browser(root, contributions['qaBrowser'], _resolved_root=resolved_root)
     if 'qaSetupFixes' in contributions:
         _validate_qa_setup_fixes(contributions['qaSetupFixes'])
     harness = contributions.get('harness')
@@ -527,7 +583,7 @@ def manifest(root):
             raise PluginError('Harness requires an id that is not a built-in agent')
         if not isinstance(harness.get('label'), str) or not harness['label'].strip():
             raise PluginError('Harness requires a label')
-        package_file(root, harness.get('module'))
+        package_file(root, harness.get('module'), _resolved_root=resolved_root)
     theme = contributions.get('theme')
     if theme is not None:
         if not isinstance(theme, dict) or not isinstance(theme.get('id'), str) or not IDENTIFIER.fullmatch(theme['id']):
@@ -540,7 +596,7 @@ def manifest(root):
         # packages made for it still install.
         for key in ('css', 'icon', 'gary', 'sheila', 'scene', 'terminal', 'components', 'tokens'):
             if key in theme:
-                package_file(root, theme[key])
+                package_file(root, theme[key], _resolved_root=resolved_root)
         # The assistant's in-app faces: character cutouts, unlike icon.png,
         # which keeps its tile for the Dock.
         for key in ('gary', 'sheila'):
@@ -548,7 +604,7 @@ def manifest(root):
                 raise PluginError('Theme %s must be a PNG' % key)
         if 'css' not in theme:
             raise PluginError('Theme requires CSS')
-        _validate_theme_declarative(root, theme)
+        _validate_theme_declarative(root, theme, _resolved_root=resolved_root)
     return value
 
 
@@ -751,6 +807,7 @@ class Registry:
         self.bin = self.home / '.local/bin'
         self._scans = {}
         self._catalog_cache = None
+        self._state_cache = None
         self._digests = {}
         self._linked_digests = {}
         self._manifests = {}
@@ -773,7 +830,7 @@ class Registry:
             found = {}
             for path in sorted((self.root / folder).glob('*/orc-plugin.json')):
                 try:
-                    value = manifest(path.parent)
+                    value = self._manifest(path.parent)
                 except PluginError:
                     # A package that fails validation (a stray __pycache__
                     # from running its tests, say) stays in the catalog:
@@ -812,7 +869,7 @@ class Registry:
             return self._catalog_cache[1]
         catalog = dict(self._scan('app-plugins'))
         try:
-            installed = self._state()['installed']
+            installed = self._state_readonly()['installed']
         except PluginError:
             installed = {}
         if self._policy and hasattr(self._policy, 'extra_catalog'):
@@ -856,6 +913,16 @@ class Registry:
             return value
         except (OSError, ValueError, KeyError) as error:
             raise PluginError('Cannot read application plugin state: ' + str(error)) from error
+
+    def _state_readonly(self):
+        """Read-only registry state reused while state_path's stat key matches."""
+        key = self.state_key()
+        if key is not None and self._state_cache is not None and self._state_cache[0] == key:
+            return self._state_cache[1]
+        value = self._state()
+        if key is not None:
+            self._state_cache = (key, value)
+        return value
 
     @contextlib.contextmanager
     def _lock(self, expected_revision):
@@ -901,7 +968,7 @@ class Registry:
         return data
 
     def list(self):
-        state = self._state()
+        state = self._state_readonly()
         catalog = self.catalog()
         rows = [row for identifier in sorted(catalog.keys() | state['installed'].keys())
                 if (row := self._row(identifier, state, catalog))]
@@ -999,7 +1066,7 @@ class Registry:
         """Where package ``identifier`` runs from while it is enabled and sound,
         else None. Unlike list(), it reads no other package."""
         catalog = self.catalog()
-        package = self._enabled_package(identifier, self._state()['installed'], catalog)
+        package = self._enabled_package(identifier, self._state_readonly()['installed'], catalog)
         return package[0] if package else None
 
     def _enabled_package(self, identifier, installed, catalog):
@@ -1045,7 +1112,7 @@ class Registry:
                 + stop + ', or exit its terminal if started manually. Then choose Apply again. Data and worktrees remain.')
 
     def contributions(self, kind):
-        installed = self._state()['installed']
+        installed = self._state_readonly()['installed']
         catalog = self.catalog()
         providers = []
         for identifier in sorted(catalog.keys() | installed.keys()):
@@ -1141,7 +1208,7 @@ class Registry:
             raise PluginError('Not a browser asset')
         # Only this package's row: listing every package walks every tree,
         # and a theme gallery asks for dozens of files at once.
-        state = self._state()
+        state = self._state_readonly()
         rows = (self._row(identifier, state, self.catalog()),
                 self._retired_row(identifier, state))
         row = next((item for item in rows if item and item['digest'] == revision

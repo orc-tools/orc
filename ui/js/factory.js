@@ -1196,8 +1196,16 @@ function factoryUpdateScene(state) {
 }
 
 function factorySyncDim(state) {
-  if (state.scene?.travelling) state.stage.style.setProperty('--factory-dim', String(state.scene.dim));
-  else state.stage.style.removeProperty('--factory-dim');
+  if (state.scene?.travelling) {
+    const dim = String(state.scene.dim);
+    if (state.stageDim !== dim) {
+      state.stageDim = dim;
+      state.stage.style.setProperty('--factory-dim', dim);
+    }
+  } else if (state.stageDim !== undefined) {
+    state.stageDim = undefined;
+    state.stage.style.removeProperty('--factory-dim');
+  }
 }
 
 function factoryPaint(state) {
@@ -1328,7 +1336,8 @@ function factoryViewControls(state) {
   state.recenter.hidden = !view?.moved || !!view.recentering || !!view.travelling;
   // Keep keyboard focus on the zoom button when it reaches its limit.
   for (const button of state.controls.querySelectorAll('[data-factory-zoom]')) {
-    button.setAttribute('aria-disabled', String(button.dataset.factoryZoom === view?.zoomLimit));
+    const disabled = String(button.dataset.factoryZoom === view?.zoomLimit);
+    if (button.getAttribute('aria-disabled') !== disabled) button.setAttribute('aria-disabled', disabled);
   }
 }
 
@@ -1423,7 +1432,11 @@ function factoryPlaceLabels(state, moved) {
     const lift = y - anchor.y;
     label._lift = label._lift == null ? lift : label._lift + (lift - label._lift) * ease;
     if (Math.abs(lift - label._lift) < 0.5) label._lift = lift;
-    label.style.transform = `translate(${Math.round(items[index].x)}px, ${Math.round(anchor.y + label._lift)}px) translate(-50%, -100%)`;
+    const transform = `translate(${Math.round(items[index].x)}px, ${Math.round(anchor.y + label._lift)}px) translate(-50%, -100%)`;
+    if (label._transform !== transform) {
+      label._transform = transform;
+      label.style.transform = transform;
+    }
   });
 }
 

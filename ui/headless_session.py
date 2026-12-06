@@ -931,8 +931,8 @@ def start_turn(run_dir, *, agent, argv, prompt, cwd, env, popen=subprocess.Popen
     that turn's "Last code change" baseline and is recorded in ``orcTurns``."""
     if not os.path.isdir(cwd):
         raise HeadlessError("launch directory does not exist: " + cwd, "no_cwd")
-    use_warm = (agent == "claude" and warm and popen is subprocess.Popen
-                and claude_warm_worker.enabled())
+    use_warm = (agent == "claude" and popen is subprocess.Popen
+                and (warm == "force" or (bool(warm) and claude_warm_worker.enabled())))
     if not use_warm:
         claude_warm_worker.retire(run_dir, wait=True)
     with _locked(run_dir, ".turn.lock"), _locked(run_dir):

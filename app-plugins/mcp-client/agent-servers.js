@@ -7,6 +7,8 @@ import { mcpFetchJson } from '/js/mcp-tab.js';
 
 const API = '/api/mcp-client';
 export const ICON_ATTRS = 'width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
+// A plug: the client end of a connection.
+export const MCP_CLIENT_ICON = `<svg ${ICON_ATTRS}><path d="M9 3v4M15 3v4"/><path d="M6.5 7h11v3.5a5.5 5.5 0 0 1-11 0z"/><path d="M12 16v5"/></svg>`;
 const CLOSE_ICON = `<svg ${ICON_ATTRS}><path d="M6 6l12 12M18 6 6 18"/></svg>`;
 const NAME_LIMIT = 64;
 // Host labels that say what a server is for, not whose it is.
@@ -125,19 +127,20 @@ function holders(server) {
 }
 
 // Opens the form on `dialog`. `server` is the row to edit, or null to add
-// one, with `url` already pasted. `done(reply, verb, project)` gets the
-// project's new view once Orc has changed the agents.
-export function openAgentEditor(dialog, { project, agents, server = null, url = '', taken = [], done }) {
-  const command = server?.transport === 'command';
+// one, with `url` already pasted, or on Command when `kind` says so.
+// `done(reply, verb, project)` gets the project's new view once Orc has
+// changed the agents.
+export function openAgentEditor(dialog, { project, agents, server = null, url = '', kind = 'url', taken = [], done }) {
+  const command = server ? server.transport === 'command' : kind === 'command';
   const state = { kind: command ? 'command' : 'url', named: Boolean(server), project };
   const targets = server ? holders(server) : agents;
   dialog.innerHTML = `<form method="dialog" class="mcpc-editor" novalidate>
     <h2 id="mcpc-agent-editor-title">${server ? `Edit ${esc(server.name)}` : `Add a server to ${esc(project.name)}`}</h2>
-    ${server ? '' : `<orc-segmented class="mcpc-agent-kind" label="How the server runs" value="url"><button type="button" value="url">URL</button><button type="button" value="command">Command</button></orc-segmented>`}
+    ${server ? '' : `<orc-segmented class="mcpc-agent-kind" label="How the server runs" value="${state.kind}"><button type="button" value="url">URL</button><button type="button" value="command">Command</button></orc-segmented>`}
     <label class="mcpc-field" data-kind="url"><span>URL</span>
       <input type="url" name="url" value="${esc(command ? '' : (server?.url || url))}" placeholder="https://example.com/mcp" autocomplete="off" spellcheck="false"></label>
     <label class="mcpc-field" data-kind="command"><span>Command</span>
-      <input type="text" name="command" value="${esc(command ? server.command : '')}" placeholder="npx -y @acme/mcp-server" autocomplete="off" spellcheck="false"></label>
+      <input type="text" name="command" value="${esc(command ? server?.command || '' : '')}" placeholder="npx -y @acme/mcp-server" autocomplete="off" spellcheck="false"></label>
     <label class="mcpc-field"><span>Name</span>
       <input type="text" name="name" value="${esc(server?.name || nameFromUrl(url, taken))}" maxlength="${NAME_LIMIT}" placeholder="Letters, numbers, hyphens" autocomplete="off" spellcheck="false"></label>
     <div data-kind="url">${pairsHtml('header', command ? [] : (server?.agentHeaders || []))}</div>
@@ -205,7 +208,7 @@ export function openAgentEditor(dialog, { project, agents, server = null, url = 
     else if (event.target === field('url') && !state.named) field('name').value = nameFromUrl(field('url').value, taken);
   };
   if (!dialog.open) dialog.showModal();
-  (server || !url ? field(state.kind) : field('name')).focus();
+  (server || !url || command ? field(state.kind) : field('name')).focus();
 }
 
 // Asks before removing: the agents that hold the server, each ticked.

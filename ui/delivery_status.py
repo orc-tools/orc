@@ -20,8 +20,14 @@ REFRESH_SECONDS = 60
 POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="delivery-status")
 CACHE = {}
 LOCK = threading.Lock()
+_CACHE_GEN = 0
 _SIG_CACHE = {}
 _REPO_SIG_MEMO = {}
+
+
+def cache_generation() -> int:
+    with LOCK:
+        return _CACHE_GEN
 # Resolve once: switching runtime/current cannot change this process's code.
 RUNTIME_ROOT = Path(__file__).resolve().parent.parent
 RUNTIME_COMMIT = (RUNTIME_ROOT.name if RUNTIME_ROOT.parent.name == "releases"
@@ -216,11 +222,12 @@ def observe(repo, entries, runtime_commit=None, github=True):
     return result
 
 
-def attach(runs, runs_dir, orc_repo, owns_native_app, row_versions=None, github=True):
+def attach(runs, runs_dir, orc_repo, owns_native_app, row_versions=None, github=True, partial=False):
     """Write each run's last known delivery state into its row, and start a
     background recheck of any repository whose answer is stale. With `github`
     False (the GitHub switch on Settings' Integrations page) the recheck reads
-    git alone and keeps GitHub's last answers."""
+    git alone and keeps GitHub's last answers. When `partial` is True, `runs`
+    holds only active runs while settled runs keep their frozen cached status."""
     groups = {}
     latest = {}
     resolved = {}
@@ -258,10 +265,10 @@ def attach(runs, runs_dir, orc_repo, owns_native_app, row_versions=None, github=
         repo = resolved[repo_raw]
         groups.setdefault(repo, []).append((rid, meta, runs_prefix + rid, sig_entry))
         latest[repo] = max(latest.get(repo, 0), run.get("mtime", 0))
-    if sig_updates or (sig_cache is not None and len(sig_cache) > len(runs) + 64):
+    if sig_updates or (not partial and sig_cache is not None and len(sig_cache) > len(runs) + 64):
         with LOCK:
             _SIG_CACHE.update(sig_updates)
-            if len(_SIG_CACHE) > len(runs) + 64:
+            if not partial and len(_SIG_CACHE) > len(runs) + 64:
                 for gone in _SIG_CACHE.keys() - by_id.keys():
                     del _SIG_CACHE[gone]
     now = time.monotonic()
@@ -271,20 +278,55 @@ def attach(runs, runs_dir, orc_repo, owns_native_app, row_versions=None, github=
         (repo, RUNTIME_COMMIT if orc_root is not None and repo == orc_root else None)
         for repo in groups
     }
-    with LOCK:
-        for gone in [k for k in _REPO_SIG_MEMO if k not in active_keys]:
-            del _REPO_SIG_MEMO[gone]
-        for gone in [
-            k for k, entry in CACHE.items()
-            if k not in active_keys and not entry.get("pending")
-            and now - entry.get("at", 0) >= 2 * REFRESH_SECONDS
-        ]:
-            del CACHE[gone]
+    if not partial:
+        with LOCK:
+            for gone in [k for k in _REPO_SIG_MEMO if k not in active_keys]:
+                del _REPO_SIG_MEMO[gone]
+            for gone in [
+                k for k, entry in CACHE.items()
+                if k not in active_keys and not entry.get("pending")
+                and now - entry.get("at", 0) >= 2 * REFRESH_SECONDS
+            ]:
+                del CACHE[gone]
     for repo in sorted(groups, key=lambda item: latest[item], reverse=True):
         entries = groups[repo]
         runtime = RUNTIME_COMMIT if orc_root is not None and repo == orc_root else None
         key = (repo, runtime)
         sig_by_rid = {rid: sig_entry for rid, _, _, sig_entry in entries}
+        if partial:
+            submit_args = None
+            with LOCK:
+                cached = CACHE.setdefault(key, {"at": 0, "signature": None, "sig_by_rid": {}, "result": {}, "pending": False})
+                cached_by_rid = cached.get("sig_by_rid")
+                if cached_by_rid is None:
+                    cached_by_rid = {entry[0]: entry for entry in (cached.get("signature") or ())}
+                exact = all(cached_by_rid.get(rid) == sig_entry for rid, sig_entry in sig_by_rid.items())
+                fresh = exact and now - cached["at"] < REFRESH_SECONDS
+                result = cached["result"] if now - cached["at"] < 2 * REFRESH_SECONDS else {}
+                if not fresh and not cached["pending"]:
+                    cached["pending"] = True
+                    submit_args = (
+                        refresh, key,
+                        [(rid, dict(meta), run_dir) for rid, meta, run_dir, _ in entries],
+                        tuple(sorted(sig_by_rid.values())), github, True, sig_by_rid,
+                    )
+            if submit_args is not None:
+                POOL.submit(*submit_args)
+            if exact:
+                if result:
+                    for rid, _, _, _ in entries:
+                        if rid in result:
+                            by_id[rid]["meta"]["deliveryStatus"] = result[rid]
+                continue
+            same_head = lambda entry: entry[:3] + entry[4:5]
+            for rid, sig_entry in sig_by_rid.items():
+                prev_entry = cached_by_rid.get(rid)
+                if prev_entry == sig_entry:
+                    if rid in result:
+                        by_id[rid]["meta"]["deliveryStatus"] = result[rid]
+                elif rid in result and prev_entry is not None and same_head(prev_entry) == same_head(sig_entry):
+                    by_id[rid]["meta"]["deliveryStatus"] = {**result[rid], "checking": True}
+            continue
         with LOCK:
             memo = _REPO_SIG_MEMO.get(key)
             signature = memo["signature"] if memo is not None and memo["by_rid"] == sig_by_rid else None
@@ -292,8 +334,9 @@ def attach(runs, runs_dir, orc_repo, owns_native_app, row_versions=None, github=
             signature = tuple(sorted(sig_by_rid.values()))
             with LOCK:
                 _REPO_SIG_MEMO[key] = {"by_rid": sig_by_rid, "signature": signature}
+        submit_args = None
         with LOCK:
-            cached = CACHE.setdefault(key, {"at": 0, "signature": None, "result": {}, "pending": False})
+            cached = CACHE.setdefault(key, {"at": 0, "signature": None, "sig_by_rid": {}, "result": {}, "pending": False})
             exact = cached["signature"] == signature
             fresh = exact and now - cached["at"] < REFRESH_SECONDS
             # A repository refresh must not blink every badge or hide unrelated runs.
@@ -303,8 +346,13 @@ def attach(runs, runs_dir, orc_repo, owns_native_app, row_versions=None, github=
                 cached["pending"] = True
                 # The refresh outlives this scan, whose rows the caller goes
                 # on to write into, so it reads copies taken here.
-                POOL.submit(refresh, key, [(rid, dict(meta), run_dir) for rid, meta, run_dir, _ in entries], signature,
-                            github)
+                submit_args = (
+                    refresh, key,
+                    [(rid, dict(meta), run_dir) for rid, meta, run_dir, _ in entries],
+                    signature, github,
+                )
+        if submit_args is not None:
+            POOL.submit(*submit_args)
         if exact:
             if result:
                 for rid, _, _, _ in entries:
@@ -326,17 +374,48 @@ def attach(runs, runs_dir, orc_repo, owns_native_app, row_versions=None, github=
                 by_id[entry[0]]["meta"]["deliveryStatus"] = {**result[entry[0]], "checking": True}
 
 
-def refresh(key, entries, signature, github=True):
+def refresh(key, entries, signature, github=True, partial=False, sig_by_rid=None):
+    global _CACHE_GEN
     try:
         result = observe(key[0], entries, key[1], github)
     except Exception:
         result = {}
     with LOCK:
+        entry = CACHE.setdefault(key, {"at": 0, "signature": None, "sig_by_rid": {}, "result": {}, "pending": False})
+        before = entry["result"]
         if not github:
             # Unread from GitHub, a run keeps the deployment and PR it last had.
-            before = CACHE[key]["result"]
             for run_id, state in result.items():
                 kept = {name: before[run_id][name] for name in ("live", "prUrl")
                         if name not in state and name in before.get(run_id, {})}
                 state.update(kept, **({"pushed": True} if "live" in kept else {}))
-        CACHE[key].update(at=time.monotonic(), signature=signature, result=result, pending=False)
+        if partial:
+            merged_result = dict(before)
+            for rid, _, _ in entries:
+                if rid in result:
+                    merged_result[rid] = result[rid]
+                else:
+                    merged_result.pop(rid, None)
+            merged_sig_by_rid = dict(
+                entry.get("sig_by_rid")
+                or {item[0]: item for item in (entry.get("signature") or ())}
+            )
+            if sig_by_rid:
+                merged_sig_by_rid.update(sig_by_rid)
+            entry.update(
+                at=time.monotonic(),
+                signature=tuple(sorted(merged_sig_by_rid.values())),
+                sig_by_rid=merged_sig_by_rid,
+                result=merged_result,
+                pending=False,
+            )
+        else:
+            next_by_rid = {item[0]: item for item in (signature or ())}
+            entry.update(
+                at=time.monotonic(),
+                signature=signature,
+                sig_by_rid=next_by_rid,
+                result=result,
+                pending=False,
+            )
+            _CACHE_GEN += 1

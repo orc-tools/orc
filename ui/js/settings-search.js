@@ -9,7 +9,7 @@ import { modelLabel, prPushActionLabel, prPushActions } from './run-presentation
 import { offersPermissionSwitch, permissionPreference, QA_CHAT_EFFORTS, qaChatChoice } from './launch-options.js';
 import { paintedFunMode, savedFunMode } from './fun-modes.js';
 import { animationsOff, factoryVisualsEnabled } from './motion.js';
-import { sendOffsEnabled } from './send-offs.js';
+import { sendOffsEnabled } from './send-offs-state.js';
 import { automuteDuringMeetings, quietNow } from './quiet.js';
 import {
   SETTINGS_TABS,

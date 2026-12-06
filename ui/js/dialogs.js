@@ -1,9 +1,10 @@
 // orc-ui: Confirm / queue / worktree dialogs raised from the run list and Run Control.
 
 import { ncSwitchProject, refresh, reflectRunChange } from './panel-navigation.js';
+import { isStyleLoaded, loadStyles } from './lazy-css.js';
 import { $, announce, esc, nativeInput, presentRun, runs, setRuns, showToast, stateText, toast } from './core.js';
 import { focusControl, renderList } from './filters.js';
-import { evalsPickOffer, evalsPickOfferHtml, evalsPickWinnerHtml } from './evals-panel.js';
+import { evalsPickOffer, evalsPickOfferHtml, evalsPickWinnerHtml } from './evals-state.js';
 import { playingScene } from './page-scene.js';
 import { attachPathComplete } from './path-complete.js';
 import { agentWorking } from './run-presentation.js';
@@ -447,9 +448,15 @@ export function openAddProject(path = '') {
   $('add-project-browse').disabled = false;
   $('add-project-browse').hidden = !addProjectFolderPicker();
   renderAddProjectClone();
-  addProjectDialog.show();
-  $('add-project-input').focus();
   const mine = ++addProjectOpening;
+  const showDialog = () => {
+    addProjectDialog.show();
+    $('add-project-input').focus();
+  };
+  if (isStyleLoaded('/settings.css')) showDialog();
+  else loadStyles(['/settings.css']).then(() => {
+    if (mine === addProjectOpening) showDialog();
+  });
   fetch('/api/github-repos').then(res => (res.ok ? res.json() : null)).catch(() => null).then(body => {
     if (mine !== addProjectOpening) return;
     addProjectGithub = body?.available ? { cloneDir: body.cloneDir || '' } : null;

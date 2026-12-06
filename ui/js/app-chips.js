@@ -8,8 +8,9 @@ import { refresh } from './panel-navigation.js';
 import { announce, esc, externalAppHref, isDone } from './core.js';
 import { bindContextMenu, hideContextMenu, placeContextMenu } from './context-menu.js';
 import { requestWorktreeApp, worktreeAppHealth } from './control.js';
-import { MCP_KEY, mcpTabAvailable } from './mcp-tab.js';
-import { runLogsHref } from './server-logs.js';
+import { MCP_KEY, mcpTabAvailable } from './mcp-state.js';
+
+const runLogsHref = runId => `#servers/logs/run/${encodeURIComponent(runId)}`;
 
 const ICON = 'width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
 const OPEN_APP_MARK = `<svg ${ICON}><path d="M7 17 17 7M8 7h9v9"/></svg>`;

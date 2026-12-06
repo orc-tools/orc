@@ -771,6 +771,7 @@ versionPanel?.addEventListener('click', linkSyncClick);
 window.addEventListener('orc-plugin-status', linkRenderVersionWarning);
 window.addEventListener('orc-desktop-update', linkRenderVersionWarning);
 window.addEventListener('orc-cli-compat', linkRenderVersionWarning);
+linkRenderVersionWarning();
 document.addEventListener('keydown', event => {
   if (event.key !== 'Escape' || !versionPanel || versionPanel.hidden) return;
   event.stopPropagation();

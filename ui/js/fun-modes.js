@@ -153,11 +153,22 @@ function paintFunMode(name) {
   window.dispatchEvent(new Event('orc-theme-painted'));
 }
 
+// A view mode such as Focus mode can hold one theme painted over the saved
+// one. Every paint below resolves to it, so the host's theme, another window
+// or a preview cannot paint over it, and nothing is saved; null lets go and
+// paints the saved theme again.
+let heldName = null;
+export const heldFunMode = () => heldName;
+export function holdFunMode(name) {
+  heldName = name ? normalize(name) : null;
+  return previewFunMode(heldName || savedFunMode());
+}
+
 // Preview must not publish a host or cross-window preference. A theme still
 // loading keeps the current one painted until it is ready, and only the
 // latest preview paints.
 export function previewFunMode(name) {
-  name = normalize(name);
+  name = normalize(heldName || name);
   const ticket = ++previewTicket;
   let loading = null;
   try { loading = themeLoader?.(name) || null; } catch {}
@@ -180,7 +191,8 @@ export function previewFunMode(name) {
 // Commits a picked theme over whatever the preview painted.
 export function chooseFunMode(name, startName) {
   name = normalize(name);
-  if (name === startName) return previewFunMode(startName);
+  // While a theme is held the painted one says nothing about the saved one.
+  if (name === startName && !heldName) return previewFunMode(startName);
   const painted = previewFunMode(name);
   try { localStorage.setItem('orcFunMode', name); } catch {}
   funModeSaved();
@@ -311,7 +323,7 @@ export function defineFunMode({
 
   function set(on) {
     on = Boolean(on);
-    render(on);
+    if (!heldName) render(on);
     try {
       if (on) localStorage.setItem(storageKey, 'on');
       else localStorage.removeItem(storageKey);

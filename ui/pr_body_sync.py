@@ -341,9 +341,17 @@ def attach(runs, runs_dir):
     and one whose screenshots predate UI commits on its branch as
     `shotsStale`."""
     for run in runs:
-        meta = run.get("meta") or {}
-        meta.pop("prBody", None)
-        meta.pop("shotsStale", None)
+        meta = run.get("meta")
+        if not isinstance(meta, dict):
+            continue
+        if "prBody" in meta:
+            meta.pop("prBody", None)
+        if "shotsStale" in meta:
+            meta.pop("shotsStale", None)
+        if (meta.get("remote") or meta.get("prState") == "closed"
+                or meta.get("delivery") is not None
+                or not (meta.get("prUrl") or meta.get("prUrls") or meta.get("source") == "pr")):
+            continue
         folder = os.path.join(runs_dir, run.get("id") or "")
         for field, read in (("prBody", state), ("shotsStale", shots_freshness.state)):
             try:

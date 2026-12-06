@@ -11,9 +11,23 @@ import { bindControlTasks } from './control-tasks.js';
 import { reducedMotion } from './motion.js';
 import { MENTION_PAD, runMentionsIn } from './run-refs.js';
 import { modelLabel, runPauseActions, tasksRunning } from './run-presentation.js';
-import { rescueSectionHtml, bindRunRescue } from './run-rescue.js';
-import { mountWaterfall, waterfallSectionHtml } from './waterfall.js';
+import { canRescueRun } from './run-rescue-state.js';
+import { loadStyles } from './lazy-css.js';
 import { costTokens, costUsd } from './waterfall-model.js';
+let controlRenderGen = 0;
+function waterfallSectionHtml(run) {
+  return `<section class="control-group" id="control-group-waterfall" aria-labelledby="control-waterfall-title">
+  <fieldset class="settings-fieldset control-section wf" data-waterfall-run="${esc(run.id)}">
+    <legend class="settings-label"><h4 id="control-waterfall-title" tabindex="-1">Waterfall</h4></legend>
+    <div class="wf-head">
+      <p class="wf-sub">What this run did, step by step, by the time the agent spent working.</p>
+      <ul class="wf-legend" data-wf-legend></ul>
+    </div>
+    <p class="control-status-line" data-wf-status role="status"></p>
+    <div data-wf-body></div>
+  </fieldset>
+  </section>`;
+}
 export const STATUS_VALUES = ['running', 'escalated', 'complete', 'merged', 'cancelled'];
 const CONTROL_DECISIONS_MAX = 40;
 const CONTROL_COST_MAX = 64;
@@ -334,6 +348,8 @@ export function renderControlCenter(run, scrollTop = readScroll(run.id + '/' + C
   const sessionFailed = !!(sessionWarning || sessionOperation?.error);
   const link = `#${encodeURIComponent(run.id)}/${CONTROL_KEY}`;
   const menuOpen = controlMenuOpen === run.id;
+  const renderGen = ++controlRenderGen;
+  const rescueSlotHtml = canRescueRun(meta) ? '<div data-run-rescue-slot></div>' : '';
   c.innerHTML = `<article class="control-center" aria-labelledby="control-title" data-run-state="${esc(state.key)}" style="--cp-state: ${esc(state.color)}"${waterfallShown ? '' : ' data-fresh'}>
     <div class="cc-frame">
     <nav class="cc-menu" aria-label="Run Control sections">
@@ -355,7 +371,7 @@ export function renderControlCenter(run, scrollTop = readScroll(run.id + '/' + C
     <section class="control-group" id="control-group-runtime" aria-labelledby="control-runtime-title">
       <h4 id="control-runtime-title" tabindex="-1">Runtime</h4>
       <div class="control-modules">
-    ${rescueSectionHtml(run)}
+    ${rescueSlotHtml}
     ${resumable ? `<fieldset class="settings-fieldset control-section"${sessionFailed ? ' data-lamp="error"' : ''}>
       <legend class="settings-label"><h5>Session</h5></legend>
       <orc-accordion class="control-advanced" id="control-session-title" label="Advanced" heading-level="6"${sessionFailed ? ' open' : ''}>
@@ -481,8 +497,15 @@ export function renderControlCenter(run, scrollTop = readScroll(run.id + '/' + C
   // Doing this the other way round overwrites that scroll with the stale
   // saved position (0 on first visit).
   c.scrollTop = scrollTop;
-  bindControlCenter(run);
-  mountWaterfall(run, c.querySelector('[data-waterfall-run]'), { fresh: !waterfallShown });
+  bindControlCenter(run, renderGen);
+  const wfHost = c.querySelector('[data-waterfall-run]');
+  if (wfHost) {
+    Promise.all([import('./waterfall.js'), loadStyles(['/waterfall.css'])]).then(([mod]) => {
+      if (renderGen === controlRenderGen && wfHost.isConnected) {
+        mod.mountWaterfall(run, wfHost, { fresh: !waterfallShown });
+      }
+    }).catch(() => {});
+  }
 }
 
 // The Status module opens on the run's state as the header and sidebar give
@@ -695,12 +718,19 @@ async function postSessionAction(id, action, button) {
   if (action !== 'open') await controlRefresh(id, 'control-session-title');
 }
 
-function bindControlCenter(run) {
+function bindControlCenter(run, renderGen) {
   const c = $('content'), id = run.id, meta = run.meta || {};
   c.querySelectorAll('[data-run-pause]').forEach(button => {
     button.addEventListener('click', () => changeRunPause(id, button.dataset.runPause));
   });
-  bindRunRescue(run, c, () => controlRefresh(id, 'control-rescue-title'));
+  const rescueSlot = c.querySelector('[data-run-rescue-slot]');
+  if (rescueSlot) {
+    import('./run-rescue.js').then(mod => {
+      if (renderGen !== controlRenderGen || !rescueSlot.isConnected) return;
+      rescueSlot.outerHTML = mod.rescueSectionHtml(run);
+      mod.bindRunRescue(run, c, () => controlRefresh(id, 'control-rescue-title'));
+    }).catch(() => {});
+  }
   bindControlTasks(run, c.querySelector('[data-control-tasks]'), isReadOnlyRun(meta) || isDone(meta) || ['cancelled', 'merging'].includes(meta.status) || meta.route === 'local-review');
   const sectionLinks = [...c.querySelectorAll('[data-control-section-link]')];
   const groups = sectionLinks.map(link => $(`control-group-${link.dataset.controlSectionLink}`)).filter(Boolean);

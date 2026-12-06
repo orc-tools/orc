@@ -1182,6 +1182,10 @@
         "what": "On <html> while the sidebar is collapsed to its 44px strip on a wide window"
       },
       {
+        "name": "data-focus-mode",
+        "what": "On <html> while Focus mode shows a run's chat and pull request in Basics, with the sidebar folded"
+      },
+      {
         "name": "data-orc-shot",
         "what": "On <html> while Orc's own screenshots are taken; hold animations still"
       },

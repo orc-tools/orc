@@ -23,7 +23,7 @@ EXIT_FULL_SUITE = 3
 SELECTION_FILE = 'tests/selection.json'
 TEST_GLOBS = {
     'python': ['tests/test_*.py'],
-    'javascript': ['tests/test-*.js', 'tests/test-*.mjs', '*/devd/test/*.test.ts'],
+    'javascript': ['tests/test-*.js', 'tests/test-*.mjs'],
     'shell': ['hooks/*.test.sh'],
     'browser': ['tests/e2e/*.spec.js'],
 }

@@ -10,6 +10,7 @@ import { subscribeModelCatalog } from './model-catalog.js';
 import { trackUsage } from './usage-tracking.js';
 import { modelRacks } from './orchestrate-catalogue.js';
 import { launchPresetList, presetAvailability } from './orchestrate-routes.js';
+import { loadStyles } from './lazy-css.js';
 
 const RULES = '/api/orchestrate/rules';
 // The board and the presets row repaint on this.
@@ -229,7 +230,11 @@ export function activateOrchestrate() {
   const controller = new AbortController();
   mounted = { slot, controller };
   const { signal } = controller;
-  Promise.all([import('./orchestrate-board.js'), import('./orchestrate-presets.js')]).then(([boardModule, presetsModule]) => {
+  Promise.all([
+    import('./orchestrate-board.js'),
+    import('./orchestrate-presets.js'),
+    loadStyles(['/orchestrate.css']),
+  ]).then(([boardModule, presetsModule]) => {
     if (signal.aborted) return;
     slot.innerHTML = '<div data-orchestrate-presets></div><div data-orchestrate-board></div>';
     const options = { signal, loadRules, saveRules, changed: RULES_CHANGED };

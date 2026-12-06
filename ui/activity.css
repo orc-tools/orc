@@ -55,6 +55,11 @@
 .act-panel-head > orc-segmented { flex: none; }
 .act-panel h3 { margin: 0; color: var(--heading); font-size: 14px; line-height: 1.3; }
 .act-hint { margin: 2px 0 0; max-width: 62ch; color: var(--muted-strong); font-size: 11.5px; line-height: 1.5; }
+/* When you worked keeps the width; What it cost is a thin column beside it
+   once the page is wide enough (.act-wide, set from the page's own width,
+   which the sidebar changes and a media query cannot see). */
+.act-lead { display: grid; grid-template-columns: minmax(0, 1fr); align-items: stretch; }
+.act-wide .act-lead { grid-template-columns: minmax(0, 1fr) 296px; gap: 14px; }
 .act-split { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-items: stretch; }
 
 .act-legend { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 2px 2px; margin: -2px -6px 0 0; padding: 0; list-style: none; }
@@ -76,9 +81,37 @@
 .act-plot-empty, .act-empty { margin: 0; color: var(--muted-strong); font-size: 13px; }
 .act-plot-empty { padding: 28px 0 34px; }
 .act-empty { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; padding: 22px 16px; border: 1px solid var(--border); border-radius: 12px; }
+/* Before the first run: what Activity charts, and New conversation. The heading takes the panels' own size. */
+.act-first { align-items: flex-start; justify-content: space-between; gap: 12px 24px; padding: 18px 20px; }
+.act-first h3 { margin: 0; color: var(--heading); font-size: 14px; line-height: 1.3; }
+.act-first p { margin: 4px 0 0; max-width: 62ch; color: var(--muted-strong); font-size: 12.5px; line-height: 1.6; }
+.settings-btn-inline.act-first-start {
+  display: inline-flex; align-items: center; box-sizing: border-box; min-height: 32px; padding: 4px 12px; border-radius: 6px;
+  border-color: var(--accent); background: var(--accent); color: var(--bg); font-size: 13px; text-decoration: none; white-space: nowrap;
+}
+.settings-btn-inline.act-first-start:not(:disabled):hover { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 86%, var(--heading)); color: var(--bg); }
+@media (pointer: coarse) { .settings-btn-inline.act-first-start { min-height: 44px; } }
 .act-status { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin: 8px 0 0; color: var(--muted-strong); font-size: 11.5px; font-variant-numeric: tabular-nums; }
 .act-status:empty { display: none; }
 .act-status [data-error="true"] { color: var(--red-text); }
+
+/* What it cost. The total is a figure, so it takes the headline figures' size. */
+.act-costs { display: flex; flex-direction: column; }
+.act-cost-total { margin-top: 14px; color: var(--heading); font-size: 28px; font-weight: 700; line-height: 1.15; letter-spacing: -.01em; font-variant-numeric: tabular-nums; }
+.act-cost-foot { margin-top: 4px; color: var(--muted-strong); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.act-cost-group { margin: 14px 0 0; padding-top: 10px; border-top: 1px solid var(--act-line); color: var(--muted-strong); font-size: 11.5px; }
+.act-cost-list { margin: 4px 0 6px; padding: 0; list-style: none; }
+.act-cost-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; padding: 5px 0; font-size: 12px; }
+.act-cost-list span, .act-cost-top a span { overflow: hidden; color: var(--heading); text-overflow: ellipsis; white-space: nowrap; }
+.act-cost-list b, .act-cost-top b { color: var(--heading); font-weight: 600; font-variant-numeric: tabular-nums; }
+.act-cost-bar { grid-column: 1 / -1; height: 4px; border-radius: 2px; background: color-mix(in srgb, var(--heading) 7%, transparent); }
+.act-cost-bar i { display: block; height: 100%; min-width: 2px; border-radius: 2px; background: color-mix(in srgb, var(--accent) 70%, transparent); }
+.act-costs .act-status { margin-bottom: 8px; }
+/* The dearest run sits at the foot, level with the chart's dates. */
+.act-cost-top { margin-top: auto; padding-top: 10px; border-top: 1px solid var(--act-line); font-size: 12px; }
+.act-cost-top .act-cost-group { margin: 0 0 2px; padding: 0; border: 0; }
+.act-cost-top a { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; border-radius: 4px; color: inherit; text-decoration: none; }
+.act-cost-top a:hover span { text-decoration: underline; }
 
 /* When you worked. The ring in the surface colour keeps overlapping runs apart. */
 .act-weekend { fill: color-mix(in srgb, var(--heading) 3%, transparent); }

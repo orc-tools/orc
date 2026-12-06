@@ -15,7 +15,7 @@ import { renderedRunTabs } from './artifact.js';
 import { buildSettingsIndex, openSettingItem, searchSettingsIndex } from './settings-search.js';
 import { PALETTE_INSIDE_ROWS, contentQuery, contentResult, insideHeading, insideHits, nextInsideHits, moreText, onContentResults, whereText } from './run-content-search.js';
 import { animationsOff, onReducedMotionChange, setAnimationsOff, systemReducedMotion } from './motion.js';
-import { openYearInReview } from './secondary-screens.js';
+import { openYearInReview, skillsCommands } from './secondary-screens.js';
 import { openFeedback } from './feedback.js';
 import { focusSettingsHeading } from './settings.js';
 import { requestSettingsSpotlight } from './settings-state.js';
@@ -25,7 +25,7 @@ import { currentMuteSoundRow, saveSoundsEnabled } from './sound-mute.js';
 import { trackUsage } from './usage-tracking.js';
 import { shortcutHint, shortcutMatches } from './shortcuts.js';
 import { configurablePlugins, pluginCommands } from './app-plugins.js';
-import { skillsCommands } from './skills-manager.js';
+import { focusModeOn, setFocusMode } from './focus-mode.js';
 import { requestPluginGitInstall } from './plugin-settings.js';
 import { downloadPrivatePlugin, formatBytes, revealInFinder } from './finder.js';
 import {
@@ -928,8 +928,9 @@ function openCurrentPageInBrowser() {
     };
     const rows = [
       { label: 'Show or hide the terminal', shortcut: 'terminal', needs: 'orcToggleTerminal', keywords: ['terminal', 'shell', 'console'], action: call('orcToggleTerminal') },
-      { label: 'Show or hide the side panel', shortcut: 'side-panel', needs: 'orcToggleDiff', sub: 'The run’s diff and pull request', keywords: ['side panel', 'diff', 'changes', 'pull request'], action: call('orcToggleDiff') },
+      { label: 'Show or hide the side panel', shortcut: 'side-panel', needs: 'orcToggleDiff', sub: 'The run’s diff and pull request', keywords: ['side panel', 'diff', 'changes', 'pull request'], action: call('orcToggleDiff', { sidePanelOnly: true }) },
       { label: 'Choose a model', shortcut: 'model-picker', needs: 'orcOpenModelPicker', keywords: ['model', 'model picker'], action: call('orcOpenModelPicker') },
+      { label: 'Switch between Plan and Build', shortcut: 'build-mode', needs: 'orcToggleBuildMode', keywords: ['plan', 'build', 'build mode', 'plan first', 'build now', 'toggle mode'], action: inComposer('orcToggleBuildMode', 'Plan / Build mode') },
       { label: 'Turn Fast mode on or off', shortcut: 'fast-mode', needs: 'orcRunFastModeShortcut', keywords: ['fast mode', 'toggle fast'], action: inComposer('orcRunFastModeShortcut', 'Fast mode') },
       { label: 'Raise the effort', shortcut: 'effort-up', needs: 'orcStepEffort', keywords: ['effort', 'more effort', 'thinking'], action: inComposer('orcStepEffort', 'Effort', 1) },
       { label: 'Lower the effort', shortcut: 'effort-down', needs: 'orcStepEffort', keywords: ['effort', 'less effort', 'thinking'], action: inComposer('orcStepEffort', 'Effort', -1) },
@@ -956,6 +957,14 @@ function openCurrentPageInBrowser() {
     cmds.push({ label: 'New conversation', shortcut: 'new-conversation', action: () => { location.hash = 'new'; closePalette(); } });
     cmds.push({ label: 'Open merge queue', action: () => openQueueCommand() });
     cmds.push({ label: 'Clear merge queue', action: () => openQueueCommand(true) });
+    const focusOn = focusModeOn();
+    cmds.push({
+      label: focusOn ? 'Turn off Focus mode' : 'Turn on Focus mode',
+      sub: focusOn ? 'Bring back your theme and sidebar' : 'Just the chat and pull request, in Basics with your accent',
+      keywords: ['Toggle Focus mode', 'zen mode', 'distraction free', 'quiet', 'minimal'],
+      track: 'Focus mode',
+      action: () => { closePalette(); setFocusMode(!focusOn); },
+    });
     cmds.push({ label: 'Toggle dark mode…', sub: 'Preview each mode as you move', keywords: ['light mode'], action: openThemeModeTier });
     const animationsAreOff = animationsOff();
     cmds.push({
@@ -975,13 +984,15 @@ function openCurrentPageInBrowser() {
       action: () => { closePalette(); muteSoundCommand(muteRow.label === 'Mute sound'); },
     });
     const installed = pickableFunModes();
-    if (installed.length) cmds.push({ label: 'Toggle theme…', sub: 'Preview each fun mode as you move', action: openFunThemeTier });
+    // Focus mode holds Basics, so a theme pick leaves it first to show the pick.
+    const leavingFocus = row => (focusOn && row.action ? { ...row, action: () => { setFocusMode(false); row.action(); } } : row);
+    if (installed.length) cmds.push(leavingFocus({ label: 'Toggle theme…', sub: 'Preview each fun mode as you move', action: openFunThemeTier }));
     cmds.push({ label: 'Browse themes', sub: 'Install and manage themes in Settings', action: () => { location.hash = 'settings/visuals'; closePalette(); } });
-    cmds.push(defaultThemeRow());
-    for (const mode of installed) cmds.push({
+    cmds.push(leavingFocus(defaultThemeRow()));
+    for (const mode of installed) cmds.push(leavingFocus({
       label: `Use ${mode.label} theme`, sub: mode.blurb,
       action: mode.name === 'basics' ? openBasicsAccentTier : () => { chooseFunMode(mode.name, paintedFunMode()); closePalette(); },
-    });
+    }));
     cmds.push({
       label: 'Give feedback…', sub: 'Send a note or screenshots to Orc’s maker', track: 'Give feedback',
       keywords: ['feedback', 'bug', 'report', 'suggestion', 'idea', 'contact'],
@@ -1058,7 +1069,8 @@ function openCurrentPageInBrowser() {
     }));
   }
   function defaultThemeRow() {
-    const on = paintedFunMode();
+    // Under Focus mode's Basics, the theme to leave is the saved one.
+    const on = focusModeOn() ? savedFunMode() : paintedFunMode();
     if (on === defaultTheme()) return { label: 'Use default theme', sub: 'Already using the default', disabled: true };
     const label = pickableFunModes().find(mode => mode.name === on)?.label || on;
     return {

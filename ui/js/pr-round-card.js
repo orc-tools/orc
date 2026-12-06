@@ -1,6 +1,7 @@
 import { esc } from './core.js';
-import { rememberReviewCard, roundCards } from './pr-review-card.js';
-import { prPushButton, prPushPending, prRepliesPending, reviewRequestName, shotsStaleText } from './run-presentation.js';
+import { rememberReviewCard, roundCards, prRoundCardPending, registerPrRoundPush } from './pr-review-state.js';
+export { prRoundCardPending, repaintPrRoundCard } from './pr-review-state.js';
+import { prPushButton, prPushPending, reviewRequestName, shotsStaleText } from './run-presentation.js';
 import { pushPick, pushSplitHtml } from './push-split.js';
 
 // A PR feedback round finishes in Chat. Once the agent has acted on the
@@ -25,21 +26,6 @@ const STATUS = {
   decision: { label: 'Needs your decision', tone: 'warn' },
 };
 
-// The round waits at its gate for the click. While the agent is still writing
-// the round (running before it opens the gate) there is nothing to click yet;
-// once the click sent the push, the card stays to show it under way.
-export function prRoundCardPending(run) {
-  const meta = run?.meta;
-  if (!meta || !(run.files || []).some(file => file.path === REPLIES_FILE)) return false;
-  const entry = roundCards.get(run.id);
-  if (entry?.pushing) return true;
-  // Pushed with its replies: Chat's Pushed line takes over at once, before the
-  // refreshed run says so.
-  if (entry?.landed && entry.landed === (meta.prFeedback?.commit ?? null)) return false;
-  return (prPushPending(meta) || prRepliesPending(meta))
-    && (meta.status === 'awaiting-gate' || (meta.status === 'running' && !!entry?.sent));
-}
-
 // Chat sends the click's request and reports it here, so the button reads
 // Pushing… (dimmed, ignoring clicks) while it is out, and the card goes once
 // it lands. `state` is 'sending', then 'done' or 'failed'; `postReplies` and
@@ -63,11 +49,7 @@ export function notePrRoundPush(run, state, { postReplies: picked, requestReview
   }
   entry.repaint?.();
 }
-
-// Redraws `runId`'s card, if it shows, after a pick from its push menu.
-export function repaintPrRoundCard(runId) {
-  roundCards.get(runId)?.repaint?.();
-}
+registerPrRoundPush(notePrRoundPush);
 
 function roundKey(run) {
   const feedback = run.meta.prFeedback || {};

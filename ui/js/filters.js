@@ -14,8 +14,7 @@ import { unpushedMainHtml, watchRepoSync } from './repo-sync.js';
 import { externalReviewAuthor, groupCountsLabel, groupWaitLabel, groupStepOf, isExternalReview, isLocalReviewRun, isOrchestrationWorker, isPlanGroupRoot, isPlanningRun, isPlanRevealPending, isPlanTabHidden, openManualSteps, pairedBuildOf, shownManualSteps, planStartingSince, presentRun, runNoteLabel, stateText } from './run-presentation.js';
 import { waitForPaneClosed } from './session-close.js';
 import { shortcutMatches } from './shortcuts.js';
-import { playSettle, playSettleRow, playUnsettle } from './settle-scenes.js';
-import { flushManualSteps } from './manual-steps.js';
+import { flushManualSteps } from './manual-steps-state.js';
 import { paintedFunMode } from './fun-modes.js';
 import { mountRunRowSlot, mountSidebarHeadSlot, themeComponent } from './theme-components.js';
 import { SIDEBAR_INSIDE_ROWS, contentQuery, contentResult, insideHeading, insideHits, nextInsideHits, moreText, onContentResults, whereHtml } from './run-content-search.js';
@@ -497,6 +496,9 @@ async function requestSettledState(data) {
   if (JSON.stringify(next) === JSON.stringify(settledAt)) return false;
   settledAt = next;
   try { localStorage.setItem(SETTLED_RUNS_KEY, JSON.stringify(settledAt)); } catch (e) {}
+  if (typeof document !== 'undefined' && typeof document.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+    document.dispatchEvent(new CustomEvent('orc:settled-changed'));
+  }
   return true;
 }
 async function importSettledRuns() {
@@ -554,6 +556,7 @@ async function undoLastSettle() {
   const entry = settleUndoStack.pop();
   const run = entry && runs.find(r => r.id === entry.id);
   if (!run) return;
+  const { playUnsettle } = await import('./settle-scenes.js');
   const unsettled = await playUnsettle(async () => {
     if (!await toggleSettledRun(run.id, false)) return false;
     for (const also of entry.children) {
@@ -606,16 +609,55 @@ async function branchUnchanged(id) {
   const data = response?.ok ? await response.json().catch(() => null) : null;
   return data?.changes === false;
 }
-// Resolves 'run' or 'all' for the two Settle buttons; Cancel, Escape and any other close resolve null.
-function confirmSettle(title, stateLabel, childCount) {
-  const dialog = $('settle-confirm-dialog');
+// Whether settling this run (or its companions / unsettled children) would
+// stop a command running in a terminal. When Orc can't tell, it still warns.
+async function activeTerminals(run, workers = [], offered = []) {
+  if (run.meta?.remote) return { run: false, child: false };
+  const also = [...workers, ...offered].filter(c => !c.meta?.remote).map(c => c.id);
+  const query = also.length ? `?also=${encodeURIComponent(also.join(','))}` : '';
+  const response = await fetch(`/api/runs/${encodeURIComponent(run.id)}/active-terminals${query}`).catch(() => null);
+  const data = response?.ok ? await response.json().catch(() => null) : null;
+  if (!data || typeof data.busy !== 'boolean') return { run: true, child: false };
+  if (!data.busy) return { run: false, child: false };
+  const offeredIds = new Set(offered.map(c => c.id));
+  const busyIds = Array.isArray(data.runIds) ? data.runIds : [];
+  const child = busyIds.some(id => offeredIds.has(id));
+  const runBusy = !busyIds.length || busyIds.some(id => !offeredIds.has(id));
+  return { run: runBusy, child };
+}
+function settleConfirmReason(stateLabel, childCount, { activeTerminal = false, childActiveTerminal = false } = {}) {
   const children = childCount === 1 ? "1 child run that isn't settled" : `${childCount} child runs that aren't settled`;
+  if (!activeTerminal && !childActiveTerminal) {
+    return !childCount ? `isn't done (${stateLabel}). Settle it anyway?`
+      : stateLabel ? `isn't done (${stateLabel}) and has ${children}. Settle it anyway?`
+      : `has ${children}. Settle them with it?`;
+  }
+  if (activeTerminal) {
+    if (!childCount) {
+      return stateLabel
+        ? `isn't done (${stateLabel}) and has an active terminal running, which settling will stop. Settle it anyway?`
+        : 'has an active terminal running, which settling will stop. Settle it anyway?';
+    }
+    return stateLabel
+      ? `isn't done (${stateLabel}), has ${children}, and has an active terminal running, which settling will stop. Settle it anyway?`
+      : `has ${children} and an active terminal running, which settling will stop. Settle it anyway?`;
+  }
+  return stateLabel
+    ? `isn't done (${stateLabel}) and has ${children} (one with an active terminal running, which settling will stop). Settle it anyway?`
+    : `has ${children} (one with an active terminal running, which settling will stop). Settle them with it?`;
+}
+// Resolves 'run' or 'all' for the two Settle buttons; Cancel, Escape and any other close resolve null.
+function confirmSettle(title, stateLabel, childCount, { activeTerminal = false, childActiveTerminal = false } = {}) {
+  const dialog = $('settle-confirm-dialog');
   $('settle-confirm-name').textContent = title;
-  $('settle-confirm-reason').textContent = !childCount ? `isn't done (${stateLabel}). Settle it anyway?`
-    : stateLabel ? `isn't done (${stateLabel}) and has ${children}. Settle it anyway?`
-    : `has ${children}. Settle them with it?`;
+  $('settle-confirm-reason').textContent = settleConfirmReason(stateLabel, childCount, {
+    activeTerminal,
+    childActiveTerminal,
+  });
   $('settle-confirm-ok').textContent = childCount ? 'Just this run' : 'Settle';
+  $('settle-confirm-ok').classList.toggle('danger', activeTerminal);
   $('settle-confirm-all').hidden = !childCount;
+  $('settle-confirm-all').classList.toggle('danger', activeTerminal || childActiveTerminal);
   return new Promise(resolve => {
     let choice = null;
     $('settle-confirm-ok').onclick = () => { choice = 'run'; dialog.close(); };
@@ -636,12 +678,21 @@ async function settleRun(id, settled = true, { stepsTicked = false } = {}) {
     return showStepsLeft(run.id, stepsWarningText(openSteps));
   }
   const { state, unfinished: notDone } = presentRun(run);
-  const unfinished = settled && notDone && !(state.key === 'idle' && await branchUnchanged(run.id));
   // A step's run under its plan settles its own runs with it, as a top-level run does.
   const { workers, offered } = settled && (!run.meta?.parentRunId || groupStepOf(run.meta, run.id) !== null)
     ? unsettledDescendants(run) : { workers: [], offered: [] };
-  const choice = settled && (unfinished || offered.length)
-    ? await confirmSettle(title, unfinished ? state.label : '', offered.length) : 'run';
+  const [unchanged, terminalBusy] = settled
+    ? await Promise.all([
+      notDone && state.key === 'idle' ? branchUnchanged(run.id) : false,
+      activeTerminals(run, workers, offered),
+    ])
+    : [false, { run: false, child: false }];
+  const unfinished = settled && notDone && !unchanged;
+  const choice = settled && (unfinished || offered.length || terminalBusy.run)
+    ? await confirmSettle(title, unfinished ? state.label : '', offered.length, {
+      activeTerminal: terminalBusy.run,
+      childActiveTerminal: terminalBusy.child,
+    }) : 'run';
   if (!choice) return false;
   const plan = settled && !run.meta?.parentRunId && runs.find(r => r.id === run.meta?.planRunId);
   const planWasSettled = plan && isSettledByHand(plan.id);
@@ -701,6 +752,7 @@ export async function settleWithScene(id, { row = null, stepsTicked = false } = 
     if (allSettled) setSidebarOpen(false);
     location.hash = 'new';
   };
+  const { playSettle, playSettleRow } = await import('./settle-scenes.js');
   if (!row) return playSettle(settle, arrive);
   const saved = await playSettleRow(settle, row);
   if (saved && allSettled && viewingRun) arrive();
@@ -871,9 +923,11 @@ export function runProject(r) {
 }
 // ---- run row marks: project icon, harness, age ----
 // A project shows its favicon once /api/project-icon has served one. Until
-// then, and for good when it has none, a two-letter monogram stands in, so a
-// row never waits on an image and a missing favicon is asked about once.
+// then, and while it has none, a two-letter monogram stands in, so a row never
+// waits on an image. A favicon is asked about once, and again after Orc comes
+// back from a restart, when the first answer may have been the restart's.
 const projectIconState = new Map();   // project path -> 'loading' | 'ok' | 'none'
+const projectIconLabels = new Map();  // project path -> the name its monogram spells
 const projectIconUrl = path => `/api/project-icon?project=${encodeURIComponent(path)}`;
 // T3 Code's monogram palette: Tailwind 600 by day, 400 by night.
 const MONOGRAM_COLORS = [
@@ -912,6 +966,23 @@ function loadProjectIcon(path, label) {
   probe.onerror = () => projectIconState.set(path, 'none');
   probe.src = projectIconUrl(path);
 }
+// A favicon that loaded once can still fail in a new <img>, as while Orc
+// restarts. Its monogram stands in rather than an empty box. `error` does not
+// bubble, so this listens in the capture phase.
+if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+  document.addEventListener('error', event => {
+    const img = event.target;
+    if (!img?.matches?.('img.project-icon[data-project]')) return;
+    const path = img.dataset.project;
+    if (projectIconState.get(path) === 'ok') projectIconState.set(path, 'none');
+    img.outerHTML = projectMonogramHtml(projectIconLabels.get(path) || '', path);
+  }, true);
+  document.addEventListener('orc-viewer-reconnected', () => {
+    for (const [path, state] of projectIconState) {
+      if (state === 'none') loadProjectIcon(path, projectIconLabels.get(path) || '');
+    }
+  });
+}
 // A review run reads as a review at a glance, whatever project it checks.
 const REVIEW_ICON = '<span class="project-icon review-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7.5"/><path d="m21 21-4.6-4.6"/><path d="m7.8 11 2.2 2.2 4.2-4.4"/></svg></span>';
 // Someone else's PR: the arrow points in, at work that came from outside.
@@ -919,6 +990,7 @@ const EXTERNAL_REVIEW_ICON = '<span class="project-icon review-icon external-rev
 const EXTERNAL_REVIEW_TAG = '<span class="external-review-tag" title="A review of someone else\'s pull request. Its findings go to the author.">External</span>';
 export function projectIconHtml(path, label) {
   if (!path) return '<span class="project-icon project-folder" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg></span>';
+  projectIconLabels.set(path, label);
   const state = projectIconState.get(path);
   if (state === 'ok') return `<img class="project-icon" data-project="${esc(path)}" src="${esc(projectIconUrl(path))}" alt="">`;
   if (state === undefined) loadProjectIcon(path, label);
@@ -1517,18 +1589,40 @@ function restoreScrollAnchor(scroller, anchor) {
   const delta = target.getBoundingClientRect().top - anchor.top;
   if (Math.abs(delta) > 0.5) scroller.scrollTop += delta;
 }
+let lastSavedCollapsedGroupsJson = null;
+function saveCollapsedGroups() {
+  const nextJson = JSON.stringify(collapsedGroups);
+  if (lastSavedCollapsedGroupsJson === null) {
+    try { lastSavedCollapsedGroupsJson = localStorage.getItem('orcSidebarCollapsedGroups'); } catch {}
+  }
+  if (nextJson === lastSavedCollapsedGroupsJson) return;
+  lastSavedCollapsedGroupsJson = nextJson;
+  try { localStorage.setItem('orcSidebarCollapsedGroups', nextJson); } catch (e) {}
+}
+
 export function activateSidebarRun(id) {
   // A theme's own row draws the open state itself, so it needs the draw.
   const themedRows = typeof themeComponent === 'function' && themeComponent('runRow');
   const found = id && (typeof runById === 'function' ? runById(id) : runs.find(r => r.id === id));
   if (clearTransientRunWarnings() || listFollowsOpenRun || themedRows || !found) return false;
 
-  const rows = [...document.querySelectorAll('.run')];
-  const destination = rows.find(row => row.dataset.id === id);
+  const escapedId = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+    ? CSS.escape(id)
+    : String(id).replace(/"/g, '\\"');
+  const cachedEntry = rowDomCache.get(`main:${id}`) || rowDomCache.get(`settled:${id}`);
+  const destination = (cachedEntry?.el?.isConnected && cachedEntry.el)
+    || (typeof document.querySelector === 'function'
+      ? document.querySelector(`.run[data-id="${escapedId}"]`)
+      : [...document.querySelectorAll('.run')].find(el => el.dataset.id === id));
   const destinationLink = destination && destination.querySelector('.run-link');
   if (!destinationLink) return false;
 
-  rows.forEach(row => {
+  const activeRows = typeof document.querySelector === 'function'
+    ? document.querySelectorAll('.run.active')
+    : document.querySelectorAll('.run');
+  const rowsToUpdate = new Set(activeRows);
+  rowsToUpdate.add(destination);
+  rowsToUpdate.forEach(row => {
     const current = row === destination;
     const wasActive = row.classList?.contains?.('active');
     row.classList.toggle('active', current);
@@ -1544,7 +1638,7 @@ export function activateSidebarRun(id) {
     header.setAttribute('aria-expanded', 'true');
     header.parentElement.querySelector('.run-group-body').hidden = false;
     collapsedGroups[header.dataset.group] = false;
-    try { localStorage.setItem('orcSidebarCollapsedGroups', JSON.stringify(collapsedGroups)); } catch (e) {}
+    saveCollapsedGroups();
   }
   // The next full draw would otherwise read this run as newly opened and
   // open its group again after the reader closed it.
@@ -2300,7 +2394,7 @@ export function renderList({ trustRunRefs = false } = {}) {
         return `<section class="run-group" data-part="run-group">${head}<div class="run-group-body"${collapsed ? ' hidden' : ''}>${groupTrees.flat().map(entry => renderRun(entry)).join('')}</div></section>`;
       }).join('');
       writeList(groupsHtml + searchMoreHtml() + insideHtml() + shelf);
-      try { localStorage.setItem('orcSidebarCollapsedGroups', JSON.stringify(collapsedGroups)); } catch (e) {}
+      saveCollapsedGroups();
       watchRepoSync(drawnGroups.map(group => group.path), renderList);
     }
     if (typeof mountSidebarHeadSlot === 'function') {
@@ -2364,9 +2458,9 @@ export function renderList({ trustRunRefs = false } = {}) {
       el.setAttribute('aria-expanded', String(!collapsed));
       el.parentElement.querySelector('.run-group-body').hidden = collapsed;
       collapsedGroups[el.dataset.group] = collapsed;
-      try { localStorage.setItem('orcSidebarCollapsedGroups', JSON.stringify(collapsedGroups)); } catch (e) {}
+      saveCollapsedGroups();
       // A closed group drew no rows under a search, so opening it has to draw them.
-      if (q) renderList();
+      if (!collapsed || q) renderList();
     });
     restoreFocus(focus);
     return cleared;
@@ -2475,7 +2569,7 @@ export function renderList({ trustRunRefs = false } = {}) {
       const containsActive = group.trees.some(tree => tree.some(([r]) => r.id === activeId));
       if (searchChanged || (activeRunChanged && containsActive)) collapsedGroups[storageKey] = false;
       const collapsed = collapsedGroups[storageKey] === true;
-      const groupTrees = q && collapsed ? [] : pageOf(group.trees);
+      const groupTrees = collapsed ? [] : pageOf(group.trees);
       if (!groupTrees.length && !collapsed) continue;
       drawnGroups.push(group);
       liveGroupKeys.add(storageKey);
@@ -2504,10 +2598,10 @@ export function renderList({ trustRunRefs = false } = {}) {
       const expandedStr = String(!collapsed);
       if (entry.head.getAttribute('aria-expanded') !== expandedStr) entry.head.setAttribute('aria-expanded', expandedStr);
       if (entry.body.hidden !== collapsed) entry.body.hidden = collapsed;
-      const slots = groupTrees.flat().map(item => resolveRow(item, false, false));
+      const slots = collapsed ? [] : groupTrees.flat().map(item => resolveRow(item, false, false));
       groupDescriptors.push({ entry, slots });
     }
-    try { localStorage.setItem('orcSidebarCollapsedGroups', JSON.stringify(collapsedGroups)); } catch (e) {}
+    saveCollapsedGroups();
     watchRepoSync(drawnGroups.map(group => group.path), renderList);
   }
 
@@ -2764,29 +2858,55 @@ const shelfSize = new ResizeObserver(([entry]) => {
 // too narrow for it alone it shortens instead. The tag line's width comes from
 // the row, not its tags, so hiding one never makes the observer below fire
 // again.
-export function fitRunTags(line) {
-  const tags = [...line.children];
-  tags.forEach(tag => tag.classList.remove('tag-dropped', 'tag-squeezed'));
-  line.removeAttribute('title');
-  // A hidden sidebar or drawer measures nothing; it fits again once shown.
-  if (!line.clientWidth) return;
-  const edge = line.getBoundingClientRect().right + 0.5;
-  const state = tags.findIndex(tag => tag.classList.contains('state-tag'));
-  const first = tags.findIndex((tag, i) => i > state && tag.getBoundingClientRect().right > edge);
-  if (first >= 0) {
-    const dropped = tags.slice(first);
-    dropped.forEach(tag => tag.classList.add('tag-dropped'));
-    // The fork count reads "⑂ 2", so a tag without words gives its label instead.
-    const names = dropped.map(tag => {
-      const text = tag.textContent.replace(/\s+/g, ' ').trim();
-      return /\p{L}/u.test(text) ? text : tag.getAttribute('aria-label') || '';
-    }).filter(Boolean);
-    if (names.length) line.title = `Also: ${names.join(', ')}`;
+export function fitRunTagsBatch(lines) {
+  const items = [];
+  for (const line of lines) {
+    if (!line) continue;
+    const tags = [...line.children];
+    for (const tag of tags) tag.classList.remove('tag-dropped', 'tag-squeezed');
+    line.removeAttribute('title');
+    items.push({ line, tags });
   }
-  if (state >= 0 && tags[state].getBoundingClientRect().right > edge) tags[state].classList.add('tag-squeezed');
+  const results = [];
+  for (const { line, tags } of items) {
+    // A hidden sidebar or drawer measures nothing; it fits again once shown.
+    if (!line.clientWidth) continue;
+    const edge = line.getBoundingClientRect().right + 0.5;
+    const state = tags.findIndex(tag => tag.classList.contains('state-tag'));
+    const first = tags.findIndex((tag, i) => i > state && tag.getBoundingClientRect().right > edge);
+    const stateSqueezed = state >= 0 && tags[state].getBoundingClientRect().right > edge;
+    results.push({ line, tags, state, first, stateSqueezed });
+  }
+  for (const { line, tags, state, first, stateSqueezed } of results) {
+    if (first >= 0) {
+      const dropped = tags.slice(first);
+      for (const tag of dropped) tag.classList.add('tag-dropped');
+      // The fork count reads "⑂ 2", so a tag without words gives its label instead.
+      const names = dropped.map(tag => {
+        const text = tag.textContent.replace(/\s+/g, ' ').trim();
+        return /\p{L}/u.test(text) ? text : tag.getAttribute('aria-label') || '';
+      }).filter(Boolean);
+      if (names.length) line.title = `Also: ${names.join(', ')}`;
+    }
+    if (stateSqueezed) tags[state].classList.add('tag-squeezed');
+  }
+}
+export function fitRunTags(line) {
+  fitRunTagsBatch([line]);
 }
 const visibleTagLines = new Set();
-const tagLineSize = new ResizeObserver(entries => entries.forEach(({ target }) => fitRunTags(target)));
+const pendingTagLines = new Set();
+let tagLinesRaf = 0;
+function flushTagLinesFit() {
+  tagLinesRaf = 0;
+  const lines = [...pendingTagLines].filter(line => line.isConnected);
+  pendingTagLines.clear();
+  if (lines.length) fitRunTagsBatch(lines);
+}
+const tagLineSize = new ResizeObserver(entries => {
+  for (const entry of entries) pendingTagLines.add(entry.target);
+  if (!tagLinesRaf) tagLinesRaf = requestAnimationFrame(flushTagLinesFit);
+});
 const listTagObserver = typeof IntersectionObserver === 'function'
   ? new IntersectionObserver(entries => {
     for (const entry of entries) {
@@ -2795,14 +2915,17 @@ const listTagObserver = typeof IntersectionObserver === 'function'
         tagLineSize.observe(entry.target);
       } else {
         visibleTagLines.delete(entry.target);
+        pendingTagLines.delete(entry.target);
         tagLineSize.unobserve(entry.target);
       }
     }
   }, { root: $('list'), rootMargin: '200px 0px' })
   : null;
 const fitVisibleRunTags = () => {
-  visibleTagLines.forEach(fitRunTags);
-  $('settled-body')?.querySelectorAll('.run .sub-tags').forEach(fitRunTags);
+  fitRunTagsBatch([
+    ...visibleTagLines,
+    ...($('settled-body')?.querySelectorAll('.run .sub-tags') || []),
+  ]);
 };
 // A web font that arrives late widens every tag without resizing the line.
 document.fonts?.ready.then(() => {
@@ -2822,6 +2945,7 @@ onRowRemoved = el => {
   listTagObserver?.unobserve(line);
   tagLineSize.unobserve(line);
   visibleTagLines.delete(line);
+  pendingTagLines.delete(line);
 };
 onListReconciled = () => {
   const list = $('list');
@@ -2888,8 +3012,8 @@ $('list').addEventListener('click', async event => {
     groupHead.setAttribute('aria-expanded', String(!collapsed));
     groupHead.parentElement.querySelector('.run-group-body').hidden = collapsed;
     collapsedGroups[groupHead.dataset.group] = collapsed;
-    try { localStorage.setItem('orcSidebarCollapsedGroups', JSON.stringify(collapsedGroups)); } catch (e) {}
-    if (listedQuery) renderList();
+    saveCollapsedGroups();
+    if (!collapsed || listedQuery) renderList();
     return;
   }
   if (target.closest('#settled-head')) {

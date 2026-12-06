@@ -33,7 +33,7 @@ export const currentMuteSoundRow = () => muteSoundRow(soundsSwitchOn(), quietNow
 // another writer reads the file again and tries once more.
 export async function saveSoundsEnabled(on) {
   for (let attempt = 0; attempt < 2; attempt++) {
-    const read = await fetch('/api/config', { cache: 'no-store' });
+    const read = await fetch('/api/config', { cache: 'no-store', headers: { 'X-Orc-Config-Scope': 'slim' } });
     if (!read.ok) throw new Error('Orc is not answering');
     const { config, configMtime } = await read.json();
     const next = withSounds(config, on);

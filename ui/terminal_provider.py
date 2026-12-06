@@ -85,7 +85,7 @@ class HerdrProvider:
     def close_scope(self, scope):
         run_herdr.close_scope(self.orc_dir, scope)
 
-    def busy(self, tab_id=None, workspace_id=None):
+    def busy(self, tab_id=None, workspace_id=None, *, ignore_log_tabs=False):
         return run_herdr.busy(self.orc_dir, tab_id, workspace_id)
 
     def read_pane(self, pane_id, lines):
@@ -98,6 +98,7 @@ class HerdrProvider:
 _LOCK = threading.Lock()
 # (module, orc_dir) -> the plugin's provider, which may hold connections open.
 _PLUGIN_PROVIDERS = {}
+_PLUGIN_ENTRIES = {}
 # The registry is read at most this often: the panel polls its tabs.
 _REGISTRY_SECONDS = 2.0
 _registry_read = (0.0, None, None)
@@ -131,6 +132,7 @@ def plugin_provider(orc_dir, registry):
         with _LOCK:
             if key not in _PLUGIN_PROVIDERS:
                 _PLUGIN_PROVIDERS[key] = module.provider(orc_dir)
+                _PLUGIN_ENTRIES[key] = (str(root), str(module_path))
             provider = _PLUGIN_PROVIDERS[key]
         if provider is None or not provider.available():
             return None
@@ -167,8 +169,33 @@ def forget_plugin_providers():
     with _LOCK:
         providers = list(_PLUGIN_PROVIDERS.values())
         _PLUGIN_PROVIDERS.clear()
+        _PLUGIN_ENTRIES.clear()
         _registry_read = (0.0, None, None)
     for provider in providers:
+        stop = getattr(provider, "shutdown", None)
+        if stop:
+            stop()
+
+
+def sync_registry(registry=None):
+    """Drop the cached registry lookup and shut down any terminal plugin
+    provider that is no longer enabled, leaving an unchanged active
+    provider running."""
+    global _registry_read
+    with _LOCK:
+        _registry_read = (0.0, None, None)
+    if registry is None:
+        forget_plugin_providers()
+        return
+    entry = _plugin_entry(registry)
+    active_entry = (str(entry[0]), str(entry[1])) if entry is not None else None
+    stale = []
+    with _LOCK:
+        for key in list(_PLUGIN_PROVIDERS):
+            if _PLUGIN_ENTRIES.get(key) != active_entry:
+                stale.append(_PLUGIN_PROVIDERS.pop(key))
+                _PLUGIN_ENTRIES.pop(key, None)
+    for provider in stale:
         stop = getattr(provider, "shutdown", None)
         if stop:
             stop()

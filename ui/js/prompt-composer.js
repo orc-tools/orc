@@ -76,15 +76,36 @@ export function bulletEdit(value, start, end, key, shift = false) {
   return { from: start, to: end, text, caret: start + text.length };
 }
 
+const growState = new WeakMap();
+
 // Holding the box's height while the composer collapses to be measured stops
 // the timeline growing for that instant: WebKit clamps its scroll to fit and
 // never restores it, so each keystroke would drop the view off the latest message.
 export function autoGrow(prompt) {
+  const maxH = Math.round(window.innerHeight * 0.4);
+  const value = prompt.value || '';
+  if (!value) {
+    if (prompt.style.height) prompt.style.height = '';
+    growState.set(prompt, { len: 0, width: prompt.clientWidth, maxH });
+    return;
+  }
+  const prev = growState.get(prompt);
+  const width = prompt.clientWidth;
+  if (prev && width > 0 && prev.width === width && prev.maxH === maxH
+      && value.length >= prev.len && prompt.style.height) {
+    const sh = prompt.scrollHeight;
+    if (sh > prompt.clientHeight) {
+      prompt.style.height = `${Math.min(sh, maxH)}px`;
+    }
+    prev.len = value.length;
+    return;
+  }
   const box = prompt.parentElement;
   box.style.minHeight = `${box.offsetHeight}px`;
   prompt.style.height = 'auto';
-  prompt.style.height = `${Math.min(prompt.scrollHeight, Math.round(window.innerHeight * 0.4))}px`;
+  prompt.style.height = `${Math.min(prompt.scrollHeight, maxH)}px`;
   box.style.minHeight = '';
+  growState.set(prompt, { len: value.length, width, maxH });
 }
 
 export function bindPromptComposer(area) {

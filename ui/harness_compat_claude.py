@@ -603,8 +603,6 @@ def warm_steer_failures(claude):
     run_dir = claude.root / "warm-steer-run"
     run_dir.mkdir(exist_ok=True)
     session_id = str(uuid.uuid4())
-    previous_opt = os.environ.get("ORC_CLAUDE_WARM_WORKERS")
-    os.environ["ORC_CLAUDE_WARM_WORKERS"] = "1"
     item = {"id": "compatwarmsteer", "text": STEER, "queuedAt": "2026-01-01T00:00:00Z",
             "source": "chat", "steer": True}
 
@@ -612,7 +610,7 @@ def warm_steer_failures(claude):
         headless_session.start_turn(
             str(run_dir), agent="claude",
             argv=claude.sandboxed(claude.argv(session_id, resume=resume, extra=("--allowedTools", "Bash"))),
-            prompt=prompt, cwd=str(claude.work), env=claude.env, warm=True, session_id=session_id)
+            prompt=prompt, cwd=str(claude.work), env=claude.env, warm="force", session_id=session_id)
 
     def steer():
         deadline = time.monotonic() + COMMAND_SECONDS
@@ -692,11 +690,7 @@ def warm_steer_failures(claude):
         return []
     finally:
         claude.server.answer = None
-        claude_warm_worker.close_all(wait=True)
-        if previous_opt is None:
-            os.environ.pop("ORC_CLAUDE_WARM_WORKERS", None)
-        else:
-            os.environ["ORC_CLAUDE_WARM_WORKERS"] = previous_opt
+        claude_warm_worker.retire(str(run_dir), wait=True)
 
 
 def warm_worker_failures(claude):
@@ -705,8 +699,6 @@ def warm_worker_failures(claude):
     run_dir = claude.root / "warm-run"
     run_dir.mkdir(exist_ok=True)
     session_id = str(uuid.uuid4())
-    previous_opt = os.environ.get("ORC_CLAUDE_WARM_WORKERS")
-    os.environ["ORC_CLAUDE_WARM_WORKERS"] = "1"
 
     def wait_idle():
         deadline = time.monotonic() + COMMAND_SECONDS
@@ -724,7 +716,7 @@ def warm_worker_failures(claude):
             str(run_dir), agent="claude",
             argv=claude.sandboxed(claude.argv(session_id)),
             prompt="First warm.", cwd=str(claude.work), env=claude.env,
-            warm=True, session_id=session_id)
+            warm="force", session_id=session_id)
         state1 = wait_idle()
         failed = turn_failure("Warm Claude worker turn 1", state1)
         if failed:
@@ -740,7 +732,7 @@ def warm_worker_failures(claude):
             str(run_dir), agent="claude",
             argv=claude.sandboxed(claude.argv(session_id, resume=True)),
             prompt="Second warm.", cwd=str(claude.work), env=claude.env,
-            warm=True, session_id=session_id)
+            warm="force", session_id=session_id)
         state2 = wait_idle()
         failed = turn_failure("Warm Claude worker turn 2", state2)
         if failed:
@@ -782,7 +774,7 @@ def warm_worker_failures(claude):
             str(run_dir), agent="claude",
             argv=claude.sandboxed(claude.argv(session_id, resume=True)),
             prompt="Slow bash.", cwd=str(claude.work), env=claude.env,
-            warm=True, session_id=session_id)
+            warm="force", session_id=session_id)
         warm_log = run_dir / headless_session.STATE_DIR / "warm-004.jsonl"
         deadline = time.monotonic() + COMMAND_SECONDS
         while time.monotonic() < deadline:
@@ -803,8 +795,4 @@ def warm_worker_failures(claude):
         claude.requests()
         return []
     finally:
-        claude_warm_worker.close_all(wait=True)
-        if previous_opt is None:
-            os.environ.pop("ORC_CLAUDE_WARM_WORKERS", None)
-        else:
-            os.environ["ORC_CLAUDE_WARM_WORKERS"] = previous_opt
+        claude_warm_worker.retire(str(run_dir), wait=True)

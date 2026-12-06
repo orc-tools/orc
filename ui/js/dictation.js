@@ -261,42 +261,51 @@ function needsHttps() {
   return !dictationBridge() && !window.isSecureContext;
 }
 
-export function bindDictation(area, { owner = () => location.hash, changed = () => {} } = {}) {
+export function toggleDictationArea(area) {
+  dictationBindings.get(area)?.toggle();
+}
+
+export function bindDictation(area, { owner = () => location.hash, changed = () => {}, ui = null } = {}) {
   if ((!dictationBridge() && !browserSpeechRecognition() && !needsHttps()) || dictationBindings.has(area)) return;
   const surface = area.closest('.newconv-prompt');
   const actions = surface?.querySelector('.nc-actions, .chat-actions');
   if (!actions) return;
-  const button = document.createElement('orc-icon-button');
-  button.setAttribute('size', 'compact');
-  button.className = 'prompt-dictate';
-  button.innerHTML = DICTATION_MICROPHONE_ICON;
-  // Keep the caret in the draft: a pointer press would otherwise move focus to the button.
-  button.addEventListener('mousedown', event => event.preventDefault());
-  // Errors and notices that stay until you act on them get a row above the bar.
-  const panel = document.createElement('div');
-  panel.className = 'prompt-dictation-panel';
-  panel.hidden = true;
-  panel.innerHTML = '<span role="status" aria-live="polite" aria-atomic="true"></span>';
-  const status = panel.querySelector('span');
-  status.id = area.id + '-dictation-status';
-  // Preparing, downloading and transcribing sit inside the bar, after the model
-  // label (or before the microphone where the bar has none), so the composer
-  // keeps its height while you dictate.
-  const progress = document.createElement('span');
-  progress.className = 'prompt-dictation-progress';
-  progress.hidden = true;
-  progress.innerHTML = '<span class="status-spinner" aria-hidden="true"></span><span role="status" aria-live="polite" aria-atomic="true"></span>';
-  const progressText = progress.lastElementChild;
-  progressText.id = area.id + '-dictation-progress';
-  button.setAttribute('aria-describedby', `${progressText.id} ${status.id}`);
-  surface.insertBefore(panel, surface.querySelector('footer'));
-  actions.prepend(button);
-  iconButtonTooltip(button, { detail: () => shortcutHint('dictation') });
-  const info = surface.querySelector('.chat-composer-info');
-  const modelLabel = info?.querySelector(':scope > :not(.chat-status)');
-  if (modelLabel) modelLabel.after(progress);
-  else if (info) info.prepend(progress);
-  else actions.prepend(progress);
+  let button, panel, status, progress, progressText;
+  if (ui) {
+    ({ button, panel, status, progress, progressText } = ui);
+  } else {
+    button = document.createElement('orc-icon-button');
+    button.setAttribute('size', 'compact');
+    button.className = 'prompt-dictate';
+    button.innerHTML = DICTATION_MICROPHONE_ICON;
+    // Keep the caret in the draft: a pointer press would otherwise move focus to the button.
+    button.addEventListener('mousedown', event => event.preventDefault());
+    // Errors and notices that stay until you act on them get a row above the bar.
+    panel = document.createElement('div');
+    panel.className = 'prompt-dictation-panel';
+    panel.hidden = true;
+    panel.innerHTML = '<span role="status" aria-live="polite" aria-atomic="true"></span>';
+    status = panel.querySelector('span');
+    status.id = area.id + '-dictation-status';
+    // Preparing, downloading and transcribing sit inside the bar, after the model
+    // label (or before the microphone where the bar has none), so the composer
+    // keeps its height while you dictate.
+    progress = document.createElement('span');
+    progress.className = 'prompt-dictation-progress';
+    progress.hidden = true;
+    progress.innerHTML = '<span class="status-spinner" aria-hidden="true"></span><span role="status" aria-live="polite" aria-atomic="true"></span>';
+    progressText = progress.lastElementChild;
+    progressText.id = area.id + '-dictation-progress';
+    button.setAttribute('aria-describedby', `${progressText.id} ${status.id}`);
+    surface.insertBefore(panel, surface.querySelector('footer'));
+    actions.prepend(button);
+    iconButtonTooltip(button, { detail: () => shortcutHint('dictation') });
+    const info = surface.querySelector('.chat-composer-info');
+    const modelLabel = info?.querySelector(':scope > :not(.chat-status)');
+    if (modelLabel) modelLabel.after(progress);
+    else if (info) info.prepend(progress);
+    else actions.prepend(progress);
+  }
   const binding = { area, owner, paint(phase, message) {
     const recording = phase === 'recording';
     const label = phase === 'idle' ? 'Dictate prompt' : 'Finish dictation';

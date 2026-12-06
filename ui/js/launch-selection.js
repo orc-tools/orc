@@ -1,11 +1,11 @@
 import { syncModelCatalog } from './model-catalog.js';
 import { announce } from './core.js';
-import { mountEvalsCandidates } from './evals-candidates.js';
+import { ensureLaunchControls } from './secondary-screens.js';
 import { deleteEvalsLineup, evalsLineupCount, evalsLineupSkipNotice, evalsLineupSummary, planEvalsLineup, readEvalsLineups, rememberLastEvalsLineup, renameEvalsLineup, saveEvalsLineup } from './evals-lineups.js';
 import { cliCompatLaunchNotice, cliCompatStatus } from './cli-compat.js';
 import { claudeSignedIn, cloudHarness, codexSignedIn, enabledHarnesses, harnessEffortLevels, harnessFixedEffort, harnessFor, harnessRunsIn, knownHarness } from './harnesses.js';
 import { currentLaunchPreset, launchPreset, launchPresets, pickLaunchPreset, subscribeLaunchPresets } from './launch-presets.js';
-import { browserLaunchStorage, effortLabel, fastLabel, isFastChoice, launchFastChoice, launchPermissionMode, launchTakesEffort, launchTakesFast, launchTakesPermissions, ncAgents, NC_DEFAULT_EFFORT, NC_EFFORT_OPTIONS, ncSavedAgent, ncSavedClaudeAccount, ncSupportsUltra, permissionDefaultSkips, rememberClaudeAccount, rememberLaunchAgent } from './launch-options.js';
+import { browserLaunchStorage, effortLabel, fastLabel, isFastChoice, launchFastChoice, launchFastControlState, launchPermissionMode, launchTakesEffort, launchTakesFast, launchTakesPermissions, ncAgents, NC_DEFAULT_EFFORT, NC_EFFORT_OPTIONS, ncSavedAgent, ncSavedClaudeAccount, ncSupportsUltra, permissionDefaultSkips, rememberClaudeAccount, rememberLaunchAgent } from './launch-options.js';
 
 const LOCAL_MODELS = {
   claude: [
@@ -896,7 +896,8 @@ export function mountLaunchSelection(root, { capabilities = {}, presetAgent, acc
     root.dispatchEvent(new Event('change', { bubbles: true }));
     return state;
   };
-  const evalsRows = mountEvalsCandidates(evalsPanel, {
+  if (typeof ensureLaunchControls === 'function') ensureLaunchControls();
+  const mountRowsWith = mountFn => mountFn(evalsPanel, {
     max: EVALS_MAX_CANDIDATES,
     sharedPrompt: () => root.querySelector('#nc-prompt')?.value.trim() || '',
     add: () => editCandidates(selection.addCandidate()),
@@ -931,19 +932,48 @@ export function mountLaunchSelection(root, { capabilities = {}, presetAgent, acc
       return removed;
     },
   });
+  let evalsRows = typeof globalThis.mountEvalsCandidates === 'function' ? mountRowsWith(globalThis.mountEvalsCandidates) : null;
+  let evalsRowsLoading = null;
+  let pendingEvalsFocus = false;
+  function ensureEvalsRows() {
+    if (evalsRows) return Promise.resolve(evalsRows);
+    return (evalsRowsLoading ??= Promise.all([
+      import('./evals-candidates.js'),
+      typeof ensureLaunchControls === 'function' ? ensureLaunchControls() : Promise.resolve(),
+    ]).then(([mod]) => {
+      evalsRows = mountRowsWith(mod.mountEvalsCandidates);
+      evalsRows.render(selection.value);
+      if (pendingEvalsFocus && selection.evals) {
+        pendingEvalsFocus = false;
+        evalsRows.focusAdd();
+      }
+      return evalsRows;
+    }, err => {
+      evalsRowsLoading = null;
+      throw err;
+    }));
+  }
   function renderEvals(state) {
     evalsToggle.checked = state.evals;
     // The rows take the board's place, and their toggles the composer's own.
     root.toggleAttribute?.('data-evals', state.evals);
-    evalsRows.render(state);
+    if (evalsRows) {
+      evalsRows.render(state);
+    } else if (state.evals) {
+      ensureEvalsRows().catch(() => {});
+    } else if (evalsPanel) {
+      evalsPanel.hidden = true;
+    }
   }
   function render(state) {
     picker.selection = state;
     const showEffort = state.takesEffort || Boolean(state.fixedEffort);
     slider.closest('.newconv-field').hidden = !showEffort;
     if (showEffort) slider.selection = state;
+    const fastControl = launchFastControlState(state);
     fastToggle.selection = state;
-    fastToggle.hidden = fastToggle.closest('.newconv-field').hidden = !state.takesFast || state.evals;
+    fastToggle.unavailable = fastControl.unavailable;
+    fastToggle.hidden = fastToggle.closest('.newconv-field').hidden = !fastControl.visible || state.evals;
     if (permissionToggle) {
       permissionToggle.checked = skipPermissions;
       permissionToggle.hidden = permissionToggle.closest('.newconv-field').hidden = !launchTakesPermissions(state.agent);
@@ -1029,7 +1059,12 @@ export function mountLaunchSelection(root, { capabilities = {}, presetAgent, acc
     window.addEventListener('orc-cli-compat', onCliCompat);
   }
   evalsToggle.addEventListener('click', () => {
-    if (editCandidates(selection.choose({ evals: !selection.evals })).evals) evalsRows.focusAdd();
+    if (editCandidates(selection.choose({ evals: !selection.evals })).evals) {
+      if (evalsRows) evalsRows.focusAdd();
+      else pendingEvalsFocus = true;
+    } else {
+      pendingEvalsFocus = false;
+    }
   });
   fastToggle.addEventListener('change', () => render(selection.choose({ fast: fastToggle.speed })));
   permissionToggle?.addEventListener('change', () => { skipPermissions = permissionToggle.checked; });

@@ -18,10 +18,11 @@ export const SHORTCUT_COMMANDS = [
   { id: 'project-settings', label: 'Open or close the project’s settings', note: 'Opens Settings for the run or project in view, or Settings itself when there is none.', keys: ['Shift+Meta+,', 'Ctrl+Shift+,'], menu: 'projectSettings' },
   { id: 'terminal', label: 'Show or hide the terminal', note: 'Outside a run it opens the project’s root.', keys: ['Meta+J', 'Ctrl+J'], menu: 'terminal' },
   { id: 'switch-project', label: 'Switch project', keys: ['Mod+P'], menu: 'switchProject' },
-  { id: 'side-panel', label: 'Show or hide the side panel', keys: ['Mod+B'], menu: 'sidePanel' },
+  { id: 'side-panel', label: 'Show or hide the side panel', keys: ['Mod+B'], menu: 'sidePanel', scope: 'run' },
   { id: 'dictation', label: 'Start or stop dictation', keys: ['Mod+D'], menu: 'dictation' },
   { id: 'stop-agent', label: 'Stop the agent', note: 'Stops the turn of the run in view and keeps your draft.', keys: ['Mod+.'], menu: 'stopAgent' },
   { id: 'model-picker', label: 'Choose a model', keys: ['Mod+M'], menu: 'modelPicker' },
+  { id: 'build-mode', label: 'Switch between Plan and Build', note: 'Works in the composer.', keys: ['Mod+B'], scope: 'composer' },
   { id: 'fast-mode', label: 'Turn Fast mode on or off', note: 'Works in the composer.', keys: ['Shift+Mod+F'], menu: 'fastMode' },
   { id: 'effort-down', label: 'Lower the effort', note: 'Works in the composer.', keys: ['Mod+['] },
   { id: 'effort-up', label: 'Raise the effort', note: 'Works in the composer.', keys: ['Mod+]'] },
@@ -169,6 +170,11 @@ export function shortcutIsCustom(id) {
   return id in shortcutOverrides;
 }
 
+export function shortcutsShareKey(a, b) {
+  const keys = shortcutKeys(a);
+  return keys.length > 0 && shortcutKeys(b).some(key => keys.includes(key));
+}
+
 export function shortcutMatches(id, event) {
   if (shortcutRecording) return false;
   return shortcutKeys(id).some(text => shortcutComboMatches(parseShortcut(text), event));
@@ -195,7 +201,10 @@ export function shortcutProblem(id, text) {
   if (!shortcutIsChord(combo) && !shortcutIsSymbol(combo.key) && !/^F\d{1,2}$/.test(combo.key)) {
     return `Add ${SHORTCUT_IS_MAC ? '⌘, ⌃ or ⌥' : 'Ctrl or Alt'}: ${label} on its own would fire while you type.`;
   }
-  const clash = SHORTCUT_COMMANDS.find(command => command.id !== id && shortcutKeys(command.id).includes(canonical));
+  const current = shortcutCommand(id);
+  const clash = SHORTCUT_COMMANDS.find(command => command.id !== id
+    && (!current?.scope || !command.scope || current.scope === command.scope)
+    && shortcutKeys(command.id).includes(canonical));
   return clash ? `${label} is already used by ${clash.label}.` : '';
 }
 

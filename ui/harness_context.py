@@ -271,6 +271,20 @@ def launch_prompt(meta, run_dir, entry, arguments, policy=None, *, config_dir=No
     return wrap(context, "%s %s" % (entry, arguments))
 
 
+def imported_conversation(meta, run_dir):
+    """The context for the first turn of a fresh session on a run imported
+    from another app, or None. Its earlier conversation is a file in the run."""
+    origin = meta.get("importedFrom") if isinstance(meta, dict) else None
+    if not isinstance(origin, dict) or not run_dir:
+        return None
+    path = os.path.join(os.fspath(run_dir), "imported", "conversation.md")
+    if not os.path.isfile(path):
+        return None
+    return ("This run was imported from %s, and this message continues its conversation in a "
+            "fresh session. Read the earlier conversation in %s before you answer."
+            % (origin.get("source") or "another app", path))
+
+
 def rescue_binding(meta, run_dir, checkpoint):
     orchestration_note = (
         " Orchestrate is enabled on this run; existing delegated workers remain attached to this "
@@ -556,7 +570,7 @@ def continued_answer_context(meta, run_dir):
 
 
 def turn_prompt(meta, text, policy=None, *, rescue_checkpoint=None, run_dir=None, config_dir=None,
-                embed_skill=False):
+                embed_skill=False, fresh_session=False):
     cfg = _config_dir(run_dir=run_dir, config_dir=config_dir)
     follow_up = answer_follow_up_context(meta, text, run_dir=run_dir, config_dir=cfg)
     skill = skill_commands.orc_skill_path(text) if follow_up is None else None
@@ -564,6 +578,9 @@ def turn_prompt(meta, text, policy=None, *, rescue_checkpoint=None, run_dir=None
     parts = []
     if rescue_checkpoint is not None:
         parts.append(rescue_binding(meta, run_dir, rescue_checkpoint))
+    imported = imported_conversation(meta, run_dir) if fresh_session else None
+    if imported:
+        parts.append(imported)
     if run_relationships.awaiting_build(meta):
         parts.append(continued_answer_context(meta, run_dir))
     if follow_up is not None:

@@ -166,6 +166,16 @@ and never paste flat 2D SVGs onto 3D renders.
 
 Show at most three pairs: the screens that change most.
 
+## HTML artefacts
+
+`planning/mockups/<label>.html` (under `## Mockup`) is only for visual
+before/after UI mockups; Orc keeps them inline in the plan and out of the run
+header. When the user asks for a standalone HTML document or artefact (such as
+a proposal, slide deck, report, or interactive prototype) inside a plan run,
+save it under `planning/docs/<name>.html` and link it outside `## Mockup` (for
+example in the intro or `## What will change`). Orc shows those pages as
+`Open <name>.html` chips in the run header.
+
 ## Stop for the user
 
 Run `orc-plan-ready --run-dir <run-dir> --title "<title>"`. It checks the

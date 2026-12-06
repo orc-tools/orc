@@ -2,8 +2,9 @@
 // drawn here; Settings → Account draws each login's card (account-logins.js)
 // from the pieces this file exports.
 import { newRequestId } from './request-id.js';
-import { GEAR_ICON, esc } from './core.js';
+import { GEAR_ICON, afterFirstPaint, esc } from './core.js';
 import { harnessFor } from './harnesses.js';
+import { loadStyle } from './lazy-css.js';
 
 const NUMBER_WORDS = { two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9 };
 const CORE_PROVIDERS = new Set(['claude', 'codex', 'agy']);
@@ -700,10 +701,12 @@ function allowanceHtml(provider) {
 }
 
 const REFRESH_MS = 60000;
+const RECONNECT_GRACE_MS = 2000;
 let providers = null;
 let failed = false;
 let checkedAt = null;
 let request = null;
+let requestedAt = 0;
 let timer = null;
 // Held until startProviderUsage: Settings can draw the Accounts card before
 // plugins have started, when a first check would not yet know their rows.
@@ -764,16 +767,35 @@ function renderUsage() {
   document.dispatchEvent(new CustomEvent('orc:provider-usage'));
 }
 
-async function refreshUsage(force = false) {
-  if (request || suspended || redeeming || (!force && checkedAt !== null && Date.now() - checkedAt < REFRESH_MS)) return;
+function scheduleRefresh(delay = REFRESH_MS) {
   clearTimeout(timer);
+  timer = null;
+  if (suspended) return;
+  timer = setTimeout(() => {
+    timer = null;
+    refreshUsage(false, { fromTimer: true });
+  }, Math.max(1, delay));
+}
+
+async function refreshUsage(force = false, { fromTimer = false } = {}) {
+  if (request || suspended || redeeming) return;
+  if (!force && !fromTimer && checkedAt !== null) {
+    const elapsed = Date.now() - checkedAt;
+    if (elapsed < REFRESH_MS) {
+      if (!timer) scheduleRefresh(elapsed < 0 ? REFRESH_MS : REFRESH_MS - elapsed);
+      return;
+    }
+  }
+  clearTimeout(timer);
+  timer = null;
   const controller = new AbortController();
   request = controller;
+  requestedAt = Date.now();
   const autoRevision = autoResetRevision;
   const timeout = setTimeout(() => controller.abort(), 25000);
   renderUsage();
   try {
-    const response = await fetch(`/api/provider-usage${force ? '?refresh=1' : ''}`, { signal: controller.signal });
+    const response = await fetch(`/api/provider-usage${force ? '?refresh=1' : ''}`, { cache: 'no-store', signal: controller.signal });
     if (!response.ok) throw new Error('Usage request failed');
     const data = await response.json();
     const list = Array.isArray(data?.providers) ? data.providers : [];
@@ -808,7 +830,7 @@ async function refreshUsage(force = false) {
     request = null;
     checkedAt = Date.now();
     renderUsage();
-    if (!suspended) timer = setTimeout(() => refreshUsage(), REFRESH_MS);
+    scheduleRefresh(REFRESH_MS);
   }
 }
 
@@ -831,6 +853,7 @@ function cancelRenewal(root, key) {
 // Settings → Account's login cards hold each plan's renewal day. `root` is
 // the element they are drawn in.
 function mountSettings(root) {
+  loadStyle('/provider-usage.css');
   root.oninput = event => {
     const form = event.target.closest('[data-renewal-form]');
     if (form && event.target.matches('[data-renewal-input]')) renewalDrafts.set(form.dataset.account, event.target.value);
@@ -861,11 +884,13 @@ function mountSettings(root) {
     else if (event.target.closest('[data-renewal-cancel]')) cancelRenewal(root, key);
   };
   renderUsage();
-  refreshUsage();
+  if (typeof afterFirstPaint === 'function') afterFirstPaint(() => refreshUsage());
+  else refreshUsage();
 }
 
 function stopRequest() {
   clearTimeout(timer);
+  timer = null;
   const pending = request;
   request = null;
   pending?.abort();
@@ -889,6 +914,7 @@ export function usageSnapshot() {
 }
 
 export function startProviderUsage() {
+  loadStyle('/provider-usage.css');
   const panel = document.getElementById('sidebar-usage');
   showSidebarUsage(window.ORC_SHOW_USAGE !== false);
   suspended = false;
@@ -922,6 +948,7 @@ export function startProviderUsage() {
     if (event.key === 'Escape') document.querySelectorAll('.usage-row').forEach(row => row.classList.add('usage-tooltip-dismissed'));
   });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshUsage(); });
+  window.addEventListener('focus', () => { if (!document.hidden) refreshUsage(); });
   window.addEventListener('orc:account-names', () => {
     checkedAt = null;
     refreshUsage();
@@ -930,6 +957,16 @@ export function startProviderUsage() {
   window.addEventListener('orc:account-sign-in', () => {
     if (request && !redeeming) stopRequest();
     refreshUsage(true);
+  });
+  // A check that failed while Orc restarted would show Unavailable until the
+  // next one, a minute on, so check again now. One sent to the old server
+  // gives way; one sent just now, for the run list's or the event stream's
+  // copy of this signal, is kept.
+  document.addEventListener('orc-viewer-reconnected', () => {
+    if (redeeming || (request && Date.now() - requestedAt < RECONNECT_GRACE_MS)) return;
+    stopRequest();
+    checkedAt = null;
+    refreshUsage();
   });
   window.addEventListener('orc-plugins-changed', syncGemini);
   window.addEventListener('pagehide', () => {
@@ -944,5 +981,6 @@ export function startProviderUsage() {
     refreshUsage();
   });
   renderUsage();
-  refreshUsage();
+  if (typeof afterFirstPaint === 'function') afterFirstPaint(() => refreshUsage());
+  else refreshUsage();
 }

@@ -216,8 +216,8 @@
   font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 .md pre code { background: none; padding: 0; }
-code[data-file-reference] { cursor: var(--orc-cursor-pointer, pointer); text-decoration: underline; text-underline-offset: 2px; }
-code[data-file-reference]:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+code[data-file-reference], code[data-asset-reference] { cursor: var(--orc-cursor-pointer, pointer); text-decoration: underline; text-underline-offset: 2px; }
+code[data-file-reference]:focus-visible, code[data-asset-reference]:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
 .md table {
   border-collapse: collapse; display: block; overflow-x: auto; width: max-content;
   max-width: 100%; margin: 0 0 16px; border: 1px solid var(--border); border-radius: 8px;

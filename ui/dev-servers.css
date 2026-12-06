@@ -247,6 +247,10 @@
 .server-logs-crumb a { color: var(--accent-text); text-decoration: none; }
 .server-logs-crumb a:hover { text-decoration: underline; }
 #server-logs-error:empty { display: none; }
+/* No server has written a log yet: the empty card stands in for the panes and the search. */
+.server-logs-grid[hidden], .server-logs-wrap .servers-search[hidden], #server-logs-summary:empty { display: none; }
+#server-logs-none { padding-bottom: 18px; }
+#server-logs-none .settings-btn-inline { display: inline-flex; align-items: center; box-sizing: border-box; text-decoration: none; white-space: nowrap; }
 .server-logs-grid {
   display: grid; grid-template-columns: minmax(0, 320px) minmax(0, 1fr); gap: 16px; margin-top: 16px;
   height: max(420px, calc(100dvh - 170px));

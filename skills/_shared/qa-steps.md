@@ -1,7 +1,7 @@
 # Shared: typed QA steps
 
 The QA window walks one person through a change step by step: the steps on
-the left, the app on the right. Each step is one of three kinds:
+the left, the app on the right. Each step is one of four kinds:
 
 - `page`: a page to open and something to do there. The window loads `path`
   in its own browser.
@@ -10,6 +10,10 @@ the left, the app on the right. Each step is one of three kinds:
   read-only checkout, ephemeral scratch writes, and a scrubbed environment with
   `$ORC_QA_APP_URL` and `$ORC_QA_MAIN_URL`), and keeps output and exit code
   when the person presses Run.
+- `api`: one HTTP request to the app's API. The window opens it in its API
+  tab, already filled in, so the person can send it, read the answer, and
+  change a param or a header to try to break it. Sign-in headers come from the
+  person's Secrets, never from the step.
 - `mcp`: one MCP tool call. The window sends it to the project's main app and
   to this checkout's app, and shows both answers with the differences marked.
 
@@ -26,9 +30,9 @@ orc-qa-steps publish --run-dir "$RUN_DIR" --input <steps.json>
     {"kind": "page", "title": "Report a message as phishing", "path": "/portal/inbox",
      "do": "Open the message from E Corp Billing and press **Report phishing**.",
      "expect": "A \"Reported to the SOC\" banner, and the button greyed out."},
-    {"kind": "command", "title": "Check the phishing reports API endpoint",
-     "command": "curl -sS \"$ORC_QA_APP_URL/api/v1/phishing-reports?limit=2\"",
-     "expect": "HTTP 200 JSON containing `reportedBy`."},
+    {"kind": "api", "title": "List e corp's newest phishing reports",
+     "api": {"method": "GET", "path": "/api/v1/phishing-reports", "query": {"client": "e-corp", "limit": "2"}},
+     "expect": "200, and two reports, each with `reportedBy`."},
     {"kind": "command", "title": "Run the portal's system test",
      "command": "bin/rails test test/system/report_phishing_test.rb",
      "expect": "3 runs, 0 failures."},
@@ -62,8 +66,13 @@ the `id` only onto the typed step that checks the same thing.
   pushes, deploys, publishes or needs a secret typed in. Commands run inside the
   QA sandbox (localhost-only network with `$ORC_QA_APP_URL` and
   `$ORC_QA_MAIN_URL`, read-only checkout, and writes confined to `$HOME` /
-  `$TMPDIR`), so prefer `curl` against `$ORC_QA_APP_URL` for API checks and
-  read-only or scratch-backed flags for tests.
+  `$TMPDIR`), so use read-only or scratch-backed flags for tests. Write an API
+  check as an `api` step, not a `curl` command.
+- `api.method` is one of GET, POST, PUT, PATCH, DELETE, HEAD or OPTIONS, and
+  `api.path` starts with one `/`: copy the route from the app's OpenAPI or
+  collection files or its routes, with `{name}` for an ID the person picks.
+  `api.query` maps names to values and `api.body` is the JSON to send (never
+  with GET or HEAD). Never a host, a header, a key, a token or a guessed ID.
 - `mcp.tool` is the tool's exact name and `mcp.arguments` what worked against
   local data. Nothing that writes unless the change is about that write. Add
   `mcp.path` only when the app serves MCP somewhere other than `/mcp`.

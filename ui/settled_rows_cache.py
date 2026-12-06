@@ -15,7 +15,7 @@ from pathlib import Path
 import sqlite3
 import threading
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 4
 
 _WRITE_LOCK = threading.Lock()
 _DELETE_CHUNK = 500

@@ -551,6 +551,15 @@ main:has(#head:not([hidden])) {
   --orc-space-4: 8px; --orc-space-5: 12px; --orc-radius-callout: 8px;
 }
 #run-state-note[hidden] { display: none; }
+#run-state-note:has(#run-state-settle:not([hidden]))::part(callout) {
+  padding: 6px 8px 6px 12px;
+}
+#run-state-note .run-state-note-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px 12px;
+}
+#run-state-note-text { flex: 1 1 auto; min-width: 0; }
+#run-state-settle { flex: none; }
+#run-state-settle[hidden] { display: none; }
 /* stopped and cancelled stay the emphatic states; the informational note
    (read-only child, phase transition) keeps its lighter weight. */
 #run-state-note.stopped { font-weight: 600; overflow-wrap: anywhere; }
@@ -804,3 +813,34 @@ orc-select[size="compact"]::part(trigger) { padding-inline-end: 12px; }
 }
 #version-banner .version-feedback textarea:disabled { cursor: default; }
 #content-shell { flex: 1; min-height: 0; position: relative; overflow-y: auto; }
+#content-shell:has(> #content[hidden]) { display: none; }
+main:has(> #content-find), .run-panel-view:has(> #content-find) { position: relative; }
+#content-find {
+  position: absolute; z-index: var(--z-sticky); top: 10px; right: 32px;
+  display: flex; align-items: center; gap: 2px;
+  width: min(324px, calc(100% - 64px)); padding: 2px; border: 1px solid var(--border);
+  border-radius: 8px; background: var(--panel); color: var(--text);
+}
+/* <orc-input> owns the field's own chrome; only its share of the row is ours */
+#content-find-input { flex: 1 1 190px; min-width: 0; }
+#content-find-count {
+  min-width: 52px; padding: 0 2px; color: var(--muted-strong); font-size: 11px;
+  text-align: center; font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+/* the three find actions are <orc-icon-button>; it owns their box, hover,
+   disabled state and the coarse-pointer target size */
+@media (pointer: coarse) {
+  #content-find { width: min(366px, calc(100% - 64px)); padding: 3px; }
+}
+@media (max-width: 640px) {
+  #content-find { right: 10px; width: calc(100% - 20px); }
+  #content-find-count {
+    position: absolute; width: 1px; height: 1px; min-width: 0; padding: 0;
+    overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap;
+  }
+}
+/* Focus mode (ui/js/focus-mode.js) keeps the run's title, tabs and pull
+   request, the side panel's toggle and anything waiting on the person. */
+[data-focus-mode] #head #links > :not(.run-tools, .questions-chip, .pr-link:not(.is-prior), .headless-turn-outcome),
+[data-focus-mode] #head #links .run-tools > :not(.side-panel-chip),
+[data-focus-mode] #run-times { display: none; }

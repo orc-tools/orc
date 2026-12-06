@@ -54,11 +54,16 @@ const REST = {
 };
 const pose = values => ({ ...REST, ...values });
 
-function paint(textures, width, height, draw) {
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  draw(canvas.getContext('2d'), width, height);
+const cachedCanvases = new Map();
+function paint(textures, width, height, draw, cacheKey = null) {
+  let canvas = cacheKey ? cachedCanvases.get(cacheKey) : null;
+  if (!canvas) {
+    canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    draw(canvas.getContext('2d'), width, height);
+    if (cacheKey) cachedCanvases.set(cacheKey, canvas);
+  }
   const texture = new CanvasTexture(canvas);
   texture.colorSpace = SRGBColorSpace;
   textures.push(texture);
@@ -127,7 +132,7 @@ function createSet(stage, sunX) {
       ctx.lineTo(x, h);
       ctx.stroke();
     }
-  });
+  }, 'env');
   env.mapping = EquirectangularReflectionMapping;
   // Prefiltered here rather than on the first frame, which would stall it.
   const pmrem = new PMREMGenerator(renderer);
@@ -141,7 +146,7 @@ function createSet(stage, sunX) {
     shine.addColorStop(1, 'rgba(255,255,255,0)');
     ctx.fillStyle = shine;
     ctx.fillRect(0, 0, w, w);
-  });
+  }, 'glow');
 
   const reelTexture = paint(textures, 128, 128, ctx => {
     ctx.fillStyle = '#f4ecff';
@@ -159,7 +164,7 @@ function createSet(stage, sunX) {
     ctx.beginPath();
     ctx.arc(64, 64, 12, 0, Math.PI * 2);
     ctx.fill();
-  });
+  }, 'reel');
 
   const gridTexture = paint(textures, 128, 128, ctx => {
     ctx.shadowColor = '#ff3fa4';
@@ -171,7 +176,7 @@ function createSet(stage, sunX) {
     ctx.fillStyle = '#ffd6f0';
     ctx.fillRect(62, 0, 4, 128);
     ctx.fillRect(0, 62, 128, 4);
-  });
+  }, 'grid');
   gridTexture.wrapS = gridTexture.wrapT = RepeatWrapping;
   gridTexture.repeat.set(40, 20);
   gridTexture.anisotropy = renderer.capabilities.getMaxAnisotropy();
@@ -182,7 +187,7 @@ function createSet(stage, sunX) {
     fade.addColorStop(1, '#ffffff');
     ctx.fillStyle = fade;
     ctx.fillRect(0, 0, w, h);
-  });
+  }, 'gridFade');
   const grid = new Mesh(new PlaneGeometry(80, 40), new MeshBasicMaterial({
     map: gridTexture, alphaMap: gridFade, transparent: true, depthWrite: false, toneMapped: false,
   }));
@@ -640,7 +645,7 @@ const YEET_KEYS = [
 const YEET_FACE = [[0, ROW.wow], [1.04, ROW.blink], [1.14, ROW.marquee], [1.78, ROW.wow], [2.64, ROW.happy], [2.96, ROW.fierce], [3.36, ROW.wow], [HIT_SUN, ROW.happy]];
 
 function createYeet(container, title) {
-  const stage = createStage(container);
+  const stage = createStage(container, { environment: false });
   const { canvas, scene, camera, glow, renderer, dispose, warm } = stage;
   const set = createSet(stage, -6.8);
   const { textures, glowTexture } = set;
@@ -877,7 +882,7 @@ const PR_KEYS = [
 const PR_FACE = [[0, ROW.marquee], [1.25, ROW.fierce], [1.6, ROW.happy], [2.25, ROW.fierce], [PR_LANDS, ROW.wow], [3.5, ROW.happy]];
 
 function createPr(container, title) {
-  const stage = createStage(container);
+  const stage = createStage(container, { environment: false });
   const { canvas, scene, camera, glow, renderer, dispose, warm } = stage;
   const set = createSet(stage, -.9);
   const { textures, glowTexture, reelTexture, env } = set;
@@ -1118,7 +1123,7 @@ const PLAN_KEYS = [
 const PLAN_FACE = [[0, ROW.marquee], [1.2, ROW.loading], [1.84, ROW.wow], [2.34, ROW.blink], [2.42, ROW.wow], [PLAN_LANDS, ROW.happy], [3.12, ROW.fierce], [3.32, ROW.happy]];
 
 function createPlan(container, title) {
-  const stage = createStage(container);
+  const stage = createStage(container, { environment: false });
   const { canvas, scene, camera, glow, renderer, dispose, warm } = stage;
   const set = createSet(stage, 3.4);
   const { textures, glowTexture } = set;
@@ -1291,7 +1296,7 @@ const CLEAR_KEYS = [
 const CLEAR_FACE = [[0, ROW.wow], [1.04, ROW.blink], [1.14, ROW.fierce], [CLEAR_LANDS, ROW.wow], [1.95, ROW.happy], [4.08, ROW.marquee]];
 
 function createClear(container) {
-  const stage = createStage(container);
+  const stage = createStage(container, { environment: false });
   const { canvas, scene, camera, glow, renderer, dispose, warm } = stage;
   const set = createSet(stage, -6.8);
   const { textures, glowTexture } = set;

@@ -1,19 +1,34 @@
-import { $, showToast } from './core.js';
+import { $, runs, showToast } from './core.js';
+import { fetchConfigData } from './config-data.js';
+import { mediaKind } from './chat-timeline.js';
+import { unwrapMediaPath } from './assets-state.js';
+import { amAskHolds, questionsPending } from './answer-mode-state.js';
+import { prDraftFile, prRoundCardPending } from './pr-review-state.js';
 import { settingsViewActive } from './settings-state.js';
-import { shortcutMatches } from './shortcuts.js';
+import { shortcutHint, shortcutMatches } from './shortcuts.js';
+import { iconButtonTooltip } from './control-tooltip.js';
+import { loadStyles } from './lazy-css.js';
 
 // Phosphor terminal-window, light weight — the header chip's glyph.
 export const TERMINAL_ICON = '<svg width="16" height="16" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M126,128a6,6,0,0,1-2.25,4.69l-40,32a6,6,0,0,1-7.5-9.38L110.4,128,76.25,100.69a6,6,0,1,1,7.5-9.38l40,32A6,6,0,0,1,126,128Zm50,26H136a6,6,0,0,0,0,12h40a6,6,0,0,0,0-12Zm54-98V200a14,14,0,0,1-14,14H40a14,14,0,0,1-14-14V56A14,14,0,0,1,40,42H216A14,14,0,0,1,230,56Zm-12,0a2,2,0,0,0-2-2H40a2,2,0,0,0-2,2V200a2,2,0,0,0,2,2H216a2,2,0,0,0,2-2Z"/></svg>';
 
 let terminalMod = null;
 let terminalLoading = null;
+let terminalImported = false;
+let pendingToggle = false;
 
 export function isTerminalOpen() {
   return terminalMod ? terminalMod.isTerminalOpen() : false;
 }
 
 function loadTerminal() {
-  return terminalMod ? Promise.resolve(terminalMod) : (terminalLoading ??= import('./terminal.js').then(mod => {
+  return terminalMod ? Promise.resolve(terminalMod) : (terminalLoading ??= Promise.all([
+    import('./terminal.js').then(mod => {
+      terminalImported = true;
+      return mod;
+    }),
+    loadStyles(['/run-terminal.css']),
+  ]).then(([mod]) => {
     terminalMod = mod;
     return mod;
   }, err => {
@@ -27,7 +42,27 @@ export function toggleTerminal() {
     terminalMod.toggleTerminal();
     return;
   }
-  loadTerminal().then(mod => mod.toggleTerminal()).catch(error => showToast(error.message));
+  if (pendingToggle) return;
+  pendingToggle = true;
+  loadTerminal().then(mod => {
+    if (!pendingToggle) return;
+    pendingToggle = false;
+    if (!mod.isTerminalOpen()) mod.toggleTerminal();
+  }, error => {
+    pendingToggle = false;
+    showToast(error.message);
+  });
+}
+
+function openTerminalTabDeferred(detail) {
+  if (!detail || typeof detail !== 'object') return;
+  if (terminalMod) {
+    terminalMod.openTerminalTab(detail);
+    return;
+  }
+  loadTerminal()
+    .then(mod => mod.openTerminalTab(detail))
+    .catch(error => showToast(error.message));
 }
 
 function openRunTerminalIds() {
@@ -59,23 +94,38 @@ export function bindTerminal() {
   window.addEventListener('hashchange', maybePreloadOpenRun);
 
   document.addEventListener('click', event => {
-    if (terminalMod) return;
+    if (terminalImported) return;
     if (event.target.closest?.('#links .terminal-chip')) toggleTerminal();
   });
 
   document.addEventListener('keydown', event => {
-    if (terminalMod || event.defaultPrevented || event.isComposing) return;
+    if (terminalImported || event.defaultPrevented || event.isComposing) return;
     if (!shortcutMatches('terminal', event)) return;
     event.preventDefault();
     event.stopPropagation();
     if (!event.repeat) toggleTerminal();
   }, true);
+
+  document.addEventListener('orc-open-terminal-tab', event => {
+    if (terminalImported) return;
+    openTerminalTabDeferred(event.detail);
+  });
+
+  window.addEventListener('message', event => {
+    if (terminalImported) return;
+    if (event.origin === location.origin && event.data?.type === 'orc-open-terminal-tab') {
+      openTerminalTabDeferred(event.data);
+    }
+  });
 }
 
 export function bindCommandPalette() {
   let paletteMod = false;
   let paletteLoading = null;
-  const loadPalette = () => (paletteMod ? Promise.resolve() : (paletteLoading ??= import('./palette.js').then(() => {
+  const loadPalette = () => (paletteMod ? Promise.resolve() : (paletteLoading ??= Promise.all([
+    import('./palette.js'),
+    loadStyles(['/command-palette.css']),
+  ]).then(() => {
     paletteMod = true;
   }, err => {
     paletteLoading = null;
@@ -129,14 +179,18 @@ export function bindCommandPalette() {
 
 export const FACTORY_KEY = '__factory__';
 let factory;
-export const loadFactory = async () => (factory ??= await import('./factory.js'));
+export const loadFactory = async () => (factory ??= (await Promise.all([
+  import('./factory.js'),
+  loadStyles(['/factory.css']),
+]))[0]);
 export const factoryShowing = () => factory?.factoryShowing();
 export const factoryMounted = id => factory?.factoryMounted(id);
 export const updateFactoryRun = run => factory?.updateFactoryRun(run);
 export const unmountFactory = () => factory?.unmountFactory();
 
 export function openYearInReview(kind) {
-  return import('./year-in-review.js').then(module => module.openYearInReview(kind))
+  return Promise.all([import('./year-in-review.js'), loadStyles(['/activity.css'])])
+    .then(([module]) => module.openYearInReview(kind))
     .catch(error => showToast(error.message));
 }
 
@@ -166,4 +220,574 @@ export function bindSettingsSearch() {
     if (!event.altKey && !event.shiftKey && (event.metaKey || event.ctrlKey)
         && event.key.toLowerCase() === 'f' && open(true)) event.preventDefault();
   });
+}
+
+// ---------- lazy-loaded secondary screens & side-panel tabs ----------
+
+const SKILLS_HASH = 'settings/skills';
+const WELCOME_DONE_KEY = 'orc.welcome.done';
+
+let serversMod = null;
+let serversLoading = null;
+let serversShowWanted = false;
+let serversWantedHash = 'servers';
+function loadServers() {
+  return serversMod ? Promise.resolve(serversMod) : (serversLoading ??= Promise.all([
+    import('./servers.js'),
+    loadStyles(['/dev-servers.css']),
+  ]).then(([mod]) => {
+    serversMod = mod;
+    return mod;
+  }, err => {
+    serversLoading = null;
+    throw err;
+  }));
+}
+export function showServers(hash = 'servers') {
+  serversShowWanted = true;
+  serversWantedHash = hash;
+  if (serversMod) { serversMod.showServers(hash); return; }
+  loadServers().then(mod => {
+    if (serversShowWanted) mod.showServers(serversWantedHash);
+  }).catch(error => showToast(error.message));
+}
+export function hideServers() {
+  serversShowWanted = false;
+  if (serversMod) { serversMod.hideServers(); return; }
+  const view = $('servers-view');
+  if (view) view.hidden = true;
+}
+
+let skillsMod = null;
+let skillsLoading = null;
+let skillsShowWanted = false;
+let skillsWantedHash = '#' + SKILLS_HASH;
+function loadSkills() {
+  return skillsMod ? Promise.resolve(skillsMod) : (skillsLoading ??= Promise.all([
+    import('./skills-manager.js'),
+    loadStyles(['/skills.css', '/markdown-editor.css']),
+  ]).then(([mod]) => {
+    mod.startSkillsManager();
+    skillsMod = mod;
+    return mod;
+  }, err => {
+    skillsLoading = null;
+    throw err;
+  }));
+}
+export function showSkills(hash = '#' + SKILLS_HASH) {
+  skillsShowWanted = true;
+  skillsWantedHash = hash;
+  if (skillsMod) { skillsMod.showSkills(hash); return; }
+  loadSkills().then(mod => {
+    if (skillsShowWanted) mod.showSkills(skillsWantedHash);
+  }).catch(error => showToast(error.message));
+}
+export function hideSkills() {
+  skillsShowWanted = false;
+  skillsMod?.hideSkills();
+}
+export function interceptSkillsRoute(nextHash) {
+  return skillsMod ? skillsMod.interceptSkillsRoute(nextHash) : null;
+}
+export function skillsCommands() {
+  if (skillsMod) return skillsMod.skillsCommands();
+  const runLoaded = label => loadSkills().then(mod => mod.skillsCommands().find(cmd => cmd.label === label)?.action())
+    .catch(error => showToast(error.message));
+  const cmds = [
+    {
+      label: 'Open Skills',
+      sub: 'Settings → Skills: global and project skills across Carbon, Codex, .agents and Claude',
+      action: () => { location.hash = SKILLS_HASH; },
+    },
+    {
+      label: 'Add skill from link',
+      sub: 'Paste a GitHub repo, skills.sh URL, or owner/repo shorthand',
+      action: () => runLoaded('Add skill from link'),
+    },
+  ];
+  if (window.ORC_APP_PLUGINS?.canManage ?? true) {
+    cmds.push(
+      {
+        label: 'Sync all skills',
+        sub: 'Link what is missing, remove duplicates, apply updates and keep the newest of any differing copies',
+        action: () => runLoaded('Sync all skills'),
+      },
+      {
+        label: 'Check skill updates',
+        sub: 'Probe upstream GitHub repositories and URLs for newer skill versions',
+        action: () => runLoaded('Check skill updates'),
+      },
+    );
+  }
+  return cmds;
+}
+
+let mcpMod = null;
+let mcpLoading = null;
+let mcpWantedRunId = null;
+let mcpPendingRun = null;
+let mcpMountGen = 0;
+function loadMcp() {
+  return mcpMod ? Promise.resolve(mcpMod) : (mcpLoading ??= Promise.all([
+    import('./mcp-tab.js'),
+    loadStyles(['/mcp-tab.css', '/diff-panel.css']),
+  ]).then(([mod]) => {
+    mcpMod = mod;
+    return mod;
+  }, err => {
+    mcpLoading = null;
+    throw err;
+  }));
+}
+export const mcpMounted = id => !!mcpMod && mcpMod.mcpMounted(id);
+export function mountMcp(run, container, options) {
+  mcpWantedRunId = run?.id || null;
+  mcpPendingRun = run;
+  const gen = ++mcpMountGen;
+  if (mcpMod) { mcpMod.mountMcp(run, container, options); return; }
+  loadMcp().then(mod => {
+    if (gen === mcpMountGen && mcpWantedRunId === run?.id && container.isConnected) {
+      mod.mountMcp(mcpPendingRun || run, container, options);
+    }
+  }).catch(error => showToast(error.message));
+}
+export function unmountMcp() {
+  mcpWantedRunId = null;
+  mcpPendingRun = null;
+  ++mcpMountGen;
+  mcpMod?.unmountMcp();
+}
+export function updateMcpRun(run) {
+  if (mcpWantedRunId === run?.id) mcpPendingRun = run;
+  mcpMod?.updateMcpRun(run);
+}
+
+let evalsMod = null;
+let evalsLoading = null;
+let evalsMountGen = 0;
+function loadEvals() {
+  return evalsMod ? Promise.resolve(evalsMod) : (evalsLoading ??= Promise.all([
+    import('./evals-panel.js'),
+    loadStyles(['/diff-panel.css']),
+  ]).then(([mod]) => {
+    evalsMod = mod;
+    return mod;
+  }, err => {
+    evalsLoading = null;
+    throw err;
+  }));
+}
+export async function mountEvalsPage(run, host, onAction) {
+  const gen = ++evalsMountGen;
+  const mod = await loadEvals();
+  if (gen !== evalsMountGen || !host.isConnected) return;
+  return mod.mountEvalsPage(run, host, onAction);
+}
+export function updateEvalsPage(run, page) {
+  return evalsMod ? evalsMod.updateEvalsPage(run, page) : undefined;
+}
+
+let planMod = null;
+let planLoading = null;
+let planWantedId = null;
+let planPendingRun = null;
+let planMountGen = 0;
+function loadPlanPage() {
+  return planMod ? Promise.resolve(planMod) : (planLoading ??= Promise.all([
+    import('./plan-page.js'),
+    loadStyles(['/plan-page.css', '/diff-panel.css']),
+  ]).then(([mod]) => {
+    planMod = mod;
+    return mod;
+  }, err => {
+    planLoading = null;
+    throw err;
+  }));
+}
+export const planPageMounted = id => !!planMod && planMod.planPageMounted(id);
+export function mountPlanPage(run, container, scrollTop = 0) {
+  planWantedId = run?.id || null;
+  planPendingRun = run;
+  const gen = ++planMountGen;
+  if (planMod) { planMod.mountPlanPage(run, container, scrollTop); return; }
+  loadPlanPage().then(mod => {
+    if (gen === planMountGen && planWantedId === run?.id && container.isConnected) {
+      mod.mountPlanPage(planPendingRun || run, container, scrollTop);
+    }
+  }).catch(error => showToast(error.message));
+}
+export function unmountPlanPage() {
+  planWantedId = null;
+  planPendingRun = null;
+  ++planMountGen;
+  planMod?.unmountPlanPage();
+}
+export function updatePlanPage(run) {
+  if (planWantedId === run?.id) planPendingRun = run;
+  planMod?.updatePlanPage(run);
+}
+export function handPlanPageOver(run) {
+  return planMod ? planMod.handPlanPageOver(run) : false;
+}
+
+let assetsMod = null;
+let assetsLoading = null;
+let assetsWantedRunId = null;
+function loadAssets() {
+  return assetsMod ? Promise.resolve(assetsMod) : (assetsLoading ??= Promise.all([
+    import('./assets-panel.js'),
+    loadStyles(['/diff-panel.css']),
+  ]).then(([mod]) => {
+    assetsMod = mod;
+    return mod;
+  }, err => {
+    assetsLoading = null;
+    throw err;
+  }));
+}
+export function showAssetsPanel(run) {
+  assetsWantedRunId = run?.id || null;
+  if (assetsMod) { assetsMod.showAssetsPanel(run); return; }
+  loadAssets().then(mod => {
+    if (assetsWantedRunId === run?.id && !$('run-panel-assets')?.hidden) mod.showAssetsPanel(run);
+  }).catch(error => showToast(error.message));
+}
+export function openAssetClips(run, paths) {
+  if (assetsMod) { assetsMod.openAssetClips(run, paths); return; }
+  loadAssets().then(mod => mod.openAssetClips(run, paths)).catch(error => showToast(error.message));
+}
+export function openRunAsset(run, rawPath, options) {
+  if (!run?.id) return false;
+  const normalized = unwrapMediaPath(rawPath);
+  if (!normalized || !mediaKind(normalized)) return false;
+  if (assetsMod) return assetsMod.openRunAsset(run, rawPath, options);
+  loadAssets().then(mod => mod.openRunAsset(run, rawPath, options)).catch(error => showToast(error.message));
+  return true;
+}
+
+let answerModeMod = null;
+let answerModeLoading = null;
+let answerCardSyncGen = 0;
+function loadAnswerMode() {
+  return answerModeMod ? Promise.resolve(answerModeMod) : (answerModeLoading ??= Promise.all([
+    import('./answer-mode.js'),
+    loadStyles(['/answer-mode.css']),
+  ]).then(([mod]) => {
+    answerModeMod = mod;
+    return mod;
+  }, err => {
+    answerModeLoading = null;
+    throw err;
+  }));
+}
+export function openAnswerMode(runId, opener = null, answerId = null, options = {}) {
+  return loadAnswerMode().then(mod => mod.openAnswerMode(runId, opener, answerId, options));
+}
+document.addEventListener('click', event => {
+  const chip = event.target.closest?.('#links .questions-chip');
+  if (chip) {
+    const runId = decodeURIComponent(location.hash.slice(1).split('/')[0] || '');
+    if (runId) openAnswerMode(runId, chip);
+    return;
+  }
+  const button = event.target.closest?.('[data-view-questions]');
+  if (button) openAnswerMode(button.dataset.questionRun, button, button.dataset.viewQuestions);
+});
+export function syncAnswerMode(run) {
+  answerModeMod?.syncAnswerMode(run);
+}
+export function syncAnswerCard(run) {
+  const gen = ++answerCardSyncGen;
+  if (answerModeMod) { answerModeMod.syncAnswerCard(run); return; }
+  const needed = !!run && (prDraftFile(run) || questionsPending(run) || amAskHolds(run) || prRoundCardPending(run));
+  if (!needed) {
+    const host = $('answer-card');
+    if (host) {
+      delete host.dataset.card;
+      delete host.dataset.signature;
+      host.hidden = true;
+      host.replaceChildren();
+    }
+    return;
+  }
+  loadAnswerMode().then(mod => {
+    if (gen === answerCardSyncGen) mod.syncAnswerCard(runs.find(item => item.id === run.id) || run);
+  }).catch(error => showToast(error.message));
+}
+
+let accountsMod = null;
+let accountsLoading = null;
+let welcomeShowWanted = false;
+function loadAccounts() {
+  return accountsMod ? Promise.resolve(accountsMod) : (accountsLoading ??= Promise.all([
+    import('./agent-accounts.js'),
+    loadStyles(['/settings.css']),
+  ]).then(([mod]) => {
+    accountsMod = mod;
+    return mod;
+  }, err => {
+    accountsLoading = null;
+    throw err;
+  }));
+}
+export function showWelcome() {
+  welcomeShowWanted = true;
+  if (accountsMod) { accountsMod.showWelcome(); return; }
+  loadAccounts().then(mod => {
+    if (welcomeShowWanted) mod.showWelcome();
+  }).catch(error => showToast(error.message));
+}
+export function hideWelcome() {
+  welcomeShowWanted = false;
+  if (accountsMod) { accountsMod.hideWelcome(); return; }
+  const view = $('welcome-view');
+  if (view) view.hidden = true;
+}
+export async function maybeOpenWelcome({ hasRuns }) {
+  if (window.ORC_INSTANCE?.remote || hasRuns) return false;
+  try { if (localStorage.getItem(WELCOME_DONE_KEY)) return false; } catch {}
+  try {
+    const data = await fetchConfigData();
+    if (Object.keys(data?.config?.repos || {}).length) return false;
+  } catch {
+    return false;
+  }
+  if (location.hash === '#new' || !location.hash) location.hash = 'welcome';
+  return true;
+}
+
+// ---------- deferred interaction & boot helpers ----------
+
+const MERMAID_SELECTOR = ':is(.md, .chat-md) pre > code.language-mermaid';
+let mermaidLoaded = false;
+export function bindMermaid() {
+  if (mermaidLoaded || typeof document === 'undefined' || !document.body) return;
+  const trigger = () => {
+    if (mermaidLoaded) return;
+    mermaidLoaded = true;
+    import('./mermaid.js').catch(() => { mermaidLoaded = false; });
+  };
+  if (document.querySelector(MERMAID_SELECTOR)) {
+    trigger();
+    return;
+  }
+  const observer = new MutationObserver(records => {
+    for (const record of records) {
+      for (const node of record.addedNodes) {
+        if (node.nodeType !== Node.ELEMENT_NODE) continue;
+        if (node.tagName !== 'CODE' && node.getElementsByTagName('code').length === 0) continue;
+        if (node.matches?.(MERMAID_SELECTOR) || node.querySelector?.(MERMAID_SELECTOR)) {
+          observer.disconnect();
+          trigger();
+          return;
+        }
+      }
+    }
+  });
+  observer.observe(document.body, { childList: true, subtree: true });
+}
+
+export function bindTypingFx() {
+  if (typeof document === 'undefined') return;
+  document.addEventListener('input', event => {
+    const path = event.composedPath ? event.composedPath() : [];
+    const snapshot = {
+      isTrusted: event.isTrusted,
+      inputType: event.inputType,
+      data: event.data,
+      timeStamp: event.timeStamp,
+      target: event.target,
+      composedPath: () => path,
+    };
+    import('./typing-fx.js').then(mod => mod.startTypingFx(snapshot)).catch(() => {});
+  }, { capture: true, passive: true, once: true });
+}
+
+let launchControlsPromise = null;
+export function ensureLaunchControls() {
+  return launchControlsPromise ??= Promise.all([
+    import('./model-picker.js'),
+    import('./effort-slider.js'),
+  ]).catch(err => {
+    launchControlsPromise = null;
+    throw err;
+  });
+}
+
+let reviewTabMod = null;
+let reviewTabLoading = null;
+let reviewTabWantedId = null;
+let reviewTabPendingRun = null;
+let reviewTabMountGen = 0;
+function loadReviewTab() {
+  return reviewTabMod ? Promise.resolve(reviewTabMod) : (reviewTabLoading ??= import('./pr-review-tab.js').then(mod => {
+    reviewTabMod = mod;
+    return mod;
+  }, err => {
+    reviewTabLoading = null;
+    throw err;
+  }));
+}
+export const reviewTabMounted = id => !!reviewTabMod && reviewTabMod.reviewTabMounted(id);
+export function mountReviewTab(run, container) {
+  reviewTabWantedId = run?.id || null;
+  reviewTabPendingRun = run;
+  const gen = ++reviewTabMountGen;
+  if (reviewTabMod) { reviewTabMod.mountReviewTab(run, container); return; }
+  loadReviewTab().then(mod => {
+    if (gen === reviewTabMountGen && reviewTabWantedId === run?.id && container.isConnected) {
+      mod.mountReviewTab(reviewTabPendingRun || run, container);
+    }
+  }).catch(error => showToast(error.message));
+}
+export function unmountReviewTab() {
+  reviewTabWantedId = null;
+  reviewTabPendingRun = null;
+  ++reviewTabMountGen;
+  reviewTabMod?.unmountReviewTab();
+}
+export function updateReviewTab(run) {
+  if (reviewTabWantedId === run?.id) reviewTabPendingRun = run;
+  reviewTabMod?.updateReviewTab(run);
+}
+
+const DICTATION_MIC_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M8 22h8"/></svg>';
+const pendingDictation = new Map();
+let dictationMod = null;
+let dictationLoading = null;
+
+function dictationAvailable() {
+  const bridge = window.orcWindowsDictation || window.webkit?.messageHandlers?.orcDictation;
+  const speech = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const needsHttps = !bridge && !window.isSecureContext;
+  return Boolean(bridge || speech || needsHttps);
+}
+
+function loadDictation() {
+  if (dictationMod) return Promise.resolve(dictationMod);
+  return (dictationLoading ??= import('./dictation.js').then(mod => {
+    dictationMod = mod;
+    for (const entry of [...pendingDictation.values()]) {
+      pendingDictation.delete(entry.area);
+      if (!entry.removed) {
+        entry.realCleanup = mod.bindDictation(entry.area, {
+          owner: entry.owner,
+          changed: entry.changed,
+          ui: entry.ui,
+        });
+      }
+    }
+    return mod;
+  }, err => {
+    dictationLoading = null;
+    throw err;
+  }));
+}
+
+function findPendingDictationArea() {
+  const active = pendingDictation.has(document.activeElement) ? document.activeElement : null;
+  if (active && !active.disabled && !active.readOnly && active.getClientRects().length) return active;
+  for (const area of pendingDictation.keys()) {
+    if (area.getClientRects().length && !area.disabled && !area.readOnly) return area;
+  }
+  return null;
+}
+
+export function bindDictationShortcut() {
+  if (typeof window === 'undefined') return;
+  if (!window.orcToggleDictation) {
+    window.orcToggleDictation = () => {
+      const area = findPendingDictationArea();
+      if (!area) return false;
+      loadDictation().then(mod => mod.toggleDictationArea(area)).catch(() => {});
+      return true;
+    };
+  }
+  window.addEventListener('keydown', event => {
+    if (dictationMod || event.isComposing || !shortcutMatches('dictation', event)) return;
+    const area = findPendingDictationArea();
+    if (!area) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!event.repeat) loadDictation().then(mod => mod.toggleDictationArea(area)).catch(() => {});
+  }, true);
+}
+
+export function bindDictation(area, { owner = () => location.hash, changed = () => {} } = {}) {
+  if (dictationMod) return dictationMod.bindDictation(area, { owner, changed });
+  if (!dictationAvailable() || pendingDictation.has(area)) return;
+  const surface = area.closest('.newconv-prompt');
+  const actions = surface?.querySelector('.nc-actions, .chat-actions');
+  if (!actions) return;
+  const button = document.createElement('orc-icon-button');
+  button.setAttribute('size', 'compact');
+  button.className = 'prompt-dictate';
+  button.innerHTML = DICTATION_MIC_ICON;
+  button.setAttribute('label', 'Dictate prompt');
+  button.disabled = area.disabled || area.readOnly;
+  const onMousedown = event => event.preventDefault();
+  button.addEventListener('mousedown', onMousedown);
+  const panel = document.createElement('div');
+  panel.className = 'prompt-dictation-panel';
+  panel.hidden = true;
+  panel.innerHTML = '<span role="status" aria-live="polite" aria-atomic="true"></span>';
+  const status = panel.querySelector('span');
+  status.id = area.id + '-dictation-status';
+  const progress = document.createElement('span');
+  progress.className = 'prompt-dictation-progress';
+  progress.hidden = true;
+  progress.innerHTML = '<span class="status-spinner" aria-hidden="true"></span><span role="status" aria-live="polite" aria-atomic="true"></span>';
+  const progressText = progress.lastElementChild;
+  progressText.id = area.id + '-dictation-progress';
+  button.setAttribute('aria-describedby', `${progressText.id} ${status.id}`);
+  surface.insertBefore(panel, surface.querySelector('footer'));
+  actions.prepend(button);
+  iconButtonTooltip(button, { detail: () => shortcutHint('dictation') });
+  const info = surface.querySelector('.chat-composer-info');
+  const modelLabel = info?.querySelector(':scope > :not(.chat-status)');
+  if (modelLabel) modelLabel.after(progress);
+  else if (info) info.prepend(progress);
+  else actions.prepend(progress);
+
+  const ui = { button, panel, status, progress, progressText };
+  const entry = { area, owner, changed, ui, removed: false, realCleanup: null };
+  const onClick = () => {
+    if (dictationMod) return;
+    button.removeEventListener('click', onClick);
+    loadDictation().then(mod => {
+      if (!entry.removed) mod.toggleDictationArea(area);
+    }).catch(() => {});
+  };
+  const warm = () => { if (!dictationMod && !entry.removed) loadDictation().catch(() => {}); };
+  button.addEventListener('pointerenter', warm, { once: true });
+  button.addEventListener('mousedown', warm, { once: true });
+  button.addEventListener('click', onClick);
+  const availability = new MutationObserver(() => {
+    if (!dictationMod) button.disabled = area.disabled || area.readOnly;
+  });
+  availability.observe(area, { attributes: true, attributeFilter: ['disabled', 'readonly'] });
+  pendingDictation.set(area, entry);
+
+  return () => {
+    entry.removed = true;
+    availability.disconnect();
+    button.removeEventListener('pointerenter', warm);
+    button.removeEventListener('mousedown', warm);
+    button.removeEventListener('click', onClick);
+    pendingDictation.delete(area);
+    entry.realCleanup?.();
+  };
+}
+
+export function cancelDictation(area, message = '') {
+  dictationMod?.cancelDictation(area, message);
+}
+
+export function canFinishDictation(area) {
+  return dictationMod ? dictationMod.canFinishDictation(area) : false;
+}
+
+export function finishDictation(area) {
+  return dictationMod ? dictationMod.finishDictation(area) : Promise.resolve(false);
 }

@@ -38,6 +38,7 @@ class OrcAccountToggle extends HTMLElement {
         button.other { border-color: color-mix(in srgb, var(--accent) 55%, transparent); background: color-mix(in srgb, var(--accent) 10%, transparent); color: var(--heading); }
         .mark { display: inline-flex; }
         .mark svg { width: 14px; height: 14px; flex: none; }
+        .number { min-width: var(--account-digits, 1ch); text-align: center; }
         @media ${PHONE_MEDIA} { button { min-width: 44px; height: 44px; } }
         button { transition: background-color .15s ease-out, border-color .15s ease-out, color .15s ease-out; }
         @media (forced-colors: active) {
@@ -70,6 +71,8 @@ class OrcAccountToggle extends HTMLElement {
     const value = this._value || '';
     const numbers = accountNumbers(this._accounts);
     const numberOf = account => numbers[this._accounts.indexOf(account)] ?? '';
+    const maxDigits = Math.max(1, ...numbers.map(number => String(number).length));
+    this.numberEl.style.setProperty('--account-digits', `${maxDigits}ch`);
     this.numberEl.textContent = numberOf(value);
     this.button.classList.toggle('other', Boolean(value) && value !== this._accounts[0]);
     const next = this.next();

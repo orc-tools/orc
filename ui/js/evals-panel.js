@@ -1,8 +1,7 @@
 import { LABELS, esc, externalizeLinks, fileUrl, highlightSeverity, keepRecent, resolveRelativeUrls, runState, runs, stateText, styleTldrs, versionedFileUrl } from './core.js';
 import { artifactHtml } from './markdown-render.js';
-import { evalsParentOf } from './evals-family.js';
-
-export const EVALS_REPORT = 'evals-report.md';
+import { EVALS_REPORT, evalsPickOffer, evalsPickOfferHtml, evalsPickWinnerHtml } from './evals-state.js';
+export { EVALS_REPORT, evalsPickOffer, evalsPickOfferHtml, evalsPickWinnerHtml };
 
 export function evalsCandidatesHtml(meta, runList) {
   const evals = meta.evals || {};
@@ -688,71 +687,3 @@ function renderEvalsCompare(host, parent) {
   paint(false);
 }
 
-const FINISHED = ['complete', 'merged', 'merged-to-parent', 'cancelled'];
-
-// The judge's mean on its known dimensions, as the report's Score is, or null.
-function judgedScore(verdict, index) {
-  const scores = (verdict?.candidates || []).find(entry => entry.index === index)?.scores || {};
-  const known = Object.values(scores).map(entry => entry?.score).filter(score => typeof score === 'number');
-  return known.length ? Math.round(known.reduce((sum, score) => sum + score, 0) / known.length * 10) / 10 : null;
-}
-
-// Merging one candidate picks it. Null unless `runId` is a candidate of an
-// eval here with other candidates still open. Each candidate carries the
-// judge's score, when there is one, and where it is now, for the dialog.
-export function evalsPickOffer(runId, runList) {
-  const parent = evalsParentOf(runId, runList);
-  if (!parent) return null;
-  const verdict = parent.meta.evals.verdict;
-  const candidates = parent.meta.evals.children.flatMap(child => {
-    const run = runList.find(entry => entry.id === child.childRunId);
-    return run ? [{ id: run.id, label: child.label || run.meta?.title || run.id, meta: run.meta || {}, files: run.files || [],
-      score: judgedScore(verdict, child.index) }] : [];
-  });
-  const strip = ({ id, label, score, meta, files }) => {
-    const state = runState(meta, files);
-    return { id, label, score, state: { key: state.key, text: stateText(state) } };
-  };
-  const winner = candidates.find(candidate => candidate.id === runId);
-  const others = candidates.filter(candidate => candidate.id !== runId
-    && !FINISHED.includes(candidate.meta.status) && candidate.meta.remote !== true);
-  if (!winner || !others.length) return null;
-  return { winner: strip(winner), others: others.map(strip),
-    reason: `${winner.label} was picked instead (${winner.id})`.slice(0, 500) };
-}
-
-// The dialog's picture of a pick: the candidate that ships, with what its Ship
-// does, then each one it cancels with where it is now, then the reason each
-// records. A score bar sits on each row when the judge scored it.
-function pickScoreHtml(score) {
-  if (typeof score !== 'number') return '';
-  return `<span class="evals-score-cell evals-pick-score" aria-label="${esc(`Scored ${score} of 5`)}"><span class="evals-bar" aria-hidden="true">`
-    + `<i style="width:${Math.max(0, Math.min(100, score * 20))}%"></i></span><b>${esc(String(score))}</b></span>`;
-}
-function evalsPickPlanHtml(offer, { did, then }) {
-  const others = offer.others || [];
-  const one = others.length === 1;
-  const ship = `<div class="evals-pick-row is-ship"><span class="evals-pick-icon">${TICK_ICON}</span>`
-    + `<span class="evals-pick-what"><strong>${esc(offer.winner.label)}</strong><span class="evals-pick-note">${did}</span></span>`
-    + `${pickScoreHtml(offer.winner.score)}</div>`;
-  if (!others.length) return ship;
-  const rows = others.map(other => `<li class="evals-pick-row is-cancel"><span class="evals-pick-icon">${CROSS_ICON}</span>`
-    + `<span class="evals-pick-what"><a href="#${encodeURIComponent(other.id)}">${esc(other.label)}</a>`
-    + `${other.state?.text ? `<span class="evals-pick-note"><span class="state-${esc(other.state.key)}">${esc(other.state.text)}</span></span>` : ''}</span>`
-    + `${pickScoreHtml(other.score)}</li>`).join('');
-  return `${ship}<p class="evals-pick-then">${then(one)}</p><ul class="evals-pick-others">${rows}</ul>`
-    + `<p class="settings-hint">Cancelling records the reason "${esc(offer.reason)}" on ${one ? 'it' : 'each'}.</p>`;
-}
-
-export function evalsPickOfferHtml(offer) {
-  return evalsPickPlanHtml(offer, { did: 'You merged it.', then: one => `${one ? 'This candidate is' : 'These candidates are'} still open:` });
-}
-
-// What Pick as winner does, said before it does it. `shipAction` is the
-// project's, as the candidate's Ship bar shows it.
-export function evalsPickWinnerHtml(offer, shipAction) {
-  const push = shipAction === 'merge-and-push' || shipAction === 'yeet';
-  const did = shipAction === 'pr' ? 'Orc opens its pull request, as its Ship bar would.'
-    : `Orc merges it to main${push ? ' and pushes it' : ''}, as its Ship bar would.`;
-  return evalsPickPlanHtml(offer, { did, then: one => `Then it cancels ${one ? 'the candidate' : 'the candidates'} still open:` });
-}

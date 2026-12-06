@@ -2,6 +2,8 @@ import { refresh, reflectRunChange } from './panel-navigation.js';
 import { EDIT_ICON, esc, focusControl, runs, setRuns } from './core.js';
 import { ATTACH_ICON } from './prompt-composer.js';
 import { emojiReady, emojifyHtml, loadGithubEmoji, wireEmojiSuggest } from './github-emoji.js';
+import { DRAFT_FILE, cards, postedReviews, rememberReviewCard, withPostedReview, reviewTabHref } from './pr-review-state.js';
+export { REVIEW_KEY, roundCards, rememberReviewCard, holdPostedReviews, prDraftFile, prReviewState, prReviewCardPending, reviewTabAvailable, reviewTabHref } from './pr-review-state.js';
 
 // Your review of a colleague's PR, in Chat (ui/pr_review_draft.py). Once Answer
 // mode has walked the drafted comments, this card holds one line for the note
@@ -14,66 +16,11 @@ import { emojiReady, emojifyHtml, loadGithubEmoji, wireEmojiSuggest } from './gi
 // shows while the draft is still drafting. The tab and the card share one
 // model per run, so a post from either shows on both.
 
-const DRAFT_FILE = 'pr-review-draft.json';
 const EVENTS = [['REQUEST_CHANGES', 'Request changes'], ['COMMENT', 'Comment'], ['APPROVE', 'Approve']];
-export const REVIEW_KEY = '__review__';
 const POSTED = { REQUEST_CHANGES: 'Changes requested', COMMENT: 'Commented', APPROVE: 'Approved' };
 // GitHub's upload endpoint takes these (GITHUB_IMAGE_TYPES in ui/pr_review_draft.py).
 const IMAGE_ACCEPT = 'image/png,image/jpeg,image/gif,image/webp';
 export const MAX_IMAGES = 10;
-
-const cards = new Map();
-export const roundCards = new Map();
-const RECENT_CARDS = 12;
-
-// Keep recent models for a return visit. A draft being edited or sent still
-// belongs to its caller even when several other reviews have since opened.
-export function rememberReviewCard(cache, id, entry) {
-  cache.delete(id);
-  cache.set(id, entry);
-  for (const [oldId, old] of cache) {
-    if (cache.size <= RECENT_CARDS) break;
-    if (oldId !== id && !old.editing && !old.saving && !old.posting && !old.sent) cache.delete(oldId);
-  }
-}
-// Reviews GitHub has accepted that the run list has not caught up with yet,
-// by run id. The sidebar row reads meta.review.posted, so it shows the posted
-// label in the same moment as the card instead of on the next poll.
-const postedReviews = new Map();
-
-function withPostedReview(run, posted) {
-  const meta = run.meta || {};
-  return { ...run, meta: { ...meta, review: { ...meta.review, posted } } };
-}
-
-// Keeps each accepted review on its row until a run list carries it.
-export function holdPostedReviews(list) {
-  if (cards.size || roundCards.size || postedReviews.size) {
-    const missing = new Set([...cards.keys(), ...roundCards.keys(), ...postedReviews.keys()]);
-    for (const run of list) {
-      if (!missing.delete(run.id)) continue;
-      // A round this page pushed keeps its card to say so.
-      const round = roundCards.get(run.id);
-      if (round?.sent && !round.pushed && !['awaiting-gate', 'running'].includes(run.meta?.status)) roundCards.delete(run.id);
-      if (!missing.size) break;
-    }
-    for (const id of missing) {
-      cards.delete(id);
-      roundCards.delete(id);
-      postedReviews.delete(id);
-    }
-  }
-  if (!postedReviews.size) return list;
-  return list.map(run => {
-    const posted = postedReviews.get(run.id);
-    if (!posted) return run;
-    if (run.meta?.review?.posted) {
-      postedReviews.delete(run.id);
-      return run;
-    }
-    return withPostedReview(run, posted);
-  });
-}
 
 function showPostedInSidebar(runId, posted) {
   postedReviews.set(runId, posted);
@@ -82,30 +29,10 @@ function showPostedInSidebar(runId, posted) {
   refresh({ force: true });
 }
 
-export function prDraftFile(run) {
-  return run?.meta?.review?.mode === 'flag' && (run.files || []).some(file => file.path === DRAFT_FILE);
-}
-
 function fileKey(run) {
   const file = (run.files || []).find(item => item.path === DRAFT_FILE);
   return JSON.stringify([run.id, file?.size ?? null, file?.mtime ?? null]);
 }
-
-// 'drafting', 'ready' or 'posted' once the card model has loaded; 'unknown'
-// while it loads; 'none' when the run has no readable draft.
-export function prReviewState(run) {
-  const entry = cards.get(run.id);
-  if (entry?.model) return entry.model.state;
-  return entry?.error ? 'none' : 'unknown';
-}
-
-export function prReviewCardPending(run) {
-  return prDraftFile(run) && ['ready', 'posted'].includes(prReviewState(run));
-}
-
-// The run's Your review tab shows beside Chat whenever the card does.
-export const reviewTabAvailable = run => prReviewCardPending(run);
-export const reviewTabHref = runId => `#${encodeURIComponent(runId)}/${REVIEW_KEY}`;
 
 async function fetchModel(runId) {
   const response = await fetch(`/api/runs/${encodeURIComponent(runId)}/pr-review`, { cache: 'no-store' });

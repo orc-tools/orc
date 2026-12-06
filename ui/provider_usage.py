@@ -483,8 +483,9 @@ def read_provider(provider, refresh=False, account=None):
     stays visible while the CLI cannot reach the usage service."""
     key = f'{provider}:{account}' if account else provider
     with _provider_lock(key):
+        started = time.monotonic()
         cached = _CACHE.get(key)
-        if cached and time.monotonic() - cached[0] < (REFRESH_SECONDS if refresh else CACHE_SECONDS):
+        if cached and started - cached[0] < (REFRESH_SECONDS if refresh else CACHE_SECONDS):
             return cached[1]
         result = {'provider': provider, 'status': 'unavailable', 'windows': [],
                   'checkedAt': datetime.now(timezone.utc).isoformat(), 'availableResets': None,
@@ -526,7 +527,7 @@ def read_provider(provider, refresh=False, account=None):
             last = _LAST_GOOD.get(key)
             result = ({**last[1], 'stale': True, 'message': failure}
                       if last and last[0] == email(provider, account) else {**result, 'message': failure})
-        _CACHE[key] = (time.monotonic(), result)
+        _CACHE[key] = (started, result)
         return result
 
 

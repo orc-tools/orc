@@ -3,7 +3,7 @@
 // background once a day and when Settings opens (ui/orc_storage.py); this
 // page only reads what was measured, so nothing here slows a page load.
 
-import { $, esc, toast } from './core.js';
+import { $, afterFirstPaint, esc, toast } from './core.js';
 import { revealInFinder } from './finder.js';
 import { prefillNewConversation } from './panel-navigation.js';
 
@@ -214,8 +214,12 @@ async function checkWarning() {
 }
 
 export function startStorageWarning() {
-  setTimeout(() => {
-    checkWarning();
-    setInterval(checkWarning, CHECK_EVERY_MS);
-  }, FIRST_CHECK_MS);
+  const schedule = () => {
+    setTimeout(() => {
+      checkWarning();
+      setInterval(checkWarning, CHECK_EVERY_MS);
+    }, FIRST_CHECK_MS);
+  };
+  if (typeof afterFirstPaint === 'function') afterFirstPaint(schedule);
+  else schedule();
 }

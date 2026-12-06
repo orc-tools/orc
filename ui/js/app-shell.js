@@ -4,12 +4,14 @@ import { orcRegisterOverlayCloser } from './panel-navigation.js';
 import { fetchConfigData } from './config-data.js';
 import { refresh, routeWithViewTransition, runPollFallbackDue, runsPushedLive, setSoundsEnabled, closeSettingsToOrigin } from './activity.js';
 import { closeImageMenu, isImageMenuOpen, wasImageMenuDismissedOverLightbox } from './image-menu.js';
-import { $, announce, artifactRoute, esc, selectArtifact, setSidebarProjectOrder } from './core.js';
-import { diffHiddenFindCounts } from './diff-panel.js';
+import { $, announce, artifactRoute, esc, runById, selectArtifact, setSidebarProjectOrder } from './core.js';
+import { openRunAsset } from './secondary-screens.js';
+import { mediaKind } from './chat-timeline.js';
+import { diffHiddenFindCounts } from './diff-panel-state.js';
 import { renderList, syncSettledRuns } from './filters.js';
 import { liveEventsConnected, onLiveEvent, startLiveEvents } from './live-events.js';
 import { hasUnsavedInstructions, projectOrderFromConfigPayload, settingsDirty, settingsViewActive } from './settings-state.js';
-import { planPictureNotes } from './plan-notes.js';
+import { planPictureNotes } from './plan-notes-model.js';
 import { setCustomSounds, setEventSounds } from './sound.js';
 import { setShortcutOverrides } from './shortcuts.js';
 
@@ -889,7 +891,22 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) refr
   // The lightbox inerts the whole shell, so a route behind it would land on a
   // view the user cannot touch.
   orcRegisterOverlayCloser('lightbox', closeLightbox);
+  const handleDocumentMediaClick = e => {
+    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return false;
+    const link = e.target.closest('a[href]');
+    if (!link || link.querySelector('img') || link.matches('.chat-asset-link, .assets-now-open') || link.closest('#run-panel-assets')) return false;
+    const artifact = artifactRoute(link.href);
+    if (!artifact || !mediaKind(artifact.path)) return false;
+    let hashRunId = '';
+    try { hashRunId = decodeURIComponent(location.hash.replace(/^#/, '').split('/')[0]); } catch {}
+    const activeRun = (hashRunId && runById(hashRunId)) || runById(artifact.id);
+    if (!activeRun || !openRunAsset(activeRun, artifact.path, { sourceRun: artifact.id })) return false;
+    e.preventDefault();
+    return true;
+  };
+  $('run-diff').addEventListener('click', handleDocumentMediaClick);
   $('content').addEventListener('click', e => {
+    if (handleDocumentMediaClick(e)) return;
     if (e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
       const link = e.target.closest('a[href]');
       const artifact = link && artifactRoute(link.href);

@@ -2150,14 +2150,25 @@ extension AppDelegate {
     }
 }
 
-/// The pane neither paints nor takes the mouse inside the page's cutouts, so
+/// Hosts a tab's `QAPaneWebView` sized to the reserved browser pane rectangle.
+/// WebKit inserts a docked Web Inspector as a sibling inside `pane.superview`
+/// and resets `pane.frame` on attach/detach/close, so keeping `pane` inside
+/// its own host keeps Web Inspector and the page confined to the pane.
+/// The host neither paints nor takes the mouse inside the page's cutouts, so
 /// AppKit hit-tests the page's web view beneath instead.
-final class QAPaneWebView: WKWebView {
-    var observations: [NSKeyValueObservation] = []
-    // Pane-local, in this view's own (flipped or not) coordinates.
+final class QAPaneHostView: NSView {
+    // Host-local, in this view's bottom-left coordinates.
     var cutouts: [QACutout] = [] {
         didSet { if cutouts != oldValue { applyMask() } }
     }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.masksToBounds = true
+    }
+
+    required init?(coder: NSCoder) { nil }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         // AppKit passes the point in the superview's coordinates.
@@ -2184,13 +2195,16 @@ final class QAPaneWebView: WKWebView {
         guard let layer else { return }
         let mask = layer.mask as? CAShapeLayer ?? CAShapeLayer()
         mask.frame = layer.bounds
-        // The path is in view coordinates; a flipped view's layer counts y
-        // from the top as well.
         mask.isGeometryFlipped = false
         mask.fillRule = .evenOdd
         mask.path = qaPaneMaskPath(bounds: bounds, cutouts: cutouts)
         layer.mask = mask
     }
+}
+
+final class QAPaneWebView: WKWebView {
+    let host = QAPaneHostView(frame: .zero)
+    var observations: [NSKeyValueObservation] = []
 }
 
 /// Greg's face, drawn by the app over the pane so the tested page shows
@@ -2268,7 +2282,7 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
     private var selectedBrowserTabID = QAWindowController.qaTabID
     private var pane: QAPaneWebView? { browserTabs[selectedBrowserTabID] }
     private var visiblePane: QAPaneWebView? {
-        guard let pane, !pane.isHidden else { return nil }
+        guard let pane, !pane.host.isHidden else { return nil }
         return pane
     }
     private unowned let app: AppDelegate
@@ -2435,8 +2449,10 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
         pane.allowsBackForwardNavigationGestures = true
         pane.navigationDelegate = self
         pane.uiDelegate = self
-        pane.isHidden = true
-        window.contentView?.addSubview(pane, positioned: .above, relativeTo: webView)
+        pane.autoresizingMask = [.width, .height]
+        pane.host.isHidden = true
+        pane.host.addSubview(pane)
+        window.contentView?.addSubview(pane.host, positioned: .above, relativeTo: webView)
         let changed: (QAPaneWebView) -> Void = { [weak self] pane in
             MainActor.assumeIsolated {
                 guard let self, pane === self.pane else { return }
@@ -2494,10 +2510,10 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
             hidePane(pane)
             return
         }
-        pane.frame = paneFrame
-        pane.isHidden = false
+        pane.host.frame = paneFrame
+        pane.host.isHidden = false
         if gregOverlay.superview == nil {
-            window.contentView?.addSubview(gregOverlay, positioned: .above, relativeTo: pane)
+            window.contentView?.addSubview(gregOverlay, positioned: .above, relativeTo: pane.host)
         }
         gregOverlay.frame = paneFrame
         gregOverlay.isHidden = false
@@ -2505,10 +2521,10 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
     }
 
     private func hidePane(_ pane: QAPaneWebView) {
-        if let responder = window.firstResponder as? NSView, responder.isDescendant(of: pane) {
+        if let responder = window.firstResponder as? NSView, responder.isDescendant(of: pane.host) {
             window.makeFirstResponder(webView)
         }
-        pane.isHidden = true
+        pane.host.isHidden = true
         gregOverlay.isHidden = true
         gregOverlay.removeFromSuperview()
     }
@@ -2528,11 +2544,11 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
             ).first?.rect
         }
         let shownFace = greg?.face == faceURL ? face : nil
-        pane.cutouts = qaPaneLocalCutouts(
+        pane.host.cutouts = qaPaneLocalCutouts(
             qaPaneCutoutsDrawn(cutouts, faceShown: spot != nil && shownFace != nil),
-            paneFrame: pane.frame,
+            paneFrame: pane.host.frame,
             contentHeight: contentHeight,
-            flipped: pane.isFlipped
+            flipped: pane.host.isFlipped
         )
         gregOverlay.show(
             rect: spot,
@@ -2688,12 +2704,14 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
     }
 
     private func removePane(_ pane: QAPaneWebView) {
+        pane.closeWebInspector()
         pane.observations.forEach { $0.invalidate() }
         pane.observations.removeAll()
         pane.navigationDelegate = nil
         pane.uiDelegate = nil
         pane.stopLoading()
         pane.removeFromSuperview()
+        pane.host.removeFromSuperview()
     }
 
     // The window's chat with Greg is throwaway, so the server deletes it when
@@ -2881,6 +2899,21 @@ extension WKWebView {
         if #available(macOS 13.3, *) { isInspectable = true }
     }
 
+    private func webInspector() -> NSObject? {
+        let getter = NSSelectorFromString("_inspector")
+        guard responds(to: getter) else { return nil }
+        return perform(getter)?.takeUnretainedValue() as? NSObject
+    }
+
+    /// Closes Web Inspector when it is open for this web view.
+    func closeWebInspector() {
+        guard let inspector = webInspector() else { return }
+        let isVisible = NSSelectorFromString("isVisible")
+        if inspector.responds(to: isVisible), inspector.value(forKey: "visible") as? Bool == true {
+            inspector.callIfPresent("close")
+        }
+    }
+
     /// Opens Web Inspector in a window of its own on the Console, or closes
     /// it when it is already showing. WebKit has no public call for this, so
     /// it goes through the private inspector object Safari's Develop menu
@@ -2890,9 +2923,7 @@ extension WKWebView {
     /// which takes a turn or two of the run loop.
     func toggleWebInspectorWindow() {
         configuration.preferences.setValue(true, forKey: "developerExtrasEnabled")
-        let getter = NSSelectorFromString("_inspector")
-        guard responds(to: getter),
-              let inspector = perform(getter)?.takeUnretainedValue() as? NSObject else { return }
+        guard let inspector = webInspector() else { return }
         let isVisible = NSSelectorFromString("isVisible")
         if inspector.responds(to: isVisible), inspector.value(forKey: "visible") as? Bool == true {
             inspector.callIfPresent("close")

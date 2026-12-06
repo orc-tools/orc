@@ -212,3 +212,40 @@ orc-dialog > [slot="description"] { padding: 8px 1rem 0; }
 #feedback-status:empty { display: none; }
 #feedback-status[data-error] { color: var(--red-text); }
 #feedback-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
+/* Full-screen modal text viewer (ui/js/text-stage.js). */
+.text-stage[open] {
+  position: fixed; inset: 24px; z-index: 70; display: flex; flex-direction: column;
+  width: auto; height: auto; max-width: none; max-height: none; min-height: 0; margin: 0; padding: 0;
+  border: 1px solid var(--border); border-radius: 14px; overflow: hidden;
+  background: var(--panel); color: var(--text);
+}
+.text-stage::backdrop {
+  background: color-mix(in srgb, var(--bg) 55%, transparent);
+  backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+}
+.text-stage-bar {
+  display: flex; align-items: center; flex: none; gap: 10px;
+  padding: 10px 12px 10px 18px; border-bottom: 1px solid var(--border); background: var(--panel);
+}
+.text-stage-heading { display: flex; align-items: baseline; flex: 1; min-width: 0; gap: 10px; }
+.text-stage-title {
+  flex: 0 1 auto; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 13px; font-weight: 600; line-height: 1.4; color: var(--heading);
+}
+.text-stage-path {
+  flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-family: var(--orc-font-mono); font-size: 12px; line-height: 1.4; color: var(--muted-strong);
+}
+.text-stage-actions { display: flex; align-items: center; flex: none; gap: 4px; }
+.text-stage-text {
+  flex: 1; min-height: 0; margin: 0; padding: 18px 22px; overflow: auto; background: var(--code); color: var(--text);
+  font: 400 13px/1.65 var(--orc-font-mono); white-space: pre-wrap; overflow-wrap: anywhere; outline: none;
+}
+.text-stage[data-state="loading"] .text-stage-text,
+.text-stage[data-state="empty"] .text-stage-text {
+  color: var(--muted-strong); font-family: var(--orc-font-sans);
+}
+.text-stage[data-state="error"] .text-stage-text {
+  color: var(--red-text); font-family: var(--orc-font-sans);
+}

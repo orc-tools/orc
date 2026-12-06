@@ -466,6 +466,17 @@ export function strandedQuestionKeys(value, files = []) {
 // running, and the sidebar labelled a finished run stale.
 export const isDone = (meta, files = []) => isQuestionRun(meta, files)
   || meta.status === 'complete' || meta.status === 'merged' || isMergedToParent(meta) || meta.phase === 'done';
+// The second line under the side panel's "No changes yet": why the run has no
+// diff, and when one will show.
+export function emptyDiffReason(meta = {}, files = []) {
+  if (meta.status === 'cancelled') return 'This run was cancelled before it changed any code.';
+  if (isDone(meta, files)) return 'This run finished without changing any code.';
+  if (isPlanningRun(meta)) return 'This run is writing a plan. Its edits show here once the build starts.';
+  if (canonicalPhase(meta.phase, meta.lifecycleVersion) === 'clarification') {
+    return 'This run is still at Questions. Its edits show here once it starts building.';
+  }
+  return 'Its edits show here as the agent makes them.';
+}
 // Opening a PR records the run as complete, but review follow-ups still happen
 // in its chat, so it stays listed until the PR poller sees it merge or close.
 const hasPrLink = meta => typeof meta.prUrl === 'string' || (Array.isArray(meta.prUrls) && meta.prUrls.length > 0);

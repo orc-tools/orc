@@ -7,6 +7,21 @@ Each release is a `## v<version>` section, newest first, written and reviewed
 by the publisher before it goes out. A release bundles every change since the
 one before.
 
+## v3.290.0 (2026-12-06)
+
+- Focus mode is new: open it from the command palette and it uses your saved accent colour.
+- The QA window has a new API tab that finds requests from OpenAPI, Bruno and Postman files so you can try them right there.
+- Chat now has an outline of a long conversation's turns, with a control to jump to any turn.
+- You can move Orc's t3code conversations into Orc, where they appear as settled runs.
+- Review diffs have a file jump list and show how many files you have marked Viewed.
+- Press Cmd+B on the agent screen to switch between Build and Plan mode.
+- Orc now warns you before you settle a run that still has a terminal open, and cancelled runs have a Settle button in their banner.
+- Open image and video links in the Assets explorer, and see the HTML pages of a plan run linked in the run header.
+- Server logs, Activity and the side panel now explain what you are looking at when they are empty, and a project with no MCP servers asks for a URL and shows which servers Global has.
+- New installs turn on automatic updates by default.
+- Orc starts and runs more smoothly, with faster loading, quicker merge handling and smoother character animations.
+- Fixes: terminal buttons work when Rex is off, a terminal keeps the size Rex.app gave it until you type in Orc's panel, the logo, project icons and usage come back after Orc restarts, usage keeps refreshing after a clock change, the Claude account switcher badge stays still, and several small layout fixes.
+
 ## v3.276.0 (2026-12-04)
 
 - Orc now fits tablets, phones held sideways and big monitors.

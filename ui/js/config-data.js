@@ -1,24 +1,41 @@
 import { applyCostCurrencyConfig } from './currency.js';
 
 let cached = null;
+let cachedEtag = null;
+let cachedScope = null;
 let pending = null;
+let pendingScope = null;
 
 export function cachedConfigData() {
   return cached;
 }
 
-export function fetchConfigData({ fresh = false } = {}) {
-  if (!pending || fresh) {
-    const request = fetch('/api/config').then(async response => {
+export function fetchConfigData({ fresh = false, scope = 'slim' } = {}) {
+  const wantFull = scope === 'full';
+  if (!pending || fresh || (wantFull && pendingScope !== 'full')) {
+    const reqScope = wantFull ? 'full' : 'slim';
+    const headers = reqScope === 'slim' ? { 'X-Orc-Config-Scope': 'slim' } : {};
+    if (cached && cachedEtag && cachedScope === reqScope) headers['If-None-Match'] = cachedEtag;
+    const request = fetch('/api/config', { cache: 'no-store', headers }).then(async response => {
+      if (response.status === 304 && cached && cachedScope === reqScope) return cached;
       if (!response.ok) throw new Error(`Config request failed: ${response.status}`);
       const data = await response.json();
+      const etag = response.headers?.get?.('ETag') || null;
       if (pending === request) {
         cached = data;
+        cachedEtag = etag;
+        cachedScope = reqScope;
         applyCostCurrencyConfig(data);
       }
       return data;
-    }).finally(() => { if (pending === request) pending = null; });
+    }).finally(() => {
+      if (pending === request) {
+        pending = null;
+        pendingScope = null;
+      }
+    });
     pending = request;
+    pendingScope = reqScope;
   }
   return pending;
 }

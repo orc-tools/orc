@@ -58,6 +58,24 @@ export function sceneLeft() {
 // collapse, and a table part takes its size from its content.
 const HOLLOW = new Set(['block', 'flex', 'grid', 'flow-root', 'list-item']);
 
+// A body child for a send-off page copy: skips hidden elements, closed dialogs,
+// and display:none nodes, and hollows out-of-view flex/block siblings (such as
+// the run sidebar) without walking their descendants.
+export function staticBodyChild(node, view) {
+  if (node.hidden || (node.localName === 'orc-dialog' && !node.hasAttribute('open'))) return null;
+  const box = node.getBoundingClientRect();
+  if (!box.width && !box.height && getComputedStyle(node).display === 'none') return null;
+  if (box.width && box.height && (box.right <= view.left || box.left >= view.right || box.bottom <= view.top || box.top >= view.bottom)) {
+    const { display, position, float } = getComputedStyle(node);
+    if (HOLLOW.has(display) && float === 'none' && position !== 'absolute' && position !== 'fixed') {
+      const shell = node.shadowRoot || node.localName.includes('-') ? plain(node) : node.cloneNode(false);
+      Object.assign(shell.style, { boxSizing: 'border-box', width: `${box.width}px`, height: `${box.height}px`, flex: 'none' });
+      return shell;
+    }
+  }
+  return staticClone(node, view);
+}
+
 // A copy that loads, plays and redraws nothing. Given the `view` it shows
 // through, it also leaves out the content of whatever lies wholly outside,
 // since a long conversation is mostly scrolled out of sight and the genie
@@ -116,8 +134,10 @@ function copyChildren(from, to, view, scroller) {
       continue;
     }
     if (child.localName === 'script') continue;
+    if (view && child.hidden) continue;
     const box = view && child.getBoundingClientRect();
     const sized = box && box.width && box.height;
+    if (view && !sized && getComputedStyle(child).display === 'none') continue;
     const inView = sized && box.bottom > view.top && box.top < view.bottom && box.right > view.left && box.left < view.right;
     if (sized && !inView) {
       const { display, position, float } = getComputedStyle(child);

@@ -5,22 +5,30 @@
 // A done run's PR body follow-ups join the list as steps that start a run,
 // tick themselves once that run starts, and link to the runs started for them.
 import { CARD_CHEVRON, animateCardFold, cardPreference, flipCardPreference, selectingTextIn, wireCardHead } from './chat-card.js';
-import { announce, dotHtml, esc, isQuestionRun, keepRecent, linkedText, presentRun, runs, setRuns, stateText } from './core.js';
+import { announce, dotHtml, esc, keepRecent, linkedText, presentRun, runs, stateText } from './core.js';
 import { trackUsage } from './usage-tracking.js';
-
-const LATEST_STEPS_MAX = 64;
-const STARTED_HERE_MAX = 128;
-const saving = new Map();
-const inFlight = new Map();
-const heldCounts = new Map();
-const latestSteps = new Map();
-const errors = new Map();
-// Runs started from a follow-up here, so its step links to them at once,
-// before the next poll brings the step back with them noted on it.
-const startedHere = new Map();
-
-const stepsFoldKey = runId => `orc-manual-steps:${runId}`;
-let nextHoldToken = 0;
+import {
+  LATEST_STEPS_MAX,
+  applyManualStepsCount,
+  effectiveOpenSteps,
+  effectiveSteps,
+  manualStepErrors,
+  flushManualSteps,
+  holdManualSteps,
+  inFlight,
+  isOpen,
+  isSkipped,
+  latestSteps,
+  manualStepSaving,
+  manualStepsCard,
+  noteFollowUpStarted,
+  openSteps,
+  releaseManualStepsHold,
+  stepCardOpen,
+  stepPrefField,
+  stepsFoldKey,
+} from './manual-steps-state.js';
+export { applyManualStepsCount, effectiveOpenSteps, effectiveSteps, flushManualSteps, holdManualSteps, manualStepsCard, noteFollowUpStarted, openSteps, releaseManualStepsHold };
 
 const plural = count => `${count} step${count === 1 ? '' : 's'}`;
 
@@ -65,69 +73,6 @@ function commandHtml(command) {
   return parts.map(part => `<span class="chat-step-part">${esc(part.text)}${part.op
     ? `<span class="chat-step-op"> ${esc(part.op)}</span>` : ''}</span>`).join('<span class="chat-step-break">\n</span>');
 }
-// A step with no known state still holds the run, as the host counts it.
-const isOpen = step => step.state !== 'done' && step.state !== 'skipped';
-const isSkipped = step => step.state === 'skipped';
-export const openSteps = steps => (steps || []).filter(isOpen).length;
-
-export function noteFollowUpStarted(runId, stepId, childId) {
-  const key = `${runId}:${stepId}`;
-  keepRecent(startedHere, key, [...new Set([...(startedHere.get(key) || []), childId])], STARTED_HERE_MAX);
-}
-
-export function effectiveSteps(runId, steps = []) {
-  return (steps || []).map(step => {
-    const started = (startedHere.get(`${runId}:${step.id}`) || [])
-      .filter(id => !(step.runs || []).some(run => run.id === id));
-    if (started.length) step = { ...step, runs: [...(step.runs || []), ...started.map(id => ({ id, title: '' }))] };
-    const pending = saving.get(`${runId}:${step.id}`);
-    return pending === undefined ? step : { ...step, state: pending, saving: true };
-  });
-}
-
-export const effectiveOpenSteps = (runId, steps) => openSteps(effectiveSteps(runId, steps));
-
-function withManualSteps(run, open) {
-  const meta = { ...(run.meta || {}) };
-  if (open > 0 && meta.status !== 'cancelled' && !isQuestionRun(run)) {
-    meta.manualSteps = open;
-  } else {
-    delete meta.manualSteps;
-  }
-  return { ...run, meta };
-}
-
-// A 3s /api/runs poll already in flight before the tick saved would put the old
-// count back; hold the optimistic count until a post-save refresh finishes.
-export function applyManualStepsCount(runId, open) {
-  const token = ++nextHoldToken;
-  heldCounts.set(runId, { open, token });
-  if (runs.some(run => run.id === runId)) {
-    setRuns(runs.map(run => run.id === runId ? withManualSteps(run, open) : run));
-  }
-  return token;
-}
-
-export function holdManualSteps(list) {
-  if (!heldCounts.size) return list;
-  return list.map(run => {
-    const held = heldCounts.get(run.id);
-    return held ? withManualSteps(run, held.open) : run;
-  });
-}
-
-export function releaseManualStepsHold(runId, token) {
-  if (heldCounts.get(runId)?.token === token) heldCounts.delete(runId);
-}
-
-// Sidebar Settle unlocks as soon as the last box is ticked, while /api/sidebar-settled
-// checks manual-steps.json on disk.
-export async function flushManualSteps(runId) {
-  while (inFlight.get(runId)?.size) {
-    await Promise.allSettled([...inFlight.get(runId)]);
-  }
-}
-
 const isFollowUp = step => step.kind === 'follow-up';
 
 // The runs that still stand for a follow-up. The host lists only those, and
@@ -146,20 +91,6 @@ function startedRunHtml({ id, title, run }) {
   return `<li><a class="chat-step-run" href="#${encodeURIComponent(id)}" data-step-run="${esc(id)}">${state}<span class="chat-step-run-title" title="${esc(name)}">${esc(name)}</span></a></li>`;
 }
 
-const stepPrefField = (open, beforeDelivery) => (!open ? 'shownWhenDone' : beforeDelivery ? 'shownAtShip' : 'minimized');
-const stepCardOpen = (open, beforeDelivery, preference) => (!open ? preference.shownWhenDone : beforeDelivery ? preference.shownAtShip : !preference.minimized);
-
-// Whether the steps card stands open as the reader left it, and `fold()` to
-// fold it for a card that takes its place.
-export function manualStepsCard(runId, steps, { beforeDelivery = false } = {}) {
-  const view = effectiveSteps(runId, steps);
-  const preference = cardPreference(stepsFoldKey(runId));
-  const open = openSteps(view);
-  const field = stepPrefField(open, beforeDelivery);
-  const shown = view.length > 0 && stepCardOpen(open, beforeDelivery, preference);
-  return { open: shown, fold() { if (shown) flipCardPreference(stepsFoldKey(runId), field); } };
-}
-
 // `covered` says another card stands open in the steps' place, so they wait
 // as one line; `onUncover` folds that card when the reader opens the steps.
 // `onToggle` repaints whatever shares the card's place once the reader folds
@@ -169,7 +100,7 @@ export function renderManualSteps(host, { runId, agent, steps, beforeDelivery = 
   const view = effectiveSteps(runId, steps);
   const preference = cardPreference(stepsFoldKey(runId));
   const started = view.map(startedRuns);
-  const signature = JSON.stringify([runId, agent, view, beforeDelivery, errors.get(runId) || '', preference, covered,
+  const signature = JSON.stringify([runId, agent, view, beforeDelivery, manualStepErrors.get(runId) || '', preference, covered,
     started.map(list => list.map(({ id, run }) => run && [id, run.meta?.title, stateText(presentRun(run).state)]))]);
   if (host.dataset.signature === signature) return;
   host.dataset.signature = signature;
@@ -223,7 +154,7 @@ export function renderManualSteps(host, { runId, agent, steps, beforeDelivery = 
       </li>`).join('')}
     </ol>
     <p class="chat-card-more" aria-hidden="true" hidden>More below ↓</p>
-    <p class="chat-steps-error" role="alert">${esc(errors.get(runId) || '')}</p>
+    <p class="chat-steps-error" role="alert">${esc(manualStepErrors.get(runId) || '')}</p>
   </section>`;
   const repaint = () => renderManualSteps(host, { runId, agent, steps: latestSteps.get(runId) || steps, beforeDelivery, onChanged, onStartRun, covered, onUncover, onToggle });
   const toggle = host.querySelector('.chat-steps-toggle');
@@ -323,8 +254,8 @@ const announcement = (state, step, left) => {
 // `state` is where the step goes: open, done or skipped.
 async function tick(runId, step, state, { repaint, onChanged }) {
   const key = `${runId}:${step.id}`;
-  saving.set(key, state);
-  errors.delete(runId);
+  manualStepSaving.set(key, state);
+  manualStepErrors.delete(runId);
   applyManualStepsCount(runId, effectiveOpenSteps(runId, latestSteps.get(runId)));
   repaint();
   onChanged({});
@@ -345,8 +276,8 @@ async function tick(runId, step, state, { repaint, onChanged }) {
   } catch (failure) {
     active.delete(request);
     if (!active.size) inFlight.delete(runId);
-    saving.delete(key);
-    errors.set(runId, `Not saved: ${failure.message}`);
+    manualStepSaving.delete(key);
+    manualStepErrors.set(runId, `Not saved: ${failure.message}`);
     const token = applyManualStepsCount(runId, effectiveOpenSteps(runId, latestSteps.get(runId)));
     repaint();
     onChanged({ token: inFlight.has(runId) ? null : token });
@@ -354,7 +285,7 @@ async function tick(runId, step, state, { repaint, onChanged }) {
   }
   active.delete(request);
   if (!active.size) inFlight.delete(runId);
-  saving.delete(key);
+  manualStepSaving.delete(key);
   keepRecent(latestSteps, runId, body.steps, LATEST_STEPS_MAX);
   const left = effectiveOpenSteps(runId, body.steps);
   const token = applyManualStepsCount(runId, left);

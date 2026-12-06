@@ -23,6 +23,13 @@ Artifact or a gist.
 
   Never write into the run's `shots/`: a question run holding it is no
   longer an answer, and `--update` refuses it.
+- **HTML artefact.** Draft a standalone HTML page (proposal, slide deck,
+  interactive explainer, or prototype) in the scratch folder as `<name>.html`
+  (without `-mockup` in the name), pass it with `--media <file>`, and link it
+  in `answer.md` (for example `[Open comparison](media/comparison.html)`). Orc
+  shows non-mockup HTML pages from `media/` as `Open <name>.html` chips in
+  the run header, while `*-mockup.html` files stay inline beside Today and
+  Mockup.
 
 Pass each file to `orc-publish-question` with `--media <file>` (repeat it),
 on first publication or a follow-up's `--update`; it copies it to

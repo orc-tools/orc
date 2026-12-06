@@ -227,8 +227,7 @@ a.prs-link-btn { color: var(--heading); text-decoration: none; }
 .prs-detail a.prs-primary { display: inline-block; color: var(--bg); text-decoration: none; }
 .prs-steps-intro { margin: 18px 0 0; font-size: 13px; color: var(--muted-strong); }
 .prs-steps { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 10px; max-width: 760px; }
-/* impeccable-disable-next-line side-tab: an allowed edge marker, listed in DESIGN.md */
-.prs-step { --prs-step: var(--accent); display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; align-items: start; gap: 4px 12px; padding: 13px 14px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--prs-step) 45%, var(--border)); border-left-width: 3px; border-left-color: var(--prs-step); background: var(--panel); }
+.prs-step { --prs-step: var(--accent); display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; align-items: start; gap: 4px 12px; padding: 13px 14px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--prs-step) 40%, var(--border)); background: color-mix(in srgb, var(--prs-step) 5%, var(--panel)); }
 .prs-step[data-state="done"] { --prs-step: var(--green); }
 .prs-step:is([data-state="dismissed"], [data-state="off"]) { --prs-step: var(--muted); background: transparent; }
 .prs-step-mark { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; font-size: 15px; line-height: 1; color: var(--prs-step); background: color-mix(in srgb, var(--prs-step) 12%, transparent); }

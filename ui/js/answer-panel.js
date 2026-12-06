@@ -45,7 +45,7 @@ export async function showAnswerPanel(run) {
     ? `${flashcardHeadHtml(meeting, updating)}<article class="md flashcard-card" tabindex="0" aria-label="Flashcard">${rendered}</article>`
     : `<article class="md" tabindex="0" aria-label="Published answer">${rendered}</article>`;
   // Pictures and mockups the answer shows live in its media/ folder.
-  markMockupLinks(body.querySelectorAll('a[href]'), 'media');
+  markMockupLinks(body.querySelectorAll('a[href]'), 'media', { suffix: '-mockup' });
   resolveRelativeUrls(body, run.id, 'answer.md');
   externalizeLinks(body);
   window.orcUpgradeCallouts?.(body);

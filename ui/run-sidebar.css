@@ -5,12 +5,14 @@ aside {
   display: flex; flex-direction: column;
 }
 #shell-nav, #sidebar-toggle, #sidebar-backdrop, #sidebar-close { display: none; }
-#sidebar-collapse {
+/* Focus mode (ui/js/focus-mode.js) swaps Hide sidebar for Leave Focus mode. */
+:is(#sidebar-collapse, #focus-mode-exit) {
   display: grid; place-items: center; flex: none; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px;
   background: none; color: var(--muted-strong); cursor: var(--orc-cursor-pointer, pointer);
 }
-#sidebar-collapse:hover { background: color-mix(in srgb, var(--heading) 8%, transparent); color: var(--heading); }
-#sidebar-collapse:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+#sidebar-collapse:hover, #focus-mode-exit:hover { background: color-mix(in srgb, var(--heading) 8%, transparent); color: var(--heading); }
+#sidebar-collapse:focus-visible, #focus-mode-exit:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+:root:not([data-focus-mode]) #focus-mode-exit, [data-focus-mode] #sidebar-collapse { display: none; }
 /* The phone drawer has its own toggle, so a saved collapse only narrows the
    desktop sidebar. Two ids out-rank each theme's own box for the head, the
    search row and the footer. The strip keeps Show sidebar and New
@@ -18,7 +20,7 @@ aside {
 @media (min-width: 701px) and (min-height: 501px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {
   [data-sidebar-collapsed] #run-sidebar { width: 44px; }
   [data-sidebar-collapsed] #run-sidebar > :not(#sidebar-head, #search-wrap, #sidebar-footer),
-  [data-sidebar-collapsed] #run-sidebar #sidebar-head > :not(#sidebar-collapse),
+  [data-sidebar-collapsed] #run-sidebar #sidebar-head > :not(#sidebar-collapse, #focus-mode-exit),
   [data-sidebar-collapsed] #run-sidebar #search-wrap > :not(#new-btn),
   [data-sidebar-collapsed] #run-sidebar #sidebar-footer > :not(#settings-btn) { display: none; }
   [data-sidebar-collapsed] #run-sidebar :is(#sidebar-head, #search-wrap, #sidebar-footer) {
@@ -27,7 +29,7 @@ aside {
   }
   [data-sidebar-collapsed] #run-sidebar #sidebar-head { padding: 12px 0 4px; }
   [data-sidebar-collapsed] #run-sidebar #sidebar-footer { margin-top: auto; padding: 6px 0; }
-  [data-sidebar-collapsed] #run-sidebar :is(#sidebar-collapse, #new-btn) { width: 32px; height: 32px; border-radius: 8px; }
+  [data-sidebar-collapsed] #run-sidebar :is(#sidebar-collapse, #focus-mode-exit, #new-btn) { width: 32px; height: 32px; border-radius: 8px; }
 }
 /* <orc-navbar> stacks below 20rem, taking three rows from this narrow
    drawer. Keep the header on one row and let the preview badge shrink. */
@@ -411,6 +413,7 @@ orc-chip[hidden] { display: none; }
   background: var(--run-row-bg, transparent); box-shadow: var(--run-row-shadow, none);
   cursor: var(--orc-cursor-pointer, pointer);
   position: relative;
+  contain: layout style;
   /* a row is a button, not text: a Mac right-click would select its title */
   -webkit-user-select: none; user-select: none;
 }

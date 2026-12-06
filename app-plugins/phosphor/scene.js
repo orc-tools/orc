@@ -67,26 +67,30 @@ function phosphorGrid() {
   return grid;
 }
 
+let rainCanvas;
+
 // Columns of hex glyphs on a tall strip that wraps, picked by stride so every
 // replay rains the same.
 function phosphorRainTexture() {
-  const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 1024;
-  const ctx = canvas.getContext('2d');
-  ctx.font = 'bold 26px "JetBrains Mono", ui-monospace, monospace';
-  ctx.textAlign = 'center';
-  for (let column = 0; column < 16; column++) {
-    const x = 16 + column * 32;
-    const head = (column * 397) % 1024;
-    for (let row = 0; row < 34; row++) {
-      const y = (head + row * 30) % 1024;
-      const age = row / 34;
-      ctx.fillStyle = row === 33 ? 'rgba(210,255,220,.95)' : `rgba(57,255,106,${(.08 + age * .7).toFixed(2)})`;
-      ctx.fillText(HEX[(column * 7 + row * 5) % 16], x, y);
+  if (!rainCanvas) {
+    rainCanvas = document.createElement('canvas');
+    rainCanvas.width = 512;
+    rainCanvas.height = 1024;
+    const ctx = rainCanvas.getContext('2d');
+    ctx.font = 'bold 26px "JetBrains Mono", ui-monospace, monospace';
+    ctx.textAlign = 'center';
+    for (let column = 0; column < 16; column++) {
+      const x = 16 + column * 32;
+      const head = (column * 397) % 1024;
+      for (let row = 0; row < 34; row++) {
+        const y = (head + row * 30) % 1024;
+        const age = row / 34;
+        ctx.fillStyle = row === 33 ? 'rgba(210,255,220,.95)' : `rgba(57,255,106,${(.08 + age * .7).toFixed(2)})`;
+        ctx.fillText(HEX[(column * 7 + row * 5) % 16], x, y);
+      }
     }
   }
-  const texture = new CanvasTexture(canvas);
+  const texture = new CanvasTexture(rainCanvas);
   texture.colorSpace = SRGBColorSpace;
   texture.wrapS = texture.wrapT = RepeatWrapping;
   return texture;
@@ -156,7 +160,7 @@ function codeLines(count, seed) {
 }
 
 // A monitor's idle face: rows of code that scroll up as he types.
-function drawCode(ctx, w, h, lines, offset, colour = GREEN) {
+function drawCode(ctx, w, h, lines, offset, colour = GREEN, withScanlines = true) {
   ctx.fillStyle = SCREEN;
   ctx.fillRect(0, 0, w, h);
   ctx.font = font(22);
@@ -168,32 +172,51 @@ function drawCode(ctx, w, h, lines, offset, colour = GREEN) {
     ctx.fillText(line, 18, 30 + i * 28 - (offset % 1) * 28);
   }
   ctx.globalAlpha = 1;
-  scanlines(ctx, w, h);
+  if (withScanlines) scanlines(ctx, w, h);
 }
 
+const scanlineCache = new Map();
 function scanlines(ctx, w, h) {
-  ctx.fillStyle = 'rgba(0,0,0,.28)';
-  for (let y = 0; y < h; y += 4) ctx.fillRect(0, y, w, 2);
+  const key = `${w}x${h}`;
+  let overlay = scanlineCache.get(key);
+  if (!overlay) {
+    overlay = document.createElement('canvas');
+    overlay.width = w;
+    overlay.height = h;
+    const octx = overlay.getContext('2d');
+    octx.fillStyle = 'rgba(0,0,0,.28)';
+    for (let y = 0; y < h; y += 4) octx.fillRect(0, y, w, 2);
+    scanlineCache.set(key, overlay);
+  }
+  ctx.drawImage(overlay, 0, 0);
 }
 
-// CRTs floating around him, each scrolling its own code.
+// CRTs floating around him, each scrolling its own pre-painted code tile on the GPU.
 function sideMonitors(scene, textures, layout) {
   return layout.map(([x, y, z, turn, seed]) => {
     const lines = codeLines(24, seed);
-    const monitor = createMonitor(textures, 1.4, 1.02, (ctx, w, h) => drawCode(ctx, w, h, lines, 0));
+    const monitor = createMonitor(textures, 1.4, 1.02, (ctx, w, h) => {
+      ctx.fillStyle = SCREEN;
+      ctx.fillRect(0, 0, w, h);
+      ctx.font = font(14);
+      ctx.fillStyle = GREEN;
+      const step = h / lines.length;
+      for (let i = 0; i < lines.length; i++) {
+        ctx.globalAlpha = .45 + hash(i, seed) * .55;
+        ctx.fillText(lines[i], 10, 13 + i * step);
+      }
+      ctx.globalAlpha = 1;
+      scanlines(ctx, w, h);
+    }, { canvasWidth: 256, canvasHeight: 384, dynamic: true, repeat: true });
+    monitor.screen.repeat.set(1, .5);
     monitor.group.position.set(x, y, z);
     monitor.group.rotation.y = turn;
     scene.add(monitor.group);
-    let shown = -1;
     return {
       ...monitor,
-      update(t, speed = 1) {
+      update(t) {
         monitor.group.position.y = y + Math.sin(t * 1.3 + seed) * .05;
-        const step = Math.floor(t * 6 * speed);
-        if (step !== shown) {
-          shown = step;
-          monitor.screen.redraw((ctx, w, h) => drawCode(ctx, w, h, lines, step * .5));
-        }
+        monitor.screen.offset.y = -((t * .24) % 1);
       },
     };
   });
@@ -449,34 +472,40 @@ function createPr(container, title) {
   const lines = codeLines(30, 17);
   let shown = '';
   const drawBig = (ctx, w, h, state, t) => {
+    const W = 512, H = 372;
+    ctx.save();
+    ctx.scale(w / W, h / H);
     if (state.granted) {
       ctx.fillStyle = state.blink ? GREEN : SCREEN;
-      ctx.fillRect(0, 0, w, h);
+      ctx.fillRect(0, 0, W, H);
       ctx.fillStyle = state.blink ? SCREEN : GREEN;
       ctx.textAlign = 'center';
       ctx.font = font(54, '800');
-      ctx.fillText('ACCESS', w / 2, h / 2 - 14);
-      ctx.fillText('GRANTED', w / 2, h / 2 + 50);
+      ctx.fillText('ACCESS', W / 2, H / 2 - 14);
+      ctx.fillText('GRANTED', W / 2, H / 2 + 50);
       ctx.textAlign = 'left';
+      ctx.restore();
       scanlines(ctx, w, h);
       return;
     }
-    drawCode(ctx, w, h, lines, t);
+    drawCode(ctx, W, H, lines, t, GREEN, false);
     ctx.fillStyle = SCREEN;
-    ctx.fillRect(30, h - 132, w - 60, 102);
+    ctx.fillRect(30, H - 132, W - 60, 102);
     ctx.strokeStyle = GREEN;
     ctx.lineWidth = 3;
-    ctx.strokeRect(30, h - 132, w - 60, 102);
+    ctx.strokeRect(30, H - 132, W - 60, 102);
     ctx.fillStyle = WASH;
     ctx.font = font(24);
-    ctx.fillText(state.bar < 1 ? 'BYPASSING FIREWALL' : 'PUSHING BRANCH', 48, h - 100);
+    ctx.fillText(state.bar < 1 ? 'BYPASSING FIREWALL' : 'PUSHING BRANCH', 48, H - 100);
     ctx.fillStyle = GREEN;
-    ctx.fillRect(48, h - 80, (w - 96) * state.bar, 30);
+    ctx.fillRect(48, H - 80, (W - 96) * state.bar, 30);
     ctx.font = font(22);
     ctx.fillStyle = state.bar > .5 ? SCREEN : GREEN;
-    ctx.fillText(`${Math.round(state.bar * 99)}%`, 58, h - 57);
+    ctx.fillText(`${Math.round(state.bar * 99)}%`, 58, H - 57);
+    ctx.restore();
+    scanlines(ctx, w, h);
   };
-  const big = createMonitor(textures, 1.9, 1.38, (ctx, w, h) => drawBig(ctx, w, h, { bar: 0 }, 0));
+  const big = createMonitor(textures, 1.9, 1.38, (ctx, w, h) => drawBig(ctx, w, h, { bar: 0 }, 0), { canvasWidth: 320, dynamic: true });
   big.group.position.set(1.5, 2.75, -.3);
   big.group.rotation.y = -.5;
   scene.add(big.group);
@@ -534,10 +563,10 @@ function createPr(container, title) {
     const bar = t < STRIKES[0] ? 0 : t < STRIKES[1] ? .34 : t < 2.12 ? .67 : t < PR_LANDS ? mix(.67, 1, range(t, 2.12, 2.85)) : 1;
     const granted = t >= PR_LANDS;
     const blink = granted && Math.floor((t - PR_LANDS) * 6) % 2 === 0;
-    const key = granted ? `g${blink}` : `${Math.floor(t * 8)}:${bar.toFixed(2)}`;
+    const key = granted ? `g${blink}` : `${Math.floor(t * 6)}:${Math.round(bar * 25)}`;
     if (key !== shown) {
       shown = key;
-      big.screen.redraw((ctx, w, h) => drawBig(ctx, w, h, { bar, granted, blink }, Math.floor(t * 8) * .5));
+      big.screen.redraw((ctx, w, h) => drawBig(ctx, w, h, { bar, granted, blink }, Math.floor(t * 6) * .5));
     }
     big.halo.material.opacity = .18 + pulse(t, PR_LANDS, PR_LANDS + .5) * .6;
     big.group.position.y = 2.75 + Math.sin(t * 1.2) * .04 + Math.abs(wobble(t, PR_LANDS, 22, 8)) * .08;
@@ -620,11 +649,14 @@ function createPlan(container, title) {
   ];
   // Each row's glyphs settle left to right, a little after the row above.
   const drawSheet = (ctx, w, h, progress, step, done) => {
+    const W = 512, H = 512 * SHEET;
+    ctx.save();
+    ctx.scale(w / W, h / H);
     ctx.fillStyle = SCREEN;
-    ctx.fillRect(0, 0, w, h);
+    ctx.fillRect(0, 0, W, H);
     ctx.strokeStyle = GREEN;
     ctx.lineWidth = 6;
-    ctx.strokeRect(5, 5, w - 10, h - 10);
+    ctx.strokeRect(5, 5, W - 10, H - 10);
     rows.forEach((row, r) => {
       ctx.font = font(row.size, r ? 'bold' : '800');
       const settled = done ? row.text.length : Math.floor(clamp(progress * 1.5 - r * .08) * row.text.length);
@@ -638,14 +670,15 @@ function createPlan(container, title) {
     });
     if (done) {
       ctx.fillStyle = GREEN;
-      ctx.fillRect(w - 186, 34, 156, 40);
+      ctx.fillRect(W - 186, 34, 156, 40);
       ctx.fillStyle = SCREEN;
       ctx.font = font(22, '800');
-      ctx.fillText('DECRYPTED', w - 178, 62);
+      ctx.fillText('DECRYPTED', W - 178, 62);
     }
+    ctx.restore();
     scanlines(ctx, w, h);
   };
-  const sheetTexture = paint(textures, 512, Math.round(512 * SHEET), (ctx, w, h) => drawSheet(ctx, w, h, 0, 0, false));
+  const sheetTexture = paint(textures, 384, Math.round(384 * SHEET), (ctx, w, h) => drawSheet(ctx, w, h, 0, 0, false), { dynamic: true });
   const sheet = new Mesh(new PlaneGeometry(1, SHEET), lit(0xffffff, 1, sheetTexture, false));
   const halo = new Mesh(new PlaneGeometry(2, 2 * SHEET), lit(INK, .4, glowTexture(textures)));
   scene.add(halo, sheet);
@@ -678,9 +711,9 @@ function createPlan(container, title) {
     const appear = range(t, .95, 1.2);
     const progress = range(t, DECRYPT[0], DECRYPT[1]);
     const done = t >= PLAN_LANDS;
-    const step = Math.floor(t * 20);
+    const step = Math.floor(t * 10);
     const key = done ? 'done' : `${step}`;
-    if (key !== shown) {
+    if (appear > 0 && key !== shown) {
       shown = key;
       sheetTexture.redraw((ctx, w, h) => drawSheet(ctx, w, h, done ? 1 : progress, step, done));
     }

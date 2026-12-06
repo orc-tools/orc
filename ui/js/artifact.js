@@ -6,26 +6,25 @@ import { readScroll, saveScroll } from './artifact-load.js';
 import { loadFile } from './artifact-content.js';
 import { byPeople, prChipContent, resolvePrUrls } from './pr-badge.js';
 import { harnessMark, LINEAR_MARK_SVG, SLACK_MARK_SVG } from './agent-marks.js';
-import { $, CHAT_KEY, CLARIFICATION_PAGE, LABELS, PLANNING_PAGE, calendarAvailable, deliveryTagHtml, serversTaskTagHtml, DECISION_FILES, GEAR_ICON, SOURCE_LABELS, announce, artifactPageUnloading, canonicalPhase, captureFocus, currentArtifactLoad, doneSettled, esc, flashcardMeeting, flashcardWhen, hasOwnedLivePane, hideTabHoverIndicator, isFinalReady, isMergedToParent, isPlanBuiltInRun, isPlanningRun, isPresentReady, isQuestionRun, isShipReady, mediaSignature, moveTabHoverIndicator, moveTabIndicator, prPushPending, prRepliesPending, pullRequestKey, renderedArtifactKey, requestedArtifactKey, restoreFocus, restoreTabIndicator, reviewParent, runById, runLinkBadges, runTimesHtml, runs, setCurrentArtifactLoad, setRenderedArtifactKey, setRequestedArtifactKey, versionLabel, CONTROL_KEY, PR_BODY_RE, linkedMarkdownTab, tabsFor } from './core.js';
-import { followOpenRun, groupedPlanBuild, renderList } from './filters.js';
+import { $, CHAT_KEY, CLARIFICATION_PAGE, LABELS, PLANNING_PAGE, calendarAvailable, deliveryTagHtml, serversTaskTagHtml, DECISION_FILES, GEAR_ICON, SOURCE_LABELS, announce, artifactPageUnloading, canonicalPhase, captureFocus, currentArtifactLoad, doneSettled, esc, fileUrl, flashcardMeeting, flashcardWhen, hasOwnedLivePane, hideTabHoverIndicator, isFinalReady, isMergedToParent, isPlanBuiltInRun, isPlanningRun, isPresentReady, isQuestionRun, isShipReady, isSidebarDone, mediaSignature, moveTabHoverIndicator, moveTabIndicator, prPushPending, prRepliesPending, pullRequestKey, renderedArtifactKey, requestedArtifactKey, restoreFocus, restoreTabIndicator, reviewParent, runById, runLinkBadges, runTimesHtml, runs, setCurrentArtifactLoad, setRenderedArtifactKey, setRequestedArtifactKey, versionLabel, CONTROL_KEY, PR_BODY_RE, linkedMarkdownTab, tabsFor } from './core.js';
+import { followOpenRun, groupedPlanBuild, isSettledByHand, renderList, settleWithScene } from './filters.js';
 import { dismissSidebarEvent } from './sidebar-edge-cue.js';
 import { renderCodexQuestions } from './pending-questions.js';
-import { TERMINAL_ICON, isTerminalOpen } from './secondary-screens.js';
-import { DIFF_ICON, answerTabShown, isDiffPanelOpen, sidePanelAvailable, syncDiffPanel } from './diff-panel.js';
-import { amAskHolds, markSentQuestions, openAnswerMode, questionsPending, releaseSentQuestions, settleSentQuestions, syncAnswerCard, syncAnswerMode } from './answer-mode.js';
+import { TERMINAL_ICON, handPlanPageOver, isTerminalOpen, mcpMounted, openAnswerMode, planPageMounted, reviewTabMounted, syncAnswerCard, syncAnswerMode, unmountMcp, unmountPlanPage, unmountReviewTab, updateEvalsPage, updateMcpRun, updatePlanPage, updateReviewTab } from './secondary-screens.js';
+import { DIFF_ICON, answerTabShown, isDiffPanelOpen, sidePanelAvailable, syncDiffPanel } from './diff-panel-state.js';
+import { amAskHolds, markSentQuestions, questionsPending, releaseSentQuestions, settleSentQuestions } from './answer-mode-state.js';
 import { landingTab, recordPlanReveal, revealedMeta } from './plan-reveal.js';
 import { selectReview } from './review-panel.js';
-import { EVALS_REPORT, updateEvalsPage } from './evals-panel.js';
+import { EVALS_REPORT } from './evals-state.js';
 import { isPlanRevealPending, isPlanTabHidden, isPlanningComplete, isProjectRedirect, planOf, presentRun, runGroupOf } from './run-presentation.js';
 import { chatMounted, sessionTakesChat, updateChatRun } from './chat.js';
 import { FACTORY_KEY, factoryMounted, unmountFactory, updateFactoryRun } from './secondary-screens.js';
 import { factoryVisualsEnabled } from './motion.js';
 import { appChipsHtml } from './app-chips.js';
-import { MCP_KEY, mcpMounted, mcpTabAvailable, unmountMcp, updateMcpRun } from './mcp-tab.js';
-import { REVIEW_KEY, loadPrReview, prDraftFile, reviewTabAvailable } from './pr-review-card.js';
-import { reviewTabMounted, unmountReviewTab, updateReviewTab } from './pr-review-tab.js';
-import { handPlanPageOver, planPageMounted, planPageShows, unmountPlanPage, updatePlanPage } from './plan-page.js';
-import { pullRequestQa, qaAvailable, runDocs } from './qa-launch.js';
+import { MCP_KEY, mcpTabAvailable } from './mcp-state.js';
+import { REVIEW_KEY, loadPrReview, prDraftFile, reviewTabAvailable } from './pr-review-state.js';
+import { planPageShows } from './plan-page-state.js';
+import { docPlace, pullRequestQa, qaAvailable, runDocs } from './qa-launch.js';
 import { renderEmptyStateSlot, renderThemeTabBar } from './theme-components.js';
 
 // A checklist: the QA window's steps.
@@ -584,10 +583,16 @@ export function openRun(id, file, opts) {
   }
   // One chip per app the run's worktree serves, running or not, then MCP.
   if (!answered) links.push(...appChipsHtml(run));
-  // A run that only made HTML documents offers them in place of QA.
-  const docs = answered ? [] : runDocs(run);
+  // A run that only made HTML documents, a plan run with standalone HTML
+  // pages, or an answered question with HTML artefacts in media/ offers them
+  // in place of QA.
+  const docs = runDocs(run);
   if (docs.length) {
-    links.push(...docs.map(path => `<button type="button" class="qa-chip doc-chip" data-run-id="${esc(id)}" data-open-doc="${esc(path)}" title="Open ${esc(path)} in your default browser">Open ${esc(path.split('/').pop())} ↗</button>`));
+    if (docPlace(run) === 'run') {
+      links.push(...docs.map(path => `<a class="qa-chip doc-chip" href="${esc(fileUrl(id, path))}" target="_blank" rel="noopener" data-run-id="${esc(id)}" data-open-doc="${esc(path)}" data-doc-place="run" title="Open ${esc(path)} in your browser">Open ${esc(path.split('/').pop())} ↗</a>`));
+    } else {
+      links.push(...docs.map(path => `<button type="button" class="qa-chip doc-chip" data-run-id="${esc(id)}" data-open-doc="${esc(path)}" title="Open ${esc(path)} in your default browser">Open ${esc(path.split('/').pop())} ↗</button>`));
+    }
   } else if (!answered && qaAvailable(run)) {
     // qa-launch.js opens the window; the href is where it lives.
     links.push(`<a class="qa-chip" href="/qa/${encodeURIComponent(id)}" title="Walk through the QA steps in their own window">${QA_ICON}QA</a>`);
@@ -681,13 +686,15 @@ export function openRun(id, file, opts) {
   const stoppedReason = meta.status === 'cancelled'
     ? `Run ${superseded ? 'superseded' : 'cancelled'}${String(meta.cancelReason || '').trim() ? ` — ${meta.cancelReason.trim()}` : ''}`
     : '';
+  stateNoteRunId = id;
   $('run-state-note').className = meta.status === 'cancelled' ? (superseded ? 'stopped' : 'stopped cancelled') : '';
   $('run-state-note').setAttribute('variant', meta.status === 'cancelled' && !superseded ? 'red' : 'neutral');
   $('run-state-note').hidden = !stoppedReason && !isMergedToParent(meta);
-  $('run-state-note').textContent = stoppedReason
+  ($('run-state-note-text') || $('run-state-note')).textContent = stoppedReason
     || (isMergedToParent(meta)
       ? `Read-only child record${mergedTarget ? ` · merged into ${mergedTarget}` : ''}`
       : '');
+  syncRunStateSettle(run);
 
   let prRoundSwitch = false;
   if (tabs.some(tab => tab.key === PR_COMMENTS_TAB)) {
@@ -998,6 +1005,18 @@ function requestArtifactLoad(run, key) {
   loadFile(run, key, load);
 }
 
+let stateNoteRunId = null;
+function syncRunStateSettle(run) {
+  const button = $('run-state-settle');
+  if (!button) return;
+  const meta = run?.meta || {};
+  const canSettle = Boolean(run && meta.status === 'cancelled'
+    && !isSettledByHand(run.id)
+    && !isSidebarDone(meta, run.files || []));
+  button.hidden = !canSettle;
+  button.dataset.runId = canSettle ? run.id : '';
+}
+
 // markdown/text tabs scroll #content itself; html tabs scroll inside the
 // iframe (saved separately in loadFile), so skip those here.
 $('content').addEventListener('scroll', () => {
@@ -1007,6 +1026,23 @@ $('content').addEventListener('scroll', () => {
     saveScroll(renderedArtifactKey, currentArtifactLoad.scrollTop);
   }
 }, { passive: true });
+$('run-state-settle')?.addEventListener('click', async event => {
+  const button = event.currentTarget;
+  const runId = button.dataset.runId;
+  if (!runId || button.disabled) return;
+  button.disabled = true;
+  try {
+    await settleWithScene(runId);
+  } finally {
+    button.disabled = false;
+  }
+});
+if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+  document.addEventListener('orc:settled-changed', () => {
+    if (!stateNoteRunId || $('head')?.hidden) return;
+    syncRunStateSettle(runById(stateNoteRunId));
+  });
+}
 
 // A run in a group names the others beside it: each by its repository, or
 // by its step when the group builds in one, with its PR once it has one, or

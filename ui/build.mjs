@@ -59,17 +59,43 @@ for (const name of readdirSync(distDir)) {
   }
 }
 
-// 1. Bundle the 31 core CSS files referenced by ui/index.html in exact cascade order.
+// 1. Bundle the core CSS files referenced by ui/index.html in exact cascade order,
+// and emit hashed minified files for secondary screens/panels loaded on demand.
+const LAZY_CSS = new Set([
+  '/settings.css',
+  '/diff-panel.css',
+  '/answer-mode.css',
+  '/plan-page.css',
+  '/factory.css',
+  '/skills.css',
+  '/dev-servers.css',
+  '/orchestrate.css',
+  '/mcp-tab.css',
+  '/activity.css',
+  '/waterfall.css',
+  '/run-terminal.css',
+  '/markdown-editor.css',
+  '/files-browser.css',
+  '/animations-gallery.css',
+  '/command-palette.css',
+  '/provider-usage.css',
+]);
+
 const indexHtml = readFileSync(path.join(here, 'index.html'), 'utf8');
 const headHtml = indexHtml.split('</head>', 1)[0];
 const cssSources = [...headHtml.matchAll(/<link rel="stylesheet" href="(\/[\w-]+\.css)">/g)].map(m => m[1]);
 if (cssSources.length < 30) {
   throw new Error(`Expected >=30 core stylesheets in ui/index.html, found ${cssSources.length}`);
 }
+const coreCssSources = cssSources.filter(url => !LAZY_CSS.has(url));
+const lazyCssSources = cssSources.filter(url => LAZY_CSS.has(url));
+if (lazyCssSources.length !== LAZY_CSS.size) {
+  throw new Error(`Expected ${LAZY_CSS.size} lazy stylesheets in ui/index.html, found ${lazyCssSources.length}`);
+}
 
 const cssResult = await esbuild.build({
   stdin: {
-    contents: cssSources.map(url => `@import ".${url}";`).join('\n'),
+    contents: coreCssSources.map(url => `@import ".${url}";`).join('\n'),
     resolveDir: here,
     loader: 'css',
   },
@@ -84,6 +110,27 @@ if (cssResult.errors.length) {
 }
 const coreCssBytes = readFileSync(path.join(distDir, 'core.css'));
 if (!coreCssBytes.length) throw new Error('ui/dist/core.css is empty');
+
+const lazyCss = {};
+for (const url of lazyCssSources) {
+  const result = await esbuild.build({
+    entryPoints: [path.join(here, url.slice(1))],
+    bundle: true,
+    minify: true,
+    external: ['/fonts/*'],
+    write: false,
+    logLevel: 'silent',
+  });
+  if (result.errors.length || !result.outputFiles?.[0]) {
+    throw new Error(`Lazy CSS build failed for ${url}: ${result.errors.map(e => e.text).join('; ')}`);
+  }
+  const bytes = result.outputFiles[0].contents;
+  const hash = sha256Hex(bytes).slice(0, 8).toUpperCase();
+  const stem = path.posix.basename(url, '.css');
+  const outName = `${stem}-${hash}.css`;
+  writeFileSync(path.join(distDir, outName), bytes);
+  lazyCss[url] = `/dist/${outName}`;
+}
 
 // 2. Bundle and code-split ui/js/main.js with lazy chunks for secondary views.
 const dsBundlePath = path.join(here, 'vendor', 'orc-ds.min.js');
@@ -151,17 +198,40 @@ function collectStaticInputs(metafile, entryKey) {
 const boot1 = collectStaticInputs(pass1.metafile, mainKey);
 const coreModules = boot1.inputs;
 
+const LAZY_VIEWS = [
+  ['settings', 'ui/js/settings-page.js', /^settings-page-[A-Z0-9]+\.js$/],
+  ['diff', 'ui/js/diff.js', /^diff-[A-Z0-9]+\.js$/],
+  ['terminal', 'ui/js/terminal.js', /^terminal-[A-Z0-9]+\.js$/],
+  ['palette', 'ui/js/palette.js', /^palette-[A-Z0-9]+\.js$/],
+  ['scenes', 'ui/js/scenes.js', /^scenes-[A-Z0-9]+\.js$/],
+  ['activity-page', 'ui/js/activity-page.js', /^activity-page-[A-Z0-9]+\.js$/],
+];
+
+const lazyEntrySet = new Set(LAZY_VIEWS.map(([, inputPath]) => inputPath));
+for (const output of Object.values(pass1.metafile.outputs)) {
+  for (const imp of output.imports || []) {
+    if (imp.kind !== 'dynamic-import' || imp.external) continue;
+    const target = pass1.metafile.outputs[imp.path];
+    if (target?.entryPoint?.startsWith('ui/js/')) {
+      lazyEntrySet.add(target.entryPoint);
+    }
+  }
+}
+const lazyEntryRels = [...lazyEntrySet].sort();
+
 // Build compact aliased re-exports on ui/dist/main.js for core-bundled modules
 // so import('/js/<mod>.js') via the shell's importmap shares the exact live ES module
 // bindings without ever pulling lazy chunks into main.js.
 let aliasCounter = 0;
 const bridgeSpecs = [];
 const bridgeExports = [];
+const coreBridgeByRel = new Map();
 for (const relInput of coreModules) {
   const name = path.basename(relInput);
   const exportsList = collectExports(readFileSync(path.join(root, relInput), 'utf8'));
   if (!exportsList.length) {
     bridgeSpecs.push({ url: `/js/${name}`, from: '/dist/main.js', exports: {} });
+    coreBridgeByRel.set(relInput, {});
     continue;
   }
   const map = {};
@@ -173,6 +243,88 @@ for (const relInput of coreModules) {
   }
   bridgeExports.push(`export { ${pairs.join(', ')} } from './${name}';`);
   bridgeSpecs.push({ url: `/js/${name}`, from: '/dist/main.js', exports: map });
+  coreBridgeByRel.set(relInput, map);
+}
+
+const toPosixRel = absPath => path.posix.relative(
+  root.split(path.sep).join(path.posix.sep),
+  absPath.split(path.sep).join(path.posix.sep),
+);
+
+const coreRedirectPlugin = {
+  name: 'orc-ui-core-redirect',
+  setup(build) {
+    build.onResolve({ filter: /^\/dist\/main\.js$/ }, args => ({
+      path: args.path,
+      external: true,
+    }));
+    build.onResolve({ filter: /^\/js\/[^/]+\.js$/ }, args => {
+      const rel = `ui${args.path}`;
+      if (coreBridgeByRel.has(rel)) {
+        const hasExports = Object.keys(coreBridgeByRel.get(rel) || {}).length > 0;
+        return {
+          path: `${rel}?from=${args.importer}`,
+          namespace: 'orc-core-bridge',
+          pluginData: { rel },
+          sideEffects: !hasExports,
+        };
+      }
+      return null;
+    });
+    build.onResolve({ filter: /^\.\.?\// }, args => {
+      if (args.namespace === 'orc-core-bridge' || !args.resolveDir) return null;
+      const rel = toPosixRel(path.resolve(args.resolveDir, args.path));
+      if (coreBridgeByRel.has(rel)) {
+        const hasExports = Object.keys(coreBridgeByRel.get(rel) || {}).length > 0;
+        return {
+          path: `${rel}?from=${args.importer}`,
+          namespace: 'orc-core-bridge',
+          pluginData: { rel },
+          sideEffects: !hasExports,
+        };
+      }
+      return null;
+    });
+    build.onLoad({ filter: /.*/, namespace: 'orc-core-bridge' }, args => {
+      const rel = args.pluginData?.rel || args.path.split('?', 1)[0];
+      const exportsMap = coreBridgeByRel.get(rel) || {};
+      const entries = Object.entries(exportsMap);
+      const contents = entries.length
+        ? `export { ${entries.map(([sym, alias]) => `${alias} as ${sym}`).join(', ')} } from '/dist/main.js';`
+        : `import '/dist/main.js';`;
+      return { contents, loader: 'js' };
+    });
+  },
+};
+
+const lazyEntryPoints = Object.fromEntries(
+  lazyEntryRels.map(rel => [path.posix.basename(rel, '.js'), path.join(root, rel)]),
+);
+const passLazy = await esbuild.build({
+  entryPoints: lazyEntryPoints,
+  bundle: true,
+  format: 'esm',
+  minify: true,
+  splitting: true,
+  write: true,
+  metafile: true,
+  outdir: distDir,
+  entryNames: '[name]-[hash]',
+  chunkNames: 'chunk-[hash]',
+  plugins: [coreRedirectPlugin, externalsPlugin],
+  logLevel: 'silent',
+});
+
+const lazyOutputByRel = new Map();
+for (const [outRel, meta] of Object.entries(passLazy.metafile.outputs)) {
+  if (meta.entryPoint && lazyEntrySet.has(meta.entryPoint)) {
+    lazyOutputByRel.set(meta.entryPoint, path.posix.basename(outRel));
+  }
+}
+for (const rel of lazyEntryRels) {
+  if (!lazyOutputByRel.has(rel)) {
+    throw new Error(`Lazy build did not emit output for ${rel}`);
+  }
 }
 
 const virtualEntryPlugin = {
@@ -190,34 +342,40 @@ const virtualEntryPlugin = {
   },
 };
 
+const lazyRedirectPlugin = {
+  name: 'orc-ui-lazy-redirect',
+  setup(build) {
+    build.onResolve({ filter: /^\.\.?\// }, args => {
+      if (args.kind !== 'dynamic-import' || !args.resolveDir) return null;
+      const rel = toPosixRel(path.resolve(args.resolveDir, args.path));
+      const emitted = lazyOutputByRel.get(rel);
+      if (emitted) return { path: `./${emitted}`, external: true };
+      return null;
+    });
+  },
+};
+
 const pass2 = await esbuild.build({
   entryPoints: { main: 'orc-virtual-main' },
   bundle: true,
   format: 'esm',
   minify: true,
-  splitting: true,
+  splitting: false,
   write: true,
   metafile: true,
   outdir: distDir,
   entryNames: '[name]',
-  chunkNames: '[name]-[hash]',
-  plugins: [virtualEntryPlugin, externalsPlugin],
+  plugins: [virtualEntryPlugin, lazyRedirectPlugin, externalsPlugin],
   logLevel: 'silent',
 });
 
 const mainOut2 = pass2.metafile.outputs[mainKey];
 if (!mainOut2) throw new Error('Pass 2 did not emit ui/dist/main.js');
+if ((mainOut2.imports || []).some(imp => imp.kind === 'import-statement' && !imp.external)) {
+  throw new Error('ui/dist/main.js must be a single self-contained boot bundle');
+}
 const boot2 = collectStaticInputs(pass2.metafile, mainKey);
 const bootInputs2 = new Set(boot2.inputs);
-
-const LAZY_VIEWS = [
-  ['settings', 'ui/js/settings-page.js', /^settings-page-[A-Z0-9]+\.js$/],
-  ['diff', 'ui/js/diff.js', /^diff-[A-Z0-9]+\.js$/],
-  ['terminal', 'ui/js/terminal.js', /^terminal-[A-Z0-9]+\.js$/],
-  ['palette', 'ui/js/palette.js', /^palette-[A-Z0-9]+\.js$/],
-  ['scenes', 'ui/js/scenes.js', /^scenes-[A-Z0-9]+\.js$/],
-  ['activity-page', 'ui/js/activity-page.js', /^activity-page-[A-Z0-9]+\.js$/],
-];
 
 const emittedFiles = readdirSync(distDir).filter(n => n.endsWith('.js') || n.endsWith('.css')).sort();
 const chunks = {};
@@ -238,10 +396,10 @@ const bridge = {};
 for (const entry of bridgeSpecs) {
   bridge[entry.url] = { from: entry.from, exports: entry.exports };
 }
-for (const outRel of Object.keys(pass2.metafile.outputs).sort()) {
+for (const outRel of Object.keys(passLazy.metafile.outputs).sort()) {
   const fileName = path.posix.basename(outRel);
   if (fileName === 'main.js' || !fileName.endsWith('.js')) continue;
-  const meta = pass2.metafile.outputs[outRel];
+  const meta = passLazy.metafile.outputs[outRel];
   const inputs = Object.keys(meta.inputs);
   for (const inp of inputs) {
     if (!inp.startsWith('ui/js/')) continue;
@@ -254,6 +412,10 @@ for (const outRel of Object.keys(pass2.metafile.outputs).sort()) {
 // settings.js shares state with settings-state.js (in main.js) and settings-page.js.
 if (!bridge['/js/settings.js']) {
   bridge['/js/settings.js'] = { direct: chunks.settings };
+}
+for (const [rel, fileName] of lazyOutputByRel.entries()) {
+  const jsKey = `/${rel.slice('ui/'.length)}`;
+  if (!bridge[jsKey]) bridge[jsKey] = { direct: `/dist/${fileName}` };
 }
 for (const [key, url] of Object.entries(chunks)) {
   const jsKey = key === 'settings' ? '/js/settings-page.js' : `/js/${key}.js`;
@@ -271,6 +433,7 @@ const manifest = {
   css: '/dist/core.css',
   js: '/dist/main.js',
   cssSources,
+  lazyCss,
   vendorVersions: {
     '/vendor/orc-ds.min.js': dsHash,
   },

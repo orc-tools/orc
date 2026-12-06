@@ -62,6 +62,19 @@ export function launchFastChoice({ agent, model, fast, claudeAccount }) {
   if (!launchTakesFast({ agent, claudeAccount }) || !isFastChoice(fast)) return false;
   return fast === 'ultrafast' && launchTakesUltrafast({ agent, model }) ? fast : Boolean(fast);
 }
+export const CLAUDE_ACCOUNT_FAST_UNAVAILABLE = 'Fast mode is unavailable on this account';
+
+// Keep Fast mode in its slot as disabled while cycling Claude accounts when
+// another configured account offers it, so the 1/2/3 badge does not shift.
+export function launchFastControlState(state) {
+  if (state?.takesFast) return { visible: true, unavailable: '' };
+  const accounts = Array.isArray(state?.claudeAccounts) ? state.claudeAccounts : [];
+  const otherAccountTakesFast = !state?.cloud && state?.agent === 'claude' && accounts.length > 1
+    && accounts.some(claudeAccount => launchTakesFast({ agent: 'claude', claudeAccount }));
+  return otherAccountTakesFast
+    ? { visible: true, unavailable: CLAUDE_ACCOUNT_FAST_UNAVAILABLE }
+    : { visible: false, unavailable: '' };
+}
 export const fastLabel = fast => fast === 'ultrafast' ? 'Ultrafast' : fast ? 'Fast' : '';
 // The lightning bolt that marks Fast and Ultrafast wherever a launch shows its speed.
 export const boltIcon = (attrs = '') => `<svg${attrs ? ` ${attrs}` : ''} viewBox="0 0 24 24" aria-hidden="true"><path d="M13.5 2 4.5 13.5h6.5l-1.5 8.5 9-11.5h-6.5Z"/></svg>`;

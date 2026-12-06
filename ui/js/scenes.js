@@ -172,15 +172,38 @@ function buildGallery() {
 // it is on or near screen.
 let galleryDeliveryScenes = [];
 function runDeliveryScene(host, theme) {
-  let stage = null, frame = 0, generation = 0, start, width = 0, timer, near = false;
+  let stage = null, frame = 0, generation = 0, start, pausedAt = null, width = 0, timer, near = false;
   const loop = now => {
+    if (document.hidden) {
+      frame = 0;
+      pausedAt ??= now;
+      return;
+    }
+    if (pausedAt !== null && start !== undefined) {
+      start += now - pausedAt;
+      pausedAt = null;
+    }
     start ??= now;
     stage.render(((now - start) / 1000) % stage.length);
     frame = requestAnimationFrame(loop);
   };
+  const onVisibility = () => {
+    if (document.hidden) {
+      if (frame) {
+        cancelAnimationFrame(frame);
+        frame = 0;
+      }
+      pausedAt ??= performance.now();
+    } else if (stage && !frame) {
+      frame = requestAnimationFrame(loop);
+    }
+  };
   const unmount = () => {
     generation++;
     cancelAnimationFrame(frame);
+    frame = 0;
+    pausedAt = null;
+    start = undefined;
     stage?.dispose();
     stage = null;
   };
@@ -193,7 +216,8 @@ function runDeliveryScene(host, theme) {
     if (!next) return;
     if (mine !== generation) return next.dispose();
     stage = next;
-    frame = requestAnimationFrame(loop);
+    if (document.hidden) stage.render(0);
+    else frame = requestAnimationFrame(loop);
   };
   const observer = new ResizeObserver(() => {
     if (host.clientWidth === width) return;
@@ -206,12 +230,19 @@ function runDeliveryScene(host, theme) {
     clearTimeout(timer);
     if (near) mount();
     else unmount();
-  }, { root: $('gallery-view'), rootMargin: '300px 0px' });
+  }, { root: $('gallery-view'), rootMargin: '80px 0px' });
+  document.addEventListener('visibilitychange', onVisibility);
   observer.observe(host);
   onScreen.observe(host);
   return {
     host,
-    stop() { clearTimeout(timer); observer.disconnect(); onScreen.disconnect(); unmount(); },
+    stop() {
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+      observer.disconnect();
+      onScreen.disconnect();
+      unmount();
+    },
     async capture(format = 'gif', onFrame) {
       const scene = stage;
       if (!scene) throw new Error('Scene is still loading');

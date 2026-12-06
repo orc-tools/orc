@@ -3,7 +3,7 @@
 // between two CRTs. Everything is built in plain colours; the stage skin
 // retones it onto the tube's green. Anything marked `lit` glows as drawn.
 import {
-  AdditiveBlending, BoxGeometry, CanvasTexture, CircleGeometry, CylinderGeometry, Group, Matrix4, Mesh,
+  AdditiveBlending, BoxGeometry, CanvasTexture, CircleGeometry, CylinderGeometry, Group, LinearFilter, Matrix4, Mesh,
   MeshBasicMaterial, MeshStandardMaterial, Object3D, PlaneGeometry, RepeatWrapping, SphereGeometry,
   SRGBColorSpace, TorusGeometry, Vector3,
 } from 'three';
@@ -43,7 +43,7 @@ export const hash = (a, b = 0) => {
   return s - Math.floor(s);
 };
 
-export function paint(textures, width, height, draw) {
+export function paint(textures, width, height, draw, { dynamic = false } = {}) {
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
@@ -51,6 +51,10 @@ export function paint(textures, width, height, draw) {
   draw(ctx, width, height);
   const texture = new CanvasTexture(canvas);
   texture.colorSpace = SRGBColorSpace;
+  if (dynamic) {
+    texture.generateMipmaps = false;
+    texture.minFilter = LinearFilter;
+  }
   textures.push(texture);
   return Object.assign(texture, {
     ctx,
@@ -84,25 +88,34 @@ export function wrap(ctx, text, width, lines) {
   return rows;
 }
 
+let cachedGlowCanvas;
+
 // A soft round glow, for halos behind lit things.
 export function glowTexture(textures) {
-  return paint(textures, 128, 128, ctx => {
+  if (!cachedGlowCanvas) {
+    cachedGlowCanvas = document.createElement('canvas');
+    cachedGlowCanvas.width = cachedGlowCanvas.height = 128;
+    const ctx = cachedGlowCanvas.getContext('2d');
     const shine = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
     shine.addColorStop(0, 'rgba(255,255,255,1)');
     shine.addColorStop(.35, 'rgba(255,255,255,.35)');
     shine.addColorStop(1, 'rgba(255,255,255,0)');
     ctx.fillStyle = shine;
     ctx.fillRect(0, 0, 128, 128);
-  });
+  }
+  const texture = new CanvasTexture(cachedGlowCanvas);
+  texture.colorSpace = SRGBColorSpace;
+  textures.push(texture);
+  return texture;
 }
 
 const MONO = '"JetBrains Mono", ui-monospace, monospace';
 export const font = (size, weight = 'bold') => `${weight} ${size}px ${MONO}`;
 
-const add = (parent, geometry, material, x = 0, y = 0, z = 0) => {
+const add = (parent, geometry, material, x = 0, y = 0, z = 0, cast = true) => {
   const mesh = new Mesh(geometry, material);
   mesh.position.set(x, y, z);
-  mesh.castShadow = true;
+  mesh.castShadow = cast;
   parent.add(mesh);
   return mesh;
 };
@@ -149,9 +162,9 @@ export function createHacker(textures) {
   add(spine, new CylinderGeometry(.345, .33, .12, 22), hoodieDark, 0, .02).scale.z = .76;
   add(spine, new BoxGeometry(.42, .2, .04), hoodieDark, 0, .3, .27).rotation.x = -.08;
   [-1, 1].forEach(side => {
-    const cord = add(spine, new CylinderGeometry(.012, .012, .28, 6), string, side * .07, .82, .3);
+    const cord = add(spine, new CylinderGeometry(.012, .012, .28, 6), string, side * .07, .82, .3, false);
     cord.rotation.x = -.12;
-    add(spine, new SphereGeometry(.022, 8, 6), string, side * .07, .68, .315);
+    add(spine, new SphereGeometry(.022, 8, 6), string, side * .07, .68, .315, false);
   });
   const hood = add(spine, new TorusGeometry(.2, .085, 10, 24), hoodieDark, 0, 1.03, -.16);
   hood.rotation.x = 1.25;
@@ -164,25 +177,25 @@ export function createHacker(textures) {
   add(head, new SphereGeometry(.29, 28, 20), skin, 0, .32).scale.set(.92, 1.12, 1);
   add(head, new SphereGeometry(.17, 20, 14), skin, 0, .13, .1).scale.set(1, .8, 1);
   [-1, 1].forEach(side => {
-    add(head, new SphereGeometry(.07, 12, 10), skin, side * .265, .31).scale.set(.5, 1, .8);
-    add(head, new BoxGeometry(.03, .14, .07), hair, side * .262, .3, .07);
+    add(head, new SphereGeometry(.07, 12, 10), skin, side * .265, .31, 0, false).scale.set(.5, 1, .8);
+    add(head, new BoxGeometry(.03, .14, .07), hair, side * .262, .3, .07, false);
   });
-  add(head, new BoxGeometry(.06, .09, .06), skin, 0, .27, .29).rotation.x = -.25;
+  add(head, new BoxGeometry(.06, .09, .06), skin, 0, .27, .29, false).rotation.x = -.25;
   // The mullet: a cap, a swept front and the long back.
   add(head, new SphereGeometry(.31, 24, 12, 0, Math.PI * 2, 0, Math.PI / 2), hair, 0, .38, -.01).scale.set(1, .9, 1.06);
   add(head, new SphereGeometry(.18, 18, 12), hair, .02, .6, .15).scale.set(1.55, .62, 1);
   add(head, new SphereGeometry(.25, 18, 14), hair, 0, .12, -.17).scale.set(1.3, 1.45, .66);
   [-1, 1].forEach(side => add(head, new SphereGeometry(.12, 14, 10), hair, side * .2, -.02, -.22).scale.set(.8, 1.4, .9));
 
-  const brows = [-1, 1].map(side => add(head, new BoxGeometry(.13, .03, .03), hair, side * .13, .49, .265));
+  const brows = [-1, 1].map(side => add(head, new BoxGeometry(.13, .03, .03), hair, side * .13, .49, .265, false));
 
   const shades = new Group();
   shades.position.set(0, .37, .275);
   head.add(shades);
-  add(shades, new BoxGeometry(.58, .035, .05), frame, 0, .045);
-  add(shades, new BoxGeometry(.06, .025, .04), frame, 0, .01);
+  add(shades, new BoxGeometry(.58, .035, .05), frame, 0, .045, 0, false);
+  add(shades, new BoxGeometry(.06, .025, .04), frame, 0, .01, 0, false);
   [-1, 1].forEach(side => {
-    const temple = add(shades, new BoxGeometry(.022, .03, .3), frame, side * .285, .04, -.15);
+    const temple = add(shades, new BoxGeometry(.022, .03, .3), frame, side * .285, .04, -.15, false);
     temple.rotation.y = side * -.06;
   });
   // The lenses mirror his screens: dim scrolling code, and a glint that
@@ -218,20 +231,20 @@ export function createHacker(textures) {
     lens.position.set(side * .14, -.01, .01);
     lens.rotation.y = side * .16;
     shades.add(lens);
-    add(lens, new BoxGeometry(.25, .13, .025), frame).position.z = -.01;
-    add(lens, new PlaneGeometry(.235, .115), lensMaterial, 0, 0, .004);
-    add(lens, new PlaneGeometry(.235, .115), glintMaterial, 0, 0, .006);
+    add(lens, new BoxGeometry(.25, .13, .025), frame, 0, 0, -.01, false);
+    add(lens, new PlaneGeometry(.235, .115), lensMaterial, 0, 0, .004, false);
+    add(lens, new PlaneGeometry(.235, .115), glintMaterial, 0, 0, .006, false);
     return lens;
   });
 
   const mouth = new Group();
   mouth.position.set(0, .16, .27);
   head.add(mouth);
-  const smirk = add(mouth, new BoxGeometry(.13, .022, .02), mouthDark, .015);
+  const smirk = add(mouth, new BoxGeometry(.13, .022, .02), mouthDark, .015, 0, 0, false);
   const open = new Group();
   mouth.add(open);
-  add(open, new SphereGeometry(.075, 16, 10, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2), mouthDark).scale.set(1.45, 1, .35);
-  add(open, new BoxGeometry(.17, .03, .02), teeth, 0, -.012, .012);
+  add(open, new SphereGeometry(.075, 16, 10, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2), mouthDark, 0, 0, 0, false).scale.set(1.45, 1, .35);
+  add(open, new BoxGeometry(.17, .03, .02), teeth, 0, -.012, .012, false);
 
   const arms = [-1, 1].map(side => {
     const right = side < 0;
@@ -261,9 +274,8 @@ export function createHacker(textures) {
           ctx.fillRect(6 + c * 19, 6 + r * 19, 14, 14);
         }
       });
-      const keypad = add(elbow, new PlaneGeometry(.17, .17), new MeshBasicMaterial({ map: keys }), 0, -FORE + .1, .111);
-      keypad.castShadow = false;
-      pad = add(elbow, new BoxGeometry(.2, .03, .02), lit(INK, 1, null, false), 0, -FORE + .195, .112);
+      const keypad = add(elbow, new PlaneGeometry(.17, .17), new MeshBasicMaterial({ map: keys }), 0, -FORE + .1, .111, false);
+      pad = add(elbow, new BoxGeometry(.2, .03, .02), lit(INK, 1, null, false), 0, -FORE + .195, .112, false);
     }
     const hand = new Group();
     hand.position.y = -FORE;
@@ -272,18 +284,18 @@ export function createHacker(textures) {
     const fingers = new Group();
     fingers.position.set(side * -.012, -.15, 0);
     hand.add(fingers);
-    add(fingers, new BoxGeometry(.11, .13, .06), palm, side * -.012, -.065);
+    add(fingers, new BoxGeometry(.11, .13, .06), palm, side * -.012, -.065, 0, false);
     const index = new Group();
     index.position.set(side * .052, -.15, 0);
     hand.add(index);
-    add(index, new BoxGeometry(.035, .15, .04), palm, 0, -.075);
+    add(index, new BoxGeometry(.035, .15, .04), palm, 0, -.075, 0, false);
     const tip = new Object3D();
     tip.position.y = -.16;
     index.add(tip);
     const thumb = new Group();
     thumb.position.set(side * .065, -.04, .035);
     hand.add(thumb);
-    add(thumb, new BoxGeometry(.04, .1, .045), palm, 0, -.045).rotation.z = side * -.3;
+    add(thumb, new BoxGeometry(.04, .1, .045), palm, 0, -.045, 0, false).rotation.z = side * -.3;
     const grip = new Object3D();
     grip.position.set(0, -.13, .09);
     hand.add(grip);
@@ -305,8 +317,8 @@ export function createHacker(textures) {
     ankle.position.y = -SHIN;
     knee.add(ankle);
     add(ankle, new BoxGeometry(.2, .13, .4), sneaker, 0, -.065, .08);
-    add(ankle, new BoxGeometry(.22, .035, .43), sole, 0, -.125, .08);
-    add(ankle, new BoxGeometry(.205, .03, .12), sole, 0, -.02, .2);
+    add(ankle, new BoxGeometry(.22, .035, .43), sole, 0, -.125, .08, false);
+    add(ankle, new BoxGeometry(.205, .03, .12), sole, 0, -.02, .2, false);
     return { hip, knee, ankle };
   });
 
@@ -451,16 +463,15 @@ export function createKeyboard(textures) {
 }
 
 // A floating CRT: a deep casing with a glowing screen the scene draws on.
-export function createMonitor(textures, width = 1.5, height = 1.1, draw) {
+export function createMonitor(textures, width = 1.5, height = 1.1, draw, { canvasWidth = 256, canvasHeight = Math.round(canvasWidth * height / width), dynamic = false, repeat = false } = {}) {
   const group = new Group();
   const casing = new MeshStandardMaterial({ color: 0x2b2d2c, roughness: .55, metalness: .15 });
   add(group, new BoxGeometry(width + .22, height + .22, .3), casing, 0, 0, .08);
   add(group, new BoxGeometry(width * .8, height * .78, .55), casing, 0, 0, -.3);
-  const screen = paint(textures, 512, Math.round(512 * height / width), draw);
-  const glass = add(group, new PlaneGeometry(width, height), lit(0xffffff, 1, screen, false), 0, 0, .235);
-  glass.castShadow = false;
-  const halo = add(group, new PlaneGeometry(width * 2.2, height * 2.4), lit(INK, .18, glowTexture(textures)), 0, 0, -.62);
-  halo.castShadow = false;
+  const screen = paint(textures, canvasWidth, canvasHeight, draw, { dynamic });
+  if (repeat) screen.wrapT = RepeatWrapping;
+  const glass = add(group, new PlaneGeometry(width, height), lit(0xffffff, 1, screen, false), 0, 0, .235, false);
+  const halo = add(group, new PlaneGeometry(width * 2.2, height * 2.4), lit(INK, .18, glowTexture(textures)), 0, 0, -.62, false);
   return { group, screen, glass, halo };
 }
 

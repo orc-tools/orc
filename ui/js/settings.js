@@ -1,7 +1,7 @@
 // orc-ui: Settings screen state and persistence.
 
 import { normPath } from './config-data.js';
-import { applyCostCurrencyConfig, defaultCostCurrency, exchangeRate, validCostCurrency } from './currency.js';
+import { defaultCostCurrency, exchangeRate, validCostCurrency } from './currency.js';
 import { $, absoluteStamp, announce, esc, focusTemporarily, revealRailKey } from './core.js';
 import { compactAge, focusControl, projectIconHtml } from './filters.js';
 import { releaseUpdateBadgeHtml } from './desktop-update.js';
@@ -12,13 +12,13 @@ import { activateInstructions, deactivateInstructions } from './instructions.js'
 import { activateOrchestrate, deactivateOrchestrate } from './orchestrate.js';
 import { ORCHESTRATE_MARK_PATHS } from './agent-marks.js';
 import { activateIntegrations, deactivateIntegrations } from './integrations.js';
-import { hideSkills, showSkills } from './skills-manager.js';
+import { hideSkills, showSkills } from './secondary-screens.js';
 import {
   SHIP_ACTIONS, defaultShipAction, knownShipAction,
   mergedRepoEntry, offerShipWhenDone, pendingSpotlightKey, prPushActionOf, projectName,
   projectSettingsHash, projectShipOverride,
   registerProjectSpotlightHandler,
-  setPendingSpotlightKey, setSettingsData, setSettingsDirty,
+  setPendingSpotlightKey, setSettingsDirty,
   setSettingsRenderedHash, setSettingsViewActive, settingsData, settingsDeferredData,
   settingsDirty, settingsRenderedHash, settingsViewActive, shipActionLabel,
 } from './settings-state.js';
@@ -922,10 +922,15 @@ function changelogHtml(changelog) {
     </section>`).join('') : '<p class="settings-hint">No releases yet. Orc automatically creates the first release when a fresh run merges to main.</p>';
 }
 
+let changelogData = null;
+let changelogEtag = null;
+
 function renderChangelog() {
   const view = $('changelog-view');
-  const version = settingsData?.version || '';
-  const changelog = Array.isArray(settingsData?.changelog) ? settingsData.changelog : [];
+  const version = settingsData?.version || changelogData?.version || '';
+  const changelog = Array.isArray(changelogData?.changelog)
+    ? changelogData.changelog
+    : (Array.isArray(settingsData?.changelog) ? settingsData.changelog : []);
   view.innerHTML = `${settingsHeaderHtml({ version, breadcrumb: true })}<section class="changelog-body cp-module" aria-labelledby="changelog-title"><h3 id="changelog-title" tabindex="-1">Changelog</h3><p class="settings-hint">Built from local git tags. Orc automatically creates a release when a fresh run merges to main.</p><div id="settings-changelog">${changelogHtml(changelog)}</div></section>`;
   view.removeAttribute('aria-busy');
   focusChangelogHeading();
@@ -936,10 +941,13 @@ async function loadChangelog() {
   view.setAttribute('aria-busy', 'true');
   view.innerHTML = `${settingsHeaderHtml({ breadcrumb: true })}<section class="changelog-body cp-module" aria-labelledby="changelog-title"><h3 id="changelog-title" tabindex="-1">Changelog</h3><p class="settings-note" role="status">Loading…</p></section>`;
   try {
-    const res = await fetch('/api/config');
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    setSettingsData(await res.json());
-    applyCostCurrencyConfig(settingsData);
+    const headers = changelogData && changelogEtag ? { 'If-None-Match': changelogEtag } : {};
+    const res = await fetch('/api/changelog', { cache: 'no-store', headers });
+    if (res.status !== 304) {
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      changelogData = await res.json();
+      changelogEtag = res.headers?.get?.('ETag') || null;
+    }
     renderChangelog();
   } catch (e) {
     view.innerHTML = `${settingsHeaderHtml({ breadcrumb: true })}<section class="changelog-body cp-module" aria-labelledby="changelog-title"><h3 id="changelog-title" tabindex="-1">Changelog</h3><p class="settings-note error" role="alert">Couldn't load changelog: ${esc(e.message)}</p><orc-button id="changelog-retry" variant="ghost" size="compact">Retry</orc-button></section>`;
@@ -958,7 +966,7 @@ export function showChangelog() {
   $('new-view').hidden = true; $('gallery-view').hidden = true;
   if ($('bots-view')) $('bots-view').hidden = true;
   $('changelog-view').hidden = false;
-  if (settingsData) renderChangelog(); else loadChangelog();
+  if (changelogData || Array.isArray(settingsData?.changelog)) renderChangelog(); else loadChangelog();
 }
 
 export function hideChangelog() { $('changelog-view').hidden = true; }

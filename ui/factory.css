@@ -319,9 +319,8 @@ a.factory-chart-node { text-decoration: none; }
   cursor: auto;
   width: min(340px, calc(100% - 28px)); max-height: calc(100% - 28px); overflow-y: auto;
   box-sizing: border-box; padding: 12px 14px 13px;
-  border: 1px solid color-mix(in srgb, var(--border) 78%, var(--heading) 16%);
-  /* impeccable-disable-next-line border-accent-on-rounded: an allowed edge marker, listed in DESIGN.md */
-  border-top: 3px solid var(--factory-dot); border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--factory-dot) 38%, var(--border));
+  border-radius: 12px;
   background: color-mix(in srgb, var(--panel) 94%, transparent);
   backdrop-filter: blur(14px) saturate(1.15); -webkit-backdrop-filter: blur(14px) saturate(1.15);
   color: var(--text); font-size: 12.5px; line-height: 1.45;
@@ -349,7 +348,6 @@ a.factory-chart-node { text-decoration: none; }
 .factory-ticket-role { min-width: 0; overflow-wrap: anywhere; }
 .factory-ticket[data-cloud="true"] {
   border-color: color-mix(in srgb, var(--factory-cloud) 52%, var(--border));
-  border-top-color: var(--factory-dot);
   background: linear-gradient(180deg,
     color-mix(in srgb, var(--factory-cloud) 10%, var(--panel) 94%) 0%,
     color-mix(in srgb, var(--panel) 95%, transparent) 48%);
