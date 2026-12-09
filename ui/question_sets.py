@@ -13,6 +13,8 @@ import json
 import os
 import re
 
+import run_files
+
 FACT_TONES = ("ok", "warn", "bad", "info")
 MAX_FACTS = 6
 MAX_CLIPS = 8
@@ -23,7 +25,10 @@ MAX_APPROACH_STEPS = 3
 COMMENT_HUNK_LINES = 8
 # The audio run_files.AUDIO_TYPES serves, as chat-timeline.js's mediaKind
 # names it.
-CLIP_FILE = re.compile(r"\.(mp3|wav|ogg|oga|opus|m4a|aac|flac)$", re.I)
+CLIP_FILE = re.compile(
+    r"\.(%s)$" % "|".join(re.escape(ext.lstrip(".")) for ext in run_files.AUDIO_TYPES),
+    re.I,
+)
 
 
 def _text(value):

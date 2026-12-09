@@ -43,6 +43,13 @@
   font: inherit; font-size: 12px; padding: 6px 12px; border-radius: 8px;
   background: var(--chip); border: 1px solid var(--border); color: var(--heading); cursor: var(--orc-cursor-pointer, pointer);
 }
+a.settings-btn-inline { text-decoration: none; }
+/* A short status line. Loaded at start: the sidebar's usage rows and other
+   cards outside Settings use it before Settings has opened. */
+.settings-note { font-size: 12px; color: var(--muted-strong); }
+.settings-note.warn { color: var(--yellow-text); }
+.settings-note.error { color: var(--red-text); }
+.settings-note.ok { color: var(--green-text); }
 .settings-btn-inline:not(:disabled):hover { background: var(--button-hover-chip); border-color: var(--accent); color: var(--heading); }
 .settings-btn-inline:disabled { opacity: .5; cursor: default; }
 /* Destructive actions. The design system ships primary and ghost only, so
@@ -249,3 +256,20 @@ orc-dialog > [slot="description"] { padding: 8px 1rem 0; }
 .text-stage[data-state="error"] .text-stage-text {
   color: var(--red-text); font-family: var(--orc-font-sans);
 }
+#cancel-confirm .status-spinner { display: inline-block; margin-right: 6px; vertical-align: -1px; border-color: currentColor; border-right-color: transparent; }
+
+/* Answer mode's buttons. They load at start, not with answer-mode.css,
+   because the Pull requests setup and other plugin screens use them before
+   answer mode has ever opened. A theme may still set --answer-mode-on-accent. */
+:root { --answer-mode-on-accent: var(--bg); }
+.am-btn {
+  display: inline-flex; align-items: center; gap: 10px; padding: 9px 18px; border: 1px solid transparent;
+  border-radius: 10px; font: inherit; font-size: 15px; font-weight: 600; cursor: var(--orc-cursor-pointer, pointer);
+}
+a.am-btn { text-decoration: none; }
+.am-btn.primary { background: var(--accent); color: var(--answer-mode-on-accent); }
+.am-btn.primary:hover { background: color-mix(in srgb, var(--accent) 86%, var(--heading)); }
+.am-btn.primary kbd { border-color: color-mix(in srgb, var(--answer-mode-on-accent) 45%, transparent); background: transparent; color: var(--answer-mode-on-accent); }
+.am-btn.ghost { border-color: var(--border); background: transparent; color: var(--muted-strong); }
+.am-btn.ghost:hover { background: var(--accent-soft); color: var(--heading); }
+.am-btn:disabled { opacity: .55; cursor: not-allowed; }

@@ -6,6 +6,7 @@
 // the run's MCP.
 import { refresh } from './panel-navigation.js';
 import { announce, esc, externalAppHref, isDone } from './core.js';
+import { hasOpenPullRequest } from './run-presentation.js';
 import { bindContextMenu, hideContextMenu, placeContextMenu } from './context-menu.js';
 import { requestWorktreeApp, worktreeAppHealth } from './control.js';
 import { MCP_KEY, mcpTabAvailable } from './mcp-state.js';
@@ -76,10 +77,11 @@ function chipLabel(chips, mcp) {
 const latest = new Map();
 
 // The chip's markup for the header's link row, or [] for a finished run or
-// one with no server.
+// one with no server. Opening a PR records the run complete, but review rounds
+// still run its servers, so a run keeps the chip until its PR merges or closes.
 export function appChipsHtml(run) {
   const meta = run?.meta || {};
-  if (isDone(meta) || meta.status === 'cancelled') return [];
+  if (meta.status === 'cancelled' || (isDone(meta) && !hasOpenPullRequest(meta))) return [];
   const chips = appChipStates({ ...meta, runId: run.id }, { pressed: startPressed.has(run.id) });
   const mcp = mcpTabAvailable(run);
   if (!chips.length && !mcp) {

@@ -33,8 +33,12 @@ locally, commits them, writes `pr-comments.mdx`, and records:
 ```json
 {"prFeedback": {"state": "awaiting-answers | awaiting-push | pushed", "commit": "<sha>", "verification": "<result>",
   "repliesFile": "pr-replies.json", "replies": {"<card>": {"id": 0, "url": "<url>", "postedAt": "<iso>"}},
-  "repliesPostedAt": "<iso>"}}
+  "repliesPostedAt": "<iso>", "reviewRequest": {"commit": "<sha>", "at": "<iso>"}}}
 ```
+
+`reviewRequest` is written by `orc-pr --request-review` (Push everything &
+re-review): `at` once the review bot was asked about that commit, or `error`
+when GitHub refused, which the next push click retries.
 
 **PR feedback law.** Fixing PR comments never pushes and never writes to the
 GitHub conversation. It never posts, replies, resolves, approves, or requests

@@ -17,7 +17,7 @@ const optionalNumber = (raw, { integer, min, max }) => {
 // would break worktree setup (an empty command, a port out of range) keeps
 // what was saved instead, so a half-typed value never reaches config.json;
 // keys this form doesn't show survive.
-export function writeProjectWorktreeServer(base, { enabled, command, install, copy, port, readyTimeout }) {
+export function writeProjectWorktreeServer(base, { enabled, command, install, copy, port, readyTimeout, linkedAppEnv }) {
   const stored = projectWorktreeServer(base);
   if (!enabled) { delete base.worktreeServer; return; }
   const value = { ...(stored || {}) };
@@ -28,6 +28,10 @@ export function writeProjectWorktreeServer(base, { enabled, command, install, co
   if (installText) value.install = installText; else delete value.install;
   const paths = String(copy ?? '').split('\n').map(line => line.trim()).filter(Boolean);
   if (paths.length) value.copy = paths; else delete value.copy;
+  // A name the server could not read (a space, a leading digit) keeps what was saved.
+  const envName = String(linkedAppEnv ?? '').trim();
+  if (!envName) delete value.linkedAppEnv;
+  else if (/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(envName)) value.linkedAppEnv = envName;
   for (const [key, raw, rule] of [
     ['port', port, { integer: true, min: 1, max: 65535 }],
     ['readyTimeout', readyTimeout, { integer: false, min: 0, max: Infinity }],
@@ -68,7 +72,13 @@ export function devServerExtraFieldsHtml(server = {}, esc, { idPrefix = 'proj-de
               <input id="${idPrefix}-ready" data-proj-dev="readyTimeout" type="number" min="0" step="any" placeholder="60" value="${esc(String(server.readyTimeout ?? ''))}">
             </div>
           </div>
-          <p class="settings-hint">Install runs once per worktree and existing files are not overwritten. Leave Port blank for a port of the project’s own.</p>`;
+          <p class="settings-hint">Install runs once per worktree and existing files are not overwritten. Leave Port blank for a port of the project’s own.</p>
+          <div class="settings-field">
+            <label class="proj-dev-label" for="${idPrefix}-linked-env">App address variable</label>
+            <input id="${idPrefix}-linked-env" data-proj-dev="linkedAppEnv" type="text" maxlength="64" autocomplete="off" spellcheck="false" translate="no"
+                   aria-describedby="hint-${idPrefix}-linked-env" placeholder="APP_URL" value="${esc(server.linkedAppEnv || '')}">
+            <p class="settings-hint" id="hint-${idPrefix}-linked-env">When QA tests this project with a run in another project, the server starts with this variable set to that run’s app.</p>
+          </div>`;
 }
 
 export function devServerFieldsHtml(server, esc, on = true, options = {}) {
@@ -81,5 +91,5 @@ export function devServerFieldsHtml(server, esc, on = true, options = {}) {
 export function devServerValues(row, enabled = true) {
   const field = name => row.querySelector(`[data-proj-dev="${name}"]`)?.value ?? '';
   return { enabled, command: field('command'), install: field('install'), copy: field('copy'),
-    port: field('port'), readyTimeout: field('readyTimeout') };
+    port: field('port'), readyTimeout: field('readyTimeout'), linkedAppEnv: field('linkedAppEnv') };
 }

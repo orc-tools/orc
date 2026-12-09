@@ -562,7 +562,21 @@ def _without_cookies(header, names):
     return "; ".join(kept)
 
 
-def relay_from_phone(handler, view, public_origin, keep_out=(), private_cookies=()):
+def _is_sandboxed_response(response):
+    csp = response.getheader("Content-Security-Policy") or ""
+    return any(part.strip() == "sandbox" or part.strip().startswith("sandbox ")
+               for part in csp.split(";"))
+
+
+def _is_active_content_type(content_type):
+    ctype = (content_type or "").split(";", 1)[0].strip().lower()
+    return ctype in ("text/html", "image/svg+xml", "application/xhtml+xml",
+                     "text/xml", "application/xml") or ctype.endswith("+xml")
+
+
+def relay_from_phone(handler, view, public_origin, keep_out=(), private_cookies=(), *,
+                     upstream_path=None, sandbox_redirect=None, extra_headers=None,
+                     require_sandbox_for_active=False):
     """Answer a phone's request with a linked laptop's, through that laptop's
     view, so the phone gets the forwarding, saved copy and send queue a
     desktop window gets. `public_origin` is the phone's address, mapped to the
@@ -589,14 +603,15 @@ def relay_from_phone(handler, view, public_origin, keep_out=(), private_cookies=
             value = _without_cookies(value, set(private_cookies))
             if not value:
                 continue
-        if lower in ("origin", "referer") and value.startswith(public_origin):
+        if public_origin and lower in ("origin", "referer") and value.startswith(public_origin):
             value = own + value[len(public_origin):]
         headers.append((name, value))
     headers += [("Host", "127.0.0.1:%d" % view.view_port), (PHONE_HEADER, "1"),
                 ("Content-Length", str(len(body)))]
     conn = http.client.HTTPConnection("127.0.0.1", view.view_port, timeout=300)
     try:
-        conn.putrequest(handler.command, handler.path, skip_host=True, skip_accept_encoding=True)
+        conn.putrequest(handler.command, upstream_path or handler.path,
+                        skip_host=True, skip_accept_encoding=True)
         for name, value in headers:
             conn.putheader(name, value)
         conn.endheaders(body or None)
@@ -605,13 +620,31 @@ def relay_from_phone(handler, view, public_origin, keep_out=(), private_cookies=
         conn.close()
         return _send_json(handler, 502, {"error": "Couldn't reach the linked laptop: %s" % exc})
     try:
+        if sandbox_redirect and response.status == 200 and _is_sandboxed_response(response):
+            handler.send_response(307)
+            handler.send_header("Location", sandbox_redirect)
+            handler.send_header("Cache-Control", "no-store")
+            handler.send_header("Vary", "Sec-Fetch-Dest, Sec-Fetch-Site")
+            handler.send_header("Content-Length", "0")
+            handler.end_headers()
+            return
+        if (require_sandbox_for_active and response.status in (200, 206)
+                and _is_active_content_type(response.getheader("Content-Type"))
+                and not _is_sandboxed_response(response)):
+            handler.send_response(404)
+            handler.send_header("Content-Length", "0")
+            handler.end_headers()
+            return
+        overridden = {k.lower() for k in (extra_headers or {})}
         handler.send_response(response.status, response.reason)
         for name, value in response.getheaders():
             lower = name.lower()
-            if lower in HOP_HEADERS:
+            if lower in HOP_HEADERS or lower in overridden:
                 continue
-            if lower == "location" and value.startswith(own):
+            if public_origin and lower == "location" and value.startswith(own):
                 value = public_origin + value[len(own):]
+            handler.send_header(name, value)
+        for name, value in (extra_headers or {}).items():
             handler.send_header(name, value)
         if handler.command == "HEAD" or response.status in (204, 304) or 100 <= response.status < 200:
             handler.send_header("Content-Length", "0")

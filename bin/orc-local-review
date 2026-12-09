@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Initialize, scope, publish, and close a single-pass read-only PR review."""
+"""Initialize, scope, publish, and close a read-only PR review, and open another round of it."""
 
 import argparse
 import json
@@ -23,7 +23,7 @@ def main():
     init.add_argument("--ticket-file", type=Path, help="the ticket the PR implements")
     init.add_argument("--title")
     init.add_argument("--pr", help="the GitHub pull request URL under review")
-    for name in ("scope", "publish", "close"):
+    for name in ("scope", "publish", "close", "round"):
         command = commands.add_parser(name)
         command.add_argument("--run-dir", type=Path, required=True)
         if name == "publish":
@@ -47,6 +47,8 @@ def main():
             result, _patches, _new = local_review.scope(meta["repoPath"], meta["review"]["baseRef"])
         elif args.command == "publish":
             result = local_review.publish(args.run_dir, json.loads(args.input.read_text()))
+        elif args.command == "round":
+            result = local_review.start_round(args.run_dir)
         else:
             result = local_review.close(args.run_dir, args.digest)
     except (local_review.ReviewError, OSError, ValueError) as exc:

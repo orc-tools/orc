@@ -1,6 +1,6 @@
 import { announce, esc } from './dom-text.js';
 import { emojiReady, emojifyHtml } from './github-emoji.js';
-import { MAX_IMAGES, entryFor, footHtml, imagesHtml, loadPrReview, replyEditorHtml, repaintWithEmoji, saveReviewBody, sendReviewChange, shortWhere, wirePostButtons, wireReplyEditor } from './pr-review-card.js';
+import { MAX_IMAGES, entryFor, prNumberHtml, footHtml, imagesHtml, loadPrReview, replyEditorHtml, repaintWithEmoji, saveReviewBody, sendReviewChange, shortWhere, wirePostButtons, wireReplyEditor } from './pr-review-card.js';
 
 // orc-ui: the Your review tab (#<run>/__review__) of a review of a colleague's
 // PR, beside Chat once the drafted comments are walked. Each kept comment sits
@@ -122,7 +122,7 @@ function prtHtml(model, entry) {
     empty: 'None. The review posts without a note.', open, aria: 'your note',
   });
   return `<div class="prt-page">
-      <h1 class="prt-title" id="prt-title">Your review of PR #${model.number}</h1>
+      <h1 class="prt-title" id="prt-title">Your review of PR ${prNumberHtml(model)}</h1>
       <p class="prt-sub">${prtSubtitle(model)}</p>
       <div class="prt-overall" data-comment="note">${note}${prtSuggestionHtml(model, entry, open)}</div>
       ${kept.map(comment => prtCommentHtml(comment, entry, open)).join('')}

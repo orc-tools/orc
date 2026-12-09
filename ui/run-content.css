@@ -333,3 +333,18 @@ code[data-file-reference]:focus-visible, code[data-asset-reference]:focus-visibl
 .diff-view .dd { background: color-mix(in srgb, var(--red) 16%, transparent); color: var(--red-text); }
 .diff-view .dh { color: var(--muted-strong); }
 .diff-view .dr { color: var(--accent-text); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+
+/* The side panel's box beside the run. It lives here, not in the lazily
+   loaded diff-panel.css, because a run whose panel was left open holds the
+   panel's width from its first frame (diff-panel-state.js), before that
+   sheet arrives. While held it stands empty: its parts are unstyled until
+   then, and drawn unseen they would fade from the browser's own button
+   look once the sheet lands. The width is a custom property so the sheet
+   overlay can ignore it. */
+#run-diff {
+  position: relative; flex: none; display: flex; flex-direction: column;
+  width: var(--run-diff-width, 540px); min-width: 0; min-height: 0;
+  border-left: 1px solid var(--border); background: var(--bg);
+}
+#run-diff[hidden] { display: none; }
+#run-diff[data-holding] > * { display: none; }

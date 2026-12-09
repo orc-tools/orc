@@ -67,7 +67,7 @@ function assetRows(run, asset, hooks) {
     ].filter(Boolean);
   }
   const present = !asset.removed;
-  const changeable = present && !asset.mockup;
+  const changeable = present && !asset.mockup && !asset.prShot;
   return [
     present && { label: 'Open in default app', run: () => postAsset(home, asset.path, 'open') },
     present && { label: revealInFileManagerLabel(), run: () => postAsset(home, asset.path, 'reveal') },

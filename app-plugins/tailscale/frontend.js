@@ -2,10 +2,16 @@
 // pairing, and Share at the top right of the plan page. Everything here talks to the
 // plugin's backend under /api/tailscale, which answers only Orc on this Mac.
 import { esc } from '/js/core.js';
-import { extendPlanTools } from '/js/plan-page.js';
+import { extendPlanTools } from '/js/app-plugins.js';
 import { trackUsage } from '/js/usage-tracking.js';
-import qrcode from '/vendor/orc-qr.min.js';
 import { GITHUB_MARK_SVG } from '/js/dialogs.js';
+
+let qrCodeMod = null;
+let qrCodeLoading = null;
+const loadQrCode = () => (qrCodeMod ? Promise.resolve(qrCodeMod) : (qrCodeLoading ??= import('/vendor/orc-qr.min.js').then(
+  mod => (qrCodeMod = mod.default || mod),
+  err => { qrCodeLoading = null; throw err; },
+)));
 
 // Tailscale's mark, a grid of nine dots with a T picked out, in the surrounding text colour.
 export const TAILSCALE_MARK_SVG = '<svg viewBox="0 0 24 24" width="1em" height="1em" fill="currentColor" aria-hidden="true"><g opacity=".25"><circle cx="3.5" cy="3.5" r="2.7"/><circle cx="12" cy="3.5" r="2.7"/><circle cx="20.5" cy="3.5" r="2.7"/><circle cx="3.5" cy="20.5" r="2.7"/><circle cx="20.5" cy="20.5" r="2.7"/></g><circle cx="3.5" cy="12" r="2.7"/><circle cx="12" cy="12" r="2.7"/><circle cx="20.5" cy="12" r="2.7"/><circle cx="12" cy="20.5" r="2.7"/></svg>';
@@ -136,19 +142,24 @@ function mountSetup(slot) {
   let busy = false;
   let alive = true;
 
+  let qrSeq = 0;
   const paintQr = url => {
     const figure = part('qr');
     const image = part('qr-image');
     figure.hidden = true;
     image.removeAttribute('src');
+    const seq = ++qrSeq;
     if (!url) return;
-    try {
-      const code = qrcode(0, 'M');
-      code.addData(new URL('pair', url).href);
-      code.make();
-      image.src = code.createDataURL(6, 24);
-      figure.hidden = false;
-    } catch {}
+    loadQrCode().then(qrcode => {
+      if (!alive || seq !== qrSeq) return;
+      try {
+        const code = qrcode(0, 'M');
+        code.addData(new URL('pair', url).href);
+        code.make();
+        image.src = code.createDataURL(6, 24);
+        figure.hidden = false;
+      } catch {}
+    }, () => {});
   };
 
   const paint = status => {

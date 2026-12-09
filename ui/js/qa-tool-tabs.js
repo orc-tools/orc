@@ -83,11 +83,13 @@ export function createToolTabs({ pane, runId, data, onSelect, onClose, updateCut
       ordered[next].button.focus();
     };
     if (item === qa) return;
-    const close = document.createElement('button');
-    close.setAttribute('aria-label', 'Close ' + item.label);
-    close.textContent = '×';
-    group.append(close);
-    close.onclick = () => {
+    const closeBtn = document.createElement('button');
+    closeBtn.setAttribute('aria-label', 'Close ' + item.label);
+    closeBtn.textContent = '×';
+    group.append(closeBtn);
+    item._group = group;
+    const closeTab = () => {
+      if (!items.has(item.id)) return;
       items.delete(item.id);
       if (active === item) select(qa);
       item.dispose?.();
@@ -97,6 +99,8 @@ export function createToolTabs({ pane, runId, data, onSelect, onClose, updateCut
       place(lastToolbar);
       (strip.hidden ? trigger : active.button).focus();
     };
+    closeBtn.onclick = closeTab;
+    item._close = closeTab;
   }
 
   let lastToolbar;
@@ -112,7 +116,9 @@ export function createToolTabs({ pane, runId, data, onSelect, onClose, updateCut
   choices.onmousedown = event => {
     if (event.button === 0) event.preventDefault();
   };
-  function open(kind) {
+  // `focus: false` leaves the keyboard where it is, as when Greg opens a tab
+  // while his chat is open.
+  function open(kind, { focus = true } = {}) {
     const id = crypto.randomUUID();
     const count = (counts.get(kind) || 0) + 1;
     counts.set(kind, count);
@@ -124,9 +130,39 @@ export function createToolTabs({ pane, runId, data, onSelect, onClose, updateCut
     items.set(id, tab);
     addButton(tab);
     select(tab);
-    tab.button.focus();
-    tab.focus?.();
+    if (focus) {
+      tab.button.focus();
+      tab.focus?.();
+    }
     return tab;
+  }
+  function openCustom({ id, label, element, dispose, focus, selectTab = true } = {}) {
+    if (!id || !element) return null;
+    const existing = items.get(id);
+    if (existing) {
+      if (label && existing.button) existing.button.textContent = label;
+      if (selectTab) {
+        select(existing);
+        existing.focus?.();
+      }
+      return existing;
+    }
+    const tab = { id, kind: 'Custom', label: label || id, element, dispose, focus };
+    pane.append(element);
+    items.set(id, tab);
+    addButton(tab);
+    if (selectTab) {
+      select(tab);
+      tab.button?.focus();
+      tab.focus?.();
+    } else {
+      element.hidden = true;
+      place(lastToolbar);
+    }
+    return tab;
+  }
+  function closeTabById(id) {
+    items.get(id)?._close?.();
   }
   choices.onclick = event => {
     const kind = event.target.closest('button')?.textContent;
@@ -148,5 +184,5 @@ export function createToolTabs({ pane, runId, data, onSelect, onClose, updateCut
   window.addEventListener('pagehide', event => {
     if (!event.persisted) for (const item of items.values()) item.dispose?.();
   });
-  return { place, open, get active() { return active; }, qa, selectQa: () => select(qa) };
+  return { place, open, openCustom, close: closeTabById, get: id => items.get(id) || null, get active() { return active; }, qa, selectQa: () => select(qa) };
 }

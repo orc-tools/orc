@@ -137,11 +137,14 @@ def meetings(events):
     A meeting has a start and an end time less than a day apart and keeps you
     busy. All-day events, a conference entered as three days with times,
     events shown as free and ones you declined are not meetings. Quiet during
-    meetings needs no more than the times, so titles and guests stay out of a
-    reply every open page asks for.
+    meetings goes further and keeps only the ones you said yes to: an invite
+    you haven't answered or answered Maybe leaves Orc's sounds on. An event
+    with no reply to read, such as a block you put in your own calendar, counts
+    as yes. Quiet needs no more than the times, so titles and guests stay out
+    of a reply every open page asks for.
     """
     return [{"start": event["start"], "end": event["end"], "calendarId": event["calendarId"]}
-            for event in events if is_meeting(event)]
+            for event in events if is_meeting(event) and event.get("response") in (None, "accepted")]
 
 
 def is_meeting(event):

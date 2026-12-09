@@ -61,9 +61,21 @@ export const SHIP_ACTIONS = [
   { value: 'yeet', label: 'Yeet it (merge, push and settle)' },
   { value: 'merge', label: 'Merge to main' },
 ];
+// Merge to branch is a project's own choice, never the default: a branch
+// belongs to one repository. It saves as Merge to main plus `mergeBranchMode`
+// (merge_target.py), so everything that merges reads it as `merge`.
+export const MERGE_TO_BRANCH = 'merge-branch';
+export const MERGE_BRANCH_MODES = ['fixed', 'ask'];
+export const PROJECT_SHIP_ACTIONS = [...SHIP_ACTIONS, { value: MERGE_TO_BRANCH, label: 'Merge to branch' }];
 export const DEFAULT_SHIP_ACTION = 'pr';
 export const knownShipAction = value => SHIP_ACTIONS.some(known => known.value === value) ? value : '';
-export const shipActionLabel = value => SHIP_ACTIONS.find(action => action.value === knownShipAction(value))?.label || value;
+export const shipActionLabel = value => PROJECT_SHIP_ACTIONS.find(action => action.value === value)?.label || value;
+// Mirrors merge_target.mode: "fixed" or "ask" for a Merge to branch project.
+export const projectMergeBranchMode = entry =>
+  entry?.shipAction === 'merge' && MERGE_BRANCH_MODES.includes(entry?.mergeBranchMode) ? entry.mergeBranchMode : '';
+// The project's own choice as its Ship action menu shows it: Merge to branch
+// for a Merge to main that names its branch mode, else projectShipOverride.
+export const projectShipChoice = entry => projectMergeBranchMode(entry) ? MERGE_TO_BRANCH : projectShipOverride(entry);
 export function defaultShipAction(config) {
   return knownShipAction(config?.shipAction) || DEFAULT_SHIP_ACTION;
 }

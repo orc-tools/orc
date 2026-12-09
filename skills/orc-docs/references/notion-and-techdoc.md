@@ -106,7 +106,7 @@ not a delivery one: nothing is approved, built, or shipped by drafting.
   approval — that stays the gate form's job. After the build, the plan is
   approved and immutable: start a follow-up child run instead.
 
-## Notion guardrails — NEVER touch shared/live docs
+## Notion guardrails — never edit shared or live docs
 
 Notion is a shared space. Automating edits to it is off-limits.
 

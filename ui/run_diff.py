@@ -32,6 +32,7 @@ import threading
 import time
 
 import collision_radar
+import run_files
 import session_identity
 
 STATE_DIR = ".turn-diff"
@@ -117,10 +118,15 @@ _DIFF_CACHE_BYTES = 0
 _PATCH_SUMMARY_CACHE: collections.OrderedDict[tuple[object, ...], tuple[list[dict], int, str]] = collections.OrderedDict()
 _PATCH_SUMMARY_MAX = 128
 
+def _summary_ext_pattern(types: dict[str, str]) -> re.Pattern[bytes]:
+    alts = "|".join(re.escape(ext.lstrip(".")) for ext in types)
+    return re.compile(rf"\.(?:{alts})$".encode("ascii"), re.I)
+
+
 _SUMMARY_MEDIA_FILES = (
-    ("audio", re.compile(rb"\.(?:mp3|wav|ogg|oga|opus|m4a|aac|flac)$", re.I)),
-    ("video", re.compile(rb"\.(?:mp4|m4v|webm|mov|ogv)$", re.I)),
-    ("image", re.compile(rb"\.(?:png|jpe?g|webp|gif|bmp|avif)$", re.I)),
+    ("audio", _summary_ext_pattern(run_files.AUDIO_TYPES)),
+    ("video", _summary_ext_pattern(run_files.VIDEO_TYPES)),
+    ("image", _summary_ext_pattern(run_files.IMAGE_TYPES)),
 )
 _SUMMARY_DIFF_HEAD = re.compile(rb"^diff --git a/.* b/(.*)$")
 _SUMMARY_DELETED_MODE = re.compile(rb"^deleted file mode 100(?:644|755)$")

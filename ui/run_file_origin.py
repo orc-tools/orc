@@ -21,6 +21,7 @@ stdlib-only, like the rest of ui/.
 import hashlib
 import hmac
 import os
+import re
 import secrets
 import threading
 from http.server import ThreadingHTTPServer
@@ -38,6 +39,9 @@ STARTED_BY = frozenset({"same-origin", "none"})
 # and the link.
 PORT_OFFSET = 5
 SCOPES = ("run", "checkout")
+REMOTE_PREFIX = "/run-files/"
+_REMOTE_ID_RE = re.compile(r"^[0-9a-f]{8,64}$")
+_REMOTE_SIG_RE = re.compile(r"^[0-9a-f]{32}$")
 
 
 def load_key(path):
@@ -65,6 +69,31 @@ def load_key(path):
 def hidden(relative):
     """True when any part of the path is empty, a dot segment or a dotfile."""
     return any(not part or part.startswith(".") for part in relative.split("/"))
+
+
+def wants_page_redirect(headers):
+    """True when a request on the phone listener is a document/frame load
+    started by Orc or the user, so a sandboxed page should move to its
+    device-signed path. Falls back to Accept for browsers without Fetch Metadata."""
+    dest = headers.get("Sec-Fetch-Dest")
+    site = headers.get("Sec-Fetch-Site")
+    if dest is not None or site is not None:
+        return dest in PAGE_DESTINATIONS and site in STARTED_BY
+    return "text/html" in (headers.get("Accept") or "").lower()
+
+
+def parse_remote_path(path):
+    """Split a raw percent-encoded /run-files/<token>/<run_id>/<relative> path,
+    or return None if malformed or hidden."""
+    if not isinstance(path, str) or not path.startswith(REMOTE_PREFIX):
+        return None
+    parts = path[len(REMOTE_PREFIX):].split("/", 2)
+    if len(parts) != 3:
+        return None
+    token, run_id, relative = parts[0], unquote(parts[1]), unquote(parts[2])
+    if not token or hidden(run_id) or hidden(relative) or "/" in run_id:
+        return None
+    return token, run_id, relative
 
 
 class Origin:
@@ -129,6 +158,20 @@ class Origin:
             return None
         return self.url(scope, run_id, relative, query)
 
+    def resolve_scoped(self, scope, run_id, relative):
+        """Resolve `relative` beneath `scope`'s root for `run_id`, or None."""
+        if scope not in self.roots or hidden(run_id) or hidden(relative) or "/" in run_id:
+            return None
+        root = self.roots[scope](run_id)
+        if not root:
+            return None
+        root = os.path.realpath(root)
+        full = os.path.realpath(os.path.join(root, relative))
+        # A symlink inside the root may still point out of it.
+        if not full.startswith(root + os.sep) or hidden(os.path.relpath(full, root)):
+            return None
+        return full if os.path.isfile(full) else None
+
     def resolve(self, path):
         """The file a request path names, or None."""
         parts = path.lstrip("/").split("/", 2)
@@ -139,18 +182,53 @@ class Origin:
             return None
         for scope in SCOPES:
             if hmac.compare_digest(signature, self.signature(scope, run_id)):
-                root = self.roots[scope](run_id)
-                break
+                return self.resolve_scoped(scope, run_id, relative)
+        return None
+
+    def remote_signature(self, device_id, scope, run_id, peer_id=""):
+        message = ("remote:%s:%s:%s:%s" % (device_id, peer_id, scope, run_id)).encode()
+        return hmac.new(self.key, message, hashlib.sha256).hexdigest()[:32]
+
+    def remote_token(self, device_id, scope, run_id, peer_id=""):
+        sig = self.remote_signature(device_id, scope, run_id, peer_id)
+        return f"{device_id}.{peer_id}.{sig}" if peer_id else f"{device_id}.{sig}"
+
+    def remote_url(self, device_id, scope, run_id, relative, query="", peer_id=""):
+        token = self.remote_token(device_id, scope, run_id, peer_id)
+        rel_path = "/".join(quote(part, safe="") for part in relative.split("/"))
+        return "%s%s/%s/%s%s" % (
+            REMOTE_PREFIX, token, quote(run_id, safe=""), rel_path,
+            "?" + query if query else "")
+
+    def remote_redirect_for(self, headers, device_id, scope, run_id, relative, query="", peer_id=""):
+        """Where a page load on the phone listener should go, or None to answer
+        it at its current URL. Does not require the loopback file origin port."""
+        if not device_id or hidden(relative) or hidden(run_id) or "/" in run_id:
+            return None
+        if not wants_page_redirect(headers):
+            return None
+        return self.remote_url(device_id, scope, run_id, relative, query, peer_id=peer_id)
+
+    def verify_remote(self, token, run_id):
+        """Verify a remote /run-files/ token for `run_id`, returning
+        (device_id, peer_id, scope) or None."""
+        if not isinstance(token, str) or hidden(run_id) or "/" in run_id:
+            return None
+        parts = token.split(".")
+        if len(parts) == 2:
+            device_id, peer_id, sig = parts[0], "", parts[1]
+        elif len(parts) == 3:
+            device_id, peer_id, sig = parts
+            if not _REMOTE_ID_RE.fullmatch(peer_id):
+                return None
         else:
             return None
-        if not root:
+        if not _REMOTE_ID_RE.fullmatch(device_id) or not _REMOTE_SIG_RE.fullmatch(sig):
             return None
-        root = os.path.realpath(root)
-        full = os.path.realpath(os.path.join(root, relative))
-        # A symlink inside the root may still point out of it.
-        if not full.startswith(root + os.sep) or hidden(os.path.relpath(full, root)):
-            return None
-        return full if os.path.isfile(full) else None
+        for scope in SCOPES:
+            if hmac.compare_digest(sig, self.remote_signature(device_id, scope, run_id, peer_id)):
+                return device_id, peer_id, scope
+        return None
 
     def headers(self):
         """Headers for every file served here. Only Orc's own page may frame

@@ -19,6 +19,7 @@ import subprocess
 import threading
 import time
 
+import merge_target
 import project_settings
 import run_lifecycle
 import run_relationships
@@ -165,6 +166,17 @@ def default_branch_head(repo: str | Path) -> tuple[str | None, str | None]:
                 _DEFAULT_BRANCH_HEAD_CACHE.popitem(last=False)
             _DEFAULT_BRANCH_HEAD_CACHE[repo_str] = (stamp, result)
     return result
+
+
+def merge_target_head(repo: str | Path, meta: dict | None,
+                      config_dir: str | None = None) -> tuple[str | None, str | None]:
+    """(branch, head) the run merges into: the default branch's, unless the
+    run or its project picked another (ui/merge_target.py)."""
+    branch, head = default_branch_head(repo)
+    target = merge_target.target_branch(meta, branch, config_dir)
+    if target == branch:
+        return branch, head
+    return target, ref_sha(repo, f"refs/heads/{target}")
 
 
 def worktree_sync_stamp(
@@ -503,7 +515,7 @@ def update_meta_base(meta: dict, new_base: str, main_repo: str) -> None:
         # The run stops building on its parent once the parent lands on main,
         # not when it merges the parent's own new commits.
         parent_sha = ref_sha(main_repo, f"refs/heads/{meta['parentBranch']}")
-        _main_branch, main_head = default_branch_head(main_repo)
+        _main_branch, main_head = merge_target_head(main_repo, meta)
         if not parent_sha or (main_head and is_ancestor(main_repo, parent_sha, main_head)
                               and is_ancestor(main_repo, parent_sha, new_base)):
             meta.pop("parentBranch", None)
@@ -628,7 +640,9 @@ def sync_worktree_with_main(
         if cur_branch_res is None or cur_branch_res.returncode != 0 or cur_branch_res.stdout.strip() != branch:
             return {"state": "skipped", "reason": "worktree is not on recorded branch"}
 
-        main_branch, main_head = default_branch_head(main_repo)
+        # "main" below is the branch the run merges into: the default branch,
+        # or the run's or project's pinned merge branch.
+        main_branch, main_head = merge_target_head(main_repo, meta, config_dir)
         worktree_head = ref_sha(worktree, "HEAD")
         build_base = meta.get("buildBaseCommit")
         if not main_branch or not main_head or not worktree_head or not (isinstance(build_base, str) and SHA_RE.fullmatch(build_base)):

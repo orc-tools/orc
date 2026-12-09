@@ -40,7 +40,6 @@
 .skills-primary:not(:disabled):hover { background: var(--button-hover-strong, var(--accent)); border-color: var(--button-hover-strong, var(--accent)); color: var(--bg); }
 .skills-danger { color: var(--red-text); border-color: color-mix(in srgb, var(--red-text) 45%, var(--border)); }
 .skills-danger:not(:disabled):hover { background: color-mix(in srgb, var(--red-text) 12%, transparent); color: var(--red-text); }
-a.settings-btn-inline { text-decoration: none; }
 
 .skills-add { margin-bottom: 16px; }
 .skills-add-form { position: relative; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 7px 7px 7px 14px; border: 1px solid var(--control-border, var(--border)); border-radius: var(--card-radius, 12px); background: var(--panel); transition: border-color 160ms ease, background-color 160ms ease; }

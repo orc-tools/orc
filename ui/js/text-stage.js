@@ -13,7 +13,7 @@ export const COPY_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="
 export const CLOSE_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>';
 const COPIED_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5L20 7"/></svg>';
 
-const NON_TEXT_RUN_EXT = /\.(html?|png|jpe?g|gif|webp|avif|svg|ico|bmp|tiff?|mp4|webm|mov|m4v|ogv|mp3|wav|ogg|m4a|flac|aac|pdf|zip|gz|tar|tgz|bz2|xz|7z|dmg|pkg|exe|bin|wasm|woff2?|ttf|otf|sqlite3?|db)$/i;
+const NON_TEXT_RUN_EXT = /\.(html?|png|jpe?g|gif|webp|avif|svg|ico|bmp|tiff?|mp4|webm|mov|m4v|ogv|mp3|wav|ogg|oga|opus|m4a|flac|aac|orcclip|pdf|zip|gz|tar|tgz|bz2|xz|7z|dmg|pkg|exe|bin|wasm|woff2?|ttf|otf|sqlite3?|db)$/i;
 
 export function copyButtonHtml(label) {
   return `<orc-icon-button class="code-copy" variant="ghost" size="compact" label="${esc(label)}">${COPY_ICON}</orc-icon-button>`;

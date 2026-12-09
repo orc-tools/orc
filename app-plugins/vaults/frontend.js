@@ -1,13 +1,27 @@
 import { $, announce, esc, relativeStamp } from '/js/core.js';
 import { outsideMarkdownHtml } from '/js/user-markdown.js';
 import { selectingTextIn } from '/js/chat-card.js';
-import { launchSetupLabel } from '/js/model-picker.js';
 import { ATTACH_ACCEPT, ATTACH_ICON } from '/js/prompt-composer.js';
-import '/js/effort-slider.js';
-import qrcode from '/vendor/orc-qr.min.js';
+
+let launchSetupLabelFn = null;
+let vaultPickersLoading = null;
+const ensureVaultPickers = () => (vaultPickersLoading ??= Promise.all([
+  import('/js/model-picker.js').then(mod => { launchSetupLabelFn = mod.launchSetupLabel; }),
+  import('/js/effort-slider.js'),
+]).then(() => {
+  if (active) render();
+}, () => { vaultPickersLoading = null; }));
+
+let qrCodeFn = null;
+let qrCodeLoading = null;
+const ensureVaultQrCode = () => (qrCodeFn ? Promise.resolve(qrCodeFn) : (qrCodeLoading ??= import('/vendor/orc-qr.min.js').then(mod => {
+  qrCodeFn = mod.default || mod;
+  if (active) render();
+  return qrCodeFn;
+}, () => { qrCodeLoading = null; return null; })));
 import {
   VAULT_NOTE_LIMIT, VAULT_SOUL_LIMIT, vaultBuildEndedLine, vaultBuildSource, vaultByteLength, vaultCountLabel, vaultHue, vaultLayout,
-  vaultLink, vaultMeterPercent, vaultMode, vaultNotePath, vaultNoteUrl, vaultPageGesture, vaultPageRequest, vaultPageState, vaultPageUrl, vaultPermalink, vaultPlaceFromPoint, vaultPlaceNudge, vaultPlural, VAULT_PLACE_HOMES,
+  vaultKeepDraft, vaultLink, vaultMeterPercent, vaultMode, vaultNotePath, vaultNoteUrl, vaultPageGesture, vaultPageRequest, vaultPageState, vaultPageUrl, vaultPermalink, vaultPlaceFromPoint, vaultPlaceNudge, vaultPlural, vaultQueue, vaultReadDraft, VAULT_PLACE_HOMES,
   vaultSizeLabel, vaultToolLabel, vaultTrustsLink, vaultsByNeed,
 } from './vault-helpers.js';
 
@@ -116,7 +130,9 @@ let lastHtml = null;
 let enterTimer = 0;
 let freshNote = '';
 let freshTimer = 0;
-let askDraft = '';
+// The box's text, read from this browser's storage when a vault opens and
+// kept there as it changes, so leaving the vault does not lose it.
+let askDraft = null;
 // What a new vault's first build was to carry when it would not start, for its box.
 let askRestore = null;
 let cogOpen = false;
@@ -160,7 +176,7 @@ function resetDetailState() {
   noteConfirmDelete = false;
   newNoteDraft = '';
   renameDraft = null;
-  askDraft = '';
+  askDraft = null;
   askRestore = null;
   cogOpen = false;
   askedLink = null;
@@ -184,6 +200,15 @@ async function request(url, body) {
 }
 
 const vaultUrl = slug => `/api/vaults/${encodeURIComponent(slug)}`;
+
+function draftNow() {
+  if (askDraft === null) askDraft = detailSlug ? vaultReadDraft(detailSlug) : '';
+  return askDraft;
+}
+function setAskDraft(text, slug = detailSlug) {
+  askDraft = text;
+  if (slug) vaultKeepDraft(slug, text);
+}
 
 async function loadList() {
   const generation = ++listRequest;
@@ -659,7 +684,7 @@ async function createVault(form) {
   detailSlug = vault.slug;
   detail = started?.ok && started.data.vault ? started.data : result.data;
   if (started && !started.ok) {
-    askDraft = prompt;
+    setAskDraft(prompt);
     askRestore = attachments;
     sectionStatus.ask = { text: started.data.error || 'Could not start the build. Try again.', tone: 'error' };
   }
@@ -681,7 +706,7 @@ function formatDate(seconds) {
 }
 
 function modelLabel(settings) {
-  return launchSetupLabel({ agent: 'claude', model: settings?.model, effort: settings?.effort, fast: false }) || settings?.model || '';
+  return (launchSetupLabelFn ? launchSetupLabelFn({ agent: 'claude', model: settings?.model, effort: settings?.effort, fast: false }) : '') || settings?.model || '';
 }
 
 const buildEndedLine = vaultBuildEndedLine;
@@ -776,21 +801,37 @@ function openPicture(src) {
   window.postMessage({ type: 'orc-lightbox', items: [{ src, alt: 'Attached picture', label: 'Attachment' }], i: 0 }, location.origin);
 }
 
+// What the user sent while the page built, waiting above the box until
+// the build ahead of it ends. Edit takes one back into the box.
+function queuedHtml() {
+  const queue = vaultQueue(detail);
+  if (!queue.length) return '';
+  const held = detail.build?.queueError;
+  const label = held ? `Not started · ${held}` : isBuilding() ? 'Queued · builds when this one finishes' : 'Queued · starting…';
+  return `<ol class="vault-queue" aria-label="Waiting to build">${queue.map(item => `<li class="vault-queued${held ? ' is-error' : ''}">
+      <span class="vault-queued-label">${esc(label)}</span>
+      <p class="vault-queued-text">${esc(item.prompt)}</p>${turnPicturesHtml(item.attachments)}
+      <span class="vault-queued-actions">
+        <button type="button" class="vault-queued-action" id="vault-queued-edit-${esc(item.id)}" data-vault-queued-edit="${esc(item.id)}" ${busy ? 'disabled' : ''}>Edit</button>
+        <button type="button" class="vault-queued-action" id="vault-queued-remove-${esc(item.id)}" data-vault-queued-remove="${esc(item.id)}" ${busy ? 'disabled' : ''}>Remove from queue</button>
+      </span>
+    </li>`).join('')}</ol>`;
+}
+
 function askHtml() {
   const building = isBuilding();
   const sending = busy === 'ask';
   const settings = detail.settings || {};
   const exists = detail.vault?.page?.exists;
-  return `<form class="vault-ask${building ? ' is-building' : ''}" data-vault-ask aria-labelledby="vault-ask-label">
+  return `${queuedHtml()}<form class="vault-ask${building ? ' is-building' : ''}" data-vault-ask aria-labelledby="vault-ask-label">
     <label id="vault-ask-label" class="sr-only" for="vault-ask-text">${exists ? 'What should change on this page?' : 'What should this page be?'}</label>
-    <textarea id="vault-ask-text" data-vault-slug="${esc(detailSlug)}" rows="1" maxlength="${ASK_MAX}" aria-describedby="vault-said" placeholder="${exists ? 'Change this page: add a win, move a section, restyle it…' : 'Describe the page you want…'}" ${sending ? 'disabled' : ''}>${esc(askDraft)}</textarea>
+    <textarea id="vault-ask-text" data-vault-slug="${esc(detailSlug)}" rows="1" maxlength="${ASK_MAX}" aria-describedby="vault-said" placeholder="${exists ? 'Change this page: add a win, move a section, restyle it…' : 'Describe the page you want…'}" ${sending ? 'disabled' : ''}>${esc(draftNow())}</textarea>
     <div class="vault-ask-foot">
       <button type="button" class="vault-ask-model" id="vault-ask-model" data-vault-cog="model" title="Change the model this page builds with"><span class="sr-only">Model: </span>${esc(modelLabel(settings))}</button>
       ${attachButtonHtml('vault-ask-text', sending)}
-      <span class="vault-ask-hint" aria-hidden="true">⏎ builds · ⇧⏎ new line</span>
-      ${building
-    ? `<button type="button" class="settings-btn-inline vault-danger" id="vault-stop" data-vault-stop ${busy === 'stop' ? 'disabled' : ''}>${busy === 'stop' ? 'Stopping…' : 'Stop'}</button>`
-    : `<button type="submit" class="settings-btn-inline vault-primary" id="vault-build" ${sending ? 'disabled' : ''}>${sending ? 'Starting…' : 'Build'}</button>`}
+      <span class="vault-ask-hint" aria-hidden="true">⏎ ${building ? 'queues' : 'builds'} · ⇧⏎ new line</span>
+      ${building ? `<button type="button" class="settings-btn-inline vault-danger" id="vault-stop" data-vault-stop ${busy === 'stop' ? 'disabled' : ''}>${busy === 'stop' ? 'Stopping…' : 'Stop'}</button>` : ''}
+      <button type="submit" class="settings-btn-inline vault-primary" id="vault-build" title="${building ? 'Builds as soon as this build ends' : 'Build the page'}" ${sending ? 'disabled' : ''}>${sending ? (building ? 'Queueing…' : 'Starting…') : building ? 'Queue' : 'Build'}</button>
     </div>
   </form>`;
 }
@@ -1175,10 +1216,14 @@ function notesHtml() {
   </section>`;
 }
 
-// A QR code of the vault's phone address, or '' when it cannot be drawn.
+// A QR code of the vault's phone address, or '' while the QR helper loads.
 function qrDataUrl(text) {
+  if (!qrCodeFn) {
+    ensureVaultQrCode();
+    return '';
+  }
   try {
-    const code = qrcode(0, 'M');
+    const code = qrCodeFn(0, 'M');
     code.addData(text);
     code.make();
     return code.createDataURL(5, 16);
@@ -1309,8 +1354,37 @@ async function mutate(section, url, body, { saved, apply }) {
 
 // ---------- Building ----------
 
-// Starts a build of `prompt`, from Orc's box or the page's own. Returns the
-// error to show, or '' once it started.
+// Takes a waiting message out of the queue; Edit puts its words back in the
+// box, ahead of anything typed there since, and its pictures in the tray.
+async function unqueue(id, edit) {
+  if (busy || !detailSlug) return;
+  const slug = detailSlug;
+  busy = 'unqueue';
+  render();
+  const result = await request(`${vaultUrl(slug)}/unqueue`, { id });
+  busy = '';
+  if (slug !== detailSlug || !active) return;
+  detailRequest++;
+  if (result.ok && result.data.vault) {
+    const { unqueued, ...next } = result.data;
+    detail = next;
+    if (edit && unqueued) {
+      const typed = draftNow().trim();
+      setAskDraft(typed ? `${unqueued.prompt}\n\n${typed}` : unqueued.prompt);
+      if (unqueued.attachments?.length) askRestore = unqueued.attachments;
+    } else if (unqueued?.attachments?.length) forgetStaged(unqueued.attachments);
+    announce(edit ? 'Moved back to the box.' : 'Removed from the queue.');
+  } else {
+    sectionStatus.ask = { text: result.data.error || 'Could not change the queue. Try again.', tone: 'error' };
+    loadDetail(slug);
+  }
+  keepFocus = 'vault-ask-text';
+  render();
+  schedulePoll();
+}
+
+// Starts a build of `prompt`, from Orc's box or the page's own, or queues it
+// while one runs. Returns the error to show, or '' once it is in.
 async function startBuild(prompt, attachments = []) {
   const slug = detailSlug;
   busy = 'ask';
@@ -1322,9 +1396,10 @@ async function startBuild(prompt, attachments = []) {
   // A poll that left before this did must not put the older answer back.
   detailRequest++;
   if (result.ok && result.data.vault) {
+    const waiting = vaultQueue(detail).length;
     detail = result.data;
     cogOpen = false;
-    announce('Building the page.');
+    announce(vaultQueue(detail).length > waiting ? 'Queued. It builds when this one finishes.' : 'Building the page.');
     return '';
   }
   const message = result.data.error || 'Could not start the build. Try again.';
@@ -1335,8 +1410,8 @@ async function startBuild(prompt, attachments = []) {
 }
 
 async function ask() {
-  if (busy || !detailSlug || isBuilding()) return;
-  const prompt = askDraft.trim();
+  if (busy || !detailSlug) return;
+  const prompt = draftNow().trim();
   const box = $('vault-ask-text');
   if (!prompt) {
     setStatus('ask', attachedTo(box).length ? 'Say what to do with what you attached.' : 'Say what to build first.', 'error');
@@ -1352,7 +1427,7 @@ async function ask() {
   keepFocus = 'vault-ask-text';
   const failed = await startBuild(prompt, attachments);
   if (!failed) {
-    askDraft = '';
+    setAskDraft('');
     // The build reads them where Orc staged them, so they stay there.
     if (box?.isConnected) clearAttached(box, { forget: false });
   }
@@ -1495,8 +1570,8 @@ async function answerPage(asked, source) {
     if (isBuilding()) stopBuild();
     return;
   }
-  if (busy || isBuilding()) {
-    tellPage(source, 'The page is already building. Wait for it to finish, or stop it.');
+  if (busy) {
+    tellPage(source, 'Orc is still taking your last message. Send this again in a moment.');
     return;
   }
   const failed = await startBuild(asked.ask);
@@ -1549,7 +1624,7 @@ function openCog(section) {
 function useStarter(id) {
   const template = (listData?.templates || []).find(item => item.id === id);
   if (!template?.starter) return;
-  askDraft = template.starter;
+  setAskDraft(template.starter);
   keepFocus = 'vault-ask-text';
   render();
   const box = $('vault-ask-text');
@@ -1850,6 +1925,8 @@ function onClick(event) {
     render();
   } else if (target.dataset.vaultChatSmall) setChatSmall(target.dataset.vaultChatSmall === 'true');
   else if (target.matches('[data-vault-stop]')) stopBuild();
+  else if (target.dataset.vaultQueuedEdit) unqueue(target.dataset.vaultQueuedEdit, true);
+  else if (target.dataset.vaultQueuedRemove) unqueue(target.dataset.vaultQueuedRemove, false);
   else if (target.matches('[data-vault-sync-join]')) setSync(true, true);
   else if (target.matches('[data-vault-orc-box]')) {
     orcBoxShown = !orcBoxShown;
@@ -1908,7 +1985,7 @@ function onClick(event) {
 function onInput(event) {
   const target = event.target;
   if (target.id === 'vault-ask-text') {
-    askDraft = target.value;
+    setAskDraft(target.value);
     growAsk();
   } else if (target.id === 'vault-new-prompt') {
     newPromptTouched = target.value.trim() !== '';
@@ -2112,6 +2189,7 @@ function wire(view) {
 }
 
 export function showVaults(hash = '#vaults') {
+  ensureVaultPickers();
   const path = String(hash || 'vaults').replace(/^#/, '') || 'vaults';
   window.orcCloseContentFind?.();
   document.querySelectorAll('.run').forEach(el => el.classList.remove('active'));

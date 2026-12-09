@@ -1115,6 +1115,11 @@ def turn_state(run_dir, *, meta=None, pending_question=None):
     cached = _cached_idle_turn(run_dir)
     if cached is not None:
         return cached
+    # Skip creating the headless folder and lock files when no turn has ever
+    # started in this run; start_turn creates .turn.lock before writing state.
+    if (_stat_key(_path(run_dir, STATE_FILE), inode=True) is None
+            and _stat_key(_path(run_dir, ".turn.lock")) is None):
+        return None
     with _locked(run_dir, ".turn.lock"), _locked(run_dir):
         signature = None
         state_key = _stat_key(_path(run_dir, STATE_FILE), inode=True)

@@ -24,6 +24,8 @@ REVIEW_RANK = {"waiting": 0, "picked-up": 1, "approved": 2}
 CLOSED_STATUSES = ("cancelled", "merged", "merged-to-parent")
 # The cards that bring review comments a round can address.
 FEEDBACK_KINDS = ("comment", "changes")
+# The cards a reviewer's own act on GitHub earns; Chat shows each reviewer's newest.
+REVIEWER_KINDS = ("picked-up", "comment", "changes", "approved")
 # The cards a review round's own push leaves in Chat: it pushed (and maybe
 # posted replies and asked the review bot), posted replies alone, or failed.
 PUSH_KINDS = ("pushed", "replies-posted", "push-failed")
@@ -234,37 +236,109 @@ def text(card):
     }.get(card.get("kind"), "The pull request changed")
 
 
+def _reviewer_key(card):
+    """Whose act on which PR a card reports, or None for a card no reviewer
+    made: a Slack reaction, or Orc's own push or PR body update."""
+    if card.get("kind") in REVIEWER_KINDS and card.get("who"):
+        return card.get("number"), card.get("who")
+    return None
+
+
+def _shown(cards):
+    """The cards Chat shows: each reviewer's newest card on each PR replaces
+    their earlier ones, so a pick-up, a comment and an approval read as the
+    approval alone. A Slack pick-up goes once GitHub has a later card for that
+    PR, and a Slack approval once GitHub has a later approval. The hidden cards
+    stay saved."""
+    newest = {}
+    for index, card in enumerate(cards):
+        key = _reviewer_key(card)
+        if key:
+            newest[key] = index
+    shown = []
+    for index, card in enumerate(cards):
+        key = _reviewer_key(card)
+        if key:
+            if newest[key] != index:
+                continue
+        elif card.get("kind") in ("slack-picked-up", "slack-approved"):
+            later = [other.get("kind") for other in cards[index + 1:]
+                     if _reviewer_key(other) and other.get("number") == card.get("number")]
+            if later and (card["kind"] == "slack-picked-up" or "approved" in later):
+                continue
+        shown.append(card)
+    return shown
+
+
 def _addressable(cards, meta):
-    """The ids of the cards that offer Address feedback: each reviewer's
-    newest card on each PR, when it brings comments and no round has started
-    from it. A reviewer who approved since has nothing left to address, and a
-    closed or merged PR offers none."""
+    """The ids of the shown cards that offer Address feedback: those that
+    bring comments no round has started from. A closed or merged PR offers
+    none."""
     meta = meta or {}
     if meta.get("status") in CLOSED_STATUSES or meta.get("prState") in ("closed", "merged"):
         return set()
-    newest = {}
-    for card in cards:
-        if card.get("who") and not str(card.get("kind")).startswith("slack-"):
-            newest[(card.get("number"), card.get("who"))] = card
-    return {card.get("id") for card in newest.values()
+    return {card.get("id") for card in cards
             if card.get("kind") in FEEDBACK_KINDS and not card.get("addressedAt")}
 
 
+def _failure_key(card):
+    push = card.get("push") or {}
+    return card.get("number"), push.get("commit"), push.get("error")
+
+
+def _push_failures(cards):
+    """Fold the failed pushes Chat shows: each is a (card, ids) pair, where
+    ``ids`` are the failed pushes it stands for, oldest first. The same failure
+    again on the same PR folds into one card; a later push that worked clears
+    the PR's failures; a dismissed failure is gone. Other cards pass through
+    as (card, [its id])."""
+    shown, last = [], {}
+    for card in cards:
+        kind, number = card.get("kind"), card.get("number")
+        if kind == "push-failed":
+            if card.get("dismissedAt"):
+                last.pop(number, None)
+                continue
+            ids = [card.get("id")]
+            before = last.get(number)
+            if before and _failure_key(before[0]) == _failure_key(card):
+                shown.remove(before)
+                ids = before[1] + ids
+            last[number] = (card, ids)
+            shown.append(last[number])
+            continue
+        if kind == "pushed":
+            shown = [entry for entry in shown
+                     if not (entry[0].get("kind") == "push-failed" and entry[0].get("number") == number)]
+        if kind in PUSH_KINDS:
+            last.pop(number, None)
+        shown.append((card, [card.get("id")]))
+    return shown
+
+
 def view(run_dir, meta=None):
-    """The run's cards as Chat shows them, oldest first."""
+    """The run's cards as Chat shows them (see ``_shown`` and
+    ``_push_failures``), oldest first."""
     if not os.path.exists(os.path.join(run_dir, UPDATES_FILE)):
         return []
-    cards = [card for card in _read(run_dir).get("items") or [] if isinstance(card, dict)]
+    entries = _push_failures(_shown([card for card in _read(run_dir).get("items") or [] if isinstance(card, dict)]))
+    cards = [card for card, _ids in entries]
     addressable = _addressable(cards, meta)
     result = []
-    for card in cards:
+    for card, ids in entries:
         item = {"id": card.get("id"), "kind": card.get("kind"), "at": card.get("at"),
                 "text": text(card), "url": card.get("url"), "number": card.get("number"),
                 "source": "slack" if str(card.get("kind")).startswith("slack-") else "github"}
         if card.get("id") in addressable:
-            item.update(address=True, who=_name(card))
+            # A review bot's card is the one a push's re-review line can take
+            # the button from (ui/js/chat-push-events.js).
+            item.update(address=True, who=_name(card), **({"bot": True} if card.get("bot") else {}))
         if card.get("kind") in PUSH_KINDS and isinstance(card.get("push"), dict):
             item["push"] = {key: value for key, value in card["push"].items() if key in PUSH_FIELDS}
+        if card.get("kind") == "push-failed":
+            item["dismiss"] = True
+            if len(ids) > 1:
+                item["tries"] = len(ids)
         result.append(item)
     return result
 
@@ -281,5 +355,25 @@ def mark_addressed(run_dir, card_id, now=None):
         if card is None or card.get("kind") not in FEEDBACK_KINDS:
             return False
         card["addressedAt"] = now or _now()
+        _write_json(os.path.join(run_dir, UPDATES_FILE), data)
+        return True
+
+
+def dismiss(run_dir, card_id, now=None):
+    """Hide a failed push from Chat, with the repeats folded into it. The cards
+    stay saved. Returns whether a shown failed push had that id."""
+    if not os.path.exists(os.path.join(run_dir, UPDATES_FILE)):
+        return False
+    with _locked(run_dir, LOCK_FILE):
+        data = _read(run_dir)
+        items = [item for item in data.get("items") or [] if isinstance(item, dict)]
+        ids = next((ids for card, ids in _push_failures(items)
+                    if card.get("kind") == "push-failed" and card.get("id") == card_id), None)
+        if not ids:
+            return False
+        at = now or _now()
+        for item in items:
+            if item.get("id") in ids:
+                item["dismissedAt"] = at
         _write_json(os.path.join(run_dir, UPDATES_FILE), data)
         return True

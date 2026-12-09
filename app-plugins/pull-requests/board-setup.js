@@ -1,26 +1,44 @@
 import { $, esc } from '/js/core.js';
 import { SLACK_MARK_SVG } from '/js/agent-marks.js';
 import {
-  DEFAULT_LISTS, NAME_MAX, addBackDefault, addList, boardLists, deleteList, deletedDefaults, describeList, filterList,
-  isDefault, listName, placeBefore, renameList, stepList,
+  BOARD_COLUMNS as COLUMNS, DEFAULT_LISTS, NAME_MAX, addBackDefault, addList, arrangeList, boardLists, boardShareText, deleteList, deletedDefaults,
+  describeList, filterList, isDefault, listName, mergeBoard, parseTeams, placeBefore, renameList, sharedBoard, stepList, teamsText,
 } from './board-lists.js';
 import { bindDragReorder, filterChipsHtml, openListEditor } from './list-editor.js';
 
 const GRIP_SVG = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><g fill="currentColor"><circle cx="6" cy="4" r="1.2"/><circle cx="10" cy="4" r="1.2"/><circle cx="6" cy="8" r="1.2"/><circle cx="10" cy="8" r="1.2"/><circle cx="6" cy="12" r="1.2"/><circle cx="10" cy="12" r="1.2"/></g></svg>';
 const PLUS_SVG = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none"/></svg>';
-const COLUMNS = { repo: 'Repository', author: 'Author', size: 'Change size', ticket: 'Ticket', checks: 'Checks' };
 const STEPS = [
   { name: 'Repositories', title: 'Which repositories do you follow?', hint: 'Choose where Orc looks for pull requests and review requests.' },
-  { name: 'Slack', title: 'Include reviews from Slack?', hint: 'Orc reads the channels you choose with its own Slack sign-in, set up in Settings, Integrations.' },
+  { name: 'Slack', title: 'Include reviews from Slack?', hint: 'Orc reads the channels you choose with the Slack plugin’s own sign-in.' },
   { name: 'Layout', title: 'What belongs on your board?', hint: 'Drag the lists into your order, rename them, and choose what each one shows.' },
 ];
 const ORG = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/;
 const REPO = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}$/;
 const CHANNEL = /^[a-z0-9][a-z0-9._-]{0,79}$/;
-export const SLACK_SIGN_IN = "Orc isn't signed in to Slack, so Slack is hidden on this page. Sign in from Settings, Integrations, Slack.";
+export const SLACK_SIGN_IN = "Orc isn't signed in to Slack, so Slack is hidden on this page. Sign in from Settings, Slack.";
+export const SLACK_PLUGIN_OFF = 'The Slack plugin is off, so Slack is hidden on this page. Turn it on in Settings, Plugins.';
+
+// Why Slack is missing from the page, or '' when nothing stops it.
+export function slackBlocked(slack) {
+  if (slack?.plugin === false) return SLACK_PLUGIN_OFF;
+  return slack?.connected === false ? SLACK_SIGN_IN : '';
+}
 
 function channelNames(text) {
   return text.split(',').map(part => part.trim()).filter(Boolean).map(part => part.replace(/^#/, '').toLowerCase());
+}
+
+// Who Orc placed from Slack and nobody typed, one line a team.
+function postedTeamsHtml(team) {
+  const placed = new Map();
+  for (const [login, member] of Object.entries(team?.members || {})) {
+    if (!member.typed) placed.set(member.team, [...(placed.get(member.team) || []), login]);
+  }
+  if (!placed.size) return '';
+  const lines = [...placed].sort(([a], [b]) => a.localeCompare(b))
+    .map(([name, logins]) => `<li><strong>${esc(name)}</strong> ${esc(logins.sort().join(', '))}</li>`).join('');
+  return `<p class="prs-setup-note">From the tags people post their own pull requests under in Slack:</p><ul class="prs-team-placed">${lines}</ul>`;
 }
 
 function choice(name, value, label, hint = '', { type = 'checkbox', checked = false, disabled = false } = {}) {
@@ -78,7 +96,11 @@ function slackStep(draft) {
         <button type="button" id="prs-channel-add" class="settings-btn-inline">Add</button></div>
       <p id="prs-channel-help" class="prs-setup-note">Enter a channel name, or separate several with commas.</p>
       <ul id="prs-channels" aria-label="Selected Slack channels"></ul>
-      <p id="prs-onboard-slack-note" class="prs-setup-note"${draft.disconnected ? '' : ' hidden'}>${esc(SLACK_SIGN_IN)}</p>
+      <p id="prs-onboard-slack-note" class="prs-setup-note"${draft.blocked ? '' : ' hidden'}>${esc(draft.blocked)}</p>
+      <label for="prs-onboard-teams">Teams</label>
+      <textarea id="prs-onboard-teams" rows="4" autocomplete="off" spellcheck="false" aria-describedby="prs-teams-help" placeholder="Forest: ada-lovelace, grace-hopper&#10;Ski: alan-turing">${esc(draft.teams)}</textarea>
+      <p id="prs-teams-help" class="prs-setup-note">One team a line: its name, a colon, then GitHub names. Group by team uses these first, in this order, and a name here wins over Slack.</p>
+      ${postedTeamsHtml(draft.team)}
     </div>`;
 }
 
@@ -112,9 +134,42 @@ function layoutListsHtml(draft, viewer) {
     <p class="prs-layout-adds"><button type="button" class="prs-layout-new" data-list-new data-focus-key="new-list">${PLUS_SVG}New list</button>${adds}</p>`;
 }
 
+const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
+
+// Export and Import, as Orchestrate shares a preset: the board as text on
+// the clipboard. Where the page cannot use the clipboard, such as plain http
+// from another computer, the box below holds the text to copy or takes a
+// paste. An import waits for Replace my board or Add to my board.
+function foundText(share) {
+  if (share.found) return `Found ${plural(share.found.lists.length, 'list')} and ${plural(share.found.teams.length, 'team')}. Replace swaps your lists, teams and columns for these; Add puts them after yours.`;
+  return share.error || (share.mode === 'import' ? 'Paste the text someone copied with Export.' : '');
+}
+
+function shareHtml(share) {
+  const importing = share.mode === 'import';
+  // A board read straight from the clipboard needs no box to paste into.
+  const pasted = !(importing && share.clipboard);
+  const label = !pasted ? 'A board someone shared, from your clipboard' : importing ? 'Paste a board someone shared with you' : 'Copy this text to share your board';
+  return `<div class="prs-board-share-bar"><span class="prs-board-share-title">Share this board</span>
+      <button type="button" class="settings-btn-inline" data-board-export data-focus-key="board-export" title="Copy these lists, teams and columns to share them">Export</button>
+      <button type="button" class="settings-btn-inline" data-board-import data-focus-key="board-import" title="Use a board someone shared with you">Import</button>
+      <span id="prs-board-share-status" class="prs-setup-note" role="status">${esc(share.status || '')}</span></div>
+    <div id="prs-board-share" class="prs-board-share"${share.mode ? '' : ' hidden'}>
+      ${pasted ? `<label for="prs-board-share-text">${label}</label>
+      <textarea id="prs-board-share-text" rows="3" autocomplete="off" spellcheck="false"${importing ? '' : ' readonly'} aria-describedby="prs-board-share-found">${esc(share.text)}</textarea>`
+        : `<p class="prs-board-share-label">${label}</p>`}
+      <p id="prs-board-share-found" class="prs-setup-note${share.error ? ' is-error' : ''}">${esc(foundText(share))}</p>
+      <div class="prs-board-share-actions">${importing ? `
+        <button type="button" class="settings-btn-inline" data-board-apply="replace"${share.found ? '' : ' disabled'}>Replace my board</button>
+        <button type="button" class="settings-btn-inline" data-board-apply="add" data-focus-key="board-add"${share.found ? '' : ' disabled'}>Add to my board</button>` : ''}
+        <button type="button" class="prs-quiet-btn" data-board-share-close>Close</button></div>
+    </div>`;
+}
+
 function layoutStep(draft, viewer) {
   const columns = Object.entries(COLUMNS).map(([id, label]) => choice('board-column', id, label, '', { checked: draft.columns.has(id) }));
-  return `<div class="prs-layout-group" role="group" aria-labelledby="prs-layout-lists-label"><p class="prs-layout-legend" id="prs-layout-lists-label">Lists</p>
+  return `<div class="prs-board-share-slot" id="prs-board-share-slot">${shareHtml(draft.share)}</div>
+    <div class="prs-layout-group" role="group" aria-labelledby="prs-layout-lists-label"><p class="prs-layout-legend" id="prs-layout-lists-label">Lists</p>
       <div id="prs-layout-lists">${layoutListsHtml(draft, viewer)}</div></div>
     <fieldset class="prs-choices prs-layout-columns"><legend>Columns</legend>${columns.join('')}</fieldset>
     <figure class="prs-board-example"><figcaption>Row preview</figcaption><div id="prs-board-preview"></div></figure>`;
@@ -130,9 +185,11 @@ export function mountBoardSetup(view, snapshot, { saved, cancel, preview, crest,
     orgs: selectedNames(scope?.orgs), repos: selectedNames(scope?.repos), query: '',
     useSlack: editing && snapshot.slack?.enabled !== false,
     channels: editing ? [...(snapshot.slack?.channels || [snapshot.slack?.channel].filter(Boolean))] : [],
-    disconnected: snapshot.slack?.connected === false, channelInput: '',
+    blocked: slackBlocked(snapshot.slack), channelInput: '',
+    teams: teamsText(snapshot.team?.teams), team: snapshot.team,
     lists: boardLists(snapshot),
     columns: new Set(snapshot.columns || Object.keys(COLUMNS)),
+    share: { mode: null, text: '', found: null, error: '', status: '' },
   };
   const viewer = snapshot.viewer?.login || '';
   const catalog = { orgs: new Map(), repos: new Map() };
@@ -274,7 +331,10 @@ export function mountBoardSetup(view, snapshot, { saved, cancel, preview, crest,
       entry: entry || {},
       rows: rows(),
       viewer,
+      // The repositories picked in this setup's first step, saved or not.
+      scope: draft.all ? null : { mode: 'selected', orgs: [...draft.orgs.values()], repos: [...draft.repos.values()] },
       focus: entry ? 'filters' : 'name',
+      arrange: !narrows,
       count: count && (filters => count(entry ? filterList(draft.lists, id, filters) : [...draft.lists, { id: 'list-draft', name: 'Draft', filters }], id || 'list-draft')),
       save(made) {
         const name = made.name.trim();
@@ -285,7 +345,7 @@ export function mountBoardSetup(view, snapshot, { saved, cancel, preview, crest,
           setLists(added.lists);
           return '';
         }
-        let next = filterList(renameList(draft.lists, id, name), id, made.filters);
+        let next = arrangeList(filterList(renameList(draft.lists, id, name), id, made.filters), id, made);
         if (typeof entry.description === 'string' || made.description.trim()) next = describeList(next, id, made.description);
         setLists(next);
         return '';
@@ -296,6 +356,72 @@ export function mountBoardSetup(view, snapshot, { saved, cancel, preview, crest,
         ([...form.querySelectorAll('[data-focus-key]')].find(el => el.dataset.focusKey === key) || form.querySelector('[data-list-new]'))?.focus();
       },
     });
+  }
+
+  function renderShare(focusKey) {
+    const slot = $('prs-board-share-slot');
+    if (!slot) return;
+    slot.innerHTML = shareHtml(draft.share);
+    if (!focusKey) return;
+    const target = focusKey === 'text' ? $('prs-board-share-text') : slot.querySelector(`[data-focus-key="${focusKey}"]`);
+    target?.focus({ preventScroll: true });
+    if (focusKey === 'text' && target?.readOnly) target.select();
+  }
+
+  // The board as it stands in this setup, saved or not.
+  function boardNow() {
+    return { lists: draft.lists, teams: parseTeams(draft.teams), columns: Object.keys(COLUMNS).filter(id => draft.columns.has(id)) };
+  }
+
+  function readShared(text) {
+    try {
+      return { found: sharedBoard(text), error: '' };
+    } catch (error) {
+      return { found: null, error: text.trim() ? `${error.message}.` : '' };
+    }
+  }
+
+  async function exportBoard() {
+    const text = boardShareText(boardNow());
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      draft.share = { mode: 'export', text, found: null, error: '', status: '' };
+      renderShare('text');
+      return;
+    }
+    draft.share = { mode: null, text: '', found: null, error: '', status: 'Copied your board. Send it to someone to Import.' };
+    renderShare('board-export');
+  }
+
+  async function importBoard() {
+    let text = '';
+    try { text = await navigator.clipboard.readText(); } catch {}
+    const read = typeof text === 'string' && text.trim() ? readShared(text) : { found: null, error: '' };
+    draft.share = { mode: 'import', text: '', clipboard: !!read.found, found: read.found, error: read.error, status: '' };
+    renderShare(read.found ? 'board-add' : 'text');
+  }
+
+  function applyBoard(mode) {
+    const { found } = draft.share;
+    if (!found) return;
+    const now = boardNow();
+    const next = mergeBoard(now, found, mode);
+    draft.lists = next.lists;
+    draft.teams = teamsText(next.teams);
+    draft.columns = new Set(next.columns);
+    const left = next.skipped ? ` ${plural(next.skipped, 'list')} did not fit.` : '';
+    const status = mode === 'replace' ? `Replaced your board with ${plural(next.added, 'list')}. Save changes to keep it.`
+      : next.added ? `Added ${plural(next.added, 'list')}.${left} Save changes to keep them.` : `Every list in it is already on your board.${left}`;
+    draft.share = { mode: null, text: '', found: null, error: '', status };
+    show(step, false);
+    form.querySelector('[data-board-import]')?.focus({ preventScroll: true });
+  }
+
+  function closeShare() {
+    const refocus = draft.share.mode === 'export' ? 'board-export' : 'board-import';
+    draft.share = { mode: null, text: '', found: null, error: '', status: '' };
+    renderShare(refocus);
   }
 
   function renderChannels() {
@@ -346,6 +472,17 @@ export function mountBoardSetup(view, snapshot, { saved, cancel, preview, crest,
     } else if (event.target.id === 'prs-onboard-channel') {
       draft.channelInput = event.target.value;
       sync();
+    } else if (event.target.id === 'prs-board-share-text') {
+      if (event.target.readOnly) return;
+      const read = readShared(event.target.value);
+      draft.share = { ...draft.share, text: event.target.value, ...read };
+      const found = $('prs-board-share-found');
+      found.textContent = foundText(draft.share);
+      found.classList.toggle('is-error', !!read.error);
+      for (const button of $('prs-board-share-slot').querySelectorAll('[data-board-apply]')) button.disabled = !read.found;
+    } else if (event.target.id === 'prs-onboard-teams') {
+      draft.teams = event.target.value;
+      $('prs-onboard-error').textContent = '';
     }
   });
   form.addEventListener('change', event => {
@@ -389,6 +526,10 @@ export function mountBoardSetup(view, snapshot, { saved, cancel, preview, crest,
     else if (button.id === 'prs-onboard-back') go(step - 1);
     else if (button.id === 'prs-onboard-retry-repos') loadRepos(draft.query.trim(), true);
     else if (button.id === 'prs-channel-add') addChannels();
+    else if (button.hasAttribute('data-board-export')) exportBoard();
+    else if (button.hasAttribute('data-board-import')) importBoard();
+    else if (button.dataset.boardApply) applyBoard(button.dataset.boardApply);
+    else if (button.hasAttribute('data-board-share-close')) closeShare();
     else if (button.dataset.listFilters) editFilters(button.dataset.listFilters);
     else if (button.hasAttribute('data-list-new')) editFilters(null);
     else if (button.dataset.listRestore) setLists(addBackDefault(draft.lists, button.dataset.listRestore), `name:${button.dataset.listRestore}`);
@@ -413,6 +554,11 @@ export function mountBoardSetup(view, snapshot, { saved, cancel, preview, crest,
       event.preventDefault();
       const id = grip.closest('[data-list-id]').dataset.listId;
       setLists(stepList(draft.lists, id, step, availableLists(draft).map(entry => entry.id)), `grip:${id}`);
+      return;
+    }
+    if (event.key === 'Escape' && event.target.closest?.('#prs-board-share')) {
+      event.preventDefault();
+      closeShare();
       return;
     }
     if (event.key !== 'Enter') return;
@@ -448,6 +594,7 @@ export function mountBoardSetup(view, snapshot, { saved, cancel, preview, crest,
     const payload = {
       mode: draft.all ? 'all' : 'selected', orgs: draft.all ? [] : [...draft.orgs.values()], repos: draft.all ? [] : [...draft.repos.values()],
       useSlack: draft.useSlack, slackChannels: draft.useSlack ? pendingChannels() : draft.channels,
+      teams: parseTeams(draft.teams),
       boardLists: draft.lists,
       columns: Object.keys(COLUMNS).filter(id => draft.columns.has(id)),
     };

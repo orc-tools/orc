@@ -206,6 +206,38 @@ def set_finished(run_dir, run_id, finished):
         qa_steps.write_results(run_dir, results)
 
 
+def verdict_counts(run_dir, document):
+    """(passed, failed, total) of the run's QA steps as they stand."""
+    results = qa_steps.read_results(run_dir)
+    verdicts = [qa_steps.result_for(results, step).get("verdict") for step in (document or {}).get("steps", [])]
+    return verdicts.count("pass"), verdicts.count("fail"), len(verdicts)
+
+
+def set_tested_with(run_dir, run_id, by, finished):
+    """Records on the linked run `run_id` that the QA window of `by`
+    ({runId, title, passed, failed, total}) finished testing with it, and
+    finishes its own QA when nothing else had. Reopening clears what that
+    window recorded and nothing else: a QA the linked run finished itself
+    stays finished. True when that finished or reopened the linked run's QA."""
+    with run_lock(run_id):
+        results = qa_steps.read_results(run_dir)
+        record = results.get("testedWith") or {}
+        settled = record.get("settled") is True
+        if finished:
+            settled = results["finishedAt"] is None or settled
+            results["testedWith"] = {**by, "finishedAt": now_iso(), "settled": settled}
+            if settled:
+                results["finishedAt"] = results["testedWith"]["finishedAt"]
+        elif record.get("runId") == by.get("runId"):
+            if settled:
+                results["finishedAt"] = None
+            results["testedWith"] = None
+        else:
+            return False
+        qa_steps.write_results(run_dir, results)
+        return settled
+
+
 # ---------- failed steps, sent on ----------
 
 def _page_path(page):
@@ -807,4 +839,11 @@ def payload(run_dir, run_id, document, *, run, app, main, review, writing, mcp_s
             # The pull request's own QA items, which the review has not typed yet.
             "seeded": bool(steps and (document or {}).get("seeded")),
             "steps": steps, "progress": {"checked": checked, "total": len(steps)},
-            "finishedAt": results["finishedAt"] if steps else None, "failures": failures}
+            "finishedAt": results["finishedAt"] if steps or results.get("testedWith") else None,
+            "testedWith": _tested_with_view(results.get("testedWith")), "failures": failures}
+
+
+def _tested_with_view(record):
+    if not isinstance(record, dict) or not isinstance(record.get("runId"), str):
+        return None
+    return {key: record.get(key) for key in ("runId", "title", "passed", "failed", "total", "finishedAt")}

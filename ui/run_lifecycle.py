@@ -43,7 +43,7 @@ PHASE = moves({
     SHIP_REVIEW: "build done",
     "qa-hub": "done",
     "local-review": "done",
-    "done": "launching plan ship qa-hub",
+    "done": "launching plan ship qa-hub local-review",
 })
 STATUS = moves({
     "unset": "running awaiting-gate escalated complete cancelled merged failed merging",
@@ -70,6 +70,8 @@ SETTLED = {"complete", "failed", "cancelled", "merged", "merged-to-parent"}
 REOPEN = {
     "launching": {"running"}, "plan": {"running", "escalated"},
     "ship": {"running", "escalated"}, "qa-hub": {"awaiting-gate"},
+    # A published pull request review takes another round in the same run.
+    "local-review": {"running"},
 }
 
 

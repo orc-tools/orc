@@ -8,6 +8,7 @@ import { REVIEW_KEY } from './pr-review-state.js';
 import { FACTORY_KEY, loadFactory, mountEvalsPage, mountMcp, mountPlanPage, mountReviewTab, unmountFactory, unmountMcp, unmountPlanPage, unmountReviewTab } from './secondary-screens.js';
 import { CHAT_KEY, mountChat } from './chat.js';
 import { renderControlCenter } from './control.js';
+import { loadStyles } from './lazy-css.js';
 import { $, IMG, TAB_LABELS, VID, adrLabel, announce, artifactPageUnloading, esc, externalizeLinks, fileUrl, highlightSeverity, pendingArtifactFocus, renderedArtifactKey, resolveRelativeUrls, setPendingArtifactFocus, styleTldrs, syncArtifactTheme, versionedFileUrl, CONTROL_KEY } from './core.js';
 
 // TESTABLE: artifact textarea drafts
@@ -79,6 +80,9 @@ export async function loadFile(run, key, load) {
     return;
   }
   if (key === CONTROL_KEY) {
+    // Run Control is drawn as the Settings console: its cards, lamps and
+    // labels come from settings.css, which otherwise loads only with Settings.
+    await loadStyles(['/settings.css']);
     if (!commitArtifactRender(load)) return;
     renderControlCenter(run, load.scrollTop);
     return;

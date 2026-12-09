@@ -78,7 +78,21 @@ export function followReview(runId, prUpdates, repaint) {
     const wait = Math.max(0, follow.checkedAt + RECHECK_MS - Date.now());
     follow.timer = setTimeout(() => check(runId, card, follow), wait);
   }
-  return { cardId: card.id, review: shown };
+  // A re-review that left comments takes the button from its card in
+  // pr-updates.json, which the server records as soon as this check sees the
+  // verdict (catch_up_pr_updates in ui/serve.py), so the button sits on this
+  // line and the card's own goes.
+  const address = shown?.state === 'commented'
+    ? prUpdates.findLast(entry => entry.address && entry.bot && entry.who
+      && Date.parse(entry.at) >= Date.parse(card.at)) || null
+    : null;
+  return { cardId: card.id, review: shown, address };
+}
+
+// A review card's Address feedback, which starts the round that answers it
+// (chat.js, addressFeedback). `blocker` says why a round cannot start now.
+export function addressButtonHtml(item, focusKey, blocker) {
+  return `<button type="button" class="chat-pr-update-address" data-chat-action="address-feedback" data-card="${esc(item.id)}" data-focus-key="${esc(focusKey)}"${blocker ? ` aria-disabled="true" title="${esc(blocker)}"` : ''}>Address feedback${blocker ? `<span class="sr-only">: ${esc(blocker)}</span>` : ''}</button>`;
 }
 
 async function check(runId, card, follow) {
@@ -97,9 +111,22 @@ async function check(runId, card, follow) {
   follow.repaint?.();
 }
 
-function eventHtml(tone, mark, body, extra = '', at = null) {
+// `after` follows the time: a button at the line's right edge, then anything
+// that wraps onto its own line below.
+function eventHtml(tone, mark, body, extra = '', at = null, after = '') {
   const time = at ? `<time class="chat-push-time" datetime="${esc(at)}">${esc(clock(at))}</time>` : '';
-  return `<div class="chat-push-event" data-tone="${tone}" role="status"><span class="chat-push-mark">${mark}</span>${body}${extra}${time}</div>`;
+  return `<div class="chat-push-event" data-tone="${tone}" role="status"><span class="chat-push-mark">${mark}</span>${body}${extra}${time}${after}</div>`;
+}
+
+// A failed push: git's own words on their own line, how many times the same
+// push failed, and Dismiss, which hides it (chat.js, dismissPushCard).
+function failedHtml(item, what) {
+  const tries = item.tries > 1 ? `<span class="chat-push-tries">· ${esc(plural(item.tries, 'try', 'tries'))}</span>` : '';
+  const dismiss = item.dismiss
+    ? `<button type="button" class="chat-push-dismiss" data-chat-action="dismiss-push" data-card="${esc(item.id)}" aria-label="Dismiss this failed push">Dismiss</button>`
+    : '';
+  const error = `<span class="chat-push-error">${esc(item.push?.error || 'Nothing was pushed.')}</span>`;
+  return eventHtml('error', '✕ Push failed', `<strong>${what}</strong>`, tries, item.at, dismiss + error);
 }
 
 function detailHtml(parts) {
@@ -116,10 +143,7 @@ function pushedHtml(item) {
   const push = item.push || {};
   const pr = item.number ? `PR #${item.number}` : 'the PR';
   const commit = push.commit ? `<code>${esc(push.commit)}</code>` : 'The fixes';
-  if (item.kind === 'push-failed') {
-    return eventHtml('error', '✕ Push failed', `<strong>${commit} to ${esc(pr)}</strong>`,
-      detailHtml([esc(push.error || 'Nothing was pushed.')]), item.at);
-  }
+  if (item.kind === 'push-failed') return failedHtml(item, `${commit} to ${esc(pr)}`);
   const replies = push.replies ? `${plural(push.replies, 'reply', 'replies')} posted` : '';
   if (item.kind === 'replies-posted') {
     return eventHtml('ok', push.already ? '✓ Already posted' : '✓ Posted',
@@ -136,7 +160,7 @@ function pushedHtml(item) {
   return line + notAsked;
 }
 
-function reviewHtml(review, item) {
+function reviewHtml(review, item, address = '') {
   const name = esc(item.push?.reviewer || reviewRequestName() || 'Zerohands');
   const pulse = '<span class="chat-push-pulse" aria-hidden="true"></span>';
   const openRun = linkHtml(review.url, 'Open run');
@@ -157,7 +181,7 @@ function reviewHtml(review, item) {
       return eventHtml('ok', `✓ ${name}: looks good to merge`, '', detailHtml([finished]) + openReview);
     case 'commented':
       return eventHtml('warn', `${name} left ${review.comments ? esc(plural(review.comments, 'comment')) : 'a review'}`, '',
-        detailHtml([finished]) + openReview);
+        detailHtml([finished]) + openReview + address);
     case 'failed':
       return eventHtml('error', `✕ ${name}'s review failed`, '', detailHtml([finished]) + openRun);
     case 'done':
@@ -167,8 +191,12 @@ function reviewHtml(review, item) {
   }
 }
 
-// One push card's row: the push, then the re-review under the newest push.
-export function pushRowHtml(item, followed) {
-  const review = followed?.cardId === item.id && followed.review ? reviewHtml(followed.review, item) : '';
+// One push card's row: the push, then the re-review under the newest push,
+// with Address feedback when `actions.canAddress` and the review's card is in.
+export function pushRowHtml(item, followed, actions = {}) {
+  const ours = followed?.cardId === item.id;
+  const address = ours && followed.address && actions.canAddress
+    ? addressButtonHtml(followed.address, `push:${item.id}:address`, actions.blocker) : '';
+  const review = ours && followed.review ? reviewHtml(followed.review, item, address) : '';
   return `<div class="chat-row chat-row-push" data-kind="${esc(item.kind)}">${pushedHtml(item)}${review}</div>`;
 }

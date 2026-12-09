@@ -32,7 +32,7 @@ GITHUB_REPOSITORY = re.compile(r'[a-z0-9-]+/[a-z0-9_.-]+\Z')
 # worktreeServers is still accepted so a package an older Orc installed keeps
 # loading, but core runs its own dev servers and never loads one from a package.
 KINDS = {'theme', 'frontend', 'backend', 'commands', 'railsHelpers', 'skills', 'externalService', 'harness', 'worktreeServers', 'sendOffs', 'repositoryRules',
-         'verificationGuides', 'qaBrowser', 'qaSetupFixes', 'pullRequestReviewer', 'terminal'}
+         'verificationGuides', 'qaGregGuides', 'qaBrowser', 'qaWindow', 'qaSetupFixes', 'pullRequestReviewer', 'terminal'}
 # A QA browser host pattern: host labels, where `*` stands for one or more
 # characters of a single label (ui/js/qa-plugins.js matches them).
 QA_HOST = re.compile(r'(?:[a-z0-9*](?:[a-z0-9*-]{0,61}[a-z0-9*])?\.)+[a-z0-9*](?:[a-z0-9*-]{0,61}[a-z0-9*])?\Z')
@@ -521,9 +521,11 @@ def manifest(root):
     contributions = value.get('contributes', {})
     if not isinstance(contributions, dict) or contributions.keys() - KINDS:
         raise PluginError('Unknown contribution kind')
-    for key in ('frontend', 'backend', 'railsHelpers', 'worktreeServers', 'sendOffs', 'terminal'):
+    for key in ('frontend', 'backend', 'qaWindow', 'railsHelpers', 'worktreeServers', 'sendOffs', 'terminal'):
         if key in contributions:
-            package_file(root, contributions[key], _resolved_root=resolved_root)
+            path = package_file(root, contributions[key], _resolved_root=resolved_root)
+            if key == 'qaWindow' and path.suffix != '.js':
+                raise PluginError('qaWindow entrypoint must be a .js file')
     commands = contributions.get('commands', {})
     if not isinstance(commands, dict):
         raise PluginError('Commands must map names to package paths')
@@ -539,13 +541,16 @@ def manifest(root):
         if not IDENTIFIER.fullmatch(owner):
             raise PluginError('Invalid GitHub owner for repository rules: ' + owner)
         package_file(root, target, _resolved_root=resolved_root)
-    guides = contributions.get('verificationGuides', {})
-    if not isinstance(guides, dict):
-        raise PluginError('Verification guides must map GitHub owner/repo names to package paths')
-    for slug, target in guides.items():
-        if not isinstance(slug, str) or not GITHUB_REPOSITORY.fullmatch(slug):
-            raise PluginError('Invalid GitHub owner/repo for a verification guide: %s' % slug)
-        package_file(root, target, _resolved_root=resolved_root)
+    # Guides by repository: how to verify a change, and how Greg, the QA
+    # window's chat, sets up test data for one.
+    for key, label in (('verificationGuides', 'verification guide'), ('qaGregGuides', 'QA setup guide')):
+        guides = contributions.get(key, {})
+        if not isinstance(guides, dict):
+            raise PluginError('%ss must map GitHub owner/repo names to package paths' % label.capitalize())
+        for slug, target in guides.items():
+            if not isinstance(slug, str) or not GITHUB_REPOSITORY.fullmatch(slug):
+                raise PluginError('Invalid GitHub owner/repo for a %s: %s' % (label, slug))
+            package_file(root, target, _resolved_root=resolved_root)
     if 'pullRequestReviewer' in contributions:
         _validate_pull_request_reviewer(contributions['pullRequestReviewer'])
     skills = contributions.get('skills', [])
@@ -613,6 +618,13 @@ def manifest(root):
 REVIEW_REQUEST_MAX = 200
 
 
+def valid_review_request(text):
+    """True for a request comment Orc may post: one non-blank line of at most
+    REVIEW_REQUEST_MAX characters."""
+    return (isinstance(text, str) and bool(text.strip()) and '\n' not in text
+            and len(text) <= REVIEW_REQUEST_MAX)
+
+
 def _validate_pull_request_reviewer(value):
     required = {'repository', 'workflow', 'login'}
     if (not isinstance(value, dict) or not required <= value.keys() <= required | {'requestComment'}
@@ -620,8 +632,7 @@ def _validate_pull_request_reviewer(value):
             or not all(isinstance(value[key], str) and value[key].strip() for key in ('workflow', 'login'))):
         raise PluginError('Pull request reviewer requires a GitHub owner/repo, a workflow and a reviewer login')
     request = value.get('requestComment')
-    if request is not None and (not isinstance(request, str) or not request.strip()
-                                or '\n' in request or len(request) > REVIEW_REQUEST_MAX):
+    if request is not None and not valid_review_request(request):
         raise PluginError('Pull request reviewer requestComment must be one line of at most %d characters'
                           % REVIEW_REQUEST_MAX)
 
@@ -742,8 +753,12 @@ def zip_adds(data):
         rows.append({'text': 'Review rules for repositories owned by:', 'code': sorted(contributes['repositoryRules'])})
     if contributes.get('verificationGuides'):
         rows.append({'text': 'Verification guides for:', 'code': sorted(contributes['verificationGuides'])})
+    if contributes.get('qaGregGuides'):
+        rows.append({'text': 'QA setup guides for Greg in:', 'code': sorted(contributes['qaGregGuides'])})
     if contributes.get('qaBrowser'):
         rows.append({'text': 'Browser settings for QA runs', 'code': []})
+    if contributes.get('qaWindow'):
+        rows.append({'text': 'Tools inside the QA window', 'code': []})
     if contributes.get('qaSetupFixes'):
         rows.append({'text': 'Fixes for app setup failures in QA:', 'code': [fix['id'] for fix in contributes['qaSetupFixes']]})
     if contributes.get('pullRequestReviewer'):
@@ -1133,16 +1148,25 @@ class Registry:
         return [package_file(root, rules[owner])
                 for root, rules in self.contributions('repositoryRules') if owner in rules]
 
-    def verification_guides(self, repo):
-        """The enabled packages' guides to verifying changes in this checkout,
-        matched on its GitHub origin, as ``{'plugin', 'path'}`` rows."""
+    def _repository_guides(self, kind, repo):
         slug = github_origin(repo)
         if slug is None:
             return []
-        return [{'plugin': row['name'], 'path': package_file(Path(row['root']), row['contributes']['verificationGuides'][slug])}
+        return [{'plugin': row['name'], 'path': package_file(Path(row['root']), row['contributes'][kind][slug])}
                 for row in self.list()['plugins']
                 if row['enabled'] and not row['error']
-                and slug in row.get('contributes', {}).get('verificationGuides', {})]
+                and slug in row.get('contributes', {}).get(kind, {})]
+
+    def verification_guides(self, repo):
+        """The enabled packages' guides to verifying changes in this checkout,
+        matched on its GitHub origin, as ``{'plugin', 'path'}`` rows."""
+        return self._repository_guides('verificationGuides', repo)
+
+    def qa_greg_guides(self, repo):
+        """The enabled packages' guides that teach Greg, the QA window's
+        chat, to set up test data in this checkout, matched on its GitHub
+        origin, as ``{'plugin', 'path'}`` rows."""
+        return self._repository_guides('qaGregGuides', repo)
 
     def pull_request_reviewer(self):
         """The first enabled package's reviewer that reviews pull requests in a
@@ -2322,7 +2346,7 @@ class Runtime:
                         module = load_package_module('orc_app_' + row['digest'], root, entry)
                         service = module.activate({**self.context, 'root': root,
                             'external_service_pending': lambda record={'id': identifier, 'digest': row['digest'], 'manifest': row}:
-                                self.registry.external_service_pending(record),
+                                self._service_pending(record),
                             'recovery_message': self.registry.recovery_message({'id': identifier, 'digest': row['digest'], 'manifest': row})
                                 if row['contributes'].get('externalService') else '',
                             'themes': lambda: [theme['id'] for _root, theme in self.registry.contributions('theme')],
@@ -2349,6 +2373,17 @@ class Runtime:
                            if row['active'] and row['enabled'] and row['state'] == 'enabled'}
             self.synced = (key, self.clock())
             return state
+
+    def _service_pending(self, record):
+        """Whether the external service of this running copy is still up.
+        An update stops the old copy's service before it installs the new copy
+        and starts it again from there (Registry._replace_running), so once
+        another copy of the id is enabled, the service running now is that
+        copy's and this one counts as stopped."""
+        if any(row['id'] == record['id'] and row['enabled'] and not row['error'] and row['digest'] != record['digest']
+               for row in self.registry.list()['plugins']):
+            return False
+        return self.registry.external_service_pending(record)
 
     def apply(self, expected_revision):
         with self.lock, self.registry._lock(expected_revision):
@@ -2390,12 +2425,17 @@ class Runtime:
         """What `operation` returns from every service taking requests that
         has it, such as `usage` for Subscription usage. A failing package is
         printed and left out."""
+        return [result for _identifier, result in self.collect_by_package(operation, *args)]
+
+    def collect_by_package(self, operation, *args):
+        """collect(), with the id of the package each answer came from, such as
+        the databases a plugin offers the Postgres plugin."""
         results = []
         for identifier, service in list(self._routes().items()):
             if not callable(getattr(service, operation, None)):
                 continue
             try:
-                results.append(self._invoke(identifier, lambda service: getattr(service, operation)(*args)))
+                results.append((identifier, self._invoke(identifier, lambda service: getattr(service, operation)(*args))))
             except Exception as error:
                 print('Plugin %s %s: %s' % (identifier, operation, error), file=sys.stderr)
         return results

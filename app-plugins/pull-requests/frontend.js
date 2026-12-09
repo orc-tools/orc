@@ -5,18 +5,21 @@ import { GITHUB_MARK_SVG, openCancel } from '/js/dialogs.js';
 import { createLaunchSelection } from '/js/launch-selection.js';
 import { prefillNewConversation } from '/js/panel-navigation.js';
 import {
-  DEFAULT_LISTS, DESCRIPTION_MAX, NAME_MAX, addBackDefault, addList, boardLists, deleteList, deletedDefaults, describeList, duplicateList, filterList,
+  DEFAULT_LISTS, DESCRIPTION_MAX, NAME_MAX, addBackDefault, addList, arrangeList, boardLists, deleteList, deletedDefaults, describeList, duplicateList, filterList,
   LISTS_MAX, isDefault, listFilters, listLook, listName, placeBefore, renameList, restoreList, stepList,
 } from './board-lists.js';
-import { SLACK_SIGN_IN, mountBoardSetup } from './board-setup.js';
+import { mountBoardSetup, slackBlocked } from './board-setup.js';
 import { bindDragReorder, bindLongPress, openListEditor } from './list-editor.js';
 import { hideContextMenu, placeContextMenu, bindContextMenu } from '/js/context-menu.js';
 import {
-  ADVANCED_FIELDS, MENU_GROUPS, activeCount, chips, emptyFilters, matchesFilters, matchesRunFilters, menuOptions,
+  ADVANCED_FIELDS, MENU_GROUPS, activeCount, chips, emptyFilters, hasTag, matchesFilters, matchesRunFilters, menuOptions,
   normalizeFilters, readFilters, toggled, uniqueRows, without, writeFilters,
 } from './pr-filters.js';
-import '/js/model-picker.js';
-import '/js/effort-slider.js';
+let reviewPickersLoading = null;
+const ensureReviewPickers = () => (reviewPickersLoading ??= Promise.all([
+  import('/js/model-picker.js'),
+  import('/js/effort-slider.js'),
+]).catch(() => { reviewPickersLoading = null; }));
 
 const SIBLING_VIEWS = ['empty', 'head', 'tabs', 'version-banner', 'content', 'settings-view', 'changelog-view', 'new-view', 'stats-view', 'gallery-view', 'servers-view', 'bots-view', 'welcome-view', 'run-times'];
 const REFRESHING_POLL_MS = 3000;
@@ -77,6 +80,8 @@ const ICON_PATHS = {
   filter: '<path d="M2 4h12M4.5 8h7M7 12h2"/>',
   plus: '<path d="M8 3v10M3 8h10"/>',
   funnel: '<path d="M2 3.5h12L9.5 8.5v4l-3 1.5v-5.5z"/>',
+  tree: '<path d="M8 1.8 3.8 7.2h2.3L3 11.4h10L9.9 7.2h2.3z"/><path d="M8 11.4v2.8"/>',
+  star: '<path d="m8 2 1.8 3.8 4.2.5-3.1 2.9.8 4.1L8 11.3l-3.7 2 .8-4.1L2 6.3l4.2-.5z"/>',
   tick: '<path d="m3 8.5 3.2 3L13 4.5"/>',
 };
 // Drawn on a 40px grid. An outline says what kind of thing sits in it before
@@ -190,14 +195,21 @@ function shortAge(iso) {
   return days < 365 ? `${days}d` : `${Math.floor(days / 365)}y`;
 }
 
-function updatedText(iso) {
+// "just now", "3 min ago", "2 hours ago" or "11 days ago"; null when unknown.
+function sinceText(iso) {
   const ms = elapsedMs(iso);
-  if (ms === null) return 'Updated';
+  if (ms === null) return null;
   const minutes = Math.floor(ms / 60000);
-  if (minutes < 1) return 'Updated just now';
-  if (minutes < 60) return `Updated ${minutes} min ago`;
-  if (minutes < 1440) return `Updated ${plural(Math.floor(minutes / 60), 'hour')} ago`;
-  return `Updated ${plural(Math.floor(minutes / 1440), 'day')} ago`;
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return `${minutes} min ago`;
+  if (minutes < 1440) return `${plural(Math.floor(minutes / 60), 'hour')} ago`;
+  return `${plural(Math.floor(minutes / 1440), 'day')} ago`;
+}
+
+function updatedText(iso, source = '') {
+  const since = sinceText(iso);
+  const updated = source ? `${source} updated` : 'Updated';
+  return since ? `${updated} ${since}` : updated;
 }
 
 function icon(name) {
@@ -379,7 +391,7 @@ function ownStatus(row) {
   return { id: 'waiting', tone: stale ? 'warn' : 'neutral', text: 'Waiting for review', detail };
 }
 
-// Slack turned off in Settings, or Orc signed out of Slack, leaves no
+// Slack turned off in Settings, the Slack plugin off, or Orc signed out of Slack, leaves no
 // Slack on the page. The server already drops Slack from every row; this hides
 // the parts that would otherwise say "not posted".
 function slackOn() {
@@ -402,13 +414,7 @@ function selectedTeam() {
   return snapshot?.team?.detected || null;
 }
 
-function rowTags(row) {
-  return row.slack?.tags || (row.slack?.tag ? [row.slack.tag] : []);
-}
-
-function tagged(row, tag) {
-  return rowTags(row).some(own => sameTag(own, tag));
-}
+const tagged = hasTag;
 
 function matchesQuery(row) {
   const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
@@ -420,11 +426,16 @@ function matchesQuery(row) {
 
 const renderedHtml = new WeakMap();
 
+// WebKit has no scroll anchoring: swapping a list's rows sends the board's
+// scroller back to the top, so each render holds its place.
 function replaceHtml(el, html) {
   if (!el || renderedHtml.get(el) === html) return;
   renderedHtml.set(el, html);
   const focused = el.contains(document.activeElement) ? document.activeElement : null;
+  const scroller = $('pr-manager-view');
+  const top = scroller?.scrollTop;
   el.innerHTML = html;
+  if (scroller && scroller.scrollTop !== top) scroller.scrollTop = top;
   if (!focused) return;
   const key = focused.dataset.focusKey;
   const target = (key && [...el.querySelectorAll('[data-focus-key]')].find(node => node.dataset.focusKey === key))
@@ -780,7 +791,9 @@ function editList(id) {
     entry: entry || {},
     rows: allPullRequests(),
     viewer: snapshot.viewer?.login || '',
+    scope: snapshot.repoScope,
     focus: entry ? 'filters' : 'name',
+    arrange: !narrows,
     count,
     save(draft) {
       const name = draft.name.trim();
@@ -794,7 +807,7 @@ function editList(id) {
         saveLists(next, `Added ${name}.`);
         return '';
       }
-      let next = filterList(renameList(now, id, name), id, draft.filters);
+      let next = arrangeList(filterList(renameList(now, id, name), id, draft.filters), id, draft);
       if (typeof entry.description === 'string' || draft.description.trim()) next = describeList(next, id, draft.description);
       saveLists(next, `Saved ${name || DEFAULT_LISTS[id].label}.`);
       return '';
@@ -963,12 +976,13 @@ const STATUS_MARKS = {
   conflict: ['diamond', 'conflict'], checks: ['octagon', 'fail'], changes: ['bubble', 'fail'], feedback: ['bubble', 'dots'],
   draft: ['squircle', 'pencil'], approved: ['circle', 'active'], ready: ['seal', 'ok'], 'slack-approved': ['circle', 'ok'],
   chase: ['hexagon', 'bell'], reviewing: ['circle', 'eye'], ask: ['hexagon', 'megaphone'], waiting: ['circle', 'active'],
-  open: ['seal', 'launch'], rereview: ['shield', 'gate'], replied: ['bubble', 'dots'], pushed: ['circle', 'commit'], author: ['circle', 'active'],
+  open: ['seal', 'launch'], cancelling: ['seal', 'spinner'], cancelled: ['circle', 'fail'], rereview: ['shield', 'gate'], replied: ['bubble', 'dots'], pushed: ['circle', 'commit'], author: ['circle', 'active'],
 };
 
 function statusHtml(status) {
   const [shape, mark] = STATUS_MARKS[status.id];
-  return `<div class="prs-status" data-tone="${status.tone}">${shaped(shape, icon(mark), 'prs-status-mark')}
+  const inner = mark === 'spinner' ? '<span class="status-spinner" aria-hidden="true"></span>' : icon(mark);
+  return `<div class="prs-status" data-tone="${status.tone}">${shaped(shape, inner, 'prs-status-mark')}
     <p class="prs-status-line"><span class="prs-status-text">${esc(status.text)}</span>${status.detail ? `<span class="prs-status-detail">${esc(status.detail)}</span>` : ''}</p></div>`;
 }
 
@@ -1041,35 +1055,74 @@ function reasonsHtml(row) {
   return `<div class="prs-reasons"><span class="sr-only">Why it needs you: </span><ul>${items}</ul>${proposal}</div>`;
 }
 
+// Runs cancelled from Ready to open, by run id: `cancelling` while Orc
+// answers, then `cancelled` with what happened to its agent. The row keeps its
+// place and says so until the next poll drops the run, so the page never jumps.
+const cancels = new Map();
+
 // The Ship gate holds Open PR with every check that decides whether it is
 // offered, so the row links there rather than repeating them.
-function readyToOpenActions(run) {
+function readyToOpenActions(run, cancel) {
   const id = esc(run.runId);
   const name = esc(run.title || run.runId);
+  if (cancel?.state === 'cancelled') {
+    return `<div class="prs-row-actions">
+    <a class="settings-btn-inline prs-link-btn" href="#${esc(encodeURIComponent(run.runId))}" aria-label="Open the cancelled run ${name}" data-focus-key="cancel:${id}">Open run</a></div>`;
+  }
+  const busy = cancel?.state === 'cancelling';
   const gate = `#${encodeURIComponent(run.runId)}${run.gate ? `/${run.gate.split('/').map(encodeURIComponent).join('/')}` : ''}`;
+  const open = busy
+    ? `<button type="button" class="settings-btn-inline prs-link-btn" disabled>Open PR…</button>`
+    : `<a class="settings-btn-inline prs-link-btn" href="${esc(gate)}" aria-label="Open the Ship gate for ${name}" data-focus-key="gate:${id}">Open PR…</a>`;
+  const cancelButton = busy
+    ? `<button type="button" class="settings-btn-inline prs-link-btn prs-cancel-run" aria-disabled="true" aria-label="Cancelling run ${name}" data-focus-key="cancel:${id}"><span class="status-spinner" aria-hidden="true"></span>Cancelling…</button>`
+    : `<button type="button" class="settings-btn-inline prs-link-btn prs-cancel-run" data-cancel-run="${id}" aria-label="Cancel run ${name}" data-focus-key="cancel:${id}">Cancel run</button>`;
   return `<div class="prs-row-actions">
-    <a class="settings-btn-inline prs-link-btn" href="${esc(gate)}" aria-label="Open the Ship gate for ${name}" data-focus-key="gate:${id}">Open PR…</a>
-    <button type="button" class="settings-btn-inline prs-link-btn prs-cancel-run" data-cancel-run="${id}" aria-label="Cancel run ${name}" data-focus-key="cancel:${id}">Cancel run</button></div>`;
+    ${open}
+    ${cancelButton}</div>`;
+}
+
+const CANCEL_DETAIL = { closed: 'agent stopped', stopped: 'session interrupted' };
+
+function readyToOpenStatus(cancel) {
+  if (cancel?.state === 'cancelling') return { id: 'cancelling', tone: 'warn', text: 'Cancelling…', detail: 'Stopping its agent' };
+  if (cancel?.state === 'cancelled') {
+    return { id: 'cancelled', tone: 'neutral', text: 'Cancelled', detail: ['just now', CANCEL_DETAIL[cancel.outcome]].filter(Boolean).join(' · ') };
+  }
+  return { id: 'open', tone: 'ok', text: 'Ready to open', detail: 'At the Ship gate' };
 }
 
 function readyToOpenRow(run) {
-  const updated = shortAge(run.updatedAt);
-  return `<li class="prs-row prs-row-own prs-row-open">${statusHtml({ id: 'open', tone: 'ok', text: 'Ready to open', detail: 'At the Ship gate' })}
+  const cancel = cancels.get(run.runId);
+  const updated = cancel ? '' : shortAge(run.updatedAt);
+  return `<li class="prs-row prs-row-own prs-row-open"${cancel ? ` data-cancel="${cancel.state}"` : ''}>${statusHtml(readyToOpenStatus(cancel))}
     <div class="prs-row-body"><a class="prs-row-title" href="#${esc(encodeURIComponent(run.runId))}" data-focus-key="open:${esc(run.runId)}">${esc(run.title || run.runId)}</a>
       ${meta([run.project ? esc(run.project) : '', run.branch ? `<span class="prs-ref">${esc(run.branch)}</span>` : '', updated ? `updated ${updated} ago` : ''])}</div>
-    ${readyToOpenActions(run)}</li>`;
+    ${readyToOpenActions(run, cancel)}</li>`;
 }
 
-// A cancelled run leaves the Ship gate, so it drops out of Ready to open now
-// rather than at the next poll.
+// Focus stays on the row's own button and the page does not scroll, so a
+// cancel never moves you from where you were.
+function settleCancelFocus(runId) {
+  if (!active || mode !== 'dashboard') return;
+  const key = `cancel:${runId}`;
+  const target = [...document.querySelectorAll('#pr-manager-view [data-focus-key]')].find(node => node.dataset.focusKey === key);
+  target?.focus({ preventScroll: true });
+}
+
+function setCancel(runId, cancel) {
+  if (cancel) cancels.set(runId, cancel);
+  else cancels.delete(runId);
+  renderDashboard();
+  // While the dialog is open it keeps focus; only the settled row takes it.
+  if (cancel?.state === 'cancelled') settleCancelFocus(runId);
+}
+
 function cancelReadyRun(runId) {
   openCancel(runId, {
-    onCancelled: id => {
-      if (!snapshot?.readyToOpen) return;
-      snapshot.readyToOpen = snapshot.readyToOpen.filter(run => run.runId !== id);
-      renderDashboard();
-      if (active && mode === 'dashboard') $('prs-now-title')?.focus();
-    },
+    onCancelling: id => setCancel(id, { state: 'cancelling' }),
+    onFailed: id => setCancel(id, null),
+    onCancelled: (id, { closed, stopped } = {}) => setCancel(id, { state: 'cancelled', outcome: closed ? 'closed' : stopped ? 'stopped' : '' }),
   });
 }
 
@@ -1107,7 +1160,23 @@ function statusText() {
   if (loadError) return 'Could not load pull requests. What you see is from the last update. Try Refresh.';
   if (!snapshot || (snapshot.refreshing && !snapshot.fetchedAt)) return 'Loading pull requests…';
   if (snapshot.refreshing) return 'Refreshing…';
-  return snapshot.fetchedAt ? updatedText(snapshot.fetchedAt) : 'Not loaded yet. Try Refresh.';
+  if (!snapshot.fetchedAt) return 'Not loaded yet. Try Refresh.';
+  return slackOn() ? updatedText(snapshot.github?.fetchedAt || snapshot.fetchedAt, 'GitHub') : updatedText(snapshot.fetchedAt);
+}
+
+// Signed in, Orc reads Slack every few minutes, so an hour means it stopped.
+const SLACK_STALE_MS = 3600000;
+
+function slackStale() {
+  if (!slackOn() || !snapshot?.fetchedAt) return false;
+  const ms = elapsedMs(snapshot.slack?.fetchedAt);
+  return ms === null || ms > SLACK_STALE_MS;
+}
+
+function slackAgeHtml() {
+  const since = sinceText(snapshot.slack?.fetchedAt);
+  const text = since ? `Slack last read ${since}` : 'Slack not read yet';
+  return `<span class="prs-source prs-slack-age"${slackStale() ? ' data-stale' : ''}>${SLACK_MARK_SVG}${text}</span>`;
 }
 
 function channelNames(pr) {
@@ -1122,7 +1191,7 @@ function sourcesText() {
   const days = snapshot.slack?.lookbackDays;
   const scope = snapshot.repoScope ? ` · ${esc(scopeSummaryText(snapshot.repoScope))}` : '';
   if (!slackOn()) return ` · From <span class="prs-source">${GITHUB_MARK_SVG}GitHub</span>${scope}`;
-  return ` · From <span class="prs-source">${GITHUB_MARK_SVG}GitHub</span> and <span class="prs-source">${SLACK_MARK_SVG}${channelNames()}</span> in Slack${days ? `, last ${plural(days, 'day')}` : ''}${scope}`;
+  return ` · ${slackAgeHtml()} · ${channelNames()}${days ? `, last ${plural(days, 'day')}` : ''}${scope}`;
 }
 
 function renderStatus() {
@@ -1141,7 +1210,44 @@ function renderNotices() {
     if (source && source.ok === false) notices.push(`<strong>${name}:</strong> ${esc(source.error || `${name} could not be read.`)}`);
   }
   for (const notice of snapshot?.notices || []) notices.push(esc(notice));
-  replaceHtml($('prs-notices'), notices.map(text => `<li>${icon('warn')}<span>${text}</span></li>`).join(''));
+  replaceHtml($('prs-notices'), notices.map(text => `<li>${icon('warn')}<span>${text}</span></li>`).join('') + slackStaleNotice());
+}
+
+function slackStaleNotice() {
+  if (!slackStale()) return '';
+  const read = snapshot.slack?.fetchedAt;
+  const when = read ? new Date(read).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) : '';
+  const lead = read ? `Slack hasn’t been read since ${esc(when)}, so lists from Slack are missing newer posts.`
+    : 'Slack hasn’t been read yet, so lists from Slack are empty.';
+  const signedOut = snapshot.slack?.signedIn === false;
+  const why = signedOut ? ' Orc isn’t signed in to Slack, so Refresh only reads GitHub.' : '';
+  const reading = !!snapshot.refreshing;
+  return `<li class="prs-slack-stale">${icon('warn')}<span>${lead}${why}</span>
+    <span class="prs-notice-actions"><button type="button" id="prs-read-slack" class="settings-btn-inline prs-notice-primary"${reading ? ' aria-disabled="true"' : ''}>${reading ? 'Reading Slack…' : 'Read Slack now'}</button>${signedOut ? '<a class="settings-btn-inline" href="#settings/integrations">Sign in to Slack</a>' : ''}</span></li>`;
+}
+
+// Check now from Settings, Integrations: one read of every review channel,
+// through Claude Code while Orc is signed out of Slack.
+async function readSlackNow(button) {
+  if (button.getAttribute('aria-disabled') === 'true') return;
+  button.setAttribute('aria-disabled', 'true');
+  button.textContent = 'Reading Slack…';
+  try {
+    const response = await fetch('/api/integrations/slack', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'check' }) });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || 'Try again.');
+  } catch (error) {
+    if (!active || mode !== 'dashboard') return;
+    showToast(`Could not read Slack. ${error.message}`);
+    button.setAttribute('aria-disabled', 'false');
+    button.textContent = 'Read Slack now';
+    return;
+  }
+  announce('Reading Slack…');
+  if (snapshot) snapshot.refreshing = true;
+  request?.abort();
+  request = null;
+  refreshDashboard();
 }
 
 function waitingGroup(id, shape, title, hint, rows, render = reviewRow) {
@@ -1426,8 +1532,10 @@ function collectLists(keep, keepRuns, { team, splitActions, usesTeamList, entrie
   const everything = allPullRequests();
   for (const entry of entries) {
     if (isDefault(entry.id)) continue;
-    lists.custom[entry.id] = everything.filter(narrow(entry.id))
-      .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+    // A list that picks Slack tags lists review requests: others' open
+    // pull requests, as the team list does, never your own or a draft.
+    const pool = listFilters(entry).tag.length ? everything.filter(row => !isMine(row) && !row.isDraft) : everything;
+    lists.custom[entry.id] = sortRows(pool.filter(narrow(entry.id)), entry.sort);
   }
   lists.counts = {
     now: lists.ready.length + lists.action.length + lists.opening.length + lists.rereview.length + lists.approved.length + lists.chase.length,
@@ -1459,10 +1567,57 @@ function descriptionHtml(entry, orcLine = '') {
 }
 
 // A list of your own shows any pull request in the way its kind is shown elsewhere.
+function isMine(row) {
+  const me = (snapshot?.viewer?.login || '').toLowerCase();
+  return !!me && String(row.author || '').toLowerCase() === me;
+}
+
 function anyRow(row, near) {
-  const me = (snapshot.viewer?.login || '').toLowerCase();
-  if (me && String(row.author || '').toLowerCase() === me) return ownRow(row, near);
+  if (isMine(row)) return ownRow(row, near);
   return row.waitingSince ? reviewRow(row, near) : reviewedRow(row, near);
+}
+
+// When a pull request was asked about: its first Slack post, else when it opened.
+const postedAt = row => row.slack?.postedAt || row.createdAt || row.updatedAt || '';
+
+// A list of your own in its order: recently updated first, or by the age of its post.
+function sortRows(rows, sort) {
+  const by = sort ? postedAt : row => row.updatedAt || '';
+  const sign = sort === 'oldest' ? 1 : -1;
+  return [...rows].sort((a, b) => sign * String(by(a)).localeCompare(String(by(b))));
+}
+
+// The team a pull request's author is in: typed in Settings, else read from
+// the tag they post their own pull requests under in Slack.
+function authorTeam(row) {
+  return snapshot?.team?.members?.[String(row.author || '').toLowerCase()]?.team || '';
+}
+
+// A list of your own split into groups, each in the list's order. Group by
+// team follows the typed teams' order, then the rest by name, and those Orc
+// cannot place come last.
+function customGroups(entry, rows) {
+  if (entry.group === 'pickup') {
+    const needs = row => !row.slack || row.slack.state === 'waiting';
+    return [{ key: 'needs', title: 'Needs picking up', rows: rows.filter(needs) },
+      { key: 'picked', title: 'Picked up', rows: rows.filter(row => !needs(row)) }];
+  }
+  const order = snapshot?.team?.order || [];
+  const groups = order.map((name, index) => ({ key: `team-${index}`, title: name, rows: rows.filter(row => sameTag(authorTeam(row), name)) }));
+  groups.push({ key: 'no-team', title: 'No team yet', hint: 'Set their team in Settings, Board settings, Slack.',
+    rows: rows.filter(row => !order.some(name => sameTag(authorTeam(row), name))) });
+  return groups;
+}
+
+// Someone else's pull request in a grouped list shows its Slack state, as the team list does.
+function groupedRow(row, near) {
+  return isMine(row) || !row.waitingSince ? anyRow(row, near) : reviewRow(row, near, true);
+}
+
+function customListHtml(entry, rows) {
+  if (!entry.group) return `<ul class="prs-rows">${rowsHtml(rows, anyRow)}</ul>`;
+  return customGroups(entry, rows).filter(group => group.rows.length)
+    .map(group => waitingGroup(`prs-${entry.id}-${group.key}`, '', group.title, group.hint ? esc(group.hint) : '', group.rows, groupedRow)).join('');
 }
 
 function renderDashboard() {
@@ -1546,7 +1701,7 @@ function renderDashboard() {
     empty('own', `None of your ${splitActions ? 'other ' : ''}pull requests match your search.`, emptyHtml('No open pull requests here.', '', 'clear')));
 
   for (const [id, rows] of Object.entries(lists.custom)) {
-    fill(id, `<ul class="prs-rows">${rowsHtml(rows, anyRow)}</ul>`,
+    fill(id, customListHtml(byId.get(id), rows),
       loading ? '' : empty(id, `Nothing in ${labels[id]} matches your search.`,
         emptyHtml('Nothing matches this list right now.', ' Right-click its tab to edit its filters.', 'clear')));
   }
@@ -2252,10 +2407,39 @@ const STEP_TEXT = {
   start: { mark: icon('search'), title: 'Start the review and QA', approve: 'Start review', starting: 'Starting…', working: 'Preparing a review checkout…', done: '' },
 };
 
-// What Start review sets going, in the order it happens: the app is what you
-// need soonest, so it comes before the review and the QA steps.
-const START_ORDER = `<ol class="prs-step-order" aria-label="What starts, in order">${
-  ['App running', 'Code review', 'QA steps'].map((label, index) => `<li><span><i aria-hidden="true">${index + 1}</i>${label}</span></li>`).join('')}</ol>`;
+// What Start review sets going, in the order it happens: the apps are what
+// you need soonest, so they come before the review and the QA steps.
+const startOrder = apps => `<ol class="prs-step-order" aria-label="What starts, in order">${
+  [apps > 1 ? `${apps} apps running` : 'App running', 'Code review', 'QA steps'].map((label, index) => `<li><span><i aria-hidden="true">${index + 1}</i>${label}</span></li>`).join('')}</ol>`;
+
+// The pull requests this one links to, or that link to it, that Start review
+// can bring up beside it. Ticked by default when they can start.
+const linkedPulls = pr => pr?.linked?.items || [];
+const startableLinked = pr => linkedPulls(pr).filter(pull => pull.start?.available);
+const tickedLinked = () => startableLinked(reviewSetup?.pr).filter(pull => reviewSetup.linked.has(pull.url));
+
+function linkedWhy(pull) {
+  if (!pull.start?.available) {
+    const add = pull.start?.addProject ? ` <a href="#settings/projects/projects">Add it</a>` : '';
+    return `${esc(pull.start?.reason || "Orc can't start it.")}${add}`;
+  }
+  return pull.via === 'linking' ? 'Links to this pull request' : 'Linked in the description';
+}
+
+function linkedListHtml(pr, busy) {
+  const pulls = linkedPulls(pr);
+  if (!pulls.length) {
+    return pr.linked?.error ? `<p class="prs-step-detail prs-linked-error prs-step-wide">Orc could not read the linked pull requests: ${esc(pr.linked.error)}</p>` : '';
+  }
+  const row = (pull, own) => {
+    const ref = `${pull.repo}#${pull.number}`;
+    const can = own || pull.start?.available;
+    const ticked = own || (can && reviewSetup.linked.has(pull.url));
+    const box = `<input type="checkbox" class="prs-linked-tick"${ticked ? ' checked' : ''}${own || !can || busy ? ' disabled' : ''}${own ? '' : ` data-linked-url="${esc(pull.url)}"`} aria-label="${esc(own ? `${ref}, this pull request` : can ? `Start ${ref}` : `${ref} can't start`)}">`;
+    return `<li${can ? '' : ' data-off'}>${box}<span class="prs-linked-what"><a class="prs-ref" href="${esc(prHash(pull))}">${esc(ref)}</a><span class="prs-linked-title">${esc(pull.title || '')}</span></span><span class="prs-linked-why">${own ? 'This pull request' : linkedWhy(pull)}</span></li>`;
+  };
+  return `<ul class="prs-linked prs-step-wide" aria-label="Pull requests that start together">${row(pr, true)}${pulls.map(pull => row(pull, false)).join('')}</ul>`;
+}
 
 // `off` is a step this pull request has no use for; it says why and asks nothing.
 function reviewSteps(pr) {
@@ -2278,6 +2462,11 @@ function stepDetail(id, pr) {
     return `Shows ${channelNames(pr)} that you have picked this up.${taken}${post}`;
   }
   if (id === 'reviewer') return 'Adds you to the reviewers on the pull request.';
+  const ticked = reviewSetup ? tickedLinked() : [];
+  if (ticked.length) {
+    const how = ticked.every(pull => pull.via !== 'linking') ? 'it links to' : 'linked with it';
+    return `Starts this pull request's app and ${ticked.length === 1 ? 'the one' : `the ${ticked.length}`} ${how}, so you can test them together. Then a child run reviews the code and Orc writes your QA steps.`;
+  }
   return 'Starts the pull request\'s app first, so you can test straight away. Then a child run reviews the code and Orc writes your QA steps.';
 }
 
@@ -2295,7 +2484,7 @@ function stepHtml(id) {
     : step.state === 'dismissed'
       ? `<button type="button" class="settings-btn-inline" data-step-act="undo">Undo<span class="sr-only"> skipping: ${esc(text.title)}</span></button>` : '';
   const picker = id === 'start' && (step.state === 'open' || busy)
-    ? `<div class="prs-step-model"${busy ? ' inert' : ''}><orc-model-picker id="prs-review-model"></orc-model-picker>${START_ORDER}<orc-effort-slider id="prs-review-effort"></orc-effort-slider></div>` : '';
+    ? `${linkedListHtml(reviewSetup.pr, busy)}<div class="prs-step-model"${busy ? ' inert' : ''}><orc-model-picker id="prs-review-model"></orc-model-picker>${startOrder(1 + tickedLinked().length)}<orc-effort-slider id="prs-review-effort"></orc-effort-slider></div>` : '';
   return `<span class="prs-step-mark" aria-hidden="true">${step.state === 'done' ? icon('ok') : text.mark}</span>
     <div class="prs-step-body"><p class="prs-step-title">${esc(text.title)}</p>
       ${step.state === 'open' || busy ? `<p class="prs-step-detail">${stepDetail(id, reviewSetup.pr)}</p>` : ''}
@@ -2331,7 +2520,12 @@ function reviewSelection() {
 
 function renderReviewSetup() {
   const pr = detail;
-  reviewSetup = { pr, steps: reviewSteps(pr), selection: reviewSetup?.pr?.url === pr.url ? reviewSetup.selection : reviewSelection() };
+  const same = reviewSetup?.pr?.url === pr.url;
+  reviewSetup = {
+    pr, steps: reviewSteps(pr), selection: same ? reviewSetup.selection : reviewSelection(),
+    // Every linked pull request that can start is ticked until you untick it.
+    linked: same ? reviewSetup.linked : new Set(startableLinked(pr).map(pull => pull.url)),
+  };
   $('pr-manager-title').textContent = `Review: ${pr.title || prRef(pr)}`;
   $('prs-detail-ref').innerHTML = detailRefHtml(pr);
   $('prs-detail-meta').innerHTML = `<p class="prs-detail-facts">${[esc(pr.author || 'unknown'), diffStat(pr), `<a href="${esc(prHash(pr))}">Read the pull request</a>`,
@@ -2358,7 +2552,8 @@ async function approveStep(id) {
   settle('working');
   try {
     const { agent, model, effort } = setup.selection.value;
-    const body = id === 'start' ? { url: setup.pr.url, agent, model, effort } : { url: setup.pr.url };
+    const linked = id === 'start' ? tickedLinked().map(pull => pull.url) : [];
+    const body = id === 'start' ? { url: setup.pr.url, agent, model, effort, ...(linked.length ? { linked } : {}) } : { url: setup.pr.url };
     const response = await fetch({ eyes: '/api/prs/eyes', reviewer: '/api/prs/reviewer', start: '/api/prs/review' }[id], {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
     });
@@ -2468,6 +2663,14 @@ function wireView(view) {
   });
   view.addEventListener('change', event => {
     const target = event.target;
+    if (target.dataset?.linkedUrl && reviewSetup) {
+      const url = target.dataset.linkedUrl;
+      if (target.checked) reviewSetup.linked.add(url);
+      else reviewSetup.linked.delete(url);
+      renderStep('start');
+      [...document.querySelectorAll('#prs-steps [data-linked-url]')].find(box => box.dataset.linkedUrl === url)?.focus({ preventScroll: true });
+      return;
+    }
     if (target.id === 'prs-review-model' && reviewSetup) {
       const { agent, model } = target.choice;
       reviewSetup.selection.choose({ agent });
@@ -2496,6 +2699,7 @@ function wireView(view) {
     const button = event.target.closest('button');
     if (!button) return;
     if (button.id === 'prs-refresh') startRefresh();
+    else if (button.id === 'prs-read-slack') readSlackNow(button);
     else if (button.id === 'prs-settings') {
       if (listMenu && !listMenu.hidden && listMenuFor === 'settings') closeListMenu();
       else openSettingsMenu(button);
@@ -2577,7 +2781,7 @@ function renderPluginSettingsCard() {
   if (!settingsSlot || !settingsSlot.isConnected) return;
   const slack = snapshot?.slack;
   const slackText = !snapshot ? 'Loading…' : snapshot.onboardingComplete === false ? 'Not set up'
-    : slack?.enabled === false ? 'Off' : slack?.connected === false ? SLACK_SIGN_IN : 'On';
+    : slack?.enabled === false ? 'Off' : slackBlocked(slack) || 'On';
   settingsSlot.innerHTML = `<div class="prs-plugin-settings">
     <p><strong>Repositories:</strong> ${esc(scopeSummaryText(snapshot?.repoScope))}<br><strong>Slack:</strong> ${esc(slackText)}</p>
     <button type="button" class="settings-btn-inline" data-prs-configure>Configure</button>
@@ -2589,6 +2793,7 @@ function renderPluginSettingsCard() {
 }
 
 export function showPrManager(hash = '#prs') {
+  ensureReviewPickers();
   const path = String(hash || 'prs').replace(/^#/, '') || 'prs';
   window.orcCloseContentFind?.();
   document.querySelectorAll('.run').forEach(el => el.classList.remove('active'));

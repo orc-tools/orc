@@ -149,7 +149,10 @@ export function linkFoundAction(orc) {
 
 const linkPlural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
 
-// One laptop's badge: where its Orc stands and the one thing that fixes it.
+// Every fix is the same sync: fetch and merge GitHub, push, then install.
+const LINK_SYNC_ACTION = 'Sync';
+
+// One laptop's badge: where its Orc stands and what Sync will do about it.
 // `older` says the linked comparison found this laptop behind the other one.
 // `otherCheckout` is the other laptop's checkout, whose unpushed commits no
 // sync here can fetch.
@@ -169,23 +172,28 @@ function linkMachineState(checkout, name, other, older, different, otherCheckout
   if (ahead && behind) {
     return { tone: 'warn', badge: 'Out of step with GitHub',
       todo: `${linkPlural(ahead, 'commit')} here aren't on GitHub, and GitHub has ${linkPlural(behind, 'commit')} this checkout doesn't. Sync merges both, pushes, and installs.`,
-      action: 'Sync with GitHub' };
+      action: LINK_SYNC_ACTION };
   }
-  if (behind) return { tone: 'warn', badge: `${behind} behind GitHub`, todo: 'Pull the newer Orc from GitHub and install it.', action: 'Pull and install' };
-  if (ahead) return { tone: 'warn', badge: `${ahead} not on GitHub`, todo: `Push ${linkPlural(ahead, 'commit')} to GitHub so ${other} can pull them.`, action: 'Push to GitHub' };
+  if (behind) return { tone: 'warn', badge: `${behind} behind GitHub`, todo: 'GitHub has a newer Orc. Sync pulls it and installs it.', action: LINK_SYNC_ACTION };
+  if (ahead) {
+    const them = ahead === 1 ? 'it' : 'them';
+    return { tone: 'warn', badge: `${ahead} not on GitHub`,
+      todo: `${linkPlural(ahead, 'commit')} here ${ahead === 1 ? "isn't" : "aren't"} on GitHub. Sync pulls anything new, then pushes ${them} so ${other} can pull ${them}.`,
+      action: LINK_SYNC_ACTION };
+  }
   if (checkout.installed && checkout.head && checkout.installed !== checkout.head
       && ['pending', 'failed', 'blocked'].includes(checkout.update)) {
     return { tone: 'warn', badge: 'Not installed',
-      todo: checkout.update === 'failed' ? `The last install failed: ${checkout.updateReason}` : 'Its checkout has a newer Orc than the one running. Install it.',
-      action: 'Install' };
+      todo: checkout.update === 'failed' ? `The last install failed: ${checkout.updateReason}` : 'Its checkout has a newer Orc than the one running. Sync installs it.',
+      action: LINK_SYNC_ACTION };
   }
   const unshared = otherCheckout?.ahead || 0;
   if ((older || different) && unshared) {
     return { tone: 'ok', badge: 'Matches GitHub',
       todo: `${other} has ${linkPlural(unshared, 'commit')} GitHub doesn't. Sync ${other} to share them.`, action: null };
   }
-  if (older) return { tone: 'warn', badge: `Older than ${other}`, todo: `GitHub may have ${other}'s Orc by now. Sync to pull it.`, action: 'Sync with GitHub' };
-  if (different) return { tone: 'warn', badge: 'Different version', todo: 'Matches its last look at GitHub. Sync to check again.', action: 'Sync with GitHub' };
+  if (older) return { tone: 'warn', badge: `Older than ${other}`, todo: `GitHub may have ${other}'s Orc by now. Sync to pull it.`, action: LINK_SYNC_ACTION };
+  if (different) return { tone: 'warn', badge: 'Different version', todo: 'Matches its last look at GitHub. Sync to check again.', action: LINK_SYNC_ACTION };
   return { tone: 'ok', badge: 'Up to date', todo: '', action: null };
 }
 

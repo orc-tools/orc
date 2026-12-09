@@ -3,11 +3,13 @@
 // shows in the Layout step, dragging to reorder, and a long press on a phone.
 
 import { esc } from '/js/core.js';
-import { DESCRIPTION_MAX, NAME_MAX } from './board-lists.js';
-import { ADVANCED_FIELDS, MENU_GROUPS, chips, menuOptions, normalizeFilters } from './pr-filters.js';
+import { DESCRIPTION_MAX, GROUP_OPTIONS, LIST_ICONS, NAME_MAX, SORT_OPTIONS } from './board-lists.js';
+import { ADVANCED_FIELDS, MENU_GROUPS, REPO_NAME_RE, chips, menuOptions, normalizeFilters, repoInScope } from './pr-filters.js';
 
 const LONG_PRESS_MS = 500;
 const DRAG_START_PX = 6;
+const REPO_RESULTS = 6;
+const REPO_SEARCH_MS = 200;
 
 // A list's filters as quiet chips: what it shows, with nothing to remove.
 export function filterChipsHtml(filters, viewer = '') {
@@ -23,7 +25,31 @@ function optionHtml(name, option, type = 'checkbox') {
     <span>${esc(option.label)}</span>${count}</label>`;
 }
 
-function editorHtml({ entry, rows, viewer, lead, nameLabel }) {
+// The Repository group: the chips, then a field that searches GitHub for a
+// repository with no pull requests on the board yet.
+function repoGroupHtml(options) {
+  return `<fieldset class="prs-list-group"><legend>Repository</legend><div class="prs-list-repos">
+    <div class="prs-list-options" data-repo-options>${options.map(option => optionHtml('repo', option)).join('')}</div>
+    <div class="prs-repo-search">
+      <input type="text" name="repo-search" role="combobox" aria-label="Add a repository" aria-autocomplete="list" aria-expanded="false"
+        aria-controls="prs-repo-results" placeholder="Add a repository: search GitHub or type owner/repo" autocomplete="off" spellcheck="false">
+      <div class="prs-repo-results" id="prs-repo-results" role="listbox" aria-label="Repositories" hidden></div>
+    </div>
+    <p class="prs-list-hint">Only ticked repositories filter the list. Unticked ones are suggestions from pull requests on the board now. Untick one you added to remove it.</p>
+  </div></fieldset>`;
+}
+
+// How a list of your own shows its rows: groups, order and the mark on its tab.
+function arrangeHtml(entry) {
+  const select = (name, label, options, value) => `<label class="prs-advanced-field"><span>${label}</span>
+    <select name="${name}">${options.map(option => `<option value="${option.id}"${option.id === (value || '') ? ' selected' : ''}>${esc(option.label)}</option>`).join('')}</select></label>`;
+  const icon = entry.icon || 'funnel';
+  const marks = Object.entries(LIST_ICONS).map(([id, look]) => optionHtml('icon', { value: id, label: look.label, on: id === icon }, 'radio')).join('');
+  return `${select('group', 'Groups', GROUP_OPTIONS, entry.group)}${select('sort', 'Order', SORT_OPTIONS, entry.sort)}
+    <fieldset class="prs-list-group"><legend>Tab mark</legend><div class="prs-list-options">${marks}</div></fieldset>`;
+}
+
+function editorHtml({ entry, rows, viewer, lead, nameLabel, arrange }) {
   const filters = normalizeFilters(entry.filters);
   const options = menuOptions(rows, filters, viewer);
   const group = (id, label, items, type) => (items.length
@@ -35,8 +61,9 @@ function editorHtml({ entry, rows, viewer, lead, nameLabel }) {
     ${lead ? `<p class="prs-advanced-lead">${esc(lead)}</p>` : ''}
     <label class="prs-advanced-field"><span>${esc(nameLabel)}</span><input type="text" name="name" value="${esc(entry.name || '')}" maxlength="${NAME_MAX}" autocomplete="off"></label>
     <label class="prs-advanced-field"><span>Description</span><input type="text" name="description" value="${esc(entry.description || '')}" maxlength="${DESCRIPTION_MAX}" placeholder="Optional, shown under the tabs" autocomplete="off"></label>
+    ${arrange ? arrangeHtml(entry) : ''}
     <div class="prs-list-filters" data-list-filters>
-      ${MENU_GROUPS.map(({ id, label }) => group(id, label, options[id])).join('')}
+      ${MENU_GROUPS.map(({ id, label }) => (id === 'repo' ? repoGroupHtml(options.repo) : group(id, label, options[id]))).join('')}
       ${group('updated', 'Last updated', options.updated, 'radio')}
       ${ADVANCED_FIELDS.map(text).join('')}
       <div class="prs-advanced-field" role="group" aria-labelledby="prs-list-dates"><span id="prs-list-dates">Updated between</span>
@@ -56,24 +83,154 @@ function formDraft(form) {
   return {
     name: form.elements.name.value,
     description: form.elements.description.value,
-    filters: normalizeFilters({ repo: ticked('repo'), author: ticked('author'), status: ticked('status'), updated: ticked('updated')[0], advanced }),
+    filters: normalizeFilters({ repo: ticked('repo'), author: ticked('author'), status: ticked('status'), tag: ticked('tag'), updated: ticked('updated')[0], advanced }),
+    group: form.elements.group?.value || '',
+    sort: form.elements.sort?.value || '',
+    icon: ticked('icon')[0] || '',
   };
+}
+
+// Searches GitHub as you type in the Repository group's field and adds the
+// repository you pick as a ticked chip. Search offers only repositories the
+// board loads pull requests from (`scope`), and Enter on a whole owner/repo
+// adds it even when search found nothing.
+function bindRepoSearch(form, { rows, scope, changed }) {
+  const field = form.elements['repo-search'];
+  const list = form.querySelector('#prs-repo-results');
+  const chips = form.querySelector('[data-repo-options]');
+  let results = [];
+  let active = -1;
+  let timer = 0;
+  let request = null;
+  const lowered = text => String(text || '').toLowerCase();
+  const chip = repo => [...chips.querySelectorAll('input[name="pick-repo"]')].find(input => lowered(input.value) === lowered(repo));
+  const show = html => {
+    list.innerHTML = html;
+    list.hidden = !html;
+    field.setAttribute('aria-expanded', String(!list.hidden && results.length > 0));
+  };
+  const close = () => {
+    clearTimeout(timer);
+    request?.abort();
+    request = null;
+    results = [];
+    active = -1;
+    field.removeAttribute('aria-activedescendant');
+    show('');
+  };
+  const highlight = index => {
+    active = index;
+    list.querySelectorAll('[role="option"]').forEach((option, at) => option.setAttribute('aria-selected', String(at === index)));
+    if (index >= 0) field.setAttribute('aria-activedescendant', `prs-repo-result-${index}`);
+    else field.removeAttribute('aria-activedescendant');
+  };
+  const typed = () => {
+    const name = field.value.trim();
+    if (!REPO_NAME_RE.test(name)) return '';
+    return repoInScope(scope, name) ? name : null;
+  };
+  const note = text => `<p class="prs-repo-note">${esc(text)}</p>`;
+  const render = (error = '') => {
+    const name = typed();
+    const options = results.map((repo, at) => `<div class="prs-repo-result" role="option" id="prs-repo-result-${at}" data-repo="${esc(repo)}" aria-selected="false">${esc(repo)}</div>`).join('');
+    let foot = error ? note(error) : '';
+    if (!results.length && !error) {
+      if (name) foot = note(`No match on GitHub. Press Enter to add ${name}.`);
+      else if (name === null) foot = note(`${field.value.trim()} isn't on this board. Add it in the board's repository settings first.`);
+      else foot = note('No repositories match.');
+    }
+    show(options + foot);
+    highlight(results.length ? 0 : -1);
+  };
+  const pick = repo => {
+    const ticked = chip(repo);
+    if (ticked) ticked.checked = true;
+    else {
+      const count = rows.filter(row => lowered(row.repo) === lowered(repo)).length;
+      chips.insertAdjacentHTML('beforeend', optionHtml('repo', { value: repo, label: repo, count, on: true }));
+    }
+    field.value = '';
+    close();
+    changed();
+  };
+  const search = async query => {
+    request?.abort();
+    const controller = new AbortController();
+    request = controller;
+    try {
+      const res = await fetch(`/api/prs/repos?${new URLSearchParams({ q: query })}`, { signal: controller.signal, cache: 'no-store' });
+      const data = await res.json();
+      if (controller !== request) return;
+      if (!res.ok) throw new Error(data.error || 'Could not search GitHub.');
+      const needle = lowered(query);
+      results = (data.repos || [])
+        .filter(repo => lowered(repo).includes(needle) && repoInScope(scope, repo) && !chip(repo)?.checked)
+        .slice(0, REPO_RESULTS);
+      render(results.length ? '' : data.error || '');
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      results = [];
+      render(error.message || 'Could not reach GitHub.');
+    } finally {
+      if (request === controller) request = null;
+    }
+  };
+  field.addEventListener('input', event => {
+    // Typing here filters nothing yet, so the count stays as it is.
+    event.stopPropagation();
+    clearTimeout(timer);
+    const query = field.value.trim();
+    if (query.length < 2) {
+      close();
+      return;
+    }
+    timer = setTimeout(() => search(query), REPO_SEARCH_MS);
+  });
+  field.addEventListener('keydown', event => {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      if (!results.length) return;
+      event.preventDefault();
+      const step = event.key === 'ArrowDown' ? 1 : -1;
+      highlight((active + step + results.length) % results.length);
+    } else if (event.key === 'Enter') {
+      // Enter here picks a repository; it never saves the list.
+      event.preventDefault();
+      if (active >= 0 && results[active]) pick(results[active]);
+      else if (typed()) pick(typed());
+      else if (field.value.trim().length >= 2) render();
+    } else if (event.key === 'Escape' && !list.hidden) {
+      // Escape closes the results first, and the dialog on a second press.
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+    }
+  });
+  field.addEventListener('blur', close);
+  // Pressing a result keeps focus in the field, so its blur does not close the list first.
+  list.addEventListener('mousedown', event => event.preventDefault());
+  list.addEventListener('click', event => {
+    const option = event.target.closest('[data-repo]');
+    if (option) pick(option.dataset.repo);
+  });
 }
 
 let dialog = null;
 
 // Opens the list dialog. `count(filters)` says how many pull requests the
-// draft would show; `save(draft)` gets { name, description, filters } and
+// draft would show, and `scope` is the board's repository scope, which limits
+// the repositories search offers, and `arrange` offers groups, order and a tab
+// mark (lists of your own); `save(draft)` gets { name, description, filters,
+// group, sort, icon } and
 // returns an error message to keep the dialog open, or nothing to close it.
 // Focus goes to the name, the description or the first filter, and `closed()`
 // says where it goes after.
-export function openListEditor({ heading, lead = '', entry = {}, rows = [], viewer = '', nameLabel = 'Name', focus = 'name', count, save, closed }) {
+export function openListEditor({ heading, lead = '', entry = {}, rows = [], viewer = '', scope = null, nameLabel = 'Name', focus = 'name', arrange = false, count, save, closed }) {
   dialog?.remove();
   dialog = document.createElement('orc-dialog');
   dialog.id = 'prs-list-dialog';
   dialog.className = 'prs-advanced-dialog prs-list-dialog';
   dialog.setAttribute('heading', heading);
-  dialog.innerHTML = editorHtml({ entry, rows, viewer, lead, nameLabel });
+  dialog.innerHTML = editorHtml({ entry, rows, viewer, lead, nameLabel, arrange });
   document.body.append(dialog);
   const form = dialog.querySelector('form');
   const error = dialog.querySelector('[data-list-error]');
@@ -96,6 +253,7 @@ export function openListEditor({ heading, lead = '', entry = {}, rows = [], view
     recount();
   });
   dialog.addEventListener('change', recount);
+  bindRepoSearch(form, { rows, scope, changed: recount });
   form.addEventListener('submit', event => {
     event.preventDefault();
     submit();

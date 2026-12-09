@@ -1,13 +1,7 @@
 /* Diff panel (⌘B): diff.patch docked on the right of the run, as T3 Code
    docks a thread's diff. The bar holds the count and the controls; the
    files scroll beneath it edge to edge, each header pinned while its rows
-   pass. The width is a custom property so the overlay below can ignore it. */
-#run-diff {
-  position: relative; flex: none; display: flex; flex-direction: column;
-  width: var(--run-diff-width, 540px); min-width: 0; min-height: 0;
-  border-left: 1px solid var(--border); background: var(--bg);
-}
-#run-diff[hidden] { display: none; }
+   pass. The panel's own box is in run-content.css. */
 #run-diff.resizing { user-select: none; }
 #run-diff-resize {
   position: absolute; top: 0; bottom: 0; left: -4px; width: 8px; z-index: 6;
@@ -73,10 +67,13 @@
 }
 .diff-jump-row:hover { background: color-mix(in srgb, var(--heading) 7%, transparent); }
 .diff-jump-row:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
-.diff-jump-row.is-current,
 .diff-jump-row.is-active {
   background: color-mix(in srgb, var(--accent) 14%, transparent);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 40%, transparent);
+}
+.diff-jump-current {
+  flex: none; padding: 1px 6px; border: 1px solid var(--border); border-radius: 999px;
+  color: var(--muted-strong); font: 500 11px/1.3 var(--orc-font-sans); white-space: nowrap;
 }
 .diff-jump-row.is-viewed .diff-jump-path { opacity: .68; }
 .diff-jump-mark {
@@ -96,6 +93,11 @@
 }
 .diff-jump-empty { margin: 4px 4px 6px; color: var(--muted-strong); font-size: 12px; }
 .diff-jump-empty[hidden] { display: none; }
+.diff-jump-foot {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 6px 4px 2px; border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  color: var(--muted-strong); font-size: 11px; line-height: 1.3;
+}
 #run-diff-tools { display: flex; align-items: center; gap: 4px; margin-left: auto; }
 #run-diff-tools:empty { display: none; }
 #run-diff-maximize { flex-shrink: 0; margin-left: auto; }
@@ -164,16 +166,20 @@
 }
 .assets-stage:is([data-kind="video"], [data-kind="image"]) { aspect-ratio: 16 / 9; max-height: 40vh; }
 /* A mockup beside the screen built to match it. */
-.assets-stage[data-kind="pair"] { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; align-items: stretch; height: 40vh; background: var(--border); }
+.assets-stage[data-kind="pair"] { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; align-items: stretch; max-height: 40vh; background: var(--border); }
 .assets-pair-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; margin: 0; background: var(--code); }
-.assets-pair-pane .assets-zoom { flex: 1; min-height: 0; }
+.assets-pair-pane .assets-zoom { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 12px 8px; }
+.assets-pair-pane .assets-zoom img { height: auto; max-height: calc(40vh - 50px); }
 /* A picture opens full screen in the picture viewer. */
 .assets-zoom {
   display: block; width: 100%; height: 100%; padding: 0; border: 0; border-radius: 0;
   background: none; color: inherit; font: inherit; cursor: zoom-in;
 }
 .assets-zoom:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
-.assets-pair-pane figcaption { flex: none; padding: 4px 8px; color: var(--muted-strong); font-size: 11px; }
+.assets-pair-pane figcaption {
+  flex: none; padding: 5px 10px; border-top: 1px solid var(--border);
+  background: var(--panel); color: var(--muted-strong); font-size: 11px; font-weight: 500; line-height: 1.3;
+}
 .assets-stage :is(video, img) { display: block; width: 100%; height: 100%; object-fit: contain; }
 .assets-stage-audio {
   display: flex; align-items: center; gap: 10px; min-width: 0; padding: 22px 16px;
@@ -183,11 +189,22 @@
 .assets-stage-audio span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .assets-transport { display: flex; align-items: center; gap: 4px; margin-top: 8px; }
 .assets-transport .diff-tool:disabled { opacity: .45; cursor: default; background: none; }
-/* An image has no clock; hiding it keeps the controls where they were. */
-.assets-transport[data-kind="image"] :is(.assets-time, .assets-scrubber, .assets-duration) { visibility: hidden; }
+/* An image has no clock; swap the scrubber gap for position and full screen. */
+.assets-transport[data-kind="image"] :is(.assets-time, .assets-scrubber, .assets-duration) { display: none; }
+.assets-image-meta { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.assets-image-meta[hidden] { display: none; }
+.assets-index { color: var(--muted-strong); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.assets-fullscreen {
+  display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 8px;
+  border: 0; border-radius: 6px; background: transparent; color: var(--muted-strong);
+  font: inherit; font-size: 12px; font-weight: 500; white-space: nowrap; cursor: var(--orc-cursor-pointer, pointer);
+}
+.assets-fullscreen:hover:not(:disabled) { background: var(--button-hover); color: var(--heading); }
+.assets-fullscreen:disabled { opacity: .45; cursor: default; background: none; }
+.assets-fullscreen:focus-visible { outline: 2px solid var(--focus); outline-offset: 0; }
 .assets-toggle { color: var(--accent-text); }
 .assets-time, .assets-duration {
-  flex: none; min-width: 34px; color: var(--muted-strong); font-size: 11.5px; font-variant-numeric: tabular-nums;
+  flex: none; min-width: 34px; color: var(--muted-strong); font-size: 12px; font-variant-numeric: tabular-nums;
 }
 .assets-time { margin-left: 6px; text-align: right; }
 .assets-scrubber {
@@ -212,6 +229,8 @@
 .assets-error { margin: 6px 0 0; color: var(--red-text); font-size: 12px; overflow-wrap: anywhere; }
 .assets-now-open { flex: none; margin-left: auto; color: var(--accent-text); font-size: 12px; }
 .assets-list { flex: 1; min-height: 0; overflow: auto; margin: 0; padding: 6px 8px; list-style: none; }
+.assets-group { padding: 4px 8px; color: var(--muted-strong); font-size: 12px; font-weight: 600; }
+.assets-group-next { margin-top: 6px; padding-top: 10px; border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
 .assets-item {
   display: grid; grid-template-columns: 18px minmax(0, auto) minmax(0, 1fr) auto; align-items: center; gap: 8px;
   width: 100%; padding: 6px 8px; border: 0; border-radius: 6px; background: none; color: var(--text);
@@ -226,7 +245,7 @@
 .assets-item-name, .assets-item-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .assets-item-name { font-weight: 500; }
 .assets-item-path { color: var(--muted-strong); font-size: 11px; }
-.assets-item-meta { color: var(--muted-strong); font-size: 11.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.assets-item-meta { color: var(--muted-strong); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .assets-item.is-removed .assets-item-name { text-decoration: line-through; text-decoration-color: color-mix(in srgb, currentColor 55%, transparent); }
 #run-review-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--border); font-size: 12px; }
 #run-review-controls orc-select { min-width: 0; max-width: 100%; }
@@ -441,7 +460,7 @@ a.pr-chip:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; 
 .diff-file { position: relative; border-bottom: 1px solid var(--border); }
 .diff-file-head {
   display: flex; align-items: center; gap: 8px; cursor: var(--orc-cursor-pointer, pointer); list-style: none;
-  padding: 7px 12px; font-size: 12px;
+  min-height: 36px; padding: 4px 12px; box-sizing: border-box; font-size: 12px;
   font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   background: var(--panel);
   position: sticky; top: 0; z-index: 2;
@@ -456,7 +475,7 @@ details[open] > .diff-file-head .diff-chevron { transform: rotate(90deg); }
 .diff-path { flex: 1; min-width: 0; display: flex; overflow: hidden; white-space: nowrap; }
 .diff-path-part { display: flex; flex: 0 1 auto; min-width: 0; overflow: hidden; }
 .diff-dir { flex: 0 10000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted-strong); }
-.diff-base { min-width: 0; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; color: var(--heading); font-weight: 600; }
+.diff-base { flex: 0 0 auto; max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; color: var(--heading); font-weight: 600; }
 .diff-rename-arrow { flex-shrink: 0; white-space: pre; color: var(--muted-strong); }
 /* Find's count of matches inside a folded or unloaded file, tinted like the
    matches themselves (palette.js) and kept whole beside a long path */
@@ -492,13 +511,12 @@ details[open] > .diff-file-head .diff-chevron { transform: rotate(90deg); }
   color: var(--green-text);
 }
 .diff-file-viewed:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-/* The strip lives inside the sticky <summary>, which is a positioned
-   element and so is its containing block: top/bottom 0 span exactly the
-   header, whatever height the path and chip give it, and align-items
-   centres the icons in it. */
+/* Flex-flow meta strip inside the sticky <summary>: stays right-aligned
+   without a hardcoded right padding, so narrow panels keep full path width
+   and large line counts never collide with the filename or chips. */
 .diff-file-meta {
-  position: absolute; z-index: 3; top: 0; bottom: 0; right: 12px;
-  display: flex; align-items: center; gap: 4px;
+  position: relative; flex: none; margin-left: auto;
+  display: inline-flex; align-items: center; gap: 4px;
   font: 12.5px/1 "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 .diff-file-action {
@@ -525,13 +543,18 @@ details[open] > .diff-file-head .diff-chevron { transform: rotate(90deg); }
   color: var(--green-text); background: var(--button-hover);
 }
 @media (hover: hover) {
-  .diff-file-action { opacity: 0; }
+  .diff-file-action {
+    position: absolute; top: 50%; transform: translateY(-50%);
+    opacity: 0; background: var(--panel);
+  }
+  .diff-file-comment { right: calc(100% + 4px); }
+  .diff-file-copy { right: calc(100% + 34px); }
   .diff-file:has(.diff-file-head:hover) .diff-file-action,
   .diff-file-meta:hover .diff-file-action,
+  .diff-file-meta:focus-within .diff-file-action,
   .diff-file-action:focus-visible,
   .diff-file-copy.is-copied { opacity: 1; }
 }
-.diff-file-head { padding-right: 232px; }
 .diff-file-comment-composer { padding: 12px; border-bottom: 1px solid var(--border); background: var(--panel); }
 .diff-file-comment-composer .diff-comment-composer { max-width: none; }
 .diff-file-body { overflow-x: auto; overflow-y: hidden; }
@@ -567,6 +590,12 @@ details[open] > .diff-file-head .diff-chevron { transform: rotate(90deg); }
   /* T3 Code's hunk bands: the UI face, one quiet step off the code surface */
   --diffs-header-font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --diffs-bg-separator-override: color-mix(in srgb, var(--bg) 96%, var(--text));
+  /* The library's code track scrolls sideways with overflow: scroll, so a
+     file whose lines all fit still gets a scrollbar with nothing to scroll.
+     Mac WebKit with always-on scrollbars paints that one as a white strip
+     under the file, in dark mode too. auto shows a bar only when a line
+     runs past the edge. */
+  --diffs-overflow-override: auto;
 }
 .diff-host:not([data-painted]) { min-height: var(--diff-estimate, 0px); }
 /* the composer the library renders under a commented range, in light DOM */
@@ -658,13 +687,12 @@ details[open] > .diff-file-head .diff-chevron { transform: rotate(90deg); }
   }
   .diff-comment-actions, .diff-review-actions { flex-wrap: wrap; }
   #run-diff-bar, #run-review-controls, .diff-binary, .diff-deferred, .diff-media { padding-inline: 16px; }
-  .diff-file-head { padding-left: 16px; }
-  .diff-file-meta { right: 16px; }
+  .diff-file-head { padding-inline: 16px; }
   .diff-jump-panel { left: 16px; width: calc(100% - 32px); }
   .files-row { padding-inline: calc(16px + var(--files-depth, 0) * 14px) 16px; }
 }
 @media (pointer: coarse) {
-  .diff-tool, .diff-review-toggle, .diff-jump-trigger, .diff-jump-row { min-height: 44px; }
+  .diff-tool, .diff-review-toggle, .diff-jump-trigger, .diff-jump-row, .assets-fullscreen { min-height: 44px; }
   .diff-tool { min-width: 44px; }
   .diff-file-viewed { min-height: 28px; }
   #run-diff-scope::part(trigger) { min-height: 44px; font-size: 16px; }

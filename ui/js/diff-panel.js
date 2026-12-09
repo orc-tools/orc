@@ -1,6 +1,7 @@
 import { bindSidePanelNavigation, bindSidePanelSheetClose } from './panel-navigation.js';
 export { revealDiffPanel } from './panel-navigation.js';
-import { DIFF_ICON, answerTabShown, diffPanelBootHandled, registerDiffPanel, sidePanelAvailable } from './diff-panel-state.js';
+import { DIFF_ICON, SIDE_PANEL_RESULT_SEEN_KEY, SIDE_PANEL_WIDTH_KEY, answerTabShown, diffPanelBootHandled, diffPanelClampWidth, diffPanelMaxWidth,
+  isLiveRun, prBodyReveal, prBodySeen, prBodySignature, registerDiffPanel, resultReady, sidePanelAvailable, sidePanelSidebarWidth, storedSidePanelWidth } from './diff-panel-state.js';
 export { DIFF_ICON, answerTabShown, sidePanelAvailable } from './diff-panel-state.js';
 import { DIFF_PREVIEW_BYTES } from './text-preview.js';
 import { $, announce, esc, isQuestionRun, reviewsForRun, runById, runs, sessionActivity } from './core.js';
@@ -29,7 +30,7 @@ import { showAnswerPanel } from './answer-panel.js';
 import { hasDiagram, hasTechDoc, showDiagramPanel, showTechDocPanel } from './markdown-panel.js';
 import { pauseClipsOutsideRun } from './clip-player.js';
 import { hasAssets, onRunDiffFiles, runDiffFiles } from './assets-state.js';
-import { prBodyPaths, prPanelAvailable } from './pr-panel-state.js';
+import { prPanelAvailable } from './pr-panel-state.js';
 import { showAssetsPanel } from './secondary-screens.js';
 
 let prPanelMod = null;
@@ -52,7 +53,7 @@ function retirePrPanelUnlessRun(runId) {
   prPanelMod?.retirePrPanelUnlessRun(runId);
 }
 import { shortcutMatches, shortcutsShareKey } from './shortcuts.js';
-import { emptyDiffReason, isFinalReady, isFlashcardRun, isLocalReviewRun } from './run-presentation.js';
+import { emptyDiffReason, isFlashcardRun, isLocalReviewRun } from './run-presentation.js';
 import { PHONE_MEDIA, SHEET_MEDIA } from './layout-media.js';
 
 // The arrow after the button's label, saying it opens something.
@@ -71,24 +72,6 @@ export function toggleDiffPanel() { diffPanelToggle(); }
 
 const diffPatchOf = run => run?.files.find(file => file.path === 'diff.patch') || null;
 const diffUrl = (id, scope) => `/api/runs/${encodeURIComponent(id)}/diff?scope=${encodeURIComponent(scope)}`;
-// BEGIN TESTABLE: diff panel width
-// The panel never takes more than 70% of the window, and always leaves the
-// run column `minRun` pixels beside the sidebar. A window too small for both
-// still gets a usable panel.
-function diffPanelMaxWidth(windowWidth, sidebar, min = 360, minRun = 360) {
-  return Math.max(min, Math.min(Math.round(windowWidth * 0.7), windowWidth - sidebar - minRun));
-}
-// With no width dragged, the panel takes what the window can spare beside
-// the chat's full reading column (832px and its gutters), and 540px at least.
-const CHAT_COLUMN_ROOM = 896;
-function diffPanelDefaultWidth(windowWidth, sidebar) {
-  return Math.max(540, windowWidth - sidebar - CHAT_COLUMN_ROOM);
-}
-function diffPanelClampWidth(width, windowWidth, sidebar, min = 360, minRun = 360) {
-  const value = typeof width === 'number' && !Number.isNaN(width) ? width : diffPanelDefaultWidth(windowWidth, sidebar);
-  return Math.round(Math.min(diffPanelMaxWidth(windowWidth, sidebar, min, minRun), Math.max(min, value)));
-}
-// END TESTABLE: diff panel width
 
 // BEGIN TESTABLE: side panel chip
 // The header button reads what the panel holds. A branch with changes gives
@@ -107,32 +90,6 @@ function diffLineTotals(files) {
   }), { additions: 0, deletions: 0 });
 }
 // END TESTABLE: side panel chip
-
-// BEGIN TESTABLE: PR body reveal
-// Whether the panel opens on Pull request by itself. `body` names the PR
-// bodies as they stand ('' before one is written); `seen` is the body this
-// browser last showed, `live` while the turn that showed it still runs. A body
-// opens the panel as soon as it exists. A sheet never opens by itself, since
-// it would cover Chat: a phone lands on Chat and the PR body stays a tap away,
-// and the body still counts as unseen for when the window widens. Revisions
-// within that turn update in place, and only a later turn's new or changed
-// body opens a closed panel again.
-function prBodyReveal(seen, { body, running, sheet, showing }) {
-  if (!body) return { open: false, seen };
-  if (showing || seen?.live) return { open: false, seen: { body, live: running } };
-  if (seen?.body === body || sheet) return { open: false, seen };
-  return { open: true, seen: { body, live: running } };
-}
-// The PR body this browser last showed, from the run's stored marker. '1' is
-// an answer read in the Chat, or a result shown at Ship before the body itself
-// was remembered. On a run that holds an answer it is the answer, so a
-// follow-up build's PR body still counts as new.
-function prBodySeen(stored, body, answered) {
-  if (stored === '1') return answered ? null : { body, live: false };
-  if (!stored) return null;
-  try { return JSON.parse(stored); } catch { return null; }
-}
-// END TESTABLE: PR body reveal
 
 // BEGIN TESTABLE: side panel run memory
 // Panel state is kept for the most recently opened runs only, newest last, as
@@ -163,9 +120,9 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
 
 (() => {
   const OPEN_KEY = 'orcDiffPanelOpen:';
-  const READY_KEY = 'orcSidePanelResultSeen:';
+  const READY_KEY = SIDE_PANEL_RESULT_SEEN_KEY;
   const VIEWED_KEY = 'orcDiffViewed:';
-  const WIDTH_KEY = 'orcDiffPanelWidth';
+  const WIDTH_KEY = SIDE_PANEL_WIDTH_KEY;
   const RUNS_KEY = 'orcSidePanelRuns';
   const MAX_REMEMBERED_RUNS = 100;
   // Under this width the panel is a sheet over the run (ui/index.html).
@@ -217,7 +174,6 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
   const scopeByRun = new Map();
 
   const scopeFor = run => (run && scopeByRun.get(run.id)) || 'turn';
-  const isLiveRun = run => !!run && (run.meta?.status === 'running' || run.activity === 'running');
   const isWorkingRun = run => isLiveRun(run) && sessionActivity(run.meta) !== 'idle';
 
   // Every run opens on what the person opening it came for: its result (the
@@ -269,16 +225,8 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
     return id && !$('head').hidden ? runById(id) : null;
   }
 
-  function storedWidth() {
-    let value = NaN;
-    try { value = Number(localStorage.getItem(WIDTH_KEY)); } catch {}
-    return value || NaN;
-  }
-  function sidebarWidth() {
-    // the sidebar is an overlay on narrow screens, where the panel is too
-    const sidebar = $('run-sidebar');
-    return getComputedStyle(sidebar).position === 'fixed' ? 0 : sidebar.getBoundingClientRect().width;
-  }
+  const storedWidth = storedSidePanelWidth;
+  const sidebarWidth = sidePanelSidebarWidth;
   function setWidth(px, persist = true) {
     const width = diffPanelClampWidth(px, window.innerWidth, sidebarWidth(), MIN_WIDTH);
     panel.style.setProperty('--run-diff-width', `${width}px`);
@@ -562,21 +510,6 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
     } else if (!ready && run.meta.status === 'running') storeSeen(run, null);
   }
 
-  const resultReady = run => isFinalReady(run.meta)
-    || ['complete', 'merged', 'merged-to-parent'].includes(run.meta.status);
-
-  // Names the PR bodies as they stand, so a rewrite reads as a new body.
-  function prBodySignature(run, ready) {
-    // A review's result is its published recap: a new round reads as new.
-    if (isLocalReviewRun(run.meta)) return run.meta.review?.resultDigest ? `review:${run.meta.review.resultDigest}` : '';
-    const paths = prBodyPaths(run);
-    if (!paths.length) return ready && run.meta.prUrl ? `pr:${run.meta.prUrl}` : '';
-    return paths.map(path => {
-      const file = run.files.find(entry => entry.path === path);
-      return `${path}:${file?.mtime ?? ''}:${file?.size ?? ''}`;
-    }).join('|');
-  }
-
   // The result as it stands now counts as seen.
   function markResultSeen(run) {
     if (isQuestionRun(run)) { storeSeen(run, '1'); return; }
@@ -633,8 +566,14 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
     const show = showRequested && stylesReady;
     const view = show ? viewFor(run) : null;
     pauseClipsOutsideRun('assets', view === 'assets' ? run.id : null);
-    const moved = panel.hidden === show;
-    panel.hidden = !show;
+    // A panel held open before this module loaded (diff-panel-state.js) keeps
+    // standing while its stylesheet loads, so the chat beside it stays put.
+    // Chat heard nothing of a held panel, so showing one counts as opening it.
+    const held = panel.hasAttribute('data-holding');
+    const keepHeld = held && showRequested && !stylesReady;
+    if (!show && !keepHeld) panel.removeAttribute('data-holding');
+    const moved = held ? show : panel.hidden === show;
+    panel.hidden = !show && !keepHeld;
     // Chat keeps a link on its Ship line for as long as the panel is shut.
     if (moved) document.dispatchEvent(new CustomEvent('orc:side-panel', { detail: { open: show } }));
     if (!show) maximized = false;
@@ -666,6 +605,10 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
     }
     setWidth(storedWidth(), false);
     paintTabs(view);
+    // Its parts come into view with their tab already chosen: shown before,
+    // a measurement above would style the HTML's Diff tab as picked and the
+    // picked tab's tint would then fade across to this view's.
+    panel.removeAttribute('data-holding');
     if (hadAssetsFocus && view !== 'assets') {
       $(`run-panel-tab-${view}`)?.focus({ preventScroll: true });
     }
@@ -776,8 +719,9 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
       }
     }
     returnFocus = document.activeElement;
+    pendingPanelFocus = Boolean(options?.focus) && !isStyleLoaded('/diff-panel.css');
     setOpen(true);
-    selectView(view, { focus: false });
+    selectView(view, { focus: Boolean(options?.focus) && !pendingPanelFocus });
   });
 
   // Stable entry point for Orc.app's View menu, same as ⌘J's terminal toggle.

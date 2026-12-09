@@ -1,3 +1,4 @@
+import { afterFirstPaint } from './core.js';
 import { availableThemes, defaultTheme, chooseFunMode, paintedFunMode, pendingFunMode, previewFunMode, savedFunMode, setThemeLoader } from './fun-modes.js';
 import { clearThemeComponents, registerThemeComponents, unregisterThemeComponents } from './theme-components.js';
 import { setBuiltinSignedIn, setClaudeSignedIn, setCodexSignedIn } from './harnesses.js';
@@ -15,11 +16,28 @@ const settingsSlots = new Map();
 const wideSettings = new Set();
 const views = new Map();
 const notesProviders = new Map();
+const planToolRenderers = new Set();
+const planToolListeners = new Set();
 let notesHost = null;
 let mountedNotes = null;
 let pendingRevealNoteId = null;
 export const pluginCommands = () => [...commands.values()].flatMap(read => read());
 export const pluginStatuses = () => [...statuses.values()];
+export const planToolExtensions = () => planToolRenderers;
+export function onPlanToolsChanged(fn) {
+  planToolListeners.add(fn);
+  return () => planToolListeners.delete(fn);
+}
+export function extendPlanTools(id, render) {
+  planToolRenderers.add(render);
+  for (const listener of planToolListeners) {
+    try { listener(); } catch {}
+  }
+  return () => {
+    planToolRenderers.delete(render);
+    document.querySelectorAll(`[data-plan-extension="${CSS.escape(id)}"]`).forEach(node => node.remove());
+  };
+}
 // A package whose settings are an editor, not a form, asks for the page's full width.
 export const pluginSettingsWide = id => wideSettings.has(id);
 // This Mac opens every package's settings; a paired browser only those a
@@ -30,6 +48,13 @@ const settingsMount = (id, state = globalThis.ORC_APP_PLUGINS) =>
 // of Orc: Settings lists no row or switch for either. Required themes stay
 // listed in Appearance, which filters by theme itself.
 export const listedPlugin = plugin => !plugin.hidden && !(plugin.required && !plugin.contributes?.theme);
+// A theme's own frontend script is part of the theme. A plugin that adds
+// anything else (a backend, skills, commands) is a tool as well, so the Plugin
+// hub lists it beside its card in Appearance.
+const THEME_PARTS = new Set(['theme', 'frontend']);
+export const themeOnlyPlugin = plugin => Boolean(plugin?.contributes?.theme)
+  && Object.keys(plugin.contributes).every(key => THEME_PARTS.has(key));
+export const hubPlugin = plugin => listedPlugin(plugin) && !themeOnlyPlugin(plugin);
 
 export const canOpenPluginSettings = (plugin, state = globalThis.ORC_APP_PLUGINS) =>
   Boolean(plugin?.enabled && plugin.state === 'enabled' && settingsMount(plugin.id, state));
@@ -327,7 +352,23 @@ function themeLoader(themeId) {
 }
 setThemeLoader(themeLoader);
 
-export function applyAppPlugins(state) {
+// Core routes handled by the shell itself without waiting for non-theme plugins.
+// Any other hash (such as #prs, #vaults, #mcp-client, #calendar, #radio) may
+// belong to a plugin view, so non-theme plugins activate immediately for it.
+const CORE_BOOT_ROUTES = new Set([
+  '', 'new', 'settings', 'stats', 'activity', 'servers', 'changelog',
+  'gallery', 'welcome', 'bots', 'skills',
+]);
+function isCoreBootHash(rawHash = typeof location === 'object' ? location.hash : '') {
+  const hash = String(rawHash || '').replace(/^#/, '');
+  if (!hash) return true;
+  const head = hash.split('/', 1)[0];
+  if (CORE_BOOT_ROUTES.has(head)) return true;
+  if (hash.includes('/') || /-\d{8}-\d{4}$/.test(head)) return true;
+  return false;
+}
+
+export function applyAppPlugins(state, { deferNonThemes = null } = {}) {
   applying = applying.catch(() => {}).then(async () => {
     const paintedAtStart = document.documentElement.dataset.funMode;
     const before = paintedFunMode();
@@ -353,36 +394,15 @@ export function applyAppPlugins(state) {
       if (running.theme) document.documentElement.removeAttribute('data-' + running.theme);
     }
     const starting = startOrder(wanted).filter(plugin => !active.has(plugin.id));
-    // Every frontend and theme component module downloads at once; activation
-    // still goes in order. A theme's own files wait until it is needed.
-    const modules = new Map(starting.filter(plugin => plugin.contributes?.frontend && !plugin.contributes?.theme)
-      .map(plugin => [plugin.id, import(plugin.base + plugin.contributes.frontend)]));
-    for (const loading of modules.values()) loading.catch(() => {});
-    for (const plugin of starting) {
+    // Register themes first and load the base, saved, and painted themes right
+    // away so first paint never waits on non-theme plugin frontends.
+    const themePlugins = starting.filter(plugin => Boolean(plugin.contributes?.theme));
+    const nonThemePlugins = starting.filter(plugin => !plugin.contributes?.theme);
+    for (const plugin of themePlugins) {
       const controller = new AbortController();
       const requires = plugin.requires || [];
-      const running = { controller, digest: plugin.digest, requires, plugin };
-      try {
-        const missing = requires.find(need => !active.has(need));
-        if (missing) throw new Error(plugin.name + ' needs the ' + (state.plugins.find(other => other.id === missing)?.name || missing) + ' plugin.');
-        const theme = plugin.contributes?.theme;
-        if (theme) {
-          running.theme = theme.id;
-          active.set(plugin.id, running);
-          continue;
-        }
-        for (const need of requires) if (active.get(need).theme) await loadTheme(active.get(need));
-        if (plugin.contributes?.frontend) {
-          const module = await modules.get(plugin.id);
-          running.module = module;
-          running.dispose = await module.activate(pluginContext(plugin, running));
-        }
-        active.set(plugin.id, running);
-      } catch (error) {
-        await stopPlugin(plugin.id, running);
-        plugin.error = String(error);
-        plugin.state = 'error';
-      }
+      const running = { controller, digest: plugin.digest, requires, plugin, theme: plugin.contributes.theme.id };
+      active.set(plugin.id, running);
     }
     let wantedSaved = saved;
     try { wantedSaved = localStorage.getItem('orcFunMode') || saved; } catch {}
@@ -404,6 +424,33 @@ export function applyAppPlugins(state) {
     }
     if (!listed(wantedSaved)) chooseFunMode(defaultTheme(), wantedSaved);
     previewFunMode(listed(wantedPainted) ? wantedPainted : defaultTheme());
+    if (nonThemePlugins.length && deferNonThemes) {
+      await deferNonThemes;
+    }
+    // Every non-theme frontend downloads at once; activation still goes in order.
+    const modules = new Map(nonThemePlugins.filter(plugin => plugin.contributes?.frontend)
+      .map(plugin => [plugin.id, import(plugin.base + plugin.contributes.frontend)]));
+    for (const loading of modules.values()) loading.catch(() => {});
+    for (const plugin of nonThemePlugins) {
+      const controller = new AbortController();
+      const requires = plugin.requires || [];
+      const running = { controller, digest: plugin.digest, requires, plugin };
+      try {
+        const missing = requires.find(need => !active.has(need));
+        if (missing) throw new Error(plugin.name + ' needs the ' + (state.plugins.find(other => other.id === missing)?.name || missing) + ' plugin.');
+        for (const need of requires) if (active.get(need).theme) await loadTheme(active.get(need));
+        if (plugin.contributes?.frontend) {
+          const module = await modules.get(plugin.id);
+          running.module = module;
+          running.dispose = await module.activate(pluginContext(plugin, running));
+        }
+        active.set(plugin.id, running);
+      } catch (error) {
+        await stopPlugin(plugin.id, running);
+        plugin.error = String(error);
+        plugin.state = 'error';
+      }
+    }
     syncAccountSlots();
     mountPluginSettingsCards(document.getElementById('settings-body'));
     window.dispatchEvent(new Event('orc-plugin-status'));
@@ -460,8 +507,11 @@ export function refreshAppPlugins({ force = false } = {}) {
 
 export const appPluginsSettled = () => startupSettled;
 
-export async function startAppPlugins() {
-  await applyAppPlugins(window.ORC_APP_PLUGINS).finally(() => { startupSettled = true; startupDone(); });
+export async function startAppPlugins({ deferNonThemes } = {}) {
+  const defer = deferNonThemes !== undefined
+    ? (isCoreBootHash() ? deferNonThemes : null)
+    : (isCoreBootHash() ? new Promise(resolve => afterFirstPaint(resolve, { timeout: 600 })) : null);
+  await applyAppPlugins(window.ORC_APP_PLUGINS, { deferNonThemes: defer }).finally(() => { startupSettled = true; startupDone(); });
   lastPollAt = Date.now();
   window.addEventListener('focus', () => refreshAppPlugins().catch(() => {}));
   document.addEventListener('visibilitychange', () => {

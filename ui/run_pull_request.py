@@ -125,6 +125,37 @@ def single_pr_link(text: str | None) -> str | None:
     return "https://github.com/%s/%s/pull/%s" % match.groups() if match else None
 
 
+# Words that ask for a review of the PR a prompt links...
+REVIEW_ASK_RE = re.compile(
+    r"\b(?:review(?:ing)?|look(?:ing)? (?:at|over|through)|(?:have|take) a look|"
+    r"check (?:out|over|through|this|it)|go(?:ing)? (?:over|through))\b", re.I)
+# ...and words that ask for other work on it, which a plan run takes.
+OTHER_WORK_RE = re.compile(
+    r"\b(?:fix(?:es|ing)?|plan(?:s|ning)?|build|implement|add|change|update|address|"
+    r"rebase|merge|resolve|write|refactor|rename|remove|delete|ship|push|deploy|land|"
+    r"follow[- ]?up|continue|finish)\b", re.I)
+REVIEW_ASK_MAX_WORDS = 30
+
+
+def pr_review_ask(text: str | None) -> str | None:
+    """The PR a prompt asks to have reviewed, as its canonical URL: one PR
+    link, alone or beside a short ask to review it ("help me review this",
+    "take a look, focus on the migrations"). None when the prompt asks for
+    other work on the PR, holds more than one link, or asks for no review."""
+    text = (text or "").strip()
+    bare = single_pr_link(text)
+    if bare:
+        return bare
+    links = list(PASTED_PULL_URL_RE.finditer(text))
+    if len(links) != 1:
+        return None
+    rest = text[:links[0].start()] + " " + text[links[0].end():]
+    if len(rest.split()) > REVIEW_ASK_MAX_WORDS or not REVIEW_ASK_RE.search(rest) \
+            or OTHER_WORK_RE.search(rest):
+        return None
+    return "https://github.com/%s/%s/pull/%s" % links[0].groups()
+
+
 def source_pr_url(meta: dict[str, Any], read_start_prompt: Callable[[], str | None] | None = None) -> str | None:
     """The PR a branchless run started from: the link Orc recorded at launch,
     else, for runs launched before it recorded one, the start prompt when that

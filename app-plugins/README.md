@@ -494,6 +494,12 @@ Other supported contributions:
   center })` (the button's middle in px from the page's left edge), which
   returns whether its panel is now open. A plain browser tab shows the app in
   an iframe Orc cannot script, so it shows no buttons.
+- `qaWindow`: package-relative ES module (`.js`) exporting
+  `activateQaWindow(host)` for the QA window (`/qa/<run-id>`), loaded while the
+  package is enabled. `host` provides `{ runId, root, rail, pane, tabs, base,
+  getData, getStep, selectStep, reload, announce, onRender, updateCutouts }`,
+  where `tabs.openCustom({ id, label, element, dispose, focus })` opens a custom
+  inspector tab in the QA pane.
 - `qaSetupFixes`: known reasons a run's app setup stops, as a list of
   `{"id", "match", "reason", "explain", "command"}`. When an orc-devd process
   stops on an error, Orc reads the end of its log and the first fix whose
@@ -503,6 +509,17 @@ Other supported contributions:
   outside the QA sandbox, and only when they press Run it; Orc runs the
   command the plugin named, never text the page sends. When it exits with 0,
   Orc starts the app again. A failure no fix matches still shows its log lines.
+- `qaGregGuides`: Markdown guides that teach Greg, the QA window's chat, to set
+  up test data for one repository, as `{"owner/repo": "path/in/package.md"}`,
+  matched on the change's GitHub origin. Orc adds the guide to Greg's
+  instructions in that repository's QA windows. Greg offers what it describes
+  as **Set up** cards: a command he writes runs only when the person presses
+  Do it, in the QA sandbox in the change's checkout, which reaches localhost
+  and writes only to its own scratch folder. A setup with `"secret": "NAME"`
+  saves its last printed line to Secrets under that name, and the window's
+  Terminal tabs and later setups get it as `$NAME`. Say in the guide which
+  commands make a team, turn on a feature, add a user or make an API key, and
+  which line to print last.
 - `sendOffs`: retired; send-offs are built into Orc (`ui/js/send-offs.js`) and
   toggled in Settings → Appearance under Reduce animations, playing silent
   scenes for merges and PRs only. While Reduce animations or the system's
@@ -610,6 +627,16 @@ gives core `phone_url` and `close` through
 `APP_PLUGIN_RUNTIME.invoke`. Its settings page is the setup checklist and
 the **Use it for** switches; **Share** joins the plan page's top right through
 `extendPlanTools`. See [Use Orc on your phone](../docs/tailscale.md).
+
+### Postgres
+
+The bundled **Postgres** package is a Postgres client: quick start lists the
+databases on this Mac, saved connections are tabs marked Local, Staging or
+Production, and each browses tables and runs SQL. It is off until switched on.
+Another plugin offers databases by defining `postgres_databases()` on its
+backend; core gathers them through the context's `offered_databases()`, which
+asks every enabled package (`collect_by_package` in `ui/app_plugins.py`).
+See [its README](postgres/README.md).
 
 ### Skills
 

@@ -15,7 +15,11 @@ stdlib only, so the server and its tests import it without the plugins.
 from __future__ import annotations
 
 import collections
+import json
+import os
 import re
+import shutil
+import subprocess
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -57,6 +61,58 @@ _LOCK = threading.Lock()
 _CALLS: dict[str, collections.deque] = collections.defaultdict(collections.deque)
 _LAST: dict[str, float] = {}
 
+# When GitHub refuses a call for its rate limit, background checks wait until
+# the limit resets, so what is left of the hour goes to what the user clicks.
+RATE_LIMITED_RE = re.compile(r"rate limit", re.I)
+RATE_LIMIT_FALLBACK_PAUSE = 15 * 60
+RATE_LIMIT_MAX_PAUSE = HOUR + 60
+_GITHUB_PAUSED_UNTIL = 0.0
+
+
+def rate_limit_reset(now: float) -> float:
+    """When the first exhausted GitHub limit resets, from `gh api rate_limit`,
+    which GitHub does not count against any limit. A refusal with every limit
+    left (a secondary limit) or an unreadable answer waits a fixed while."""
+    fallback = now + RATE_LIMIT_FALLBACK_PAUSE
+    executable = shutil.which("gh")
+    if not executable:
+        return fallback
+    try:
+        result = subprocess.run([executable, "api", "rate_limit"], capture_output=True,
+                                text=True, timeout=10,
+                                env=dict(os.environ, GH_PROMPT_DISABLED="1"))
+        resources = json.loads(result.stdout).get("resources") if result.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
+        return fallback
+    resets = [float(limit["reset"]) for limit in (resources or {}).values()
+              if isinstance(limit, dict) and limit.get("remaining") == 0
+              and isinstance(limit.get("reset"), (int, float))]
+    return min(resets) if resets else fallback
+
+
+def github_refused(message, now: float | None = None, reset=None) -> float | None:
+    """Read a failed gh call's message. A rate-limit refusal pauses GitHub
+    background checks until the limit resets and returns that epoch;
+    anything else returns None and changes nothing."""
+    global _GITHUB_PAUSED_UNTIL
+    if not isinstance(message, str) or not RATE_LIMITED_RE.search(message):
+        return None
+    now = time.time() if now is None else now
+    with _LOCK:
+        if _GITHUB_PAUSED_UNTIL > now:
+            return _GITHUB_PAUSED_UNTIL
+    until = min(max((reset or rate_limit_reset)(now), now + 60), now + RATE_LIMIT_MAX_PAUSE)
+    with _LOCK:
+        _GITHUB_PAUSED_UNTIL = max(_GITHUB_PAUSED_UNTIL, until)
+        return _GITHUB_PAUSED_UNTIL
+
+
+def github_paused_until(now: float | None = None) -> float | None:
+    """The epoch GitHub background checks wait for, or None when they run."""
+    now = time.time() if now is None else now
+    with _LOCK:
+        return _GITHUB_PAUSED_UNTIL if _GITHUB_PAUSED_UNTIL > now else None
+
 
 def note(job: str, count: int = 1, now: float | None = None) -> None:
     """Count ``count`` gh calls for ``job``, one of GITHUB_JOB_IDS."""
@@ -84,18 +140,28 @@ def activity(now: float | None = None) -> dict:
 
 
 def reset() -> None:
-    """Forget every count. For tests."""
+    """Forget every count and any rate-limit pause. For tests."""
+    global _GITHUB_PAUSED_UNTIL
     with _LOCK:
         _CALLS.clear()
         _LAST.clear()
+        _GITHUB_PAUSED_UNTIL = 0.0
 
 
-def enabled(config, service: str) -> bool:
-    """Whether ``service``'s background checks may run. Missing means on."""
+def switched_on(config, service: str) -> bool:
+    """Whether ``service``'s switch is on. Missing means on."""
     if service not in SERVICES:
         raise ValueError("unknown integration %r" % service)
     chosen = config.get("integrations") if isinstance(config, dict) else None
     return not (isinstance(chosen, dict) and chosen.get(service) is False)
+
+
+def enabled(config, service: str, now: float | None = None) -> bool:
+    """Whether ``service``'s background checks may run now: its switch is on
+    and, for GitHub, no rate-limit pause is waiting to reset."""
+    if not switched_on(config, service):
+        return False
+    return service != "github" or github_paused_until(now) is None
 
 
 def iso(epoch: float | None) -> str | None:
@@ -111,7 +177,7 @@ def github_status(config, login, gh_installed, now=None, *, signing_in=False, in
             for job in GITHUB_JOBS]
     ui = config.get("ui") if isinstance(config, dict) else None
     installed = bool(gh_installed)
-    return {"enabled": enabled(config, "github"), "installed": installed, "login": login,
+    return {"enabled": switched_on(config, "github"), "installed": installed, "login": login,
             "signingIn": bool(signing_in) if installed and not login else False,
             "install": dict(install) if not installed and isinstance(install, dict) else None,
             # The older ui.prPoll switch still stops the merge check alone.
@@ -119,32 +185,14 @@ def github_status(config, login, gh_installed, now=None, *, signing_in=False, in
             "jobs": jobs, "pastHour": sum(job["pastHour"] for job in jobs)}
 
 
-def slack_status(config, pr_status, redirect_uri=None) -> dict:
-    """The Slack card. ``pr_status`` is the Pull requests plugin's saved
-    Slack reads and Orc's own Slack sign-in (None while the plugin is off);
-    nothing here reads Slack. Signed in or not comes from the sign-in, never
-    from a saved read: one made through Claude Code says connected too."""
-    found = {"enabled": enabled(config, "slack"), "pluginOn": pr_status is not None, "redirectUri": redirect_uri}
-    if pr_status is None:
+def slack_status(config, plugin_status) -> dict:
+    """The Slack card: the Slack plugin's own status (None while it is off)
+    with the switch. Signing in happens on the plugin's settings screen;
+    nothing here reads Slack."""
+    found = {"enabled": enabled(config, "slack"), "pluginOn": plugin_status is not None}
+    if plugin_status is None:
         return {**found, "state": "plugin-off"}
-    channels = pr_status.get("channels") or []
-    sign_in = pr_status.get("signIn") or {}
-    found.update(onboarded=pr_status.get("onboarded"), useSlack=pr_status.get("useSlack"),
-                 mcpUrl=pr_status.get("mcpUrl"), channels=channels, checking=pr_status.get("checking", False),
-                 signIn=sign_in, scopes=pr_status.get("scopes") or [], everySeconds=pr_status.get("everySeconds"))
-    if not pr_status.get("useSlack"):
-        state = "slack-off"
-    elif not sign_in.get("signedIn"):
-        state = "signed-out"
-    elif any(channel.get("connected") is False for channel in channels):
-        state = "signed-out"
-    elif any(channel.get("error") for channel in channels):
-        state = "error"
-    elif any(channel.get("connected") is True for channel in channels):
-        state = "connected"
-    else:
-        state = "unread"
-    return {**found, "state": state}
+    return {**plugin_status, **found}
 
 
 def notion_tools(tools) -> list[str]:

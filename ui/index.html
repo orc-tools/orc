@@ -308,10 +308,14 @@ window.ORC_OFFER_PERMISSIONS = false; window.ORC_PERMISSION_DEFAULT = "auto";
       <div id="run-diff-tools"></div>
       <section class="diff-jump-panel" id="diff-jump-panel" role="dialog" aria-label="Jump to file" hidden>
         <div class="diff-jump-head">
-          <input type="search" id="diff-jump-filter" class="diff-jump-filter" autocomplete="off" spellcheck="false" aria-label="Filter changed files" placeholder="Filter files…">
+          <input type="search" id="diff-jump-filter" class="diff-jump-filter" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="diff-jump-list" autocomplete="off" spellcheck="false" aria-label="Filter changed files" placeholder="Filter files…">
         </div>
-        <div class="diff-jump-list" id="diff-jump-list"></div>
+        <div class="diff-jump-list" id="diff-jump-list" role="listbox" aria-label="Changed files"></div>
         <p class="diff-jump-empty" id="diff-jump-empty" role="status" hidden></p>
+        <div class="diff-jump-foot" aria-hidden="true">
+          <span>↑↓ move · ↩ jump</span>
+          <span>j/k files · v viewed · f jump</span>
+        </div>
       </section>
     </div>
     <div id="run-diff-body"></div>

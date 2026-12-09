@@ -11,6 +11,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 
@@ -61,6 +62,7 @@ def read_state():
 
 def write_state(value):
     write_json(runtime_home() / 'update.json', value)
+    clear_status_cache()
 
 
 def installed_commit():
@@ -127,8 +129,71 @@ def same_install(repo, old, new):
     return not inputs_differ(repo, old, new) and _INPUTS_DIFFER.get((str(repo), old, new)) is False
 
 
+_ORIG_GIT = git
+_ORIG_INSTALLED_COMMIT = installed_commit
+_ORIG_READ_STATE = read_state
+_STATUS_CACHE = {}
+_STATUS_CACHE_LOCK = threading.Lock()
+STATUS_CACHE_SECONDS = 10.0
+
+
+def clear_status_cache():
+    with _STATUS_CACHE_LOCK:
+        _STATUS_CACHE.clear()
+
+
+def _optional_stat_key(path, *, follow_symlinks=True):
+    try:
+        st = os.stat(path) if follow_symlinks else os.lstat(path)
+    except OSError:
+        return None
+    return (st.st_ino, st.st_size, st.st_mtime_ns)
+
+
+def _git_dir_fast(repo):
+    dot_git = repo / '.git'
+    if dot_git.is_dir():
+        return dot_git
+    try:
+        text = dot_git.read_text(encoding='utf-8').strip()
+    except OSError:
+        return None
+    if text.startswith('gitdir:'):
+        target = Path(text[len('gitdir:'):].strip())
+        if not target.is_absolute():
+            target = (repo / target).resolve()
+        return target
+    return None
+
+
+def _status_stamp(repo, git_dir, ref_path):
+    rhome = runtime_home()
+    return (
+        _optional_stat_key(git_dir / 'HEAD') if git_dir else None,
+        _optional_stat_key(git_dir / 'config') if git_dir else None,
+        _optional_stat_key(git_dir / 'packed-refs') if git_dir else None,
+        _optional_stat_key(git_dir / ref_path) if git_dir and ref_path else None,
+        _optional_stat_key(rhome / 'current', follow_symlinks=False),
+        installed_commit(),
+        _optional_stat_key(rhome / 'update.json'),
+    )
+
+
 def status(repo):
     repo = Path(repo).expanduser().resolve()
+    can_cache = (git is _ORIG_GIT and installed_commit is _ORIG_INSTALLED_COMMIT
+                 and read_state is _ORIG_READ_STATE)
+    cache_key = (str(repo), os.environ.get('ORC_RUNTIME_REF', ''), str(runtime_home()))
+    git_dir = _git_dir_fast(repo) if can_cache else None
+    now = time.monotonic()
+    if can_cache:
+        with _STATUS_CACHE_LOCK:
+            cached = _STATUS_CACHE.get(cache_key)
+        if cached is not None:
+            cached_at, cached_ref, cached_stamp, cached_result = cached
+            if (now - cached_at < STATUS_CACHE_SECONDS
+                    and _status_stamp(repo, git_dir, cached_ref) == cached_stamp):
+                return dict(cached_result)
     common = git(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir')
     primary = Path(common).parent.resolve() if common else None
     ref = runtime_ref(repo)
@@ -142,6 +207,12 @@ def status(repo):
               'recovery': shlex.join([str(repo / 'install.sh'), '--skip-health-checks'])}
     if not primary or primary != repo or not desired:
         result['reason'] = 'Updates require the primary checkout and its configured runtime ref.'
+        if can_cache:
+            ref_path = ref if ref.startswith('refs/') else ''
+            with _STATUS_CACHE_LOCK:
+                if len(_STATUS_CACHE) >= 16:
+                    _STATUS_CACHE.clear()
+                _STATUS_CACHE[cache_key] = (time.monotonic(), ref_path, _status_stamp(repo, git_dir, ref_path), dict(result))
         return result
     # A failed installer may already have switched current before rolling back.
     # Only its final success marker settles that attempt, not the pointer alone.
@@ -158,6 +229,12 @@ def status(repo):
         )
         if 'attemptedAt' in prior:
             result['attemptedAt'] = prior['attemptedAt']
+        if can_cache:
+            ref_path = ref if ref.startswith('refs/') else ''
+            with _STATUS_CACHE_LOCK:
+                if len(_STATUS_CACHE) >= 16:
+                    _STATUS_CACHE.clear()
+                _STATUS_CACHE[cache_key] = (time.monotonic(), ref_path, _status_stamp(repo, git_dir, ref_path), dict(result))
         return result
     outstanding = prior.get('state') in ('pending', 'installing', 'failed', 'blocked')
     if installed and not inputs_differ(repo, installed, desired) and not outstanding:
@@ -170,6 +247,12 @@ def status(repo):
                            if key in prior})
     else:
         result['reason'] = 'No managed desktop release is installed.'
+    if can_cache:
+        ref_path = ref if ref.startswith('refs/') else ''
+        with _STATUS_CACHE_LOCK:
+            if len(_STATUS_CACHE) >= 16:
+                _STATUS_CACHE.clear()
+            _STATUS_CACHE[cache_key] = (time.monotonic(), ref_path, _status_stamp(repo, git_dir, ref_path), dict(result))
     return result
 
 

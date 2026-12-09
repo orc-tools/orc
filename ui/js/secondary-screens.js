@@ -656,6 +656,8 @@ const DICTATION_MIC_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill
 const pendingDictation = new Map();
 let dictationMod = null;
 let dictationLoading = null;
+let pendingDictationStart = null;
+let pendingDictationNavBound = false;
 
 function dictationAvailable() {
   const bridge = window.orcWindowsDictation || window.webkit?.messageHandlers?.orcDictation;
@@ -664,12 +666,19 @@ function dictationAvailable() {
   return Boolean(bridge || speech || needsHttps);
 }
 
+function cancelPendingDictation(area) {
+  if (pendingDictationStart && (!area || pendingDictationStart.area === area)) {
+    pendingDictationStart = null;
+  }
+}
+
 function loadDictation() {
   if (dictationMod) return Promise.resolve(dictationMod);
   return (dictationLoading ??= import('./dictation.js').then(mod => {
     dictationMod = mod;
     for (const entry of [...pendingDictation.values()]) {
       pendingDictation.delete(entry.area);
+      entry.detachPending();
       if (!entry.removed) {
         entry.realCleanup = mod.bindDictation(entry.area, {
           owner: entry.owner,
@@ -678,11 +687,31 @@ function loadDictation() {
         });
       }
     }
+    const queued = pendingDictationStart;
+    pendingDictationStart = null;
+    if (queued && !queued.entry.removed && queued.area.isConnected
+      && !queued.area.disabled && !queued.area.readOnly
+      && queued.area.getClientRects().length > 0 && queued.entry.owner() === queued.owner) {
+      mod.toggleDictationArea(queued.area);
+    }
     return mod;
   }, err => {
     dictationLoading = null;
+    pendingDictationStart = null;
     throw err;
   }));
+}
+
+function queueDictationToggle(area) {
+  const entry = pendingDictation.get(area);
+  if (!entry || entry.removed || area.disabled || area.readOnly) return false;
+  if (pendingDictationStart?.area === area) {
+    pendingDictationStart = null;
+    return true;
+  }
+  pendingDictationStart = { area, entry, owner: entry.owner() };
+  loadDictation().catch(() => {});
+  return true;
 }
 
 function findPendingDictationArea() {
@@ -696,12 +725,17 @@ function findPendingDictationArea() {
 
 export function bindDictationShortcut() {
   if (typeof window === 'undefined') return;
+  if (!pendingDictationNavBound) {
+    pendingDictationNavBound = true;
+    const cancelOnLeave = () => { if (!dictationMod) cancelPendingDictation(null); };
+    window.addEventListener('hashchange', cancelOnLeave);
+    window.addEventListener('pagehide', cancelOnLeave);
+  }
   if (!window.orcToggleDictation) {
     window.orcToggleDictation = () => {
       const area = findPendingDictationArea();
       if (!area) return false;
-      loadDictation().then(mod => mod.toggleDictationArea(area)).catch(() => {});
-      return true;
+      return queueDictationToggle(area);
     };
   }
   window.addEventListener('keydown', event => {
@@ -710,7 +744,7 @@ export function bindDictationShortcut() {
     if (!area) return;
     event.preventDefault();
     event.stopPropagation();
-    if (!event.repeat) loadDictation().then(mod => mod.toggleDictationArea(area)).catch(() => {});
+    if (!event.repeat) queueDictationToggle(area);
   }, true);
 }
 
@@ -751,36 +785,50 @@ export function bindDictation(area, { owner = () => location.hash, changed = () 
   else actions.prepend(progress);
 
   const ui = { button, panel, status, progress, progressText };
-  const entry = { area, owner, changed, ui, removed: false, realCleanup: null };
   const onClick = () => {
-    if (dictationMod) return;
-    button.removeEventListener('click', onClick);
-    loadDictation().then(mod => {
-      if (!entry.removed) mod.toggleDictationArea(area);
-    }).catch(() => {});
+    if (!dictationMod) queueDictationToggle(area);
   };
+  const onInput = () => cancelPendingDictation(area);
   const warm = () => { if (!dictationMod && !entry.removed) loadDictation().catch(() => {}); };
   button.addEventListener('pointerenter', warm, { once: true });
   button.addEventListener('mousedown', warm, { once: true });
   button.addEventListener('click', onClick);
+  area.addEventListener('input', onInput);
   const availability = new MutationObserver(() => {
-    if (!dictationMod) button.disabled = area.disabled || area.readOnly;
+    if (dictationMod) return;
+    if (area.disabled || area.readOnly) cancelPendingDictation(area);
+    button.disabled = area.disabled || area.readOnly;
   });
   availability.observe(area, { attributes: true, attributeFilter: ['disabled', 'readonly'] });
+  const entry = {
+    area,
+    owner,
+    changed,
+    ui,
+    removed: false,
+    realCleanup: null,
+    detachPending() {
+      availability.disconnect();
+      button.removeEventListener('pointerenter', warm);
+      button.removeEventListener('mousedown', warm);
+      button.removeEventListener('click', onClick);
+      area.removeEventListener('input', onInput);
+    },
+  };
   pendingDictation.set(area, entry);
 
   return () => {
     entry.removed = true;
-    availability.disconnect();
-    button.removeEventListener('pointerenter', warm);
-    button.removeEventListener('mousedown', warm);
-    button.removeEventListener('click', onClick);
+    cancelPendingDictation(area);
+    entry.detachPending();
+    button.removeEventListener('mousedown', onMousedown);
     pendingDictation.delete(area);
     entry.realCleanup?.();
   };
 }
 
 export function cancelDictation(area, message = '') {
+  cancelPendingDictation(area);
   dictationMod?.cancelDictation(area, message);
 }
 

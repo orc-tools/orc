@@ -18,6 +18,7 @@ import glob
 import json
 import os
 import pwd
+import re
 import shutil
 import subprocess
 import tempfile
@@ -33,6 +34,7 @@ ENGINE_NAME = "sandbox-runtime"
 DEFAULT_PATH = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 SAFE_ENV_KEYS = ("PATH", "LANG", "LC_ALL")
 URL_ENV_KEYS = ("ORC_QA_APP_URL", "ORC_QA_MAIN_URL")
+EXTRA_ENV = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
 INTERACTIVE_PS1 = r"\[\e[36m\]qa-sandbox\[\e[0m\] \W $ "
 # Version managers find their installs under $HOME by default. The sandbox
 # swaps $HOME for scratch, so without these their shims (asdf's `npx`, say)
@@ -250,13 +252,23 @@ def _tool_dirs() -> dict[str, str]:
     return dirs
 
 
+def _scratch_parent() -> str | None:
+    # Scratch is the sandbox's $TMPDIR, and tools put Unix sockets there
+    # (Spring uses $TMPDIR/spring-<uid>/<hash>). macOS's /var/folders temp dir
+    # pushes those past the 104-byte socket path limit; /tmp keeps them short.
+    return "/tmp" if os.path.isdir("/tmp") and os.access("/tmp", os.W_OK) else None
+
+
 def scrubbed_env(
     scratch_dir: str,
     urls: dict[str, str] | None = None,
     interactive: bool = False,
     checkout_dir: str | None = None,
+    extra: dict[str, str] | None = None,
 ) -> dict[str, str]:
-    """Build a minimal environment stripped of host secrets."""
+    """Build a minimal environment stripped of host secrets. ``extra`` adds
+    named values the person saved for QA, such as a key a setup made; it
+    never replaces one of the sandbox's own."""
     env: dict[str, str] = {
         "PATH": os.environ.get("PATH") or DEFAULT_PATH,
         "TERM": "xterm-256color",
@@ -268,6 +280,9 @@ def scrubbed_env(
         "XDG_CONFIG_HOME": os.path.join(scratch_dir, ".config"),
         "XDG_CACHE_HOME": os.path.join(scratch_dir, ".cache"),
         "ORC_QA_SANDBOX": "1",
+        # A Spring server forked inside a throwaway sandbox outlives the step
+        # and speeds nothing up, so Rails binstubs run the command directly.
+        "DISABLE_SPRING": "1",
         # macOS bash otherwise opens every terminal with a "now zsh" notice.
         "BASH_SILENCE_DEPRECATION_WARNING": "1",
         **_tool_dirs(),
@@ -287,6 +302,10 @@ def scrubbed_env(
             value = urls.get(key)
             if isinstance(value, str) and value:
                 env[key] = value
+    for key, value in (extra or {}).items():
+        if isinstance(key, str) and isinstance(value, str) and key not in env and EXTRA_ENV.fullmatch(key) \
+                and not key.startswith("ORC_"):
+            env[key] = value
     return env
 
 
@@ -316,6 +335,9 @@ def sandbox_config(scratch_dir: str, checkout_dir: str | None = None) -> dict[st
             "deniedDomains": [],
             "strictAllowlist": True,
             "allowLocalBinding": True,
+            # Only sockets the step makes in its own scratch; host sockets
+            # (ssh-agent, Docker) stay out of reach. macOS only.
+            "allowUnixSockets": [real_scratch],
         },
         "filesystem": {
             "denyRead": _deny_read_paths(),
@@ -325,11 +347,12 @@ def sandbox_config(scratch_dir: str, checkout_dir: str | None = None) -> dict[st
     }
 
 
-def _create_session_files(cwd: str, urls: dict[str, str] | None, interactive: bool) -> tuple[str, str, dict[str, str], list[str]]:
+def _create_session_files(cwd: str, urls: dict[str, str] | None, interactive: bool,
+                          extra: dict[str, str] | None = None) -> tuple[str, str, dict[str, str], list[str]]:
     status = availability()
     if not status["available"]:
         raise SandboxError(status["reason"] or "QA sandbox is unavailable.")
-    scratch_dir = os.path.realpath(tempfile.mkdtemp(prefix="orc-qa-sbx-"))
+    scratch_dir = os.path.realpath(tempfile.mkdtemp(prefix="orc-qa-sbx-", dir=_scratch_parent()))
     paths = [scratch_dir]
     try:
         os.makedirs(os.path.join(scratch_dir, ".config"), exist_ok=True)
@@ -338,7 +361,7 @@ def _create_session_files(cwd: str, urls: dict[str, str] | None, interactive: bo
         paths.append(cfg_path)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             json.dump(sandbox_config(scratch_dir, cwd), handle)
-        env = scrubbed_env(scratch_dir, urls=urls, interactive=interactive, checkout_dir=cwd)
+        env = scrubbed_env(scratch_dir, urls=urls, interactive=interactive, checkout_dir=cwd, extra=extra)
     except BaseException:
         cleanup_paths(paths)
         raise
@@ -349,11 +372,12 @@ def prepare_run(
     command: str,
     cwd: str,
     urls: dict[str, str] | None = None,
+    extra: dict[str, str] | None = None,
 ) -> tuple[list[str], dict[str, str], list[str]]:
     """Prepare ``(argv, env, cleanup_paths)`` to run a one-shot sandboxed command."""
     node = find_node()
     bundle = bundle_path()
-    _, cfg_path, env, paths = _create_session_files(cwd, urls, interactive=False)
+    _, cfg_path, env, paths = _create_session_files(cwd, urls, interactive=False, extra=extra)
     if not node or not os.path.isfile(bundle):
         cleanup_paths(paths)
         raise SandboxError("QA sandbox runtime is unavailable.")
@@ -390,12 +414,13 @@ def _close_entry(entry: tuple[run_terminal.Shell, list[str]]) -> None:
         cleanup_paths(paths)
 
 
-def _start_terminal(cwd: str, urls: dict[str, str] | None, *, on_exit=None) -> tuple[run_terminal.Shell, list[str]]:
+def _start_terminal(cwd: str, urls: dict[str, str] | None, *, on_exit=None,
+                    extra: dict[str, str] | None = None) -> tuple[run_terminal.Shell, list[str]]:
     if not cwd or not os.path.isdir(cwd):
         raise SandboxError("This run's checkout is not on this computer.")
     node = find_node()
     bundle = bundle_path()
-    _, cfg_path, env, paths = _create_session_files(cwd, urls, interactive=True)
+    _, cfg_path, env, paths = _create_session_files(cwd, urls, interactive=True, extra=extra)
     if not node or not os.path.isfile(bundle):
         cleanup_paths(paths)
         raise SandboxError("QA sandbox runtime is unavailable.")
@@ -408,13 +433,14 @@ def _start_terminal(cwd: str, urls: dict[str, str] | None, *, on_exit=None) -> t
 
 
 @contextlib.contextmanager
-def terminal_tab(run_id: str, tab_id: str, cwd: str, urls: dict[str, str] | None = None):
+def terminal_tab(run_id: str, tab_id: str, cwd: str, urls: dict[str, str] | None = None,
+                 extra: dict[str, str] | None = None):
     """Own one sandboxed shell for the lifetime of a tab's WebSocket."""
     key = (run_id, tab_id)
     with _shells_lock:
         if key in _tab_sessions:
             raise SandboxError("This QA terminal tab is already connected.")
-        entry = _tab_sessions[key] = _start_terminal(cwd, urls)
+        entry = _tab_sessions[key] = _start_terminal(cwd, urls, extra=extra)
     try:
         yield entry[0]
     finally:

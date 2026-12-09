@@ -58,3 +58,6 @@
 .footer-drag-ghost::before { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; box-shadow: var(--float-shadow); }
 .footer-drag-ghost .footer-caption { font-size: 11px; font-weight: 500; line-height: 12px; letter-spacing: 0.01em; white-space: nowrap; }
 [data-footer-dragging], [data-footer-dragging] * { cursor: grabbing !important; }
+
+/* The footer's Servers key keeps its width in a narrow sidebar. */
+#servers-btn { flex-shrink: 0; }

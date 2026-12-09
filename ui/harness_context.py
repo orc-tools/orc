@@ -11,6 +11,7 @@ import claude_permissions
 import code_ownership
 import delegation_policy
 import harnesses
+import local_review
 import orc_context
 import orchestration_launch
 import power_mode
@@ -144,7 +145,8 @@ def turn_policy(meta, *, run_dir=None, config_dir=None):
              power_mode.hook_context(meta.get("runId") if isinstance(meta, dict) else None, meta),
              chat_settings.hook_context(meta),
              "" if unplaced else project_settings.deploy_command_hook_context(meta, cfg),
-             project_settings.pr_push_hook_context(meta, cfg)]
+             project_settings.pr_push_hook_context(meta, cfg),
+             local_review.round_context(meta, run_dir)]
     return "\n\n".join(part for part in parts if part) + agent_browser.hook_context(meta)
 
 
@@ -187,7 +189,11 @@ HEADLESS = ("This run is headless: every turn is a non-interactive process with 
             "`%s/<helper> ...`. A `cd <dir> &&` before it and `2>&1` are fine. A pipe, a `>` "
             "redirect, a `VAR=` prefix or a helper path held in a shell variable "
             "no longer matches the rules that let auto mode run Orc's helpers, so the call may "
-            "be denied. Write files with a helper's own `--out` flag or your file tools instead."
+            "be denied. Write files with a helper's own `--out` flag or your file tools instead.\n\n"
+            "On macOS, never run broad `find` scans over `$HOME`, `~/Library/Containers`, or "
+            "`~/Library/Group Containers`: macOS attributes them to Orc and pops up repeated "
+            "\"access data from other apps\" permission dialogs. Search specific project directories "
+            "or use read-only commands such as `/usr/bin/log show` instead."
             % (skill_commands.SKILLS, claude_permissions.preferred_bin(ROOT)))
 
 

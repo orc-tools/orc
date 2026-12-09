@@ -58,12 +58,12 @@ def launch_probe(serve, **options):
     return process, 'http://127.0.0.1:%d/' % port
 
 
-def server_from_fd(fd, handler):
+def server_from_fd(fd, handler, server_class=ThreadingHTTPServer):
     """Start the HTTP server on the loopback socket supplied by launch_probe."""
     listener = socket.socket(fileno=fd)
     listener.set_inheritable(False)
     address = listener.getsockname()
-    server = ThreadingHTTPServer(address, handler, bind_and_activate=False)
+    server = server_class(address, handler, bind_and_activate=False)
     server.socket.close()
     server.socket = listener
     server.server_name = socket.getfqdn(address[0])

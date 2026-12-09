@@ -13,8 +13,7 @@ Follow how it says to start or reach the app, run its health check before
 driving flows, sign in or seed state, drive flows (`orc-agent-browser`, CLI,
 HTTP, or MCP), capture proof, and clean up.
 
-Never drive a live production service or shared user instance. Use a
-disposable fixture or worktree instance rather than live user data.
+Never drive a live service or shared instance: use a disposable fixture.
 
 ## 2. Exercise the real boundary (happy path + 1–3 edge cases)
 
@@ -60,10 +59,10 @@ isolated changes.
 
 Report every check with `orc-check`; the user watches the list in Chat and
 beside the PR at Ship. Commit first, then run each command check through
-`orc-check run`, which runs it and records pass or fail from its exit code:
+`orc-check run`, which records pass or fail from its exit code:
 
 ```bash
-orc-check run tests --run-dir "$RUN_DIR" --label "Targeted tests" -- bin/test --changed
+orc-check run tests --run-dir "$RUN_DIR" --label "Targeted tests" -- bin/test --changed --reuse
 orc-check start live-flow --run-dir "$RUN_DIR" --label "Sign-in from a new device"
 orc-check pass live-flow --run-dir "$RUN_DIR" --detail "Stops at the security-key step"
 orc-check skip --run-dir "$RUN_DIR" --batch '[{"id": "blast-radius", "label": "Blast-radius check", "detail": "No shared boundary"}]'
@@ -72,9 +71,10 @@ orc-check skip --run-dir "$RUN_DIR" --batch '[{"id": "blast-radius", "label": "B
 - **What to report:** targeted tests, type checks and linters, each live flow,
   the edge cases as one row ("Edge cases (2)"), the blast-radius check, and
   screenshots (`--artifact shots/after/<label>.jpg` links one from the row).
-- **How:** `run` each command (`--cwd <dir>` to run it elsewhere). For a
-  check done by hand, `start` it, then `pass` or `fail` it. Record the checks
-  you leave out in one `skip --batch` call, each with why, never one call per lane.
+- **How:** `run` each command (`--cwd <dir>` elsewhere) as its final pass, never
+  raw first and then again, with the repository's reuse flag when it has one
+  (`bin/test --reuse`). Do a hand check with `start`, then `pass` or `fail`.
+  Record the checks you leave out in one `skip --batch` call, each with why, never one call per lane.
 - **Stay honest:** report only what you ran, and a failure as `fail`. No check
   holds Ship, so a tick that is not true gains nothing.
 - **Fix what you broke before Ship:** fix a failure your change caused, then

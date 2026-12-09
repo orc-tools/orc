@@ -27,13 +27,15 @@ function shortcutRowHtml(command) {
   </li>`;
 }
 
-export function shortcutSettingsHtml() {
+export function shortcutSettingsHtml({ tipsOn = true } = {}) {
   return `<div class="settings-card" id="shortcuts-card" data-settings-anchor="shortcuts">
     <fieldset class="settings-fieldset">
       <legend class="settings-label">Keyboard shortcuts</legend>
       <p class="settings-hint">Click a shortcut, then press the new keys. Press its default keys to restore it, Backspace to remove it, or Esc to cancel. Changes apply here and in Orc.app straight away.</p>
       <ul class="shortcut-list" aria-label="Keyboard shortcuts">${SHORTCUT_COMMANDS.map(shortcutRowHtml).join('')}</ul>
       <div class="shortcut-actions"><button type="button" id="shortcuts-reset-all" class="settings-btn-inline">Reset all shortcuts</button></div>
+      <orc-switch class="settings-check shortcut-tips-switch" id="set-shortcut-tips" name="set-shortcut-tips" label="Show “Did you know” tips" aria-describedby="hint-shortcut-tips" ${tipsOn ? 'checked' : ''}></orc-switch>
+      <p class="settings-hint" id="hint-shortcut-tips">Suggests a shortcut when you do something by mouse that has one. At most one a day; a dismissed tip never comes back.</p>
       <p id="shortcuts-status" class="settings-note" role="status" aria-live="polite"></p>
     </fieldset>
   </div>`;

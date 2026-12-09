@@ -304,6 +304,7 @@ def read_clean_main_history(root: Path, records_path: Path | None) -> tuple[dict
                     streaks[spec] = streaks.get(spec, 0) + 1
                     if streaks[spec] >= CLEAR_STREAK:
                         observed.pop(spec, None)
+    observed = {spec: entry for spec, entry in observed.items() if (root / spec).is_file()}
     return observed, streaks
 
 
@@ -701,7 +702,7 @@ def cmd_sync(args: argparse.Namespace, root: Path, common: Path | None) -> int:
     next_specs: list[dict] = []
 
     for spec, item in existing.items():
-        if spec not in observed and streaks.get(spec, 0) >= CLEAR_STREAK:
+        if not (root / spec).is_file() or (spec not in observed and streaks.get(spec, 0) >= CLEAR_STREAK):
             removed.append(spec)
             continue
         next_specs.append(item)

@@ -541,8 +541,9 @@ export function openRun(id, file, opts) {
   // Keep the header as a compact launch strip. Metadata and lifecycle
   // controls remain directly reachable from the selected run's settings cog.
   const links = [];
-  // A headless turn's outcome and background tasks go FIRST, then the badge
-  // pills (source link, PRs, linked runs). Anything new goes after those.
+  // Servers and QA go FIRST, then a headless turn's outcome and background
+  // tasks, then the badge pills (source link, PRs, linked runs). Anything new
+  // goes after those.
   const ticket = meta.linearTicket;
   // Frozen repository delivery is authoritative when present. The flattened
   // prUrls field remains a compatibility projection for older clients.
@@ -559,6 +560,26 @@ export function openRun(id, file, opts) {
   const meetingChip = meeting
     ? `<a href="#calendar" class="flashcard-meeting-chip" data-calendar-meeting="${esc(meeting.key)}" title="Show in Calendar">${esc([meeting.title, flashcardWhen(meeting, { short: true })].filter(Boolean).join(' · '))}</a>`
     : '';
+  // Servers always lead the row, with QA (or the run's HTML documents) beside
+  // them; the badge pills follow.
+  if (!answered) links.push(...appChipsHtml(run));
+  // A run that only made HTML documents, a plan run with standalone HTML
+  // pages, or an answered question with HTML artefacts in media/ offers them
+  // in place of QA.
+  const docs = runDocs(run);
+  if (docs.length) {
+    if (docPlace(run) === 'run') {
+      links.push(...docs.map(path => `<a class="qa-chip doc-chip" href="${esc(fileUrl(id, path))}" target="_blank" rel="noopener" data-run-id="${esc(id)}" data-open-doc="${esc(path)}" data-doc-place="run" title="Open ${esc(path)} in your browser">Open ${esc(path.split('/').pop())} ↗</a>`));
+    } else {
+      links.push(...docs.map(path => `<button type="button" class="qa-chip doc-chip" data-run-id="${esc(id)}" data-open-doc="${esc(path)}" title="Open ${esc(path)} in your default browser">Open ${esc(path.split('/').pop())} ↗</button>`));
+    }
+  } else if (!answered && qaAvailable(run)) {
+    // qa-launch.js opens the window; the href is where it lives.
+    links.push(`<a class="qa-chip" href="/qa/${encodeURIComponent(id)}" title="Walk through the QA steps in their own window">${QA_ICON}QA</a>`);
+  } else {
+    const prQa = pullRequestQa(run, runs);
+    if (prQa) links.push(`<a class="qa-chip" href="${esc(prQa.href)}" title="${esc(prQa.title)}">${QA_ICON}QA</a>`);
+  }
   if (header.session) {
     const session = header.session;
     if (session.outcome) {
@@ -580,25 +601,6 @@ export function openRun(id, file, opts) {
     const { url, name, agent } = meta.threadLink;
     const label = `${harnessMark(agent)?.[0] || 'Agent'} thread`;
     links.push(`<a class="harness-thread" href="${esc(url)}" target="_blank" rel="noopener" aria-label="${esc(name || label)}" title="${esc(name || label)}">${harnessMark(agent)?.[1] || ''}${esc(label)}</a>`);
-  }
-  // One chip per app the run's worktree serves, running or not, then MCP.
-  if (!answered) links.push(...appChipsHtml(run));
-  // A run that only made HTML documents, a plan run with standalone HTML
-  // pages, or an answered question with HTML artefacts in media/ offers them
-  // in place of QA.
-  const docs = runDocs(run);
-  if (docs.length) {
-    if (docPlace(run) === 'run') {
-      links.push(...docs.map(path => `<a class="qa-chip doc-chip" href="${esc(fileUrl(id, path))}" target="_blank" rel="noopener" data-run-id="${esc(id)}" data-open-doc="${esc(path)}" data-doc-place="run" title="Open ${esc(path)} in your browser">Open ${esc(path.split('/').pop())} ↗</a>`));
-    } else {
-      links.push(...docs.map(path => `<button type="button" class="qa-chip doc-chip" data-run-id="${esc(id)}" data-open-doc="${esc(path)}" title="Open ${esc(path)} in your default browser">Open ${esc(path.split('/').pop())} ↗</button>`));
-    }
-  } else if (!answered && qaAvailable(run)) {
-    // qa-launch.js opens the window; the href is where it lives.
-    links.push(`<a class="qa-chip" href="/qa/${encodeURIComponent(id)}" title="Walk through the QA steps in their own window">${QA_ICON}QA</a>`);
-  } else {
-    const prQa = pullRequestQa(run, runs);
-    if (prQa) links.push(`<a class="qa-chip" href="${esc(prQa.href)}" title="${esc(prQa.title)}">${QA_ICON}QA</a>`);
   }
   // An answered review keeps the PR it reviewed; its Slack and Notion stay hidden.
   for (const url of prUrls) {

@@ -14,7 +14,7 @@ self.addEventListener('fetch', event => {
   // A page from a run folder or checkout loads straight from the network: a
   // fetch from here would drop its Sec-Fetch-Dest, and Orc opens such a page
   // on its own files origin only for a page load it can see.
-  if (event.request.mode === 'navigate' && url.pathname.startsWith('/runs/')) return;
+  if (event.request.mode === 'navigate' && (url.pathname.startsWith('/runs/') || url.pathname.startsWith('/run-files/'))) return;
   if (event.request.mode === 'navigate') {
     event.respondWith(fetch(event.request).catch(async () => {
       const cached = await caches.match('/offline.html');

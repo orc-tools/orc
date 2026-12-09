@@ -1,8 +1,6 @@
-import { fileUrl, keepRecent, PR_BODY_RE } from './core.js';
+import { fileUrl, keepRecent } from './core.js';
 import { diffFiles, isClip, mediaKind, runFolderClips } from './chat-timeline.js';
 import { checkoutPathOnDisk } from './finder.js';
-import { resolvePrUrls } from './pr-badge.js';
-import { assetsOnlyInPrBody, getRememberedGithubPrBody, getRememberedLocalPrBody, isDiffImageAsset, onPrBodyChange, prBodyDiffImagePaths, rememberGithubPrBody, rememberLocalPrBody } from './pr-body-assets.js';
 
 // serve.py's media route: one changed file, with Range so a player can seek.
 // With `blob` it is the version git holds under that id, not the checkout's.
@@ -20,12 +18,9 @@ export const clipUrl = (runId, path, runFolder) => assetUrl(runId, { path, runFo
 // /diff-summary endpoint (falling back to diff.patch when mocked or absent).
 // The Assets tab and Pull request panel share what this caches.
 const RUN_PATCHES_MAX = 64;
-const PR_BODY_LOADS_MAX = 128;
 const RUN_SHOT_PAIRS_MAX = 64;
 const runPatches = new Map(); // runId -> { key, files, promise }
 const runPatchListeners = new Set();
-const prBodyLoads = new Map(); // `local:${runId}:${path}:${size}` | `github:${runId}:${url}` -> 'pending' | 'done'
-onPrBodyChange(runId => runPatchListeners.forEach(fn => fn(runId)));
 const patchEntryOf = run => (run?.files || []).find(file => file.path === 'diff.patch') || null;
 export const patchKey = run => {
   const patch = patchEntryOf(run);
@@ -86,38 +81,60 @@ export function runDiffFiles(run) {
   return null;
 }
 
-// What each mockup in shots/mockup/ was built into: shots/manifest.json's
-// `mockup` -> `after`, fetched once per manifest size like the patch.
-const runShotPairs = new Map(); // runId -> { key, pairs }
+// What shots/manifest.json records: each mockup -> after pair for runMockups,
+// plus normalized PR before/after entries for runPrShots, fetched once per
+// manifest size like the patch.
+const runShotManifests = new Map(); // runId -> { key, pairs, shots }
 const manifestKey = run => {
   const manifest = (run?.files || []).find(file => file.path === 'shots/manifest.json');
   return manifest ? `${run.id}:${manifest.size}` : null;
 };
 
-function mockupPairs(run) {
-  const key = manifestKey(run);
-  const known = runShotPairs.get(run.id);
-  if (known?.key === key) {
-    keepRecent(runShotPairs, run.id, known, RUN_SHOT_PAIRS_MAX);
-    return known.pairs;
-  }
-  const entry = { key, pairs: new Map() };
-  keepRecent(runShotPairs, run.id, entry, RUN_SHOT_PAIRS_MAX);
-  if (!key) return entry.pairs;
-  fetch(fileUrl(run.id, 'shots/manifest.json')).then(r => (r.ok ? r.json() : null)).catch(() => null).then(json => {
-    const shots = Array.isArray(json) ? json : json?.shots;
-    if (runShotPairs.get(run.id) !== entry || !Array.isArray(shots)) return;
-    for (const shot of shots) {
-      if (typeof shot?.mockup === 'string' && typeof shot.after === 'string') {
-        entry.pairs.set(`shots/${shot.mockup}`, { path: `shots/${shot.after}`, flow: shot.flow || '' });
-      }
-    }
-    if (entry.pairs.size) runPatchListeners.forEach(fn => fn(run.id));
-  });
-  return entry.pairs;
+const stem = path => path.split('/').pop().replace(/\.[^.]+$/, '');
+
+function shotRelPath(raw) {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
+  if (!cleaned) return null;
+  const rel = cleaned.startsWith('shots/') ? cleaned : `shots/${cleaned}`;
+  return mediaKind(rel) ? rel : null;
 }
 
-const stem = path => path.split('/').pop().replace(/\.[^.]+$/, '');
+function runShotManifest(run) {
+  const key = manifestKey(run);
+  const known = runShotManifests.get(run?.id);
+  if (known?.key === key) {
+    keepRecent(runShotManifests, run.id, known, RUN_SHOT_PAIRS_MAX);
+    return known;
+  }
+  const entry = { key, pairs: new Map(), shots: [] };
+  if (!run?.id) return entry;
+  keepRecent(runShotManifests, run.id, entry, RUN_SHOT_PAIRS_MAX);
+  if (!key) return entry;
+  fetch(fileUrl(run.id, 'shots/manifest.json')).then(r => (r.ok ? r.json() : null)).catch(() => null).then(json => {
+    const shots = Array.isArray(json) ? json : json?.shots;
+    if (runShotManifests.get(run.id) !== entry || !Array.isArray(shots)) return;
+    for (const shot of shots) {
+      if (!shot || typeof shot !== 'object') continue;
+      const afterPath = shotRelPath(shot.after);
+      if (!afterPath) continue;
+      const beforePath = shotRelPath(shot.before);
+      const mockupPath = shotRelPath(shot.mockup);
+      if (mockupPath) {
+        entry.pairs.set(mockupPath, { path: afterPath, flow: shot.flow || '' });
+      }
+      const label = [shot.flow, shot.label, shot.view].find(v => typeof v === 'string' && v.trim());
+      entry.shots.push({
+        afterPath,
+        beforePath,
+        mockupPath,
+        flow: (label || stem(afterPath)).trim(),
+      });
+    }
+    if (entry.pairs.size || entry.shots.length) runPatchListeners.forEach(fn => fn(run.id));
+  });
+  return entry;
+}
 
 const runMockups = run => {
   const own = (run?.files || [])
@@ -132,11 +149,33 @@ const runMockups = run => {
     else fromPlan.push({ path: mockup.picture, media: 'image', runFolder: true, mockup: true, planRun: plan.runId, page });
   }
   if (own.length) {
-    const pairs = mockupPairs(run);
+    const { pairs } = runShotManifest(run);
     own.forEach(asset => { asset.built = pairs.get(asset.path) || null; });
   }
   return [...own, ...fromPlan];
 };
+
+function runPrShots(run, mockupBuiltPaths) {
+  const { shots } = runShotManifest(run);
+  if (!shots.length) return [];
+  const runFiles = new Set((run?.files || []).map(file => file.path));
+  const result = [];
+  for (const shot of shots) {
+    if (!runFiles.has(shot.afterPath)) continue;
+    const hasBefore = Boolean(shot.beforePath && runFiles.has(shot.beforePath));
+    if (!hasBefore && mockupBuiltPaths.has(shot.afterPath)) continue;
+    result.push({
+      path: shot.afterPath,
+      media: mediaKind(shot.afterPath),
+      runFolder: true,
+      prShot: true,
+      flow: shot.flow || stem(shot.afterPath),
+      before: hasBefore ? { path: shot.beforePath, media: mediaKind(shot.beforePath) } : null,
+      after: { path: shot.afterPath, media: mediaKind(shot.afterPath) },
+    });
+  }
+  return result;
+}
 
 // The tab's state lives in one object: the module test reads every top-level
 // name as app-wide.
@@ -185,12 +224,17 @@ export function recordAssetMove(run, asset, to) {
   assetMoves.set(run.id, moves);
 }
 
+export const assetGroup = asset => (asset.prShot ? 'pr' : asset.mockup ? 'mockups' : asset.linked ? 'linked' : 'files');
+
 export const runAssets = run => {
   const known = runPatches.get(run?.id);
   const media = (known && known.key === patchKey(run) && known.files || []).filter(file => file.media);
+  const mockups = runMockups(run);
+  const mockupBuiltPaths = new Set(mockups.map(asset => asset.built?.path).filter(Boolean));
+  const prShots = runPrShots(run, mockupBuiltPaths);
   const linked = [...(assetsTab.linked.get(run?.id)?.values() || [])];
   const ordered = [...media.filter(file => !file.removed), ...runFolderClips(run?.files),
-    ...runMockups(run), ...media.filter(file => file.removed), ...linked];
+    ...prShots, ...mockups, ...media.filter(file => file.removed), ...linked];
   const byPath = new Map();
   for (const asset of ordered) {
     if (!byPath.has(asset.path)) byPath.set(asset.path, asset);
@@ -198,126 +242,10 @@ export const runAssets = run => {
   return movedAssets(run, [...byPath.values()]);
 };
 
-function prBodyFilesOf(run) {
-  return (run?.files || [])
-    .filter(file => file.path === 'pr-body.md' || PR_BODY_RE.test(file.path))
-    .sort((a, b) => (a.path === 'pr-body.md' ? -1 : b.path === 'pr-body.md' ? 1 : a.path.localeCompare(b.path)));
-}
-
-function repoBasename(path) {
-  if (typeof path !== 'string' || !path.trim()) return '';
-  return path.trim().replace(/[\\/]+$/, '').split(/[\\/]/).pop() || '';
-}
-
-function prBodyAssetState(run) {
-  const localFiles = prBodyFilesOf(run);
-  const { urls, groupedPrs } = resolvePrUrls(run?.meta);
-  if (!localFiles.length && !urls.length) return { pendingLocal: false, images: null };
-
-  let pendingLocal = false;
-  const localEntries = [];
-  for (const file of localFiles) {
-    const size = file.size ?? null;
-    const known = getRememberedLocalPrBody(run.id, file.path);
-    const needsFetch = !known || (size !== known.fetchedSize && size !== known.editedSize);
-    if (needsFetch) {
-      const key = `local:${run.id}:${file.path}:${size}`;
-      const state = prBodyLoads.get(key);
-      if (!state) {
-        keepRecent(prBodyLoads, key, 'pending', PR_BODY_LOADS_MAX);
-        fetch(fileUrl(run.id, file.path)).then(r => (r.ok ? r.text() : null)).catch(() => null).then(text => {
-          keepRecent(prBodyLoads, key, 'done', PR_BODY_LOADS_MAX);
-          if (text !== null) rememberLocalPrBody(run.id, file.path, text, size);
-          else runPatchListeners.forEach(fn => fn(run.id));
-        });
-        pendingLocal = true;
-      } else if (state === 'pending') {
-        pendingLocal = true;
-      }
-    }
-    if (known) localEntries.push(known);
-  }
-
-  const githubEntries = [];
-  for (const url of urls) {
-    const known = getRememberedGithubPrBody(run.id, url);
-    if (!known) {
-      const key = `github:${run.id}:${url}`;
-      if (!prBodyLoads.has(key)) {
-        keepRecent(prBodyLoads, key, 'pending', PR_BODY_LOADS_MAX);
-        fetch(`/api/runs/${encodeURIComponent(run.id)}/pull-request?${new URLSearchParams({ url })}`)
-          .then(r => (r.ok ? r.json().catch(() => null) : null))
-          .catch(() => null)
-          .then(data => {
-            keepRecent(prBodyLoads, key, 'done', PR_BODY_LOADS_MAX);
-            if (data) rememberGithubPrBody(run.id, url, data);
-            else runPatchListeners.forEach(fn => fn(run.id));
-          });
-      }
-    } else {
-      githubEntries.push(known);
-    }
-  }
-
-  let activeTexts;
-  if (urls.length > 0 && githubEntries.length === urls.length) {
-    activeTexts = githubEntries.map(entry => entry.body);
-  } else if (urls.length > 0 && githubEntries.length > 0) {
-    activeTexts = [...githubEntries.map(entry => entry.body), ...localEntries.map(entry => entry.text)];
-  } else {
-    if (pendingLocal && !localEntries.length) return { pendingLocal: true, images: null };
-    activeTexts = localEntries.map(entry => entry.text);
-  }
-
-  const repos = [];
-  for (const entry of githubEntries) {
-    if (entry.repository) repos.push(entry.repository);
-  }
-  const branches = [
-    run?.meta?.branch,
-    ...groupedPrs.map(group => group.branch),
-    ...githubEntries.flatMap(entry => [entry.headBranch, entry.baseBranch]),
-  ].filter(Boolean);
-  const repoPaths = [
-    run?.meta?.worktree?.path,
-    run?.meta?.repoPath,
-    run?.meta?.mainRepoPath,
-    ...(Array.isArray(run?.meta?.repositories)
-      ? run.meta.repositories.flatMap(repo => [repo?.worktree?.path, repo?.repoPath, repo?.mainRepoPath])
-      : []),
-  ].filter(Boolean);
-  const repoNames = [
-    repoBasename(run?.meta?.mainRepoPath),
-    repoBasename(run?.meta?.repoPath),
-    ...(Array.isArray(run?.meta?.repositories)
-      ? run.meta.repositories.flatMap(repo => [repoBasename(repo?.mainRepoPath), repoBasename(repo?.repoPath)])
-      : []),
-  ].filter(Boolean);
-
-  const images = new Set();
-  for (const text of activeTexts) {
-    for (const path of prBodyDiffImagePaths(text, { prUrls: urls, repos, branches, repoPaths, repoNames })) {
-      images.add(path);
-    }
-  }
-  return { pendingLocal: false, images };
-}
-
 export function hasAssets(run, { playableOnly = false } = {}) {
   const assets = runAssets(run);
   if (playableOnly) return assets.some(asset => (isClip(asset) && !asset.removed) || (assetsTab.forcedOpen.has(run?.id) && asset.linked));
-  if (!assets.length) return false;
-  if (assetsTab.forcedOpen.has(run?.id)) return true;
-  if (!assets.every(isDiffImageAsset)) return true;
-  const { pendingLocal, images } = prBodyAssetState(run);
-  if (pendingLocal) return false;
-  return !assetsOnlyInPrBody(assets, images);
-}
-
-// How many rows the Assets tab lists for a run, 0 while the tab is hidden,
-// so a button that opens the tab names the same number.
-export function assetCount(run) {
-  return hasAssets(run) ? runAssets(run).length : 0;
+  return assets.length > 0;
 }
 
 const ASSET_ICON = (body, size = 16) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;

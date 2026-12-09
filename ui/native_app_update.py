@@ -89,6 +89,18 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).digest()
 
 
+def stop_viewer(release_root):
+    launcher = release_root / "bin/orc-ui"
+    if not launcher.is_file() or not os.access(launcher, os.X_OK):
+        return
+    try:
+        subprocess.run([str(launcher), "stop"], check=False,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
 def reconcile(runtime, restart=False):
     promoted = (runtime / "current/Orc.app/Contents/MacOS/Orc").resolve(strict=True)
     expected = digest(promoted)
@@ -127,6 +139,10 @@ def reconcile(runtime, restart=False):
         if time.monotonic() >= deadline:
             raise TimeoutError("old Orc.app did not exit")
         time.sleep(0.1)
+    # Stop the viewer before opening the replacement Orc.app so the new app
+    # starts serve.py itself and macOS TCC attributes the viewer and its
+    # headless agents to the live app rather than the exited release.
+    stop_viewer(promoted.parents[3])
     # Opening before exit would trigger Orc's single-instance guard and keep
     # the old binary. An automatic install passes -g so a merge never steals
     # focus; a hand-run install brings the fresh app forward.

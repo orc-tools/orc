@@ -37,12 +37,13 @@ import { activateIntegrations, deactivateIntegrations, integrationsPanelHtml, wr
 import {
   SETTINGS_TABS_SAVING_THEMSELVES, SETTINGS_TABS_WITHOUT_CONFIG, settingsTabViewPanelsHtml, syncSettingsTabView,
   setSettingsDeferredData, settingsDeferredData, settingsPanelHtml, settingsTabFromHash, settingsTabsHtml,
-  wireSettingsTabs, projBoolFields, RETIRED_PROJECT_KEYS, SHIP_ACTIONS, defaultShipAction, devServerSetupUnused,
-  projectShipOverride, ringDevServerSetup, shipActionLabel, shipDefaultCardHtml, SHIP_ACTION_SETTINGS_HASH,
+  wireSettingsTabs, projBoolFields, RETIRED_PROJECT_KEYS, defaultShipAction, devServerSetupUnused,
+  MERGE_TO_BRANCH, PROJECT_SHIP_ACTIONS, projectMergeBranchMode, projectMergeBranchRecent, projectShipChoice,
+  ringDevServerSetup, shipActionLabel, shipDefaultCardHtml, SHIP_ACTION_SETTINGS_HASH,
   branchExample, writeDefaultShipAction, writeOfferOtherShipActions, writeOfferShipWhenDone,
   writePrPushAction, writeProjectShipAction, RUNS_AT_ONCE_OPTIONS, projectRunsAtOnce, writeProjectRunsAtOnce,
   projectGeneratedFiles, writeProjectGeneratedFiles, generatedFileRuleRowHtml, projectDeployCommand,
-  writeProjectDeployCommand, flushSettingsSave, focusSettingsHeading, keepDevServerSetupInView,
+  writeProjectDeployCommand, projectMergeBranch, writeProjectMergeBranch, flushSettingsSave, focusSettingsHeading, keepDevServerSetupInView,
   mergedRepoEntry, projectDeleteBlockersHtml, projectDeleteCountsHtml, projectFieldChecked, projectIndexRowHtml,
   busiestProjectRuns, sortSettingsProjects, projectKeyFromSettingsHash, projectName, projectOrderFromConfigPayload,
   projectSearchMatches, revealSettingsAnchor, scheduleSettingsSave, setSettingsData, setSettingsDirty,
@@ -135,7 +136,8 @@ function projectDetailControlsHtml(p, repos, defaultAction, defaultInstructions 
         <p class="settings-hint" id="hint-proj-${esc(harness.id)}">${esc(harness.projectSettings.hint)}</p>
       </div>`).join('');
   // A count saved by hand above the menu's choices stays selectable.
-  const shipOverride = projectShipOverride(entry);
+  const shipOverride = projectShipChoice(entry);
+  const toBranch = shipOverride === MERGE_TO_BRANCH;
   const instructions = typeof entry.prBodyInstructions === 'string' && entry.prBodyInstructions.trim()
     ? entry.prBodyInstructions : defaultInstructions;
   const runsAtOnce = projectRunsAtOnce(entry);
@@ -161,11 +163,12 @@ function projectDetailControlsHtml(p, repos, defaultAction, defaultInstructions 
       <div class="settings-field">
         <orc-select id="proj-ship-action" name="proj-ship-action" data-proj-ship-action label="Ship action">
           <option value="" ${shipOverride ? '' : 'selected'}>Use the default (${esc(shipActionLabel(defaultAction))})</option>
-          ${SHIP_ACTIONS.map(action => `<option value="${action.value}" ${shipOverride === action.value ? 'selected' : ''}>${esc(action.label)}</option>`).join('')}
+          ${PROJECT_SHIP_ACTIONS.map(action => `<option value="${action.value}" ${shipOverride === action.value ? 'selected' : ''}>${esc(action.label)}</option>`).join('')}
         </orc-select>
       </div>
-      <p class="settings-hint">The button a finished run leads with. The menu beside it offers the other actions for one run. Merge and push also pushes the default branch to origin. Yeet it does the same, then settles the run. The run’s worktree is removed once it is merged or its PR is open. <a href="${SHIP_ACTION_SETTINGS_HASH}">Change the default</a></p>
+      <p class="settings-hint">The button a finished run leads with. The menu beside it offers the other actions for one run. Merge and push also pushes the branch it merged into to origin. Yeet it does the same, then settles the run. Merge to branch merges into the branch below and keeps the last one you used. The run’s worktree is removed once it is merged or its PR is open. <a href="${SHIP_ACTION_SETTINGS_HASH}">Change the default</a></p>
       <p class="settings-hint">Agents treat this project’s code as their own unless it ships by Open PR. They merge repeated code and fix related problems as they work. With Open PR they keep to the request.</p>
+      ${projectMergeBranchFieldHtml(entry, toBranch)}
       <div class="settings-field">
         <label class="settings-label" for="proj-pr-body-instructions">Pull request description instructions</label>
         <textarea id="proj-pr-body-instructions" name="prBodyInstructions" rows="6" aria-describedby="hint-proj-pr-body"
@@ -360,6 +363,30 @@ function wireProjectDevServer(project, markDirty) {
     markDirty({ currentTarget: button });
   });
   loadProjectCommandSuggestions(project);
+}
+
+// The project's merge branch. With Merge to branch it reads Merge into and
+// gains the recent branches and Ask which branch every time.
+const MERGE_BRANCH_HINT = 'The branch this project’s runs start from and merge back into, and the one its PRs target. Leave it empty for the repository’s default branch. A run can pick another from its Ship menu.';
+const MERGE_INTO_HINT = 'Runs start from this branch, merge back into it and open their PRs against it. Picking another on a run’s Ship menu merges that run there. With Ask every time, the Ship button opens a branch picker on the last branch picked, and that pick becomes this branch.';
+export function projectMergeBranchFieldHtml(entry, toBranch) {
+  const branch = projectMergeBranch(entry);
+  const recent = projectMergeBranchRecent(entry);
+  const chip = name => `<button type="button" class="proj-merge-chip" data-merge-branch-chip="${esc(name)}" aria-pressed="${name === branch}" translate="no">${esc(name)}</button>`;
+  return `<div class="settings-field proj-merge-branch">
+        <label class="settings-label" for="proj-merge-branch" data-merge-branch-label>${toBranch ? 'Merge into' : 'Merge branch'}</label>
+        <input id="proj-merge-branch" name="mergeBranch" data-proj-merge-branch type="text"
+               maxlength="200" autocomplete="off" spellcheck="false" translate="no"
+               aria-describedby="hint-proj-merge-branch" placeholder="The default branch"
+               value="${esc(branch)}">
+        <div class="proj-merge-more" data-merge-branch-more ${toBranch ? '' : 'hidden'}>
+          <div class="proj-merge-recent" role="group" aria-label="Recent branches" ${recent.length ? '' : 'hidden'}>
+            <span class="proj-merge-recent-title">Recent</span>${recent.map(chip).join('')}
+          </div>
+          <orc-checkbox id="proj-merge-branch-ask" name="proj-merge-branch-ask" data-proj-merge-branch-ask label="Ask which branch every time" ${projectMergeBranchMode(entry) === 'ask' ? 'checked' : ''}></orc-checkbox>
+        </div>
+        <p class="settings-hint" id="hint-proj-merge-branch">${toBranch ? MERGE_INTO_HINT : MERGE_BRANCH_HINT}</p>
+      </div>`;
 }
 
 function renderProjectSettingsForm(projectKey) {
@@ -630,7 +657,7 @@ export function renderSettingsForm({ focusPlugin = null } = {}) {
     ${sessionBackendCardHtml(ui, settingsData.headlessAvailable)}
     ${qaChatCardHtml(ui)}
     ${costCurrencyCardHtml(ui)}
-    ${shortcutSettingsHtml()}
+    ${shortcutSettingsHtml({ tipsOn: ui.shortcutTips !== false })}
     ${fileActionsSettingsHtml()}`)}
     ${settingsPanelHtml('projects', tab, `
     <div class="settings-card" data-settings-anchor="projects">
@@ -1293,6 +1320,37 @@ async function wireProjectVerification(project) {
   $('hint-proj-verify').hidden = !parts.hint;
 }
 
+// Picking Merge to branch shows its branch box; leaving it for another Ship
+// action clears the branch and keeps the recent ones. A recent chip fills the
+// box and saves.
+function wireProjectMergeBranch(markDirty) {
+  const select = document.querySelector('[data-proj-ship-action]');
+  const input = $('proj-merge-branch');
+  if (!select || !input) return;
+  const more = document.querySelector('[data-merge-branch-more]');
+  const label = document.querySelector('[data-merge-branch-label]');
+  const hint = $('hint-proj-merge-branch');
+  const chips = () => Array.from(document.querySelectorAll('[data-merge-branch-chip]'));
+  const syncChips = () => chips().forEach(chip =>
+    chip.setAttribute('aria-pressed', String(chip.dataset.mergeBranchChip === input.value.trim())));
+  let toBranch = select.value === MERGE_TO_BRANCH;
+  select.addEventListener('change', () => {
+    const now = select.value === MERGE_TO_BRANCH;
+    if (toBranch && !now) input.value = '';
+    toBranch = now;
+    if (more) more.hidden = !now;
+    if (label) label.textContent = now ? 'Merge into' : 'Merge branch';
+    if (hint) hint.textContent = now ? MERGE_INTO_HINT : MERGE_BRANCH_HINT;
+    syncChips();
+  });
+  input.addEventListener('input', syncChips);
+  chips().forEach(chip => chip.addEventListener('click', () => {
+    input.value = chip.dataset.mergeBranchChip;
+    syncChips();
+    markDirty({ currentTarget: input });
+  }));
+}
+
 function wireProjectSettingsEvents(project) {
   const body = $('settings-body');
   wireProjectVerification(project);
@@ -1302,6 +1360,7 @@ function wireProjectSettingsEvents(project) {
   // [data-settings-unsaved] fields feed a button instead of the config.
   body.querySelectorAll(':is(input, select, orc-select, orc-checkbox, orc-switch, orc-input, textarea):not([data-settings-unsaved])').forEach(control =>
     control.addEventListener(settingsControlNeedsDebounce(control) ? 'input' : 'change', markDirty));
+  wireProjectMergeBranch(markDirty);
   const genRulesList = $('proj-gen-rules');
   const genAddBtn = $('proj-gen-add');
   if (genAddBtn && genRulesList) {
@@ -1343,7 +1402,7 @@ export function buildConfigFromForm() {
   delete cfg.ui.notifications;
   // Only the answer that differs from the default is persisted — same rule as
   // writeProjectBoolean() applies to the project booleans.
-  for (const [id, key, fallback] of [['set-sounds', 'sounds', true], ['set-offer-fast', 'offerFastMode', true], ['set-offer-permissions', 'offerPermissionSwitch', false], ['set-show-usage', 'showUsage', true], ['set-queue-builds', 'queueBuildsOnly', true], ['set-auto-update', 'autoUpdate', false]]) {
+  for (const [id, key, fallback] of [['set-sounds', 'sounds', true], ['set-offer-fast', 'offerFastMode', true], ['set-offer-permissions', 'offerPermissionSwitch', false], ['set-show-usage', 'showUsage', true], ['set-queue-builds', 'queueBuildsOnly', true], ['set-auto-update', 'autoUpdate', false], ['set-shortcut-tips', 'shortcutTips', true]]) {
     const control = $(id);
     if (!control) continue;
     if (control.checked === fallback) delete cfg.ui[key];
@@ -1438,7 +1497,10 @@ export function buildConfigFromForm() {
     });
     // Index rows must not overwrite detail-only settings.
     const shipActionField = row?.querySelector?.('[data-proj-ship-action]');
-    if (shipActionField) writeProjectShipAction(base, shipActionField.value);
+    if (shipActionField) {
+      writeProjectShipAction(base, shipActionField.value,
+        !!row.querySelector?.('[data-proj-merge-branch-ask]')?.checked);
+    }
     else if (p.added && !aliases.length && p.initialShipAction) {
       writeProjectShipAction(base, p.initialShipAction);
     }
@@ -1460,6 +1522,8 @@ export function buildConfigFromForm() {
     }
     const deployField = row?.querySelector?.('[data-proj-deploy-command]');
     if (deployField) writeProjectDeployCommand(base, deployField.value);
+    const mergeBranchField = row?.querySelector?.('[data-proj-merge-branch]');
+    if (mergeBranchField) writeProjectMergeBranch(base, mergeBranchField.value);
     const devServerToggle = row?.querySelector?.('[data-proj-dev-server-on]');
     if (devServerToggle) {
       writeProjectWorktreeServer(base, devServerValues(row, devServerToggle.checked));

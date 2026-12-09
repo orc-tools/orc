@@ -16,8 +16,9 @@ word. What a build is given from outside (meetings, approved entries) reaches
 it as data beside a request Orc words.
 
 A turn's process, prompt and output live in ``.state/<vault>/build/``, as a
-run's do in its ``.headless/``. ``pending.json`` names the build in flight
-and ``last.json`` how the last one ended.
+run's do in its ``.headless/``. ``pending.json`` names the build in flight,
+``last.json`` how the last one ended and ``queue.json`` what the user sent
+while it ran, which builds next.
 """
 from __future__ import annotations
 
@@ -66,6 +67,8 @@ UNWATCHED = _writes(*("**/*%s" % suffix for suffix in vault_store.NOTE_SUFFIXES)
 BUILD = "build"
 PENDING = "pending.json"
 LAST = "last.json"
+QUEUE = "queue.json"
+QUEUE_MAX = 10
 INSTRUCTIONS = "instructions.md"
 PROMPT_MAX = 8000
 REPLY_MAX = 2000
@@ -129,13 +132,13 @@ and Orc puts its own chat away.
 - The page talks to Orc through window.orcVault, which Orc adds to every page: orcVault.ask(text) sends what \
 the user typed, exactly as Orc's box would; orcVault.stop() stops a build; orcVault.onState(fn) calls fn at \
 once and after each change with {building, activity, turns, error}. turns is the conversation so far, oldest \
-first: each {asked, from, reply, failed, pending, at, attachments}, where attachments lists the files that ask \
-carried that Orc kept beside the page, by their place in page/ (such as attachments/photo.png), pending is the ask being built now and from names \
-an automation or approved entry that started it. Show error when it is not empty.
+first: each {asked, from, reply, failed, pending, queued, at, attachments}, where attachments lists the files that ask \
+carried that Orc kept beside the page, by their place in page/ (such as attachments/photo.png), pending is the ask being built now, queued is an ask \
+waiting to build once that one ends, and from names an automation or approved entry that started it. Show error when it is not empty.
 - Call orcVault.ask only from the user's own click or Enter key: Orc ignores an ask sent at any other time. \
 The frame blocks forms, so a <form> never submits: send from the button's click and the textarea's Enter \
-keydown instead. Keep the box always visible and easy to find, with a send button, and disable it while \
-building. Style it to suit the page. Never send anything on the user's behalf.
+keydown instead. Keep the box always visible and easy to find, with a send button, and keep it enabled while \
+building: what the user sends then waits and builds next, so show Stop beside send rather than in its place. Style it to suit the page. Never send anything on the user's behalf.
 
 Automations
 - The user can ask the page to rebuild itself, such as "fetch the relevant Notion docs every morning" or \
@@ -300,20 +303,41 @@ class Builder:
         """The turn's closing event, or {} when it never reported one."""
         return next((event for event in _events(_tail(self._log(slug, turn))) if event.get("type") == "result"), {})
 
+    def _queue(self, slug):
+        """What the user sent while a build ran, oldest first, and why the
+        next of it could not start, if it could not."""
+        queue = vault_store._read_json(self._dir(slug) / QUEUE)
+        queue = queue if isinstance(queue, dict) else {}
+        items = [item for item in queue.get("items") or []
+                 if isinstance(item, dict) and isinstance(item.get("id"), str) and isinstance(item.get("prompt"), str)]
+        return items, queue.get("error") if isinstance(queue.get("error"), str) else None
+
+    def _write_queue(self, run_dir, items, error=None):
+        if items:
+            vault_store._write_json(run_dir / QUEUE, {"items": items, **({"error": error} if error else {})})
+        else:
+            with contextlib.suppress(OSError):
+                (run_dir / QUEUE).unlink()
+
     def status(self, slug):
         """Whether the page is building and what it is doing, or how its
-        last build ended."""
-        self._settle(slug)
+        last build ended, with what waits to build next."""
+        self._advance(slug)
+        items, error = self._queue(slug)
+        queued = {"queue": [{key: item.get(key) for key in ("id", "prompt", "attachments", "at")} for item in items],
+                  "queueError": error}
         pending = vault_store._read_json(self._dir(slug) / PENDING)
         if pending:
             return {"state": "building", "activity": self._activity(slug, pending["turn"]),
-                    **{key: pending.get(key) for key in ("source", "title", "prompt", "startedAt", "attachments")}}
+                    **{key: pending.get(key) for key in ("source", "title", "prompt", "startedAt", "attachments")},
+                    **queued}
         last = vault_store._read_json(self._dir(slug) / LAST) or {}
         allowed = self.store.settings(slug)["tools"]
         return {"state": "idle", **{key: last.get(key) for key in (
                     "source", "title", "prompt", "reply", "outcome", "error", "endedAt")},
                 "changes": last.get("changes") or [],
-                "denied": [tool for tool in last.get("denied") or [] if tool not in allowed]}
+                "denied": [tool for tool in last.get("denied") or [] if tool not in allowed],
+                **queued}
 
     def building(self, slug):
         return self.status(slug)["state"] == "building"
@@ -419,44 +443,121 @@ class Builder:
             self._settle_held(slug)
             if vault_store._read_json(run_dir / PENDING):
                 raise vault_store.VaultError(409, "This page is still building. Stop it, or wait for it to finish.", "busy")
-            settings = self.store.settings(slug)
-            vault_store._write(run_dir / INSTRUCTIONS, INSTRUCTIONS_TEXT)
-            self.store.restore_automations(slug)
-            before = self.store.page(slug)["version"]
-            snapshot = self.store.snapshot_page(slug)
-            context = self._context(slug, settings, automation=automation, meeting=meeting, entries=entries)
-            if attached:
-                small = [os.path.basename(path) for path in attached
-                         if os.path.getsize(path) <= vault_store.PAGE_FILE_MAX_BYTES]
-                context += ("\nThe user attached %d file%s to this request, listed after it. They are in Orc's "
-                            "attachments folder, not this vault: read a picture at its path to see it. You cannot "
-                            "watch a video; you see its name. Answer about them as the request asks. Put one on the "
-                            "page only when the request asks for it: refer to it by its name under attachments/, "
-                            "such as attachments/%s, and when this build ends Orc copies each one the page refers "
-                            "to beside it. %s"
-                            % (len(attached), "" if len(attached) == 1 else "s", small[0] if small else "photo.png",
-                               "Only these are under 5 MB, the most a page file holds, so only these can go on the "
-                               "page: %s." % ", ".join(small) if small else
-                               "None is under 5 MB, the most a page file holds, so none can go on the page."))
-            text = orc_context.wrap(context, prompt + self._attachment_lines(attached))
-            env = headless_session.standalone_env(extra=claude_accounts.launch_env(
-                settings["account"] or claude_accounts.DEFAULT))
-            try:
-                state = self._start_turn(str(run_dir), agent="claude",
-                                         argv=self.argv(slug, settings, source == "you", reads=attached),
-                                         prompt=text, cwd=str(self.store.root / slug), env=env)
-            except (headless_session.HeadlessError, OSError) as error:
-                if snapshot:
-                    self.store.drop_snapshot(slug, snapshot)
-                if isinstance(error, headless_session.HeadlessBusy):
-                    raise vault_store.VaultError(409, "This page is still building. Stop it, or wait for it to finish.",
-                                                 "busy") from None
-                raise vault_store.VaultError(502, "Could not start the build: %s" % error, "spawn_failed") from None
-            vault_store._write_json(run_dir / PENDING, {
-                "turn": state["turn"], "source": source, "title": automation["title"] if automation else None,
-                "prompt": prompt, "startedAt": vault_store.now(), "snapshot": snapshot, "version": before,
-                **({"attachments": attached} if attached else {})})
+            self._start_held(slug, run_dir, prompt, attached, source=source, automation=automation,
+                             meeting=meeting, entries=entries)
         return self.status(slug)
+
+    def _start_held(self, slug, run_dir, prompt, attached, *, source, automation=None, meeting=None, entries=None):
+        """Start a build while holding the vault's lock, with nothing in flight."""
+        settings = self.store.settings(slug)
+        vault_store._write(run_dir / INSTRUCTIONS, INSTRUCTIONS_TEXT)
+        self.store.restore_automations(slug)
+        before = self.store.page(slug)["version"]
+        snapshot = self.store.snapshot_page(slug)
+        context = self._context(slug, settings, automation=automation, meeting=meeting, entries=entries)
+        if attached:
+            small = [os.path.basename(path) for path in attached
+                     if os.path.getsize(path) <= vault_store.PAGE_FILE_MAX_BYTES]
+            context += ("\nThe user attached %d file%s to this request, listed after it. They are in Orc's "
+                        "attachments folder, not this vault: read a picture at its path to see it. You cannot "
+                        "watch a video; you see its name. Answer about them as the request asks. Put one on the "
+                        "page only when the request asks for it: refer to it by its name under attachments/, "
+                        "such as attachments/%s, and when this build ends Orc copies each one the page refers "
+                        "to beside it. %s"
+                        % (len(attached), "" if len(attached) == 1 else "s", small[0] if small else "photo.png",
+                           "Only these are under 5 MB, the most a page file holds, so only these can go on the "
+                           "page: %s." % ", ".join(small) if small else
+                           "None is under 5 MB, the most a page file holds, so none can go on the page."))
+        text = orc_context.wrap(context, prompt + self._attachment_lines(attached))
+        env = headless_session.standalone_env(extra=claude_accounts.launch_env(
+            settings["account"] or claude_accounts.DEFAULT))
+        try:
+            state = self._start_turn(str(run_dir), agent="claude",
+                                     argv=self.argv(slug, settings, source == "you", reads=attached),
+                                     prompt=text, cwd=str(self.store.root / slug), env=env)
+        except (headless_session.HeadlessError, OSError) as error:
+            if snapshot:
+                self.store.drop_snapshot(slug, snapshot)
+            if isinstance(error, headless_session.HeadlessBusy):
+                raise vault_store.VaultError(409, "This page is still building. Stop it, or wait for it to finish.",
+                                             "busy") from None
+            raise vault_store.VaultError(502, "Could not start the build: %s" % error, "spawn_failed") from None
+        vault_store._write_json(run_dir / PENDING, {
+            "turn": state["turn"], "source": source, "title": automation["title"] if automation else None,
+            "prompt": prompt, "startedAt": vault_store.now(), "snapshot": snapshot, "version": before,
+            **({"attachments": attached} if attached else {})})
+
+    # ---------- What the user sends while it builds ----------
+
+    def ask(self, slug, prompt, attachments=None):
+        """The user's own ask: it builds now, or, while a build runs, waits
+        in the queue and builds as soon as that one ends."""
+        prompt = vault_store._text(prompt, "What to build", PROMPT_MAX).strip()
+        attached = self._attached(attachments)
+        with self._exclusive(slug) as run_dir:
+            self._settle_held(slug)
+            items, _error = self._queue(slug)
+            if len(items) >= QUEUE_MAX:
+                raise vault_store.VaultError(409, "%d messages are already waiting. Wait for the page to take some "
+                                                  "up, or remove one." % QUEUE_MAX, "queue_full")
+            if not items and not vault_store._read_json(run_dir / PENDING):
+                # Nothing ahead of it: it builds now, or says why it cannot.
+                self._start_held(slug, run_dir, prompt, attached, source="you")
+            else:
+                items.append({"id": uuid.uuid4().hex[:12], "prompt": prompt, "at": vault_store.now(),
+                              **({"attachments": attached} if attached else {})})
+                # A new ask is the user's word to try again after a start failed.
+                self._write_queue(run_dir, items)
+                self._drain_held(slug, run_dir)
+        return self.status(slug)
+
+    def unqueue(self, slug, identifier):
+        """Take one waiting message out of the queue and return it."""
+        with self._exclusive(slug) as run_dir:
+            items, error = self._queue(slug)
+            taken = next((item for item in items if item["id"] == identifier), None)
+            if taken is None:
+                raise vault_store.VaultError(404, "That message is no longer waiting: it may have started building.",
+                                             "not_queued")
+            self._write_queue(run_dir, [item for item in items if item is not taken], error)
+        return taken
+
+    def _advance(self, slug):
+        """Record a build that has ended, and start what waits for it."""
+        run_dir = self._dir(slug)
+        items, error = self._queue(slug)
+        if not vault_store._read_json(run_dir / PENDING) and not (items and not error):
+            return
+        with self._exclusive(slug):
+            self._settle_held(slug)
+            self._drain_held(slug, run_dir)
+
+    def _drain_held(self, slug, run_dir):
+        """Start one build of what waits in the queue, oldest first, as much
+        of it as one ask holds, once nothing is building."""
+        items, error = self._queue(slug)
+        if not items or error or vault_store._read_json(run_dir / PENDING):
+            return
+        taken, size, files = [], -2, []
+        for item in items:
+            more = [path for path in item.get("attachments") or [] if path not in files]
+            if taken and (size + 2 + len(item["prompt"]) > PROMPT_MAX
+                          or len(files) + len(more) > vault_store.ATTACHMENTS_MAX):
+                break
+            taken.append(item)
+            size += 2 + len(item["prompt"])
+            files += more
+        # A staged file can be cleared away while it waits; the rest still go.
+        files = [path for path in files if staged_images.attachable(str(self.store.config_dir), path)[1] is None]
+        prompt = "\n\n".join(item["prompt"] for item in taken)
+        try:
+            self._start_held(slug, run_dir, prompt, files, source="you")
+        except vault_store.VaultError as failed:
+            # Held until the user sends again or removes it, so a start that
+            # fails is not tried again on every look.
+            self._write_queue(run_dir, items, str(failed))
+            return
+        self._write_queue(run_dir, items[len(taken):])
 
     def stop(self, slug):
         run_dir = self._dir(slug)
@@ -464,15 +565,9 @@ class Builder:
             headless_session.interrupt(str(run_dir))
         return self.status(slug)
 
-    def _settle(self, slug):
+    def _settle_held(self, slug):
         """Record a build that has ended: its reply, the tools it was
         refused and what it changed in the page's automations."""
-        if not vault_store._read_json(self._dir(slug) / PENDING):
-            return
-        with self._exclusive(slug):
-            self._settle_held(slug)
-
-    def _settle_held(self, slug):
         run_dir = self._dir(slug)
         pending = vault_store._read_json(run_dir / PENDING)
         if not pending:

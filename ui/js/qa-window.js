@@ -11,7 +11,7 @@ import { copyPageImage } from './qa-browser-capture.js';
 
 import { compactSetupNotice, createServerSetup, openServerSetup, queueAgentDevServerSetup } from './qa-dev-server.js';
 import { mountGreg } from './qa-greg.js';
-import { buttonsFor, loadPageScripts, qaBrowserPlugins } from './qa-plugins.js';
+import { buttonsFor, loadPageScripts, qaBrowserPlugins, qaWindowPlugins } from './qa-plugins.js';
 import { createQaFixTerminal, getQaTerminal, resetQaTerminal } from './qa-terminal.js';
 import { installTextStageLinks } from './text-stage.js';
 
@@ -34,6 +34,8 @@ const state = {
   busy: new Set(),     // controls waiting on a POST
   nativeState: null,   // last {type: "state"} from the native browser
   pluginOpen: new Set(), // "plugin/button" whose panel is open in the page
+  linkPicking: false,  // Link a run's picker is open
+  linkedStarted: null, // linked run id this window started, once per open
 };
 
 let seq = 0;
@@ -166,7 +168,8 @@ function schedulePoll() {
   if (state.missing) return;
   const data = state.data;
   const fast = !data || data.writing || typing() || anyRunning()
-    || data.app?.state === 'starting' || data.main?.state === 'starting';
+    || data.app?.state === 'starting' || data.main?.state === 'starting' || data.linked?.state === 'starting'
+    || (data.linkedApps || []).some(app => app.state === 'starting');
   pollTimer = setTimeout(load, fast ? 2000 : 10000);
 }
 
@@ -251,6 +254,23 @@ root.addEventListener('click', event => {
   syncViewport();
 });
 
+// Opening QA starts the linked run's server, once per run per window; the
+// server waits for this branch's app to have an address.
+function startLinked(data) {
+  const linked = data.linked;
+  if (!linked || state.linkedStarted === linked.runId) return;
+  state.linkedStarted = linked.runId;
+  if (linked.state === 'stopped' && linked.canStart) act({ action: 'linked', do: 'start' }, 'linked');
+}
+
+// Closing QA stops the linked server it started. orc-devd's apps stay up.
+addEventListener('pagehide', event => {
+  if (event.persisted || !state.linkedStarted || !state.data?.linked) return;
+  if (!['running', 'starting'].includes(state.data.linked.state)) return;
+  navigator.sendBeacon?.(`/runs/${encodeURIComponent(runId)}/qa`,
+    new Blob([JSON.stringify({ action: 'linked', do: 'stop' })], { type: 'application/json' }));
+});
+
 let lastJson = null;
 function apply(data) {
   const json = JSON.stringify(data);
@@ -262,6 +282,7 @@ function apply(data) {
   state.missing = false;
   state.loadError = null;
   if (before) announceChanges(before, data);
+  startLinked(data);
   pickCurrent();
   if (state.editing && state.editing.stepId !== state.current) state.editing = null;
   render();
@@ -551,33 +572,111 @@ function startLabel(app, restart = false) {
   return restart ? 'Restart' : 'Start';
 }
 
-function appRow(app) {
+// One app's row. With linked pull requests' apps beside it, each row leads
+// with its app's name (`name`) and the state moves into the value column.
+// `target` is what its Start and Restart act on: `pr`, or a linked app's id.
+function appRow(app, target = 'pr', name = null) {
   if (!app) return '';
-  const where = 'app:pr';
+  const where = 'app:' + target;
   const busy = state.busy.has(where);
   const host = hostOf(app.url);
+  const button = (doing, text) => `<button type="button" class="qa-link" data-act="app" data-target="${escapeHtml(target)}" data-do="${doing}"${name ? ` aria-label="${escapeHtml(`${text} ${name}`)}"` : ''}${busy ? ' disabled' : ''}>${text}</button>`;
   let dot = 'muted';
   let label = { recreate: 'Worktree removed', setup: 'Not checked out' }[app.startAction] || 'Stopped';
-  let link = app.canStart ? `<button type="button" class="qa-link" data-act="app" data-target="pr" data-do="start"${busy ? ' disabled' : ''}>${startLabel(app)}</button>` : '';
+  let link = app.canStart ? button('start', startLabel(app)) : '';
   if (app.state === 'none' && !app.canStart) {
-    return `<div class="qa-status qa-status-wide"><span class="qa-dot muted"></span><b>Orc can't start this ${isReview() ? "PR's" : "run's"} app</b></div>
+    const whose = name ? `${escapeHtml(name)}'s` : `this ${isReview() ? "PR's" : "run's"}`;
+    return `<div class="qa-status qa-status-wide"><span class="qa-dot muted"></span><b>Orc can't start ${whose} app</b></div>
       ${blockedNote(app.blocked, true)}`;
   }
   if (app.state === 'running') {
     dot = 'green'; label = 'Running';
-    link = `<button type="button" class="qa-link" data-act="app" data-target="pr" data-do="restart"${busy ? ' disabled' : ''}>Restart</button>`;
+    link = button('restart', 'Restart');
   } else if (app.state === 'starting') {
     dot = 'orange'; label = 'Starting…'; link = '';
   } else if (app.state === 'error') {
     dot = 'red'; label = 'Failed';
-    if (app.canStart) link = `<button type="button" class="qa-link" data-act="app" data-target="pr" data-do="restart"${busy ? ' disabled' : ''}>${startLabel(app, true)}</button>`;
+    if (app.canStart) link = button('restart', startLabel(app, true));
   }
   // A stopped app's card in the pane has the whole story; the rail keeps one line.
   const stopped = app.state !== 'running' ? stoppedProblem(app) : null;
   if (stopped) { dot = 'red'; label = 'Setup stopped'; }
   const error = state.errors[where] || (stopped ? stoppedSummary(stopped) : app.state === 'error' ? app.error : null);
-  return `<div class="qa-status"><span class="qa-dot ${dot}"></span><b>${label}</b>${host ? `<span class="qa-val mono" title="${escapeHtml(host)}">${escapeHtml(host)}</span>` : ''}${link}</div>
+  const value = name ? [label, host].filter(Boolean).join(' · ') : host;
+  const lead = name ? (app.pr ? `<a href="${escapeHtml(app.pr)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(app.title || '')}">${escapeHtml(name)}</a>` : escapeHtml(name)) : label;
+  return `<div class="qa-status"><span class="qa-dot ${dot}"></span><b>${lead}</b>${value ? `<span class="qa-val${name ? '' : ' mono'}" title="${escapeHtml(value)}">${escapeHtml(value)}</span>` : ''}${link}</div>
     ${error ? `<div class="qa-error">${escapeHtml(error)}</div>` : ''}${stopped ? '' : problemLines(app)}`;
+}
+
+// The reviewed app, then each linked pull request's app Start review brought up.
+function appRows(data) {
+  const linked = data.linkedApps || [];
+  if (!linked.length) return appRow(data.app);
+  return appRow(data.app, 'pr', data.app?.label || 'This PR') + linked.map(app => appRow(app, app.id, app.label)).join('');
+}
+
+// The run this QA tests with, such as the local MCP server that reads this
+// branch's app: its name as a picker of the plan's other runs, its server's
+// row, and the variable that points it at this branch. With no run linked,
+// Link a run opens the same picker over the open runs.
+function linkedName(item) {
+  const name = item.part ? `${item.title}, part ${item.part}` : item.title;
+  const pr = item.pr ? `${item.pr.repo}#${item.pr.number}` : item.project;
+  return `<span class="qa-linked-name">${escapeHtml(name)}</span>${pr ? `<span class="qa-linked-pr mono">${escapeHtml(pr)}</span>` : ''}`;
+}
+
+function linkedOptionText(item) {
+  if (item.part) return `Part ${item.part}${item.pr ? ` · #${item.pr.number}` : ''}${item.top ? ' · top of stack, has all' : ''}`;
+  return `${item.title}${item.project ? ` · ${item.project}` : ''}`;
+}
+
+function linkedPicker(options, linked) {
+  const busy = state.busy.has('linked');
+  const choices = options.map(item => `<option value="${escapeHtml(item.runId)}"${item.runId === linked?.runId ? ' selected' : ''}>${escapeHtml(linkedOptionText(item))}</option>`).join('');
+  const placeholder = linked ? '' : '<option value="" selected disabled>Pick a run…</option>';
+  return `<label class="qa-linked-pick${busy ? ' busy' : ''}">${linked ? linkedName(linked) : '<span class="qa-linked-name">Pick a run to test with</span>'}<span class="qa-linked-chev" aria-hidden="true">▾</span>
+      <select data-linked-pick aria-label="${linked ? 'Run this QA tests with' : 'Run to test with'}"${busy ? ' disabled' : ''}>${placeholder}${choices}</select></label>`;
+}
+
+function linkedRow(data) {
+  const linked = data.linked;
+  const options = data.linkOptions || [];
+  const error = state.errors.linked;
+  if (!linked && !options.length) return '';
+  if (!linked && !state.linkPicking) {
+    return `<div class="qa-linked"><div class="qa-linked-cap"><span>Tested with</span><button type="button" class="qa-link" data-act="link-open">Link a run</button></div>
+      ${error ? `<div class="qa-error">${escapeHtml(error)}</div>` : ''}</div>`;
+  }
+  if (!linked) {
+    return `<div class="qa-linked"><div class="qa-linked-cap"><span>Tested with</span><button type="button" class="qa-link" data-act="link-cancel">Cancel</button></div>
+      ${linkedPicker(options, null)}${error ? `<div class="qa-error">${escapeHtml(error)}</div>` : ''}</div>`;
+  }
+  const busy = state.busy.has('linked');
+  const host = hostOf(linked.url);
+  let dot = 'muted', label = 'Stopped', link = '';
+  const button = (what, text) => `<button type="button" class="qa-link" data-act="linked" data-do="${what}"${busy ? ' disabled' : ''}>${text}</button>`;
+  if (linked.state === 'running') { dot = 'green'; label = 'Running'; link = button('restart', 'Restart'); }
+  else if (linked.state === 'starting') { dot = 'orange'; label = 'Starting…'; }
+  else if (linked.state === 'error') { dot = 'red'; label = 'Failed'; if (linked.canStart) link = button('restart', 'Restart'); }
+  else if (linked.canStart) link = button('start', 'Start');
+  const wire = linked.command || linked.env
+    ? `<div class="qa-linked-wire">${linked.command ? `<span class="mono">${escapeHtml(linked.command)}</span>` : ''}${linked.command && linked.env ? ' · ' : ''}${linked.env ? `<b class="mono">${escapeHtml(linked.env)}</b> → this branch` : ''}</div>`
+    : '';
+  const shown = error || (linked.state === 'error' ? linked.error : null);
+  return `<div class="qa-linked">
+      <div class="qa-linked-cap"><span>Tested with</span>${button('unlink', 'Unlink')}</div>
+      ${linkedPicker(options, linked)}
+      <div class="qa-statuses"><div class="qa-status"><span class="qa-dot ${dot}"></span><b>${label}</b>${host ? `<span class="qa-val mono" title="${escapeHtml(host)}">${escapeHtml(host)}</span>` : ''}${link}</div></div>
+      ${wire}${shown ? `<div class="qa-error">${escapeHtml(shown)}</div>` : ''}${blockedNote(linked.blocked, true)}
+    </div>`;
+}
+
+// On the linked run's own QA window: the run that tested with it and what
+// that QA found when it finished.
+function testedWithRow(tested) {
+  if (!tested) return '';
+  const counts = `${tested.passed} passed, ${tested.failed} failed`;
+  return `<div class="qa-status"><span class="qa-dot ${tested.failed ? 'red' : 'green'}"></span><b>Tested with</b><span class="qa-val" title="${escapeHtml(tested.title)}">${escapeHtml(tested.title)} · ${escapeHtml(counts)}</span><button type="button" class="qa-link" data-act="open-qa" data-run="${escapeHtml(tested.runId)}">Open QA</button></div>`;
 }
 
 function reviewRow(review) {
@@ -804,7 +903,7 @@ function renderRail() {
   rail.innerHTML = `<div class="qa-rail-head">
       <h1${pr ? ' class="has-crumb"' : ''}>${QA_TAG}<span class="qa-title">${escapeHtml(run.title || run.id)}</span></h1>
       ${pr ? `<div class="qa-crumb">${prLink(pr)}${pr.author ? `<span>by ${escapeHtml(pr.author)}</span>` : ''}</div>` : ''}
-      <div class="qa-statuses">${appRow(data.app)}${reviewRow(data.review)}</div>
+      <div class="qa-statuses">${appRows(data)}${reviewRow(data.review)}${testedWithRow(data.testedWith)}${linkedRow(data)}</div>
       ${state.loadError ? `<p class="qa-error" role="status">${escapeHtml(state.loadError)}</p>` : ''}
     </div>
     <div class="qa-steps-head"><span>Steps · ${checked} of ${total} checked</span><span class="qa-bar" role="progressbar" aria-label="Steps checked" aria-valuemin="0" aria-valuemax="${total}" aria-valuenow="${checked}"><i style="width:${pct}%"></i></span></div>
@@ -823,16 +922,37 @@ function renderRail() {
   if (list2) list2.scrollTop = keepScroll;
 }
 
+// Letting go of a drag-select or a double-click in a step is a click on it
+// too. Picking the step redraws the list and would drop the selection before
+// Cmd+C could copy it. WebKit keeps an old selection through a plain click
+// inside it, so a press that did not move still counts as a click.
+let pressedAt = null;
+rail.addEventListener('pointerdown', event => { pressedAt = [event.clientX, event.clientY]; });
+
+function selectingText(event) {
+  const selection = getSelection();
+  if (!event.detail || !selection || selection.isCollapsed || !rail.contains(selection.anchorNode)) return false;
+  const moved = pressedAt && Math.hypot(event.clientX - pressedAt[0], event.clientY - pressedAt[1]) > 3;
+  return moved || event.detail > 1;
+}
+
+// The open step needs no redraw, so clicking it keeps what is selected in it.
+function pickStep(id, focus) {
+  if (id !== state.current) return setCurrent(id, { focus });
+  tabs.selectQa();
+  if (focus) rail.querySelector(`[data-step="${CSS.escape(id)}"] .qa-step-title`)?.focus();
+}
+
 rail.addEventListener('click', event => {
   const control = event.target.closest('[data-act]');
   const row = event.target.closest('.qa-step');
   const step = row ? stepById(row.dataset.step) : currentStep();
   if (!control) {
-    if (row && !event.target.closest('a, textarea, input')) setCurrent(row.dataset.step);
+    if (row && !event.target.closest('a, textarea, input') && !selectingText(event)) pickStep(row.dataset.step, false);
     return;
   }
   const act_ = control.dataset.act;
-  if (act_ === 'select') { if (step) setCurrent(step.id, { focus: true }); return; }
+  if (act_ === 'select') { if (step && !selectingText(event)) pickStep(step.id, true); return; }
   if (act_ === 'step-page') return goToStepPage(step);
   if (act_ === 'pass' || act_ === 'fail') return setVerdict(step, act_);
   if (act_ === 'retest') return retest(step);
@@ -846,6 +966,14 @@ rail.addEventListener('click', event => {
     return act({ action: act_, step: control.dataset.step }, 'cmd:' + control.dataset.step);
   }
   if (act_ === 'app') return act({ action: 'app', target: control.dataset.target, do: control.dataset.do }, 'app:' + control.dataset.target);
+  if (act_ === 'linked') return act({ action: 'linked', do: control.dataset.do }, 'linked');
+  if (act_ === 'link-open' || act_ === 'link-cancel') {
+    state.linkPicking = act_ === 'link-open';
+    render();
+    if (state.linkPicking) rail.querySelector('[data-linked-pick]')?.focus();
+    return;
+  }
+  if (act_ === 'open-qa') { location.assign('/qa/' + encodeURIComponent(control.dataset.run)); return; }
   if (act_ === 'copy-fix') return copyFix(control);
   if (act_ === 'open-run') return openRun(control.dataset.hash);
   if (act_ === 'finish' || act_ === 'reopen') {
@@ -853,6 +981,18 @@ rail.addEventListener('click', event => {
       if (done) announce(act_ === 'finish' ? 'QA finished.' : 'QA reopened.');
     });
   }
+});
+
+// Picking a run links it, or swaps the linked run for it: QA stops the old
+// one's server and starts the new one's on its branch.
+rail.addEventListener('change', event => {
+  const select = event.target.closest?.('[data-linked-pick]');
+  if (!select || !select.value || select.value === state.data?.linked?.runId) return;
+  act({ action: 'linked', do: 'link', run: select.value }, 'linked').then(done => {
+    if (!done) return;
+    state.linkPicking = false;
+    announce('Testing with ' + (done.linked?.title || 'the linked run') + '.');
+  });
 });
 
 rail.addEventListener('keydown', event => {
@@ -1415,23 +1555,50 @@ const tabs = createToolTabs({
   },
 });
 
-// A page another tab asks for, such as an MCP server's sign-in: the app's own
-// pages open in a new Browser tab, where its plugins run, and any other site
-// in the normal browser.
-window.addEventListener('orc-qa-open-page', event => {
-  const url = event.detail?.url;
-  const appUrl = state.data?.app?.url || steps().find(row => row.url)?.url;
-  if (typeof url !== 'string') return;
-  if (!appUrl || !sameApp(url, appUrl) || pageEmptyState({ kind: 'page', url: appUrl })) {
-    openExternal(url);
-    return announce('The sign-in opens in your browser.');
-  }
-  tabs.open('Browser');
+const appAddress = () => state.data?.app?.url || steps().find(row => row.url)?.url;
+
+// Opens one of the app's own pages in a new Browser tab, where its plugins
+// run. False when the app is not up to show it.
+function openAppPage(url, { focus = true } = {}) {
+  const appUrl = appAddress();
+  if (!appUrl || !sameApp(url, appUrl) || pageEmptyState({ kind: 'page', url: appUrl })) return false;
+  tabs.open('Browser', { focus });
   keepPage(paneStep(), url);
   pointBrowser(url);
   updatePageToolbar();
-  announce('The sign-in opened in a new Browser tab.');
+  return true;
+}
+
+// A page another tab asks for, such as an MCP server's sign-in: the app's own
+// pages open in a new Browser tab, and any other site in the normal browser.
+window.addEventListener('orc-qa-open-page', event => {
+  const url = event.detail?.url;
+  if (typeof url !== 'string') return;
+  if (openAppPage(url)) return announce('The sign-in opened in a new Browser tab.');
+  openExternal(url);
+  announce('The sign-in opens in your browser.');
 });
+
+// What Greg's window cards do (js/qa-greg.js): open a page of the app, go to
+// a step, or open a tool tab. Returns a line to show when it could not.
+function gregPerform(action) {
+  if (action.kind === 'page') {
+    const appUrl = appAddress();
+    if (!appUrl) return 'The app is not running yet. Start it, then press Open again.';
+    if (!openAppPage(new URL(action.path, appUrl).href, { focus: false })) return 'The app is not ready to show pages yet.';
+    return null;
+  }
+  if (action.kind === 'step') {
+    if (!stepById(action.step)) return 'That step is not in the list any more.';
+    pickStep(action.step, false);
+    return null;
+  }
+  if (action.kind === 'tab') {
+    tabs.open(action.tab, { focus: false });
+    return null;
+  }
+  return null;
+}
 
 function paneStep() {
   const tab = tabs.active;
@@ -1541,6 +1708,13 @@ function gregWhere() {
 
 // ---------- render ----------
 
+const qaWindowRenderHooks = new Set();
+const onQaWindowRender = fn => {
+  if (typeof fn !== 'function') return () => {};
+  qaWindowRenderHooks.add(fn);
+  return () => qaWindowRenderHooks.delete(fn);
+};
+
 function render() {
   root.dataset.state = state.missing ? 'missing' : state.data ? 'ready' : 'loading';
   // Orc.app names the window after the page's title.
@@ -1556,6 +1730,7 @@ function render() {
   if (runId) {
     greg ??= mountGreg({
       runId, root, pane, where: gregWhere, native: () => Boolean(nativeBridge()), post, announce, escapeHtml, inlineMarkdown,
+      perform: gregPerform, stepsChanged: load,
     });
     greg.sync();
   }
@@ -1566,9 +1741,29 @@ function render() {
     if (selector.trim()) rail.querySelector(selector)?.focus({ preventScroll: true });
   }
   syncViewport();
+  for (const fn of qaWindowRenderHooks) {
+    try { fn({ runId, root, rail, pane, tabs, data: state.data, step: currentStep() }); } catch {}
+  }
 }
 
 installTextStageLinks(document, { onOpen: syncViewport, onClose: syncViewport });
+
+if (runId) {
+  for (const plugin of qaWindowPlugins()) {
+    import(plugin.module).then(mod => {
+      if (typeof mod?.activateQaWindow === 'function') {
+        mod.activateQaWindow({
+          runId, root, rail, pane, tabs, base: plugin.base,
+          getData: () => state.data, getStep: currentStep,
+          selectStep: id => setCurrent(id), reload: load,
+          announce, onRender: onQaWindowRender,
+          updateCutouts: () => greg?.syncCutouts(),
+        });
+        render();
+      }
+    }).catch(() => {});
+  }
+}
 
 if (!runId) {
   state.missing = true;

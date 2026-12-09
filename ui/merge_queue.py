@@ -456,7 +456,7 @@ class MergeQueue:
                 or tx.get("sourceBranch") != meta.get("branch")):
             raise ProtocolError("merge journal no longer matches run metadata")
         stage = tx.get("stage")
-        if stage in ("complete", "moved"):
+        if stage in ("complete", "moved", "superseded"):
             return False
         if stage in _OPEN_STAGES:
             return True
@@ -583,9 +583,21 @@ class MergeQueue:
         return "merging"
 
     def restore_resolution(self, run_id):
+        """Restore a run whose resolution hand-off failed before `--claim-resolution`.
+
+        Escalation first, then release, like `_settle_conflict` and
+        `_give_back_resolution`: if saving metadata fails or Orc restarts in
+        between, the entry keeps its claim so the unstarted-resolution watchdog
+        can still release it instead of stranding the queue in `merging`.
+        """
         tx = self._journal(run_id)
         if tx is not None and tx.get("stage") != "conflicted":
             return False
+        meta = self.read_run(run_id)
+        if meta and (meta.get("status") != "escalated" or "shipClaim" in meta):
+            meta["status"] = "escalated"
+            meta.pop("shipClaim", None)
+            self._write_run(run_id, meta)
         data = self.read()
         _, entry = entry_for(data, run_id)
         if entry and entry.get("claimToken"):
@@ -612,12 +624,15 @@ class MergeQueue:
             _set_error(entry, detail)
             self._save(data)
             return
-        _release(entry)
-        _set_error(entry, detail)
-        self._save(data)
+        # Restore run metadata before releasing the claim: if saving metadata
+        # fails or Orc restarts in between, the entry keeps its claim so
+        # recovery can finish instead of stranding the queue in `merging`.
         if meta.get("status") == "merging":
             meta["status"] = "awaiting-gate"
             self._write_run(run_id, meta)
+        _release(entry)
+        _set_error(entry, detail)
+        self._save(data)
 
     def dispatch(self, run_id, checks, *, inflight=False):
         data = self.read()
@@ -644,6 +659,18 @@ class MergeQueue:
             # A crash between the journal and the run left this half settled.
             MergeTransaction(self, run_id).main_moved(meta)
             return Dispatch("released")
+        if isinstance(tx, dict) and tx.get("runId") == run_id and tx.get("stage") == "superseded":
+            # A crash between writing the superseded journal and archiving it
+            # left this half settled: finish retiring it while keeping any
+            # fresh queue entry for a newer commit.
+            old_head = tx.get("sourceHead")
+            old_token = tx.get("claimToken")
+            MergeTransaction(self, run_id).supersede(meta, tx.get("supersededBy") or old_head)
+            if entry.get("head") == old_head or (
+                    old_token is not None and entry.get("claimToken") == old_token):
+                return Dispatch("released")
+            tx = None
+            meta = self.read_run(run_id)
         if self._resolution_unstarted(entry, tx, meta):
             if resolution_send_lost(meta):
                 # The steps never reached the session, usually because Orc
@@ -1083,7 +1110,13 @@ class MergeTransaction:
             self.queue.drop_entry(self.run_id)
             self._next_stage("supersede")
             self._save("supersede", supersededAt=now(), supersededBy=source_head)
-        self.queue.drop_entry(self.run_id)
+        data = self.queue.read()
+        _, entry = entry_for(data, self.run_id)
+        if entry is not None and (
+                entry.get("head") == self._record.get("sourceHead")
+                or (self._record.get("claimToken") is not None
+                    and entry.get("claimToken") == self._record.get("claimToken"))):
+            self.queue.drop_entry(self.run_id)
         if _main_conflict(meta) or meta.get("mergeMainTransaction"):
             if not isinstance(meta, run_lifecycle.Snapshot):
                 meta = run_lifecycle.Snapshot(meta)

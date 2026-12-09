@@ -1,4 +1,3 @@
-#servers-btn { flex-shrink: 0; }
 #servers-view { --servers-line: color-mix(in srgb, var(--border) 55%, transparent); flex: 1; min-height: 0; overflow-y: auto; padding: 28px 30px 60px; }
 .servers-wrap { max-width: 1200px; margin: 0 auto; }
 .servers-header { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px 20px; flex-wrap: wrap; }

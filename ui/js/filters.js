@@ -475,7 +475,7 @@ function queueSettledRequest(task) {
 async function requestSettledState(data) {
   const headers = !data && lastSidebarSettledEtag ? { 'If-None-Match': lastSidebarSettledEtag } : undefined;
   const response = await fetch('/api/sidebar-settled', {
-    cache: 'no-store', signal: AbortSignal.timeout(5000),
+    cache: 'no-store', signal: AbortSignal.timeout(data ? 15000 : 5000),
     ...(headers ? { headers } : {}),
     ...(data ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) } : {}),
   });

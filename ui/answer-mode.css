@@ -10,7 +10,6 @@
   --answer-mode-trim: linear-gradient(90deg, var(--green), var(--accent));
   --answer-mode-trim-height: 6px;
   --answer-mode-glow: color-mix(in srgb, var(--accent) 14%, transparent);
-  --answer-mode-on-accent: var(--bg);
   --answer-mode-radius: 16px;
 }
 
@@ -194,17 +193,6 @@ body.answer-mode-open #run-terminal.terminal-staged #run-terminal-maximise { dis
 .am-actions-start { display: flex; flex-wrap: wrap; gap: 8px; }
 /* Stays on the right when a narrow row wraps it under Back and Skip. */
 .am-actions > .am-btn.primary { margin-left: auto; }
-.am-btn {
-  display: inline-flex; align-items: center; gap: 10px; padding: 9px 18px; border: 1px solid transparent;
-  border-radius: 10px; font: inherit; font-size: 15px; font-weight: 600; cursor: var(--orc-cursor-pointer, pointer);
-}
-a.am-btn { text-decoration: none; }
-.am-btn.primary { background: var(--accent); color: var(--answer-mode-on-accent); }
-.am-btn.primary:hover { background: color-mix(in srgb, var(--accent) 86%, var(--heading)); }
-.am-btn.primary kbd { border-color: color-mix(in srgb, var(--answer-mode-on-accent) 45%, transparent); background: transparent; color: var(--answer-mode-on-accent); }
-.am-btn.ghost { border-color: var(--border); background: transparent; color: var(--muted-strong); }
-.am-btn.ghost:hover { background: var(--accent-soft); color: var(--heading); }
-.am-btn:disabled { opacity: .55; cursor: not-allowed; }
 
 .am-link {
   display: flex; align-items: flex-start; gap: 8px; margin: 0 0 12px; padding: 8px 10px;
@@ -511,6 +499,15 @@ a.am-btn { text-decoration: none; }
 .is-review .prr-meta { font-size: 13px; color: var(--muted-strong); }
 .is-review .prr-open { flex: none; margin-left: auto; }
 .prr-dot.is-ready { background: var(--orange); }
+/* The heading's PR number opens the PR on GitHub: the heading's own colour
+   with a faint underline and the arrow, as the PR panel draws its number. */
+.prr-number {
+  display: inline-flex; align-items: center; gap: 2px; color: inherit; text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 40%, transparent); text-underline-offset: 3px;
+}
+.prr-number svg { color: var(--muted-strong); }
+.prr-number:hover { text-decoration-color: currentColor; }
+.prr-number:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
 /* The card is short: one line for the note and one per comment, cut with an
    ellipsis, and Open review to the tab where they are edited. */
 .prr-rows { margin: 0; padding: 6px 16px; list-style: none; border-bottom: 1px solid var(--border); }

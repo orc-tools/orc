@@ -26,7 +26,7 @@ import { renderEmptyStateSlot } from './theme-components.js';
 import { factoryShowing, unmountFactory } from './secondary-screens.js';
 import { themeAllowsCharacterMotion } from './character-motion.js';
 import { parentAgent } from './control.js';
-import { $, CHAT_KEY, announce, esc, focusRunDestination, gateNoun, isOrcApp, isQuestionRun, markFirstPaintReady, mergeWrappingUpUntil, queueBuildsOnlyOf, runningLabel, reviewsForRun, runById, runs, sessionActivity, setFocusRunDestination, setPowerMode, setQueueBuildsOnly, setRuns, showsMergedTerminalLabel, carrySoundState, soundKindForStates, soundStateOf, statusActivity, toast, CONTROL_KEY } from './core.js';
+import { $, CHAT_KEY, afterFirstPaint, announce, esc, focusRunDestination, gateNoun, isOrcApp, isQuestionRun, markFirstPaintReady, mergeWrappingUpUntil, queueBuildsOnlyOf, runningLabel, reviewsForRun, runById, runs, sessionActivity, setFocusRunDestination, setPowerMode, setQueueBuildsOnly, setRuns, showsMergedTerminalLabel, carrySoundState, soundKindForStates, soundStateOf, statusActivity, toast, CONTROL_KEY } from './core.js';
 import { activateSidebarRun, focusControl, releaseOpenRunRow, renderList, syncPriorityRuns, syncSettledRuns } from './filters.js';
 import { noteSidebarEvent, pruneSidebarEvents } from './sidebar-edge-cue.js';
 import { ncAgents, ncLaunchBackend, ncLaunchUnavailableReason, offersPermissionSwitch, permissionPreference } from './launch-options.js';
@@ -2539,7 +2539,7 @@ logoWarning.addEventListener('keydown', event => {
 });
 logoWarning.addEventListener('pointerleave', () => logoWarning.removeAttribute('data-dismissed'));
 logoWarning.addEventListener('focusout', () => logoWarning.removeAttribute('data-dismissed'));
-refreshDevServers();
+afterFirstPaint(() => { refreshDevServers(); });
 setInterval(refreshDevServers, DEV_SERVER_POLL_MS);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshDevServers(); });
 

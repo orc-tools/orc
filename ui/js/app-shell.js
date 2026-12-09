@@ -14,6 +14,7 @@ import { hasUnsavedInstructions, projectOrderFromConfigPayload, settingsDirty, s
 import { planPictureNotes } from './plan-notes-model.js';
 import { setCustomSounds, setEventSounds } from './sound.js';
 import { setShortcutOverrides } from './shortcuts.js';
+import { startShortcutTips } from './shortcut-tips.js';
 
 // The query flag on a URL Orc.app hands to the browser: that tab keeps the
 // page instead of handing it back to the app.
@@ -485,6 +486,7 @@ fetchConfigData().then(d => {
   setShortcutOverrides(d.config?.ui?.shortcuts);
   renderList();
 }).catch(() => {});
+startShortcutTips();
 const LIVE_FALLBACK_POLL_MS = 30000;
 let sseRunsTimer = 0;
 startLiveEvents();

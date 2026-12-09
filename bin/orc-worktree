@@ -21,9 +21,11 @@ from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "ui"))
 
-from run_lifecycle import Snapshot, record_models, state as lifecycle_state, write_meta
+from run_lifecycle import (Snapshot, locked_run, record_models, state as lifecycle_state, write_locked,
+                           write_meta)
 from state_transitions import RefusedTransition, refuse
 import clarification_files
+import merge_target
 import project_setup
 import worktree_monitor
 from worktree_checkout import (
@@ -277,6 +279,18 @@ def default_ref(repo: Path) -> tuple[str, str]:
     raise WorktreeError("cannot resolve a default branch or HEAD")
 
 
+def start_ref(repo: Path, meta: dict) -> tuple[str, str]:
+    """Where a new run branches from: its project's pinned merge branch (or
+    the branch the run already picked), else the repository's default."""
+    pinned = (merge_target.clean_branch(meta.get(merge_target.KEY))
+              or merge_target.project_branch(str(repo), str(config_path().parent)))
+    if pinned:
+        commit, ref = merge_target.branch_tip(repo, pinned)
+        if commit:
+            return commit, ref
+    return default_ref(repo)
+
+
 def fork_fields(meta: dict) -> dict:
     fields = {}
     fork_file = meta.get("forkFile") or meta.get("contextBrief")
@@ -311,8 +325,9 @@ def resolve_base(repo: Path, meta: dict) -> tuple[str, str, list[str]]:
         return immutable, "buildBaseCommit", []
     if meta.get("reopenedAt") or meta.get("deliveryHistory"):
         # A reopened merged run always branches fresh off the current default
-        # branch so its follow-up diff excludes earlier merged work.
-        commit, source = default_ref(repo)
+        # (or pinned merge) branch so its follow-up diff excludes earlier
+        # merged work.
+        commit, source = start_ref(repo, meta)
         return commit, "default:%s" % source, []
     has_explicit_base = (
         meta.get("source") == "fork"
@@ -324,8 +339,9 @@ def resolve_base(repo: Path, meta: dict) -> tuple[str, str, list[str]]:
         # A normal run always branches off the repo default (main/master), not
         # whatever branch the session happens to sit on. default_ref falls back
         # to HEAD only when no default branch is resolvable. A user-named base
-        # is honored above via the buildBaseCommit short-circuit.
-        commit, source = default_ref(repo)
+        # is honored above via the buildBaseCommit short-circuit. A project
+        # that pins a merge branch starts its runs there instead.
+        commit, source = start_ref(repo, meta)
         return commit, "default:%s" % source, []
     fields = fork_fields(meta)
     attempted = []
@@ -672,43 +688,48 @@ def start_server(run_dir: Path, repo_id: str | None = None) -> dict:
     return servers().launch_server(canonical_repo(raw_repo), worktree, run_dir, save)
 
 
-def adopt_checkout(run_dir: Path, path: str) -> dict:
+def adopt_checkout(run_dir: Path, path: str, repo_id: str | None = None) -> dict:
     """Makes a checkout something else created the run's worktree and starts
     its app: the review checkout the Pull requests plugin keeps for a pull
     request, for the QA run that walks it. Orc did not create the tree, so
-    it is never Orc's to delete (`managedByOrc: false`)."""
+    it is never Orc's to delete (`managedByOrc: false`). `repo_id` names a
+    linked participant instead: the checkout of a pull request the reviewed
+    one links to, whose app starts beside it."""
+    if repo_id is not None:
+        return adopt_participant_checkout(run_dir, path, repo_id)
     meta_path = run_dir / "meta.json"
-    meta = read_run_meta(meta_path)
-    raw_repo = meta.get("mainRepoPath") or meta.get("repoPath")
-    if not isinstance(raw_repo, str) or not raw_repo.strip():
-        raise WorktreeError("meta.json has no mainRepoPath or repoPath")
-    repo = canonical_repo(raw_repo)
-    target = normalized(path)
-    listed = listed_worktrees(repo)
-    if target == repo or target not in listed:
-        raise WorktreeError("not a worktree of %s: %s" % (repo, target))
-    devd = devd_repo(repo)
-    adapter = "devd" if devd else "generic"
-    recorded = meta.get("worktree") if isinstance(meta.get("worktree"), dict) else {}
-    same_tree = normalized(recorded.get("path", "")) == target
-    # A second adoption keeps what the first one started, and a tree Orc
-    # created for this run stays Orc's to delete.
-    kept = {key: recorded[key] for key in ("operation", "server", "url", "started", "devd",
-                                           "relevantLinks", "relevantPath")
-            if key in recorded and same_tree}
-    meta["mainRepoPath"] = str(repo)
-    meta["repoPath"] = str(target)
-    meta["worktree"] = {
-        "enabled": True, "adapter": adapter, "slug": slugify(listed[target] or target.name),
-        "path": str(target), "managedByOrc": same_tree and recorded.get("managedByOrc") is True,
-        **({"devdRepo": devd} if devd else {}), **kept,
-    }
-    selection = participant_selection(meta, None)
-    if selection and selection[1]:
-        # The primary participant is the copy devd_attach and teardown read.
-        selection[0].update(mainRepoPath=str(repo), repoPath=str(target),
-                            worktree=meta["worktree"])
-    write_meta(meta_path, meta, caller="orc-worktree")
+    # Under the run's lock, so a linked participant adopted at the same time
+    # keeps its own changes to the roster.
+    with locked_run(run_dir):
+        meta = read_run_meta(meta_path)
+        raw_repo = meta.get("mainRepoPath") or meta.get("repoPath")
+        if not isinstance(raw_repo, str) or not raw_repo.strip():
+            raise WorktreeError("meta.json has no mainRepoPath or repoPath")
+        repo = canonical_repo(raw_repo)
+        target = normalized(path)
+        listed = listed_worktrees(repo)
+        if target == repo or target not in listed:
+            raise WorktreeError("not a worktree of %s: %s" % (repo, target))
+        devd = devd_repo(repo)
+        adapter = "devd" if devd else "generic"
+        recorded = meta.get("worktree") if isinstance(meta.get("worktree"), dict) else {}
+        same_tree = normalized(recorded.get("path", "")) == target
+        # A second adoption keeps what the first one started, and a tree Orc
+        # created for this run stays Orc's to delete.
+        kept = {key: recorded[key] for key in ADOPT_KEPT if key in recorded and same_tree}
+        meta["mainRepoPath"] = str(repo)
+        meta["repoPath"] = str(target)
+        meta["worktree"] = {
+            "enabled": True, "adapter": adapter, "slug": slugify(listed[target] or target.name),
+            "path": str(target), "managedByOrc": same_tree and recorded.get("managedByOrc") is True,
+            **({"devdRepo": devd} if devd else {}), **kept,
+        }
+        selection = participant_selection(meta, None)
+        if selection and selection[1]:
+            # The primary participant is the copy devd_attach and teardown read.
+            selection[0].update(mainRepoPath=str(repo), repoPath=str(target),
+                                worktree=meta["worktree"])
+        write_locked(meta_path, meta, caller="orc-worktree")
     config = load_config()
     worktree_config = config.get("worktree")
     details = {
@@ -724,6 +745,55 @@ def adopt_checkout(run_dir: Path, path: str) -> dict:
             details["devd"] = {"ok": False, "error": str(exc)}
         return details
     servers().setup(run_dir, None, details)
+    return details
+
+
+ADOPT_KEPT = ("operation", "server", "url", "started", "devd", "relevantLinks", "relevantPath")
+
+
+def adopt_participant_checkout(run_dir: Path, path: str, repo_id: str) -> dict:
+    """adopt_checkout for one non-primary participant. The read and the write
+    share the run's lock, so the primary's adoption, which runs at the same
+    time, keeps its own changes to the roster."""
+    meta_path = run_dir / "meta.json"
+    with locked_run(run_dir):
+        meta = read_run_meta(meta_path)
+        participant, primary = participant_selection(meta, repo_id) or (None, True)
+        if participant is None or primary:
+            raise WorktreeError("--repo-id must name a participant other than the primary repository")
+        raw_repo = participant.get("mainRepoPath")
+        if not isinstance(raw_repo, str) or not raw_repo.strip():
+            raise WorktreeError("repository %s has no mainRepoPath" % repo_id)
+        repo = canonical_repo(raw_repo)
+        target = normalized(path)
+        listed = listed_worktrees(repo)
+        if target == repo or target not in listed:
+            raise WorktreeError("not a worktree of %s: %s" % (repo, target))
+        devd = devd_repo(repo)
+        recorded = participant.get("worktree") if isinstance(participant.get("worktree"), dict) else {}
+        same_tree = normalized(recorded.get("path", "")) == target
+        kept = {key: recorded[key] for key in ADOPT_KEPT if key in recorded and same_tree}
+        participant.update(mainRepoPath=str(repo), repoPath=str(target), worktree={
+            "enabled": True, "adapter": "devd" if devd else "generic",
+            "slug": slugify(listed[target] or target.name), "path": str(target),
+            "managedByOrc": same_tree and recorded.get("managedByOrc") is True,
+            **({"devdRepo": devd} if devd else {}), **kept})
+        write_locked(meta_path, meta, caller="orc-worktree")
+    config = load_config()
+    worktree_config = config.get("worktree")
+    details = {
+        "ok": True, "runDir": str(run_dir.resolve()), "repoId": repo_id, "mainRepoPath": str(repo),
+        "adapter": "devd" if devd else "generic", "path": str(target), "repoPath": str(target),
+        "start": not isinstance(worktree_config, dict) or worktree_config.get("start") is not False,
+        "server": server_config(repo, config, devd),
+    }
+    if devd:
+        try:
+            details["devd"] = devd_attach(run_dir, repo_id, start=details["start"])
+        except WorktreeError as exc:
+            details["devd"] = {"ok": False, "error": str(exc)}
+        return details
+    servers().setup(run_dir, repo_id, details)
     return details
 
 
@@ -1165,6 +1235,12 @@ def setup_generic(run_dir: Path, repo_id: str | None = None,
     state["repoPath"] = str(target.resolve())
     if "buildBaseCommit" not in state:
         state["buildBaseCommit"] = details["baseCommit"]
+    pinned = merge_target.project_branch(str(repo), str(config_path().parent))
+    if (participant is None and pinned and merge_target.KEY not in meta
+            and details.get("baseSource") in ("default:%s" % pinned, "default:origin/%s" % pinned)):
+        # A run that starts on the pinned branch keeps merging back into it,
+        # whatever the pin says later.
+        meta[merge_target.KEY] = pinned
     prior = state.get("worktree") if isinstance(state.get("worktree"), dict) else {}
     previous = handed or (prior if reused else None)
     state["worktree"] = {
@@ -1788,6 +1864,7 @@ def parser() -> argparse.ArgumentParser:
         help="make an existing worktree of the project the run's own and start its app")
     adopt.add_argument("--run-dir", required=True, type=Path)
     adopt.add_argument("--path", required=True)
+    adopt.add_argument("--repo-id", help="a linked participant's id, to adopt its checkout instead")
     # detection and the main checkout's server concern a repo, not a run
     for command in ("detect-server", "start-main-server", "stop-main-server"):
         subs.add_parser(command).add_argument("--repo", required=True)
@@ -1851,7 +1928,7 @@ def main() -> int:
         elif args.command == "adopt-legacy-rails":
             result = adopt_legacy_rails()
         elif args.command == "adopt-checkout":
-            result = adopt_checkout(args.run_dir, args.path)
+            result = adopt_checkout(args.run_dir, args.path, args.repo_id)
         elif args.command == "start-server":
             result = start_server(args.run_dir, args.repo_id)
         elif args.command == "stop-server":

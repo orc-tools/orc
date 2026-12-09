@@ -1,0 +1,12 @@
+{
+  "apiVersion": 1,
+  "id": "postgres",
+  "name": "Postgres",
+  "version": "1.0.0",
+  "description": "Find the Postgres databases on this Mac, browse their tables and run SQL. Passwords stay in the Keychain.",
+  "icon": "icon.png",
+  "contributes": {
+    "frontend": "frontend.js",
+    "backend": "backend.py"
+  }
+}

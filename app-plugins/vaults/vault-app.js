@@ -3,7 +3,7 @@
 // /api/vaults routes as Orc's Vaults screen (frontend.js), through the Orc
 // this phone is paired with, so what is added here is on that Mac at once.
 import {
-  vaultBuildEndedLine, vaultBuildSource, vaultLink, vaultMode, vaultPageGesture, vaultPageRequest, vaultPageState, vaultPageUrl, vaultToolLabel, vaultTrustsLink,
+  vaultBuildEndedLine, vaultBuildSource, vaultKeepDraft, vaultLink, vaultMode, vaultPageGesture, vaultPageRequest, vaultPageState, vaultPageUrl, vaultQueue, vaultReadDraft, vaultToolLabel, vaultTrustsLink,
 } from './vault-helpers.js';
 
 const slug = document.body.dataset.vault;
@@ -12,7 +12,6 @@ const api = `/api/vaults/${encodeURIComponent(slug)}`;
 const BUILD_POLL_MS = 1500;
 const IDLE_POLL_MS = 15000;
 const ASK_MAX = 8000;
-const DRAFT_KEY = `orcVaultDraft:${slug}`;
 const FRAME_SANDBOX = 'allow-scripts';
 const LINK_LABEL_MAX = 80;
 
@@ -50,15 +49,8 @@ const building = () => detail?.build?.state === 'building';
 const pageHasBox = () => !!detail?.vault?.page?.ownsBox;
 const pageOwnsBox = () => pageHasBox() && !boxShown;
 
-function readDraft() {
-  try { return localStorage.getItem(DRAFT_KEY) || ''; } catch { return ''; }
-}
-function keepDraft(text) {
-  try {
-    if (text) localStorage.setItem(DRAFT_KEY, text);
-    else localStorage.removeItem(DRAFT_KEY);
-  } catch {}
-}
+const readDraft = () => vaultReadDraft(slug);
+const keepDraft = text => vaultKeepDraft(slug, text);
 
 async function call(path, body) {
   let response = null;
@@ -172,15 +164,30 @@ function saidHtml() {
   return body ? `<div class="vault-app-saids">${body}</div>` : '';
 }
 
+// What the user sent while the page built, waiting to build next.
+function queuedHtml() {
+  const queue = vaultQueue(detail);
+  if (!queue.length) return '';
+  const held = detail.build?.queueError;
+  const label = held ? `Not started · ${held}` : building() ? 'Queued · builds when this one finishes' : 'Queued · starting…';
+  return `<ol class="vault-app-queue" aria-label="Waiting to build">${queue.map(item => `<li class="vault-app-queued${held ? ' is-error' : ''}">
+      <span class="vault-app-queued-label">${esc(label)}</span>
+      <p>${esc(item.prompt)}</p>
+      <span class="vault-app-buttons">
+        <button type="button" data-unqueue="${esc(item.id)}" data-edit ${busy ? 'disabled' : ''}>Edit</button>
+        <button type="button" data-unqueue="${esc(item.id)}" ${busy ? 'disabled' : ''}>Remove from queue</button>
+      </span>
+    </li>`).join('')}</ol>`;
+}
+
 function askHtml() {
   const exists = detail?.vault?.page?.exists;
   const label = exists ? 'Add to this vault or change its page' : 'Describe the page you want';
-  return `<form class="vault-app-ask" data-ask>
+  return `${queuedHtml()}<form class="vault-app-ask" data-ask>
     <label class="sr-only" for="vault-app-text">${label}</label>
     <textarea id="vault-app-text" rows="2" maxlength="${ASK_MAX}" placeholder="${exists ? 'Add a win, a goal, an idea…' : 'Describe the page you want…'}" ${busy === 'ask' ? 'disabled' : ''}></textarea>
-    ${building()
-    ? `<button type="button" class="is-danger" data-stop ${busy ? 'disabled' : ''}>${busy === 'stop' ? 'Stopping…' : 'Stop'}</button>`
-    : `<button type="submit" class="is-primary" ${busy ? 'disabled' : ''}>${busy === 'ask' ? 'Sending…' : 'Add'}</button>`}
+    ${building() ? `<button type="button" class="is-danger" data-stop ${busy ? 'disabled' : ''}>${busy === 'stop' ? 'Stopping…' : 'Stop'}</button>` : ''}
+    <button type="submit" class="is-primary" ${busy ? 'disabled' : ''}>${busy === 'ask' ? 'Sending…' : building() ? 'Queue' : 'Add'}</button>
   </form>`;
 }
 
@@ -263,7 +270,7 @@ async function startBuild(prompt) {
 async function ask() {
   const text = document.getElementById('vault-app-text');
   const prompt = (text?.value || '').trim();
-  if (busy || building()) return;
+  if (busy) return;
   if (!prompt) {
     notice = 'Say what to add first.';
     render();
@@ -290,6 +297,28 @@ async function act(path, body) {
   render();
   schedule();
   return result.ok;
+}
+
+// Takes a waiting message back; Edit puts its words in the box, ahead of
+// anything typed there since.
+async function unqueue(id, edit) {
+  busy = 'act';
+  notice = '';
+  render();
+  const result = await call('/unqueue', { id });
+  busy = '';
+  const unqueued = result.ok ? result.data.unqueued : null;
+  take(result);
+  if (edit && unqueued) {
+    const typed = (document.getElementById('vault-app-text')?.value || readDraft()).trim();
+    const text = typed ? `${unqueued.prompt}\n\n${typed}` : unqueued.prompt;
+    keepDraft(text);
+    const box = document.getElementById('vault-app-text');
+    if (box) box.value = text;
+  }
+  render();
+  schedule();
+  if (edit) document.getElementById('vault-app-text')?.focus();
 }
 
 function openLink(link) {
@@ -362,8 +391,8 @@ async function answerPage(asked, source) {
     if (building()) act('/stop', {});
     return;
   }
-  if (busy || building()) {
-    tellPage(source, 'The page is already building. Wait for it to finish, or stop it.');
+  if (busy) {
+    tellPage(source, 'Orc is still taking your last message. Send this again in a moment.');
     return;
   }
   const failed = await startBuild(asked.ask);
@@ -392,6 +421,8 @@ root.addEventListener('click', event => {
     answerLink(button.dataset.link === 'open');
   } else if ('stop' in button.dataset) {
     act('/stop', {});
+  } else if (button.dataset.unqueue) {
+    unqueue(button.dataset.unqueue, 'edit' in button.dataset);
   } else if ('away' in button.dataset) {
     shownAway = detail?.build?.endedAt || '';
     notice = '';

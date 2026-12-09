@@ -7,6 +7,25 @@ Each release is a `## v<version>` section, newest first, written and reviewed
 by the publisher before it goes out. A release bundles every change since the
 one before.
 
+## v3.314.0 (2026-12-09)
+
+- Merge to branch: send a run to any branch, not only the default. Pick from recent branches or choose Ask every time, and pin a merge branch per project.
+- A new Postgres plugin lets you browse tables, run read-only SQL queries and get started quickly with a connection.
+- A published PR review can now take another round in the same run, and Address feedback is offered on every re-review. Orc refuses a round if a commit rewrote the pushed branch.
+- The PR board has many new options: filter by Slack tag, group by team or pickup, search GitHub to add a repository to a list, and export or import your board setup to share it.
+- Start review now also starts the pull requests that a description links to, and Chat shows one PR card per reviewer.
+- Slack sign-in now lives in an opt-in Slack plugin, and the PR board tells you when its Slack data is out of date.
+- Cancelling a run on the PR board now happens in place with a Cancelling… state, without the page jumping.
+- "Did you know" shortcut tips now appear in notifications.
+- Vaults: you can send messages while a page is building. They wait in a queue that you can edit or remove, and each vault keeps its own draft.
+- Chat: failed-push cards can be dismissed, repeats are folded together, and they clear once a push works. The changed-files card is gone from Chat.
+- QA: a run can be tested together with a linked run from another repository, a package's own dev server is used when a project has none saved, Rails test commands work in the sandbox, and step text you drag-select can be copied.
+- Runs open in their final layout, and a hidden run pane no longer halves the project home.
+- Diff review is more polished, with clearer file headers and jump picker, no empty scrollbar under files that fit, and a PR number on Your review that links to GitHub.
+- Orc starts faster, and background GitHub checks no longer use up the hourly rate limit.
+- Fixes: calendar automute applies only to meetings you accepted, `.orcclip` files play as audio, and sandboxed HTML pages load their images over Tailscale.
+- More fixes: Open on GitHub finds a review checkout's branch, review runs no longer show a Plan tab, a PR link with a short review ask starts a single review run, and PR body length limits are now guidance rather than a blocker.
+
 ## v3.290.0 (2026-12-06)
 
 - Focus mode is new: open it from the command palette and it uses your saved accent colour.

@@ -225,10 +225,14 @@ THREAD_CSS = rb"""
   .prt-path { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; }
   .prt-line { margin-left: 2px; font-weight: 400; color: var(--muted-strong); }
   .prt-file a { font-size: 12px; white-space: nowrap; }
-  .prt-hunk { margin: 0; padding: 6px 0; overflow-x: auto; background: var(--code);
+  /* Long lines wrap rather than scroll: WebKit leaves a stale scrollbar's
+     height under an overflow-x: auto block until the card lays out again, so
+     the card jumped by it when Start fixes locked the plan. */
+  .prt-hunk { margin: 0; padding: 6px 0; background: var(--code);
     border-bottom: 1px solid var(--border); font: 12px/1.6 "JetBrains Mono",
     ui-monospace, SFMono-Regular, Menlo, monospace; }
-  .prt-hunk span { display: block; padding: 0 14px; white-space: pre; }
+  .prt-hunk span { display: block; padding: 0 14px; white-space: pre-wrap;
+    overflow-wrap: anywhere; }
   .prt-hunk .prt-add { background: color-mix(in srgb, var(--green) 16%, transparent); }
   .prt-hunk .prt-del { background: color-mix(in srgb, var(--red) 16%, transparent); }
   .prt-row { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 10px;

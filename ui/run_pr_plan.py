@@ -104,13 +104,18 @@ PLAN_CSS = rb"""
      Addressed date included. */
   body.pr-plan-on #md-content, body.pr-plan-on #tldr,
   body.pr-plan-on .subtitle { display: none; }
-  #pr-plan { display: grid; gap: 16px; }
+  #pr-plan { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
   .prp-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px;
     border: 1px solid var(--border); border-radius: 8px; background: var(--panel);
     padding: 12px 16px; position: sticky; top: 10px; z-index: 3; }
-  .prp-bar h2 { margin: 0; font-size: 16px; font-weight: 600; color: var(--heading); }
-  .prp-sub { color: var(--muted-strong); font-size: 13px; }
+  .prp-bar h2 { margin: 0; flex: none; white-space: nowrap; font-size: 16px; font-weight: 600;
+    color: var(--heading); }
+  /* The bar keeps one row through Start fixes: the grey line gives way
+     rather than wrapping, and its full text is in its title. */
+  .prp-sub { flex: 1 1 0; min-width: 0; white-space: nowrap; overflow: hidden;
+    text-overflow: ellipsis; color: var(--muted-strong); font-size: 13px; }
   .prp-actions { margin-left: auto; display: flex; flex-wrap: wrap; gap: 8px; }
+  .prp-actions[hidden] { display: none; }
   .prp-btn:focus-visible, .prp-choice input:focus-visible + span,
   .prp-note:focus-visible, .prp-ask textarea:focus-visible {
     outline: 2px solid var(--focus, var(--green)); outline-offset: 2px; }
@@ -157,15 +162,16 @@ PLAN_CSS = rb"""
     font-weight: 600; background: color-mix(in srgb, var(--accent) 16%, transparent); }
   .prp-choice input:disabled + span { cursor: default; }
   .prp-rec { font-size: 11px; font-weight: 600; color: var(--green-text); }
-  /* Once the choices are sent each card keeps only the one picked, as a
-     plain record rather than a pill that looks pressable. */
-  .prp-locked .prp-choice:not(.prp-picked), .prp-locked .prp-note-empty { display: none; }
-  .prp-chose { display: none; font-size: 13px; color: var(--muted-strong); line-height: 32px; }
-  .prp-locked .prp-chose { display: inline; }
-  .prp-locked .prp-choice input:checked + span { background: none; border-color: transparent;
-    padding-left: 0; cursor: default; }
-  .prp-working { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center;
-    gap: 6px 10px; margin: 0; font-size: 14px; color: var(--heading); font-weight: 600; }
+  /* Once the choices are sent each card keeps its size, so nothing below it
+     moves: the pick keeps its highlight, the other choices go grey with a
+     dashed edge, and an empty note box reads No note. */
+  .prp-locked .prp-choice:not(.prp-picked) > span { color: var(--muted-strong);
+    border-style: dashed; }
+  .prp-locked .prp-note { border-style: dashed; background: transparent; resize: none; }
+  /* In the buttons' place, at their height, so the bar does not grow. */
+  .prp-working { margin: 0 0 0 auto; min-height: 36px; display: flex; white-space: nowrap;
+    align-items: center; gap: 6px 10px; font-size: 14px; color: var(--heading);
+    font-weight: 600; }
   .prp-working[hidden] { display: none; }
   .prp-working a { font-weight: 500; color: var(--accent-text, var(--accent)); }
   .prp-pulse { flex: none; width: 10px; height: 10px; border-radius: 50%;
@@ -175,7 +181,8 @@ PLAN_CSS = rb"""
   @media (prefers-reduced-motion: reduce) { .prp-pulse { animation: none; } }
   @media (max-width: 560px) {
     .prp-bar { position: static; }
-    .prp-actions { margin-left: 0; width: 100%; }
+    .prp-actions, .prp-working { margin-left: 0; width: 100%; }
+    .prp-working { white-space: normal; flex-wrap: wrap; }
     .prp-actions .prp-btn { flex: 1 1 auto; }
     .prp-who { grid-template-columns: minmax(0, 1fr); }
     .prp-who .prt-avatar { display: none; }
@@ -226,8 +233,13 @@ PAGE_INJECT = run_pr_threads.THREAD_CSS + PLAN_CSS + rb"""
   var bar = el('div', 'prp-bar');
   bar.appendChild(el('h2', '', 'Plan for ' + count + (count === 1 ? ' comment' : ' comments')));
   var byline = data.authors.length ? data.authors.join(', ') + ' \u00b7 ' : '';
-  var sub = el('span', 'prp-sub', byline
-    + (data.open ? 'nothing changed yet' : data.working ? 'fixes running' : 'choices sent'));
+  var RUNNING = 'fixes running \u00b7 nothing goes to GitHub until you push';
+  var sub = el('span', 'prp-sub');
+  function line(text) {
+    sub.textContent = byline + text;
+    sub.title = sub.textContent;
+  }
+  line(data.open ? 'nothing changed yet' : data.working ? RUNNING : 'choices sent');
   bar.appendChild(sub);
   // The tab's only sign that the session is busy on these comments; Chat
   // shows the work itself.
@@ -243,7 +255,7 @@ PAGE_INJECT = run_pr_threads.THREAD_CSS + PLAN_CSS + rb"""
   follow.target = '_top';
   working.appendChild(follow);
   function showWorking() {
-    sub.textContent = byline + 'fixes running';
+    line(RUNNING);
     working.hidden = false;
   }
   var status = el('p', 'prp-status');
@@ -253,9 +265,9 @@ PAGE_INJECT = run_pr_threads.THREAD_CSS + PLAN_CSS + rb"""
     status.textContent = text;
     status.classList.toggle('prp-error', !!failed);
   }
-  var askButton = null, startButton = null, ask = null;
+  var askButton = null, startButton = null, ask = null, actions = null;
   if (data.open) {
-    var actions = el('div', 'prp-actions');
+    actions = el('div', 'prp-actions');
     askButton = el('button', 'prp-btn', 'Ask about it');
     askButton.type = 'button';
     askButton.setAttribute('aria-expanded', 'false');
@@ -389,11 +401,6 @@ PAGE_INJECT = run_pr_threads.THREAD_CSS + PLAN_CSS + rb"""
     var choices = el('fieldset', 'prp-choices');
     choices.appendChild(el('legend', '', data.open
       ? 'What should Orc do about comment ' + (index + 1) : 'You chose'));
-    // Legends will not sit inline in WebKit, so the locked card's visible
-    // label is its own span; the legend still names the group.
-    var chose = el('span', 'prp-chose', 'You chose');
-    chose.setAttribute('aria-hidden', 'true');
-    choices.appendChild(chose);
     question.options.forEach(function (option, optionIndex) {
       var choice = el('label', 'prp-choice');
       var input = el('input');
@@ -427,10 +434,9 @@ PAGE_INJECT = run_pr_threads.THREAD_CSS + PLAN_CSS + rb"""
       var note = el('textarea', 'prp-note');
       note.id = noteId;
       note.rows = 1;
-      note.placeholder = 'Add a note for Orc\u2026';
+      note.placeholder = data.open ? 'Add a note for Orc\u2026' : 'No note';
       note.value = saved[question.id].note || '';
       note.readOnly = !data.open;
-      if (!data.open && !note.value.trim()) note.classList.add('prp-note-empty');
       note.addEventListener('input', function () {
         saved[question.id].note = note.value;
         remember();
@@ -455,7 +461,8 @@ PAGE_INJECT = run_pr_threads.THREAD_CSS + PLAN_CSS + rb"""
       });
       startButton.disabled = true;
       askButton.disabled = true;
-      say('Sending your choices\u2026');
+      say('');
+      line('sending your choices\u2026');
       fetch(data.submitUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ kind: 'pr-review', generation: data.generation, answers: answers }) })
         .then(function (response) {
@@ -466,21 +473,23 @@ PAGE_INJECT = run_pr_threads.THREAD_CSS + PLAN_CSS + rb"""
               if (input.type === 'radio') input.disabled = true;
               else {
                 input.readOnly = true;
-                if (!input.value.trim()) input.classList.add('prp-note-empty');
+                input.placeholder = 'No note';
               }
             });
             section.querySelectorAll('.prt').forEach(function (card) { card.classList.add('prp-locked'); });
             section.querySelectorAll('.prp-choices legend').forEach(function (legend) {
               legend.textContent = 'You chose';
             });
-            startButton.textContent = 'Started';
+            // The fixing line takes the buttons' place, as a reload draws it.
+            actions.hidden = true;
             showWorking();
-            say('Nothing goes to GitHub until you push.');
+            follow.focus();
           });
         })
         .catch(function (error) {
           startButton.disabled = false;
           askButton.disabled = false;
+          line('nothing changed yet');
           say(error.message || 'Your choices were not sent.', true);
         });
     });

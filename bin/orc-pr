@@ -18,13 +18,17 @@ from delivery_record import DeliveryError, meta_lock, now, read_meta, settle
 from run_lifecycle import SHIP_GATE_PHASES, write_meta
 from delivery_status import github_repo
 import github_cli
+import merge_target
 from ship_when_done import choice_enabled
 from linked_pr import cli_delivery_supported, linked_pr_url, query_open_pr
 from pr_body_images import local_paths
 import pr_body_sync
 import pr_updates
+import pushed_history
 from review_context import HOOK_GIT_ENV, PR_URL
 from run_relationships import valid_run_id
+import zerohands_review
+from app_plugins import valid_review_request
 
 
 def command(args, cwd, *, stdin=None):
@@ -187,11 +191,14 @@ def pr_target(repo, branch, meta, linked):
         raise DeliveryError("origin must have a single matching GitHub fetch and push repository")
     default = command(["gh", "repo", "view", slug, "--json", "defaultBranchRef",
                        "--jq", ".defaultBranchRef.name"], repo)
-    base = meta.get("baseBranch") or meta.get("defaultBranch") or default
+    base = (meta.get("baseBranch") or merge_target.chosen_branch(meta)
+            or meta.get("defaultBranch") or default)
     if not default or branch in (base, default):
         raise DeliveryError("cannot push a PR onto the base or default branch")
     if not linked:
-        base = stacked_base(repo, meta, branch, default) or base
+        # A stacked run's parent counts as landed once it reaches this PR's
+        # base, which is the pinned merge branch when the project has one.
+        base = stacked_base(repo, meta, branch, base) or base
     existing = query_open_pr(repo, branch, slug)
     if existing:
         check_pr(existing, slug)
@@ -222,14 +229,42 @@ def replies_pending(run_dir, feedback):
 
 
 def feedback_delivered(run_dir, meta, expected, action, post_replies):
-    """True when this round's approval already did everything it asks for."""
+    """True when this round's push and replies already did everything its
+    approval asks for. A review request still to ask is `review_pending`."""
     feedback = meta.get("prFeedback") or {}
     if feedback.get("commit") != expected or feedback.get("state") != "pushed":
         return False
     return not ((post_replies or action == "pr-replies") and replies_pending(run_dir, feedback))
 
 
-def deliver_feedback(run_dir, meta, expected, action, post_replies):
+def review_pending(meta, expected, request):
+    """True when Push everything & re-review pushed this round but the review
+    bot has not been asked about it yet, such as after Orc restarted while the
+    push was under way."""
+    feedback = meta.get("prFeedback") or {}
+    return (bool(request) and feedback.get("commit") == expected and feedback.get("state") == "pushed"
+            and not zerohands_review.round_request(feedback).get("at"))
+
+
+def ask_reviewer(run_dir, url, request, expected):
+    """Post the review bot's request comment once the round's push and replies
+    are on GitHub, and record it in prFeedback.reviewRequest, tied to the round's commit, so a retry never asks twice. A
+    failed request leaves the push done: it is recorded and reported, and the
+    next click asks again."""
+    error = zerohands_review.request_review(url, {"requestComment": request})
+    path = run_dir / "meta.json"
+    # Posting the replies rewrote meta.json under this same lock.
+    meta = read_meta(path)
+    if error:
+        meta["prFeedback"]["reviewRequest"] = {"commit": expected, "error": error}
+        print(f"The push landed, but the review bot was not asked: {error}", file=sys.stderr)
+    else:
+        meta["prFeedback"]["reviewRequest"] = {"commit": expected, "at": now()}
+        zerohands_review.record_request(meta, url)
+    write_meta(path, meta, caller="orc-pr")
+
+
+def deliver_feedback(run_dir, meta, expected, action, post_replies, request=None):
     feedback = meta.get("prFeedback") or {}
     if meta.get("phase") != "done" or feedback.get("commit") != expected:
         raise DeliveryError("The round's commit changed since you reviewed it, so nothing was pushed.")
@@ -253,6 +288,9 @@ def deliver_feedback(run_dir, meta, expected, action, post_replies):
                for ref in ("HEAD", f"refs/heads/{branch}")):
             raise DeliveryError("The branch moved past the reviewed commit, so nothing was pushed.")
         pr_target(repo, branch, meta, url)
+        replaced = pushed_history.replaced_tip(repo, branch, expected)
+        if replaced:
+            raise DeliveryError("Nothing was pushed. " + pushed_history.refusal(branch, replaced, expected))
         push_commit(repo, branch, expected)
         verify_delivery(repo, url, branch, expected)
         publish_body_with_push(run_dir, repo, url)
@@ -265,6 +303,8 @@ def deliver_feedback(run_dir, meta, expected, action, post_replies):
         if not post_replies:
             args.append("--zerohands-only")
         print(command(args, run_dir), file=sys.stderr)
+    if review_pending(read_meta(run_dir / "meta.json"), expected, request):
+        ask_reviewer(run_dir, url, request, expected)
     return url
 
 
@@ -329,14 +369,20 @@ def deliver(run_dir, args):
         meta = read_meta(path)
         if (args.feedback_commit and meta.get("runId") == run_dir.name
                 and feedback_delivered(run_dir, meta, args.feedback_commit, args.action, args.post_replies)):
-            raise AlreadyDelivered(linked_pr_url(meta) or meta.get("prUrl") or "")
+            url = linked_pr_url(meta) or meta.get("prUrl") or ""
+            if not (url and review_pending(meta, args.feedback_commit, args.request_review)):
+                raise AlreadyDelivered(url)
+            # The push and replies landed, but the request never went out.
+            ask_reviewer(run_dir, url, args.request_review, args.feedback_commit)
+            return url
         if (meta.get("runId") != run_dir.name or not cli_delivery_supported(meta)
                 or meta.get("status") != "awaiting-gate" or meta.get("outcome")):
             if args.feedback_commit:
                 raise DeliveryError("This round is no longer waiting for your approval, so nothing was pushed.")
             raise DeliveryError("a single-repository v4 run waiting at its approval gate is required")
         if args.feedback_commit:
-            return deliver_feedback(run_dir, meta, args.feedback_commit, args.action, args.post_replies)
+            return deliver_feedback(run_dir, meta, args.feedback_commit, args.action, args.post_replies,
+                                    args.request_review)
         if meta.get("phase") not in SHIP_GATE_PHASES or (meta.get("prFeedback") or {}).get("state") == "awaiting-push":
             raise DeliveryError("a run waiting at its Ship gate is required")
         if meta["phase"] != args.gate or (args.ship_when_done and
@@ -398,17 +444,24 @@ def main():
     parser.add_argument("--gate", choices=SHIP_GATE_PHASES, default="ship", help="the gate that authorized this action")
     parser.add_argument("--ship-when-done", action="store_true", help="require the saved advance choice")
     parser.add_argument("--post-replies", action="store_true", help="post the approved feedback replies")
+    parser.add_argument("--request-review", metavar="COMMENT",
+                        help="Push everything & re-review: post the review bot's request comment once the "
+                             "feedback round's push and replies are on GitHub")
     args = parser.parse_args()
     if not valid_run_id(args.run_id):
         parser.error("invalid run ID")
     if args.update_body is not None:
         if (not re.fullmatch("[0-9a-f]{64}|current", args.update_body)
-                or args.action or args.post_replies):
+                or args.action or args.post_replies or args.request_review):
             parser.error("expected only the PR body digest the done bar showed, or current")
     elif args.feedback_commit:
         if not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", args.feedback_commit) or args.action == "pr":
             parser.error("expected the reviewed feedback commit and a feedback action")
-    elif not re.fullmatch("[0-9a-f]{64}", args.authority) or args.post_replies or args.action == "pr-replies":
+        if args.request_review is not None and (args.action == "pr-replies"
+                                                or not valid_review_request(args.request_review)):
+            parser.error("expected the review bot's one-line request comment with a push")
+    elif (not re.fullmatch("[0-9a-f]{64}", args.authority) or args.post_replies or args.request_review
+          or args.action == "pr-replies"):
         parser.error("expected the approved authority digest and a Ship action")
     for key in HOOK_GIT_ENV:
         os.environ.pop(key, None)

@@ -49,6 +49,8 @@ button:disabled { cursor: default; opacity: .5; }
 .qa-status { display: contents; }
 .qa-status b { grid-column: 2; color: var(--heading); font-weight: 600; white-space: nowrap; }
 .qa-status-wide b { grid-column: 2 / -1; white-space: normal; }
+.qa-status b a { color: inherit; text-decoration: none; }
+.qa-status b a:hover { text-decoration: underline; }
 .qa-val { grid-column: 3; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .qa-val.mono { font-size: 11.5px; color: var(--muted-strong); }
 .qa-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--muted); }
@@ -58,6 +60,31 @@ button:disabled { cursor: default; opacity: .5; }
 .qa-dot.muted { background: color-mix(in srgb, var(--muted) 60%, transparent); }
 .qa-link { grid-column: 4; justify-self: end; white-space: nowrap; color: var(--accent); background: none; border: 0; padding: 0; font-size: 12px; border-radius: 4px; }
 .qa-link:hover { text-decoration: underline; }
+/* Tested with: the run in another repository this QA tests with. A dashed
+   rule sets it apart from this run's own rows; its server row reuses their
+   grid. */
+.qa-linked { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; padding-top: 9px;
+  border-top: 1px dashed var(--border); }
+.qa-linked-cap { display: flex; justify-content: space-between; align-items: baseline; gap: 8px;
+  font-size: 10.5px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted-strong); font-weight: 600; }
+.qa-linked-cap .qa-link { text-transform: none; letter-spacing: 0; font-weight: 400; font-size: 11.5px; }
+/* A native select laid over the name: the picker is the platform's, the
+   label is Orc's. */
+.qa-linked-pick { position: relative; display: flex; align-items: center; gap: 6px; min-width: 0; padding: 4px 8px;
+  border: 1px solid var(--border); border-radius: 6px; background: var(--code); cursor: var(--orc-cursor-pointer, pointer); }
+.qa-linked-pick:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
+.qa-linked-pick:has(select:focus-visible) { outline: 2px solid var(--green); outline-offset: 2px; }
+.qa-linked-pick.busy { opacity: .6; }
+.qa-linked-pick select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: var(--orc-cursor-pointer, pointer);
+  font: inherit; -webkit-appearance: none; appearance: none; }
+.qa-linked-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--heading); font-weight: 600; font-size: 12.5px; }
+.qa-linked-pr { flex: none; font-size: 11px; color: var(--muted-strong); }
+.qa-linked-chev { margin-left: auto; flex: none; color: var(--muted-strong); font-size: 11px; }
+.qa-linked-wire { margin-left: 16px; font-size: 11.5px; color: var(--muted-strong); overflow-wrap: anywhere; }
+.qa-linked-wire .mono { font-size: 11px; }
+.qa-linked-wire b { color: var(--text); font-weight: 500; }
+.qa-linked .qa-error, .qa-linked .qa-blocked { margin-top: 0; }
 
 .qa-steps-head { display: flex; align-items: center; gap: 10px; padding: 14px 20px 8px; font-size: 11.5px;
   color: var(--muted-strong); text-transform: uppercase; letter-spacing: .07em; font-weight: 600; }
@@ -340,7 +367,7 @@ label.qa-url { cursor: text; }
 .qa-chat-him, .qa-chat-working { display: flex; gap: 9px; }
 .qa-chat-him { align-items: flex-start; }
 .qa-chat-him img, .qa-chat-working img { width: 24px; height: 24px; flex: none; margin-top: 1px; }
-.qa-chat-said { min-width: 0; color: var(--text); overflow-wrap: anywhere; }
+.qa-chat-said { flex: 1; min-width: 0; color: var(--text); overflow-wrap: anywhere; }
 .qa-chat-said :is(p, ul, ol, pre) { margin: 0 0 8px; }
 .qa-chat-said > :last-child { margin-bottom: 0; }
 .qa-chat-said :is(ul, ol) { padding-left: 18px; }
@@ -350,6 +377,31 @@ label.qa-url { cursor: text; }
 .qa-chat-said pre { font-size: 11.5px; line-height: 1.55; background: var(--code); border: 1px solid var(--qa-line); border-radius: 6px;
   padding: 8px 10px; color: var(--heading); overflow-x: auto; }
 .qa-chat-said .qa-error { margin: 0; }
+/* Greg's cards: what an answer offers to do, each with its one button. */
+.qa-acts { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
+.qa-act { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; align-items: center;
+  border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; background: var(--panel); }
+.qa-act.is-done { background: none; }
+.qa-act-kind { font-size: 10.5px; text-transform: uppercase; letter-spacing: .07em; font-weight: 600; color: var(--muted-strong); }
+.qa-act-what { grid-column: 1; color: var(--heading); font-size: 12.5px; }
+.qa-act.is-done .qa-act-what { color: var(--text); }
+.qa-chat-said .qa-act-what code { background: none; border: 0; padding: 0; color: var(--text); }
+.qa-act > button, .qa-act-state, .qa-acts-all button { grid-column: 2; grid-row: 1 / span 2; border: 1px solid var(--border);
+  border-radius: 6px; padding: 4px 12px; font: 600 12.5px/1.4 var(--orc-font-sans); color: var(--heading); background: var(--chip);
+  cursor: var(--orc-cursor-pointer, pointer); white-space: nowrap; }
+.qa-act > button:hover:not(:disabled), .qa-acts-all button:hover:not(:disabled) { border-color: var(--muted); }
+.qa-act.is-done > button, .qa-act-state { border-color: transparent; background: none; color: var(--green-text); font-weight: 500; cursor: default; }
+.qa-act.is-done > button { cursor: var(--orc-cursor-pointer, pointer); }
+.qa-act.is-done > button:hover { border-color: var(--border); }
+.qa-act.is-running .qa-act-state, .qa-act[data-state="undone"] .qa-act-state { color: var(--muted-strong); }
+.qa-act-note { grid-column: 1 / -1; font-size: 12px; color: var(--muted-strong); }
+.qa-act-note.qa-error { color: var(--red-text); }
+.qa-act-more { grid-column: 1 / -1; font-size: 12px; color: var(--muted-strong); }
+.qa-act-more summary { cursor: var(--orc-cursor-pointer, pointer); width: max-content; }
+.qa-chat-said .qa-act-more pre { margin: 6px 0 0; max-height: 160px; overflow: auto; white-space: pre-wrap; }
+.qa-acts-all { display: flex; justify-content: flex-end; margin-top: 6px; }
+.qa-acts-all button { border-color: var(--green); background: var(--green); color: var(--bg); }
+.qa-acts-all button:hover:not(:disabled) { border-color: var(--green); background: color-mix(in srgb, var(--green) 88%, var(--heading)); }
 .qa-chat-hello .qa-chat-said, .qa-chat-stopped { color: var(--muted-strong); }
 .qa-chat-stopped { font-size: 12px; }
 .qa-chat-working { align-items: center; color: var(--muted-strong); font-size: 12px; }

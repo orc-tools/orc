@@ -93,7 +93,14 @@ def _pushed_branch(root: str) -> tuple[str, str] | None:
     # does update the remote-tracking ref.
     if _has_object(root, f"refs/remotes/origin/{branch}"):
         return "origin", branch
-    return None
+    # A PR review checks the PR out on a local `orc-review/pr-<n>` branch, so
+    # the PR's own branch is the remote branch at the same commit. The default
+    # branch is left out: a fresh branch off main is not pushed.
+    prefix = "refs/remotes/origin/"
+    default = _default_branch(root, "origin")
+    names = (ref[len(prefix):] for ref in _git_value(
+        root, ["for-each-ref", "--points-at", "HEAD", "--format=%(refname)", prefix]).splitlines())
+    return next((("origin", name) for name in names if name not in ("HEAD", default)), None)
 
 
 def _default_branch(root: str, remote: str) -> str | None:
@@ -252,7 +259,8 @@ MAX_IMAGE_BYTES = 12 * 1024 * 1024
 
 AUDIO_TYPES = {".mp3": "audio/mpeg", ".wav": "audio/wav", ".ogg": "audio/ogg",
                ".oga": "audio/ogg", ".opus": "audio/ogg", ".m4a": "audio/mp4",
-               ".aac": "audio/aac", ".flac": "audio/flac"}
+               ".aac": "audio/aac", ".flac": "audio/flac",
+               ".orcclip": "audio/wav"}
 VIDEO_TYPES = {".mp4": "video/mp4", ".m4v": "video/mp4", ".webm": "video/webm",
                ".mov": "video/quicktime", ".ogv": "video/ogg"}
 # What the Assets tab and the chat's clip player can show from a run.

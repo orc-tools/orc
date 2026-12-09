@@ -208,6 +208,10 @@ const LAZY_VIEWS = [
 ];
 
 const lazyEntrySet = new Set(LAZY_VIEWS.map(([, inputPath]) => inputPath));
+// clip-player.js is a stateful singleton shared across lazy chunks and imported
+// dynamically via /js/clip-player.js, so emit it as a named lazy entry in
+// manifest.bridge without pulling it into main.js.
+lazyEntrySet.add('ui/js/clip-player.js');
 for (const output of Object.values(pass1.metafile.outputs)) {
   for (const imp of output.imports || []) {
     if (imp.kind !== 'dynamic-import' || imp.external) continue;

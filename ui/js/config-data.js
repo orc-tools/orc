@@ -49,3 +49,30 @@ export function normPath(p) {
   if (p === '~' || p.startsWith('~/')) return p;
   return p.replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, '~');
 }
+
+// Saves keys under `ui` in config.json: `patch` maps each key to its new
+// value, or undefined to remove it. A save that lost a race with another
+// writer reads the file again and tries once more. Resolves to the saved
+// config and its new mtime.
+export async function saveUiConfig(patch) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const read = await fetch('/api/config', { cache: 'no-store', headers: { 'X-Orc-Config-Scope': 'slim' } });
+    if (!read.ok) throw new Error('Orc is not answering');
+    const { config, configMtime } = await read.json();
+    const ui = { ...(config?.ui || {}) };
+    for (const [key, value] of Object.entries(patch)) {
+      if (value === undefined) delete ui[key];
+      else ui[key] = value;
+    }
+    const next = { ...(config || {}), ui };
+    const res = await fetch('/api/config', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ config: next, baseMtime: configMtime }),
+    });
+    if (res.status === 409) continue;
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
+    return { config: next, configMtime: body.configMtime };
+  }
+  throw new Error('Settings changed somewhere else. Try again.');
+}

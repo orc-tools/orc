@@ -39,7 +39,9 @@ class Service:
                        else lambda: _read_disk_config(self.context["home"] / ".orc"))
         with self._lock:
             if self._manager is None or (self._manager.config_dir, self._manager.runs_dir) != (config_dir, runs_dir):
-                self._manager = pr_manager.Manager(config_dir, runs_dir, read_config)
+                # The Slack plugin's sign-in, None while it is off.
+                slack = self.context.get("slack_link") or (lambda: None)
+                self._manager = pr_manager.Manager(config_dir, runs_dir, read_config, slack=slack)
             return self._manager
 
     def _active_manager(self):
@@ -160,8 +162,15 @@ class Service:
             review = detail["review"]
             if not review["available"]:
                 raise pr_manager.PrManagerError(409, review["reason"])
+            linked = self._chosen_linked(detail, data.get("linked"))
             worktree = manager.prepare_review_worktree(
                 review["project"], detail["repo"], detail["number"], detail["baseRef"])
+            # Each linked pull request is checked out in its own project, so
+            # its app starts beside this one's.
+            linked = [{**pull, "project": pull["start"]["project"],
+                       "checkout": manager.prepare_review_worktree(
+                           pull["start"]["project"], pull["repo"], pull["number"], pull["baseRef"])}
+                      for pull in linked]
             prompt = pr_manager.review_prompt(detail, (detail.get("viewer") or {}).get("login"))
             # start_run validates both; left out, the server's review defaults apply.
             chosen = {key: data[key] for key in ("model", "effort", "orchestrationPreset")
@@ -171,11 +180,34 @@ class Service:
             handler.start_qa_review(
                 detail, worktree,
                 {"agent": agent, "repo": review["project"], "orchestration": orchestration_enabled, **chosen},
-                prompt)
+                prompt, linked)
             return True
         except pr_manager.PrManagerError as error:
             handler.json_error(error.status, error.message)
             return True
+
+    @staticmethod
+    def _chosen_linked(detail, chosen):
+        """The linked pull requests Start review was ticked for, as the page
+        listed them. Only ones the page offered to start can start: a link
+        the page never showed, or one it said can't start, is refused."""
+        if chosen is None:
+            return []
+        if not isinstance(chosen, list) or not all(isinstance(url, str) for url in chosen) \
+                or len(chosen) > pr_manager.LINKED_SHOWN_MAX:
+            raise pr_manager.PrManagerError(400, "linked must be a list of pull request URLs")
+        offered = {pull["url"]: pull for pull in (detail.get("linked") or {}).get("items") or []}
+        picked = []
+        for url in dict.fromkeys(chosen):
+            pull = offered.get(url)
+            if pull is None:
+                raise pr_manager.PrManagerError(409, "%s is no longer linked to this pull request. "
+                                                     "Reload the page." % url)
+            if not pull["start"]["available"]:
+                raise pr_manager.PrManagerError(409, "%s#%s can't start: %s" % (
+                    pull["repo"], pull["number"], pull["start"]["reason"]))
+            picked.append(pull)
+        return picked
 
     def reset_manager(self):
         with self._lock:

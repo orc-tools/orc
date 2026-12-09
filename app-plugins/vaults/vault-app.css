@@ -61,6 +61,13 @@ body {
 .vault-app-link p { margin: 0 0 6px; overflow-wrap: anywhere; }
 .vault-app-link label { display: block; margin-bottom: 8px; font-size: 14px; color: var(--orc-muted-strong); }
 
+/* What waits to build next, dashed as in Orc's own chat. */
+.vault-app-queue { display: grid; gap: 6px; margin: 0 0 8px; padding: 0; list-style: none; }
+.vault-app-queued { padding: 8px 12px; border: 1px dashed var(--orc-control-border, var(--orc-border)); border-radius: var(--orc-radius-md, 10px); background: var(--orc-panel); }
+.vault-app-queued.is-error { border-color: var(--orc-red-text); }
+.vault-app-queued-label { font-size: 13px; color: var(--orc-muted-strong); }
+.vault-app-queued.is-error .vault-app-queued-label { color: var(--orc-red-text); }
+.vault-app-queued p { margin: 4px 0; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .vault-app-ask { display: flex; gap: 8px; align-items: flex-end; }
 .vault-app-ask textarea {
   flex: 1; min-width: 0; box-sizing: border-box; min-height: 44px; max-height: 30vh; resize: vertical;

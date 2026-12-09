@@ -762,6 +762,33 @@ async function diffPostReview(payload) {
   }
 }
 
+function diffToggleFileViewed(c, card, path) {
+  const file = diffActiveFiles.find(candidate => candidate.newPath === path);
+  const details = card?.querySelector(':scope > .diff-file-details');
+  if (!file || !card || !details) return false;
+  const nextViewed = !diffViewedState.viewed[path];
+  if (nextViewed) {
+    diffViewedState.viewed[path] = diffFileSignature(file);
+    diffViewedState.updated.delete(path);
+    diffCollapsedPaths.add(path);
+    details.open = false;
+  } else {
+    delete diffViewedState.viewed[path];
+    diffCollapsedPaths.delete(path);
+    details.open = true;
+  }
+  diffSaveViewed(diffActiveRunId, diffActiveScope, diffViewedState);
+  diffSyncCardViewed(card, path);
+  diffSyncViewedTally(c, diffActiveFiles);
+  diffSyncFoldButton(c.querySelector('#run-diff-tools'));
+  if (diffJumpOpen) diffRenderJumpList(c);
+  const { viewedCount, totalCount } = diffViewedSummary(diffActiveFiles, diffViewedState.viewed);
+  announce(nextViewed
+    ? `Marked ${path} as viewed (${viewedCount} of ${totalCount})`
+    : `Marked ${path} as unviewed`);
+  return true;
+}
+
 // Copy and open-in-neovim on each file header. Both re-bind after every
 // repaint, so they guard on their own dataset flag like the comment triggers.
 function diffBindFileActions(c) {
@@ -790,31 +817,7 @@ function diffBindFileActions(c) {
     if (button.dataset.viewedBound) return;
     button.dataset.viewedBound = 'true';
     button.addEventListener('click', () => {
-      const path = button.dataset.path;
-      const file = diffActiveFiles.find(candidate => candidate.newPath === path);
-      const card = button.closest('.diff-file');
-      const details = card?.querySelector(':scope > .diff-file-details');
-      if (!file || !card || !details) return;
-      const nextViewed = !diffViewedState.viewed[path];
-      if (nextViewed) {
-        diffViewedState.viewed[path] = diffFileSignature(file);
-        diffViewedState.updated.delete(path);
-        diffCollapsedPaths.add(path);
-        details.open = false;
-      } else {
-        delete diffViewedState.viewed[path];
-        diffCollapsedPaths.delete(path);
-        details.open = true;
-      }
-      diffSaveViewed(diffActiveRunId, diffActiveScope, diffViewedState);
-      diffSyncCardViewed(card, path);
-      diffSyncViewedTally(c, diffActiveFiles);
-      diffSyncFoldButton(c.querySelector('#run-diff-tools'));
-      if (diffJumpOpen) diffRenderJumpList(c);
-      const { viewedCount, totalCount } = diffViewedSummary(diffActiveFiles, diffViewedState.viewed);
-      announce(nextViewed
-        ? `Marked ${path} as viewed (${viewedCount} of ${totalCount})`
-        : `Marked ${path} as unviewed`);
+      diffToggleFileViewed(c, button.closest('.diff-file'), button.dataset.path);
     });
   });
 }
@@ -879,7 +882,11 @@ new MutationObserver(() => {
 // their column instead of widening one half of the split grid.
 const DIFF_UNSAFE_CSS = '[data-separator="line-info-basic"] { height: 24px; }\n' +
   '[data-separator="line-info-basic"] [data-separator-content] { font-size: 11px; }\n' +
-  '[data-diff-type="split"][data-overflow="wrap"] { --diffs-code-grid: var(--diffs-grid-number-column-width) minmax(0, 1fr); }';
+  '[data-diff-type="split"][data-overflow="wrap"] { --diffs-code-grid: var(--diffs-grid-number-column-width) minmax(0, 1fr); }\n' +
+  // The code track scrolls only when a line overflows (--diffs-overflow-override
+  // in diff-panel.css), so the library's bottom padding, which takes the
+  // scrollbar's height off, would leave a file that fits with none.
+  '[data-code] { padding-bottom: var(--diffs-gap-block, var(--diffs-gap-fallback)); }';
 
 // The library only reports pointer-selected ranges; the option names here are
 // its own (enableGutterUtility is the hover "+" in the gutter, and a click or
@@ -1042,10 +1049,15 @@ export function closeDiffJump(restoreFocus = false) {
   const c = $('run-diff');
   const panel = c?.querySelector('#diff-jump-panel');
   const trigger = c?.querySelector('#diff-jump-trigger');
+  const filter = c?.querySelector('#diff-jump-filter');
   const wasOpen = diffJumpOpen || Boolean(panel && !panel.hidden);
   diffJumpOpen = false;
   if (panel) panel.hidden = true;
   if (trigger) trigger.setAttribute('aria-expanded', 'false');
+  if (filter) {
+    filter.setAttribute('aria-expanded', 'false');
+    filter.removeAttribute('aria-activedescendant');
+  }
   if (restoreFocus && wasOpen) trigger?.focus();
 }
 
@@ -1506,19 +1518,30 @@ function diffDetectCurrentPath(c) {
   return visible?.dataset.path || diffActiveFiles[0]?.newPath || null;
 }
 
-function diffSyncJumpActiveRow(c) {
+function diffSyncJumpActiveRow(c, { scroll = true } = {}) {
   const list = c.querySelector('#diff-jump-list');
+  const filter = c.querySelector('#diff-jump-filter');
   if (!list) return;
   const rows = [...list.querySelectorAll('.diff-jump-row')];
-  if (!rows.length) return;
+  if (!rows.length) {
+    filter?.removeAttribute('aria-activedescendant');
+    return;
+  }
   diffJumpActiveIdx = ((diffJumpActiveIdx % rows.length) + rows.length) % rows.length;
-  rows.forEach((row, idx) => row.classList.toggle('is-active', idx === diffJumpActiveIdx));
-  rows[diffJumpActiveIdx]?.scrollIntoView({ block: 'nearest' });
+  rows.forEach((row, idx) => {
+    const active = idx === diffJumpActiveIdx;
+    row.classList.toggle('is-active', active);
+    row.setAttribute('aria-selected', String(active));
+  });
+  const activeRow = rows[diffJumpActiveIdx];
+  if (filter && activeRow?.id) filter.setAttribute('aria-activedescendant', activeRow.id);
+  if (scroll) activeRow?.scrollIntoView({ block: 'nearest' });
 }
 
 function diffRenderJumpList(c) {
   const list = c.querySelector('#diff-jump-list');
   const empty = c.querySelector('#diff-jump-empty');
+  const filter = c.querySelector('#diff-jump-filter');
   if (!list || !empty) return;
   const matches = diffFilterJumpFiles(diffActiveFiles, diffJumpQuery);
   if (!matches.length) {
@@ -1526,6 +1549,7 @@ function diffRenderJumpList(c) {
     list.hidden = true;
     empty.hidden = false;
     empty.textContent = diffJumpQuery.trim() ? `No files match “${diffJumpQuery.trim()}”.` : 'No changed files.';
+    filter?.removeAttribute('aria-activedescendant');
     return;
   }
   empty.hidden = true;
@@ -1537,17 +1561,20 @@ function diffRenderJumpList(c) {
     const isActive = idx === diffJumpActiveIdx;
     const isUpdated = diffViewedState.updated.has(file.newPath);
     const { dir, base } = diffPathParts(file.newPath);
+    const currentHtml = isCurrent ? '<span class="diff-jump-current">In view</span>' : '';
     const updatedHtml = isUpdated ? '<span class="diff-updated-chip">Updated</span>' : '';
     const statsHtml = (file.adds || file.dels)
       ? `<span class="diff-jump-stats"><span class="diff-stat-add">+${file.adds}</span><span class="diff-stat-del">−${file.dels}</span></span>`
       : '';
-    return `<button type="button" class="diff-jump-row${isViewed ? ' is-viewed' : ''}${isCurrent ? ' is-current' : ''}${isActive ? ' is-active' : ''}" ` +
+    return `<button type="button" id="diff-jump-opt-${idx}" role="option" aria-selected="${isActive}" ` +
+      `class="diff-jump-row${isViewed ? ' is-viewed' : ''}${isCurrent ? ' is-current' : ''}${isActive ? ' is-active' : ''}" ` +
       `data-jump-path="${esc(file.newPath)}" data-jump-index="${idx}"${isCurrent ? ' aria-current="true"' : ''}>` +
       `<span class="diff-jump-mark${isViewed ? ' is-done' : ''}" aria-hidden="true">${isViewed ? VIEWED_CHECK_ICON : JUMP_PENDING_ICON}</span>` +
       `<span class="sr-only">${isViewed ? 'Viewed: ' : 'Not viewed: '}</span>` +
       `<span class="diff-jump-path"><span class="diff-dir">${esc(dir)}</span><span class="diff-base"><bdi dir="ltr">${esc(base)}</bdi></span></span>` +
-      `${updatedHtml}${statsHtml}</button>`;
+      `${currentHtml}${updatedHtml}${statsHtml}</button>`;
   }).join('');
+  if (filter) filter.setAttribute('aria-activedescendant', `diff-jump-opt-${diffJumpActiveIdx}`);
 }
 
 function diffJumpToFile(c, path) {
@@ -1588,6 +1615,7 @@ function openDiffJump(c) {
   diffJumpOpen = true;
   panel.hidden = false;
   trigger.setAttribute('aria-expanded', 'true');
+  filter.setAttribute('aria-expanded', 'true');
   diffRenderJumpList(c);
   filter.focus();
 }
@@ -1615,6 +1643,15 @@ function diffBindJump(c) {
       const row = event.target.closest('.diff-jump-row');
       if (row) diffJumpToFile(c, row.dataset.jumpPath);
     });
+    list?.addEventListener('mouseover', event => {
+      const row = event.target.closest('.diff-jump-row');
+      if (!row) return;
+      const idx = Number(row.dataset.jumpIndex);
+      if (!Number.isNaN(idx) && idx !== diffJumpActiveIdx) {
+        diffJumpActiveIdx = idx;
+        diffSyncJumpActiveRow(c, { scroll: false });
+      }
+    });
     panel.addEventListener('keydown', event => {
       if (event.key === 'Escape') {
         event.preventDefault();
@@ -1627,6 +1664,15 @@ function diffBindJump(c) {
         if (!rows.length) return;
         event.preventDefault();
         diffJumpActiveIdx += event.key === 'ArrowDown' ? 1 : -1;
+        diffSyncJumpActiveRow(c);
+        if (list?.contains(document.activeElement)) rows[diffJumpActiveIdx]?.focus();
+        return;
+      }
+      if ((event.key === 'Home' || event.key === 'End') && (list?.contains(document.activeElement) || !filter?.value)) {
+        const rows = [...(list?.querySelectorAll('.diff-jump-row') || [])];
+        if (!rows.length) return;
+        event.preventDefault();
+        diffJumpActiveIdx = event.key === 'Home' ? 0 : rows.length - 1;
         diffSyncJumpActiveRow(c);
         if (list?.contains(document.activeElement)) rows[diffJumpActiveIdx]?.focus();
         return;
@@ -1652,6 +1698,59 @@ function diffBindJump(c) {
       closeDiffJump(false);
     });
   }
+}
+
+function diffBindKeyboardReview(c) {
+  if (!c || c.dataset.diffKeysBound) return;
+  c.dataset.diffKeysBound = 'true';
+  c.addEventListener('keydown', event => {
+    if (event.defaultPrevented || event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (diffJumpOpen || diffReviewState.open || !diffActiveFiles.length) return;
+    const panelDiff = c.querySelector('#run-panel-diff');
+    if (!panelDiff || panelDiff.hidden) return;
+    const target = event.composedPath?.()[0] || event.target;
+    if (target?.isContentEditable || target?.closest?.('input, textarea, select, [contenteditable], orc-input, orc-textarea, orc-select')) return;
+    const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+    if (key === 'f') {
+      event.preventDefault();
+      openDiffJump(c);
+      return;
+    }
+    const body = c.querySelector('#run-diff-body');
+    const cards = body ? [...body.querySelectorAll(':scope > .diff-files > .diff-file')] : [];
+    if (!cards.length) return;
+    const focusedCard = document.activeElement?.closest?.('.diff-file');
+    if (key === 'j' || key === 'k') {
+      event.preventDefault();
+      const delta = key === 'j' ? 1 : -1;
+      let idx = focusedCard ? cards.indexOf(focusedCard) : -1;
+      if (idx === -1) {
+        const currentPath = diffDetectCurrentPath(c);
+        idx = cards.findIndex(card => card.dataset.path === currentPath);
+        if (idx === -1) idx = 0;
+        else if (delta > 0 && idx < cards.length - 1) idx += 1;
+        else if (delta < 0 && idx > 0) idx -= 1;
+      } else {
+        idx = Math.max(0, Math.min(cards.length - 1, idx + delta));
+      }
+      const nextCard = cards[idx];
+      if (!nextCard) return;
+      body.scrollTop = Math.max(0, body.scrollTop + (nextCard.getBoundingClientRect().top - body.getBoundingClientRect().top));
+      nextCard.querySelector('.diff-file-head')?.focus({ preventScroll: true });
+      announce(`File ${idx + 1} of ${cards.length}: ${nextCard.dataset.path}`);
+      return;
+    }
+    if (key === 'v') {
+      event.preventDefault();
+      const targetCard = focusedCard
+        || cards.find(card => card.dataset.path === diffDetectCurrentPath(c))
+        || cards[0];
+      if (!targetCard) return;
+      if (diffToggleFileViewed(c, targetCard, targetCard.dataset.path)) {
+        targetCard.querySelector('.diff-file-head')?.focus({ preventScroll: true });
+      }
+    }
+  });
 }
 
 function diffRenderFile(f, idx) {
@@ -2021,6 +2120,7 @@ function renderDiffPatch(api, text, c, runId, { truncated, downloadUrl, download
     diffBindFileActions(c);
     diffSyncViewedTally(c, files);
     diffBindJump(c);
+    diffBindKeyboardReview(c);
     return true;
   } catch (e) {
     return false;

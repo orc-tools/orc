@@ -1,5 +1,5 @@
 import { refresh, reflectRunChange } from './panel-navigation.js';
-import { EDIT_ICON, esc, focusControl, runs, setRuns } from './core.js';
+import { EDIT_ICON, EXTERNAL_ICON, esc, focusControl, runs, setRuns } from './core.js';
 import { ATTACH_ICON } from './prompt-composer.js';
 import { emojiReady, emojifyHtml, loadGithubEmoji, wireEmojiSuggest } from './github-emoji.js';
 import { DRAFT_FILE, cards, postedReviews, rememberReviewCard, withPostedReview, reviewTabHref } from './pr-review-state.js';
@@ -226,13 +226,23 @@ export function footHtml(model, entry, { card = false } = {}) {
     <div class="prr-foot">${card ? `${detail}<span class="prr-post">${buttons}</span>` : `${buttons}${detail}`}</div>`;
 }
 
+// The PR number in the review's heading, as a link to the PR on GitHub. A
+// draft without a GitHub address keeps the number as plain text. Its name
+// stays the visible number, so the heading still reads "Your review of PR #512".
+const GITHUB_PR = /^https:\/\/github\.com\/[^/\s"<>]+\/[^/\s"<>]+\/pull\/\d+\/?$/;
+export function prNumberHtml(model) {
+  const number = `#${model.number}`;
+  if (!GITHUB_PR.test(String(model.pr || ''))) return number;
+  return `<a class="prr-number" href="${esc(model.pr)}" target="_blank" rel="noopener" title="Open pull request ${number} on GitHub">${number}${EXTERNAL_ICON}</a>`;
+}
+
 function cardHtml(model, entry, runId) {
   const posted = model.state === 'posted';
   const who = model.authorName || model.author;
   const open = `<orc-button variant="secondary" size="compact" class="prr-open" data-prr-open="${esc(reviewTabHref(runId))}">Open review</orc-button>`;
   const meta = [who ? `for ${esc(who)}` : '', posted ? '' : 'ready to post'].filter(Boolean).join(' · ');
   return `<div class="prr is-review" role="region" aria-label="Your review of PR #${model.number}">
-    <div class="prr-top"><span class="prr-dot${posted ? '' : ' is-ready'}" aria-hidden="true"></span><strong>Your review of PR #${model.number}</strong>${meta ? `<span class="prr-meta">${meta}</span>` : ''}${open}</div>
+    <div class="prr-top"><span class="prr-dot${posted ? '' : ' is-ready'}" aria-hidden="true"></span><strong>Your review of PR ${prNumberHtml(model)}</strong>${meta ? `<span class="prr-meta">${meta}</span>` : ''}${open}</div>
     ${rowsHtml(model, entry)}
     ${footHtml(model, entry, { card: true })}
   </div>`;

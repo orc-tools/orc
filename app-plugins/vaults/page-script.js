@@ -20,7 +20,7 @@
 
   // A page that holds its own box talks to Orc through window.orcVault:
   // ask(text) builds as Orc's box would, straight after a click or key of the
-  // user's in the page; stop() ends a build; onState(fn) hears whether it is
+  // user's in the page, or waits to build next while one runs; stop() ends a build; onState(fn) hears whether it is
   // building and the conversation so far, at once and after each change.
   // Only Orc, the window at the top, is heard.
   //

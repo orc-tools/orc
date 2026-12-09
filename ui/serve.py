@@ -139,6 +139,7 @@ urllib = _LazyPackage("urllib")
 import http_transfer
 import run_lifecycle
 import project_settings
+import merge_target
 from linked_pr import cli_delivery_supported, linked_pr_url
 from next_runs import bodies as pr_bodies
 import demo_mode
@@ -172,11 +173,13 @@ run_notes = _lazy_module("run_notes")
 run_wait = _lazy_module("run_wait")
 pr_body_edits = _lazy_module("pr_body_edits")
 project_verification = _lazy_module("project_verification")
+project_delete = _lazy_module("project_delete")
 release_version = _lazy_module("release_version")
 qa_chat = _lazy_module("qa_chat")
 qa_hub = _lazy_module("qa_hub")
 qa_sandbox = _lazy_module("qa_sandbox")
 qa_setup_fix = _lazy_module("qa_setup_fix")
+qa_link = _lazy_module("qa_link")
 worktree_checkout = _lazy_module("worktree_checkout")
 worktree_servers = _lazy_module("worktree_servers")
 qa_steps = _lazy_module("qa_steps")
@@ -249,6 +252,7 @@ keychain_secrets = _lazy_module("keychain_secrets")
 manual_steps = _lazy_module("manual_steps")
 tickets_api = _lazy_module("tickets_api")
 qa_hub_api = _lazy_module("qa_hub_api")
+qa_linked = _lazy_module("qa_linked")
 attachments_api = _lazy_module("attachments_api")
 provider_usage_api = _lazy_module("provider_usage_api")
 run_actions_api = _lazy_module("run_actions_api")
@@ -481,6 +485,16 @@ def plugin_proposal_links():
     return merged
 
 
+def plugin_offered_databases():
+    """[(package id, package name, databases)] from every enabled plugin whose
+    backend offers the Postgres plugin databases (`postgres_databases()`)."""
+    if 'APP_PLUGIN_RUNTIME' not in globals():
+        return []
+    names = {row['id']: row.get('name') or row['id'] for row in APP_PLUGINS.list()['plugins']}
+    return [(identifier, names.get(identifier, identifier), found)
+            for identifier, found in APP_PLUGIN_RUNTIME.collect_by_package('postgres_databases')]
+
+
 def runs_schedules():
     """Whether this server is the one that does things on a schedule: the run
     queue, the assistant's watch and a vault's automations. A preview shares
@@ -527,15 +541,19 @@ def plugin_runtime_context(*, home=None, allow_network=None):
         'change_setting': lambda setting, value, source: _change_chat_setting_and_notify(
             setting, value, source),
         'proposal_links': plugin_proposal_links,
+        'offered_databases': plugin_offered_databases,
         'send_push': lambda title, body, **extra: apns.notify(CONFIG_DIR, devices_path(), title, body, **extra),
         'pr_manager': lambda: pr_manager_service(),
+        # The Slack plugin's sign-in, which Pull requests reads Slack with; None while it is off.
+        'slack_link': lambda: slack_link_service(),
+        'is_demo': lambda: DEMO.active,
         'watched_prs': lambda: watched_prs(),
         'orchestrator_start_run': lambda *args, **kwargs: orchestrator_start_run(*args, **kwargs),
         'watch_assistant': runs_schedules,
         'run_schedules': runs_schedules,
         'calendar_meetings': calendar_meetings,
         'phone_url': tailscale_phone_url,
-        'make_server': lambda address: ThreadingHTTPServer(address, Handler),
+        'make_server': lambda address: OrcHTTPServer(address, Handler),
         'plugin_command': lambda name: APP_PLUGINS.command(name),
         'orc_port': PORT,
         'pairing_code_path': lambda: LAN_SECRET_PATH + ".pairing",
@@ -565,6 +583,8 @@ def plugin_runtime_context(*, home=None, allow_network=None):
         'start_plan_at_plan_stop': lambda *args, **kwargs: start_plan_at_plan_stop(*args, **kwargs),
         'run_is_merge_queued': lambda run_id, meta=None: run_is_merge_queued(run_id, meta),
         'canonical_path': lambda path: canonical_path(path),
+        'qa_app_state': lambda run_id, meta: _qa_app_state(run_id, meta),
+        'qa_main_state': lambda meta: _qa_main_state(meta),
     }
 
 
@@ -654,6 +674,15 @@ SANDBOXED_FILE_HEADERS = {
     "X-Frame-Options": "SAMEORIGIN",
     "Vary": "Sec-Fetch-Dest, Sec-Fetch-Site",
 }
+REMOTE_RUN_FILE_HEADERS = {
+    "Referrer-Policy": "no-referrer",
+    "Access-Control-Allow-Origin": "null",
+    "Cache-Control": "no-store",
+}
+REMOTE_RUN_VIRTUAL_PATHS = frozenset({
+    "chat-delivery", "chat-delivery-version", "pr-delivery",
+    "landing-actions", "artifact-feedback", "preview",
+})
 INERT_FILE_TYPES = ("image/", "audio/", "video/", "font/", "text/plain",
                     "text/css", "text/javascript", "text/csv", "application/json",
                     "application/pdf")
@@ -3033,15 +3062,42 @@ def request_reviewer_review(run_id):
     error = zerohands_review.request_review(pr_url)
     if error:
         return None, 502, error
-    now = time.time()
-    stamp = datetime.fromtimestamp(now, timezone.utc).isoformat()
     with run_mutation_lock(run_id), RUN_STATUS_LOCK:
         current = run_meta(run_id)
-        current["reviewRequest"] = {"pr": pr_url, "at": stamp, "epoch": now}
+        stamp = zerohands_review.record_request(current, pr_url)
         # The comment is already on the PR; a failed record only costs the
         # page its "Last asked" time.
         _write_run_meta(run_id, current)
     return stamp, 0, None
+
+
+def round_review_request(run_id, commit):
+    """Push everything & re-review on a review round: the orc-pr arguments
+    that have it ask the review bot once the push and replies are on GitHub,
+    or why the bot will not be asked. orc-pr asks itself and records it in
+    prFeedback, so an Orc restart mid-push cannot lose the request."""
+    meta = run_meta(run_id) or {}
+    comment = zerohands_review.request_comment()
+    pr_url = linked_pr_url(meta)
+    if not comment or not pr_url:
+        return [], "this run has no PR a reviewer can be asked about"
+    feedback = meta.get("prFeedback") or {}
+    asked = feedback.get("commit") == commit and zerohands_review.round_request(feedback).get("at")
+    if not asked and zerohands_review.recently_requested(meta, pr_url, time.time()):
+        return [], "%s was asked less than a minute ago." % zerohands_review.request_name()
+    return ["--request-review", comment], None
+
+
+def round_review_result(run_id, commit):
+    """What orc-pr recorded about the round's review request: (asked, why
+    not). A round that asked once reads as asked on every later click."""
+    feedback = (run_meta(run_id) or {}).get("prFeedback") or {}
+    if feedback.get("commit") != commit:
+        return False, None
+    record = zerohands_review.round_request(feedback)
+    if record.get("at"):
+        return True, None
+    return False, record.get("error") or "the review bot was not asked"
 
 
 def pr_round_unposted_replies(run_id):
@@ -3235,6 +3291,12 @@ RECAP_ACTIONS_JS = ACTIONS_LAYOUT_CSS + b"""
     --orc-split-button-ink: var(--orc-next-ink, var(--bg, #1a1c20)); }
   #orc-next orc-split-button > .orc-next-action-wrap > button {
     border-top-right-radius: 0; border-bottom-right-radius: 0; }
+  /* The design system's script defines the split button a moment after the
+     bar is drawn. Until then its menu items would stack beneath the primary
+     as a plain list and stretch the bar's frame, so they stay out of the
+     layout and the button holds its line unseen until it is ready. */
+  #orc-next orc-split-button:not(:defined) { visibility: hidden; }
+  #orc-next orc-split-button:not(:defined) > [slot="menu"] { display: none; }
   /* Hovering the chevron lights the primary too, mirroring the host's own
      hover swap, so the control reads as one button under the pointer. */
   #orc-next orc-split-button:hover > .orc-next-action-wrap > button:not(:disabled):not([aria-disabled="true"]) {
@@ -4037,6 +4099,7 @@ RECAP_ACTIONS_JS = ACTIONS_LAYOUT_CSS + b"""
     if (a.reason) extra.reason = a.reason;
     if (a.replyToComments) extra.replyToComments = true;
     if (a.pushAfterMerge) extra.pushAfterMerge = true;
+    if (a.mergeBranch) extra.mergeBranch = a.mergeBranch;
     if (a.closePaneAfterMerge) extra.closePaneAfterMerge = true;
     return extra;
   }
@@ -4045,6 +4108,68 @@ RECAP_ACTIONS_JS = ACTIONS_LAYOUT_CSS + b"""
   // indicators and `endpoint` actions still do what their label says.
   function idleLabelFor(a) {
     return (!cfg.canSend && !a.endpoint && !a.disabled) ? 'Copy: ' + a.label : a.label;
+  }
+  // Merge to another branch... and an asking project's Merge to branch...: a
+  // modal over the whole app (the page around this frame, same origin) that
+  // names the branch from the repository's and the project's recent ones.
+  // With a merge to send, its button merges there; otherwise it points the
+  // run at the branch, optionally pinned for every run in the project.
+  function openBranchPicker(a, opener, sender) {
+    var host = window;
+    try {
+      if (window.parent !== window && window.parent.document) host = window.parent;
+    } catch (_error) { host = window; }
+    function pick(branch, pin) {
+      return fetch('/runs/' + encodeURIComponent(cfg.run) + '/merge-branch', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ branch: branch, pin: pin })
+      }).then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (reply) {
+          if (!r.ok) throw new Error(reply.error || 'Could not use ' + branch + '.');
+        });
+      });
+    }
+    function submit(branch, pin) {
+      if (!a.merge) {
+        return pick(branch, pin).then(function () {
+          announce('This run now merges to ' + branch + '.');
+          window.location.reload();
+        });
+      }
+      // The modal stays open until the queue answers, so a refusal (a
+      // branch that is not there, a queue that is busy) shows in it.
+      var m = a.merge;
+      return (pin ? pick(branch, true) : Promise.resolve()).then(function () {
+        return fetch('/runs/' + encodeURIComponent(cfg.run) + '/' + m.endpoint, {
+          method: m.method || 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(Object.assign({
+            action: m.action,
+            receiptDigest: cfg.receiptDigest || null,
+            authorityDigest: cfg.authorityDigest || null }, actionExtra(m), { mergeBranch: branch }))
+        });
+      }).then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (reply) {
+          if (!r.ok) throw new Error(reply.error || 'Could not merge to ' + branch + '.');
+          busy = true;
+          others(null, true);
+          if (sender) setActionLabel(sender, {}, m.pendingLabel || 'Merging\\u2026');
+          announce((m.pendingLabel || 'Merging\\u2026') + ' ' + branch);
+          window.location.reload();
+        });
+      });
+    }
+    import('/js/merge-branch-dialog.js').then(function (module) {
+      var dialog = module.openMergeBranchDialog(
+        host.document, { offer: a, opener: opener, submit: submit });
+      // Its handlers live in this frame: when the frame reloads or goes, so
+      // does the modal, so it never sends from a page that is gone.
+      window.addEventListener('pagehide', function () {
+        if (dialog && dialog.open) dialog.close();
+        if (dialog) dialog.remove();
+      }, { once: true });
+    }).catch(function () {
+      announce('Could not open the branch picker. Refresh and try again.');
+    });
   }
   function mountAction(a, actionIndex, container, compact) {
     if (a.notice) {
@@ -4100,6 +4225,28 @@ RECAP_ACTIONS_JS = ACTIONS_LAYOUT_CSS + b"""
         } catch (_error) {
           window.open('/' + a.openSettings, '_top');
         }
+      });
+      container.appendChild(btn);
+      return;
+    }
+    if (a.pickBranch) {
+      btn.type = 'button';
+      btn.textContent = a.label;
+      if (a.note) {
+        var pickNote = document.createElement(inMenu ? 'small' : 'span');
+        pickNote.className = inMenu ? 'orc-next-menu-reason' : 'orc-next-reason';
+        pickNote.textContent = a.note;
+        btn.appendChild(pickNote);
+      }
+      btn.addEventListener('click', function () {
+        if (busy) return;
+        var host = splitHosts[a.menu];
+        // The open menu lifts this frame out of the chat; let it settle back
+        // before the modal takes focus.
+        if (host && host.open && typeof host.close === 'function') host.close();
+        // A merge picked from the menu shows on the row's lead button.
+        var lead = inMenu && host ? host.querySelector('button:not([slot])') : null;
+        requestAnimationFrame(function () { openBranchPicker(a, host || btn, lead || btn); });
       });
       container.appendChild(btn);
       return;
@@ -4190,9 +4337,10 @@ RECAP_ACTIONS_JS = ACTIONS_LAYOUT_CSS + b"""
     if (isBlockable) {
       // A menu item carries its reason inline beneath the label; a tooltip
       // has nowhere to sit inside the menu panel. A status with no action
-      // behind it does the same: nothing invites a hover, and its tooltip
-      // would be clipped by the Ship bar's frame.
-      var inline = !inMenu && !a.action;
+      // behind it does the same: nothing invites a hover. So does every
+      // button in a framed bar, as in Chat: a tooltip below the button lands
+      // outside the frame, clipped, and only makes the frame scroll.
+      var inline = !inMenu && (!a.action || window.parent !== window);
       var wrap = inMenu ? null : document.createElement('span');
       var tip = document.createElement(inMenu ? 'small' : 'span');
       tip.className = inMenu ? 'orc-next-menu-reason'
@@ -5059,10 +5207,11 @@ def _deploy_after_merge_note(command):
     return "Deploys after merge: %s" % shown
 
 
-def _merge_queue_offer(action, empty, participants_waiting, blocked):
-    """The Ship bar's queued merge for one merge Ship action. Merge and push
-    also consents to pushing the default branch once the merge lands."""
-    solo, waiting, queued = _MERGE_OFFER_LABELS[action]
+def _merge_queue_offer(action, empty, participants_waiting, blocked, target="main"):
+    """The Ship bar's queued merge for one merge Ship action into `target`.
+    Merge and push also consents to pushing that branch once the merge lands."""
+    solo, waiting, queued = (label.replace("to main", "to %s" % target)
+                             for label in _MERGE_OFFER_LABELS[action])
     push = action in project_settings.PUSH_SHIP_ACTIONS
     offer = {
         "label": (waiting if participants_waiting else solo) if empty else queued,
@@ -5071,7 +5220,7 @@ def _merge_queue_offer(action, empty, participants_waiting, blocked):
         "shipAction": action,
         # The reload renders "Ready to merge" -- the watcher tick
         # dispatches after it, so don't announce a merge in flight.
-        "doneLabel": "Ready to merge to main" if empty else "Added to merge queue",
+        "doneLabel": "Ready to merge to %s" % target if empty else "Added to merge queue",
         # Chat keeps "Merging..." from this click until the merge lands.
         "pendingLabel": ("Merging\u2026" if empty
                          else "Adding to merge queue\u2026"),
@@ -5085,6 +5234,153 @@ def _merge_queue_offer(action, empty, participants_waiting, blocked):
     if blocked is not None:
         offer.update({"disabled": True, "disabledReason": blocked})
     return offer
+
+
+PICK_MERGE_BRANCH_ACTION = "pick-merge-branch"
+
+
+def _merge_branch_offers(meta, merge_into, default_branch, empty, lead=None):
+    """The Ship menu's other merge targets: the default branch when the run
+    merges into a pinned one, and a picker for any branch. `lead` is the
+    project's own merge offer, which the picker's modal sends with the
+    branch it names in a project that ships by Merge to branch."""
+    offers = []
+    project = _merge_branch_project(meta)
+    mode = merge_target.mode(project)
+    if merge_into and default_branch and merge_into != default_branch:
+        offer = {"label": "Merge to %s" % default_branch, "endpoint": "merge-queue",
+                 "method": "POST", "action": "enqueue-merge", "shipAction": "merge",
+                 "mergeBranch": default_branch,
+                 "doneLabel": ("Ready to merge to %s" % default_branch if empty
+                               else "Added to merge queue"),
+                 "pendingLabel": "Merging\u2026" if empty else "Adding to merge queue\u2026",
+                 "mergeLoader": empty}
+        eligible, _head, reason = new_code_delivery_eligibility(meta, target=default_branch)
+        if eligible:
+            offer["note"] = "The repository's default branch"
+        else:
+            offer.update({"disabled": True, "disabledReason": reason})
+        offers.append(offer)
+    if mode == "ask":
+        # The lead itself asks which branch (_ask_merge_branch_lead).
+        return offers
+    picker = _branch_picker_fields(meta, merge_into, lead if mode else None)
+    offers.append(dict(picker, label="Merge to another branch\u2026",
+                       note=("Pick a branch for this run" if "merge" in picker
+                             else "Pick a branch for this run, and pin it for the project")))
+    return offers
+
+
+def _merge_branch_project(meta):
+    repo = (meta.get("mainRepoPath") or meta.get("repoPath")) if isinstance(meta, dict) else None
+    return project_settings.entry(repo, CONFIG_DIR) if repo else {}
+
+
+def _branch_picker_fields(meta, merge_into, merge=None):
+    """What the branch modal needs: the repository's branches, the project's
+    recent ones and, with `merge`, the merge offer its button sends."""
+    repo = meta.get("mainRepoPath") or meta.get("repoPath")
+    project = _merge_branch_project(meta)
+    fields = {"action": PICK_MERGE_BRANCH_ACTION, "pickBranch": True,
+              "branches": merge_target.branches(os.path.expanduser(repo)) if repo else [],
+              "recent": merge_target.recent(project),
+              "current": merge_into,
+              "ask": merge_target.mode(project) == "ask",
+              "project": os.path.basename(os.path.normpath(repo)) if repo else ""}
+    if merge and not merge.get("disabled"):
+        fields["merge"] = {key: merge[key] for key in (
+            "endpoint", "method", "action", "shipAction", "pushAfterMerge",
+            "pendingLabel", "doneLabel", "mergeLoader") if key in merge}
+    return fields
+
+
+def _ask_merge_branch_lead(meta, offer, merge_into):
+    """A project that asks which branch on every run leads with Merge to
+    branch…: its first click opens the branch modal on the last branch
+    picked, and the modal's button merges. A blocked merge stays a plain
+    blocked button that says why."""
+    if offer.get("disabled"):
+        return dict(offer, label="Merge to branch\u2026")
+    return dict(_branch_picker_fields(meta, merge_into, offer),
+                label="Merge to branch\u2026", shipAction=offer.get("shipAction"))
+
+
+def _remember_merge_branch(repo, name, last=False, default=None):
+    """Put `name` first in the project's recent merge branches and, with
+    `last`, make it the branch the project's runs merge into (none when it
+    is the repository's default). Returns the error, or None."""
+    name = merge_target.clean_branch(name)
+    if not name or not isinstance(repo, str) or not repo.strip():
+        return "give a branch name"
+    target = os.path.realpath(os.path.expanduser(repo))
+
+    def transform(config):
+        repos = config.get("repos") if isinstance(config.get("repos"), dict) else {}
+        keys = [key for key, value in repos.items() if isinstance(value, dict)
+                and os.path.realpath(os.path.expanduser(key)) == target]
+        if not keys:
+            if last:
+                raise ValueError("Orc has no project at %s" % repo)
+            # Nowhere to keep recent branches; the run's own pick still holds.
+            raise _NoProject()
+        merged = {}
+        for key in keys:
+            merged.update(repos[key])
+        merge_target.remember(merged, name)
+        for key in keys:
+            repos[key].pop(merge_target.RECENT_KEY, None)
+            if last:
+                repos[key].pop(merge_target.KEY, None)
+        repos[keys[0]][merge_target.RECENT_KEY] = merged[merge_target.RECENT_KEY]
+        if last and name != default:
+            repos[keys[0]][merge_target.KEY] = name
+        return config
+    try:
+        write_config_saved(transform)
+    except _NoProject:
+        return None
+    except (OSError, ValueError) as exc:
+        return str(exc)
+    return None
+
+
+class _NoProject(Exception):
+    """A project Settings never saved: no recent branches to keep."""
+
+
+def set_run_merge_branch(run_id, branch, pin=False):
+    """Point one run's merge at `branch`, and with `pin` make it the branch
+    every run in the project merges into. Either way it joins the project's
+    recent branches. Returns (state, None) or (None, error)."""
+    name = merge_target.clean_branch(branch)
+    if not name:
+        return None, "give a branch name"
+    with run_mutation_lock(run_id), RUN_STATUS_LOCK:
+        meta = run_meta(run_id)
+        if not meta:
+            return None, "run not found"
+        if merge_queue_state(run_id).get("queued"):
+            return None, "remove the run from the merge queue first"
+        repo = meta.get("mainRepoPath") or meta.get("repoPath")
+        if not isinstance(repo, str) or not repo.strip():
+            return None, "run has no repository"
+        if name == meta.get("branch"):
+            return None, "a run cannot merge into its own branch"
+        if merge_target.branch_tip(os.path.expanduser(repo), name)[0] is None:
+            return None, "no branch named %s here or on origin" % name
+        _target, default = run_merge_branch(meta)
+        error = _remember_merge_branch(repo, name, last=pin, default=default)
+        if error:
+            return None, error
+        if pin:
+            # The pin covers this run too; its own pick would outlive a later
+            # change of pin.
+            meta.pop(merge_target.KEY, None)
+        else:
+            meta[merge_target.KEY] = name
+        _write_run_meta(run_id, meta)
+    invalidate_runs_body()
+    return {"mergeBranch": name, "pinned": bool(pin)}, None
 
 
 def _retry_moved_merge(meta, merge_offers):
@@ -5110,19 +5406,23 @@ def _retry_moved_merge(meta, merge_offers):
     return offer
 
 
-def _repo_fork_point(repo, head):
-    """Where `head` left the repo's default branch, or "" if unknowable."""
+def _repo_fork_point(repo, head, target=None):
+    """Where `head` left the branch it merges into (`target`, else the repo's
+    default branch), or "" if unknowable."""
     def git(*args):
         try:
             return subprocess.run(["git", "-C", os.path.expanduser(repo), *args],
                                   capture_output=True, text=True, timeout=3)
         except (OSError, subprocess.TimeoutExpired):
             return None
-    result = git("symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
-    candidates = []
-    if result is not None and result.returncode == 0 and "/" in result.stdout:
-        candidates.append(result.stdout.strip())
-    candidates += ["main", "master"]
+    if target:
+        candidates = ["refs/heads/%s" % target, "refs/remotes/origin/%s" % target]
+    else:
+        result = git("symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
+        candidates = []
+        if result is not None and result.returncode == 0 and "/" in result.stdout:
+            candidates.append(result.stdout.strip())
+        candidates += ["main", "master"]
     for candidate in candidates:
         result = git("merge-base", candidate, head)
         base = result.stdout.strip().lower() if result is not None else ""
@@ -5133,7 +5433,8 @@ def _repo_fork_point(repo, head):
 
 
 def _unmerged_parent_branch(meta):
-    """Return `parentBranch` only while it has not yet landed on `main`."""
+    """Return `parentBranch` only while it has not yet landed on the branch
+    the run merges into."""
     parent = meta.get("parentBranch") if isinstance(meta, dict) else None
     if not isinstance(parent, str) or not parent.strip():
         return None
@@ -5142,7 +5443,7 @@ def _unmerged_parent_branch(meta):
     real_repo = collision_radar.canonical_repo(main_repo)
     if not real_repo:
         return parent
-    _def_branch, main_head = collision_radar.default_branch_head(real_repo)
+    _def_branch, main_head = collision_radar.merge_target_head(real_repo, meta, CONFIG_DIR)
     if not main_head:
         return parent
     parent_sha = collision_radar.ref_sha(real_repo, "refs/heads/%s" % parent)
@@ -5153,7 +5454,32 @@ def _unmerged_parent_branch(meta):
     return parent
 
 
-def new_code_delivery_eligibility(meta, purpose="merge"):
+def _shares_no_history(repo, head, target):
+    """True only when git answers that `head` and the tip of `target` have no
+    common commit. A missing target, a timeout or any other failure is not
+    that answer."""
+    tip = merge_target.branch_tip(os.path.expanduser(repo), target)[0]
+    if not tip:
+        return False
+    try:
+        result = subprocess.run(["git", "-C", os.path.expanduser(repo), "merge-base", tip, head],
+                                capture_output=True, text=True, timeout=3)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 1 and not result.stdout.strip()
+
+
+def run_merge_branch(meta):
+    """(branch, default): the branch this run merges into, and the
+    repository's default branch (ui/merge_target.py). Either is None when
+    git cannot say, so delivery checks keep failing closed."""
+    repo = collision_radar.canonical_repo(
+        (meta.get("mainRepoPath") or meta.get("repoPath")) if isinstance(meta, dict) else None)
+    default = collision_radar.default_branch_head(repo)[0] if repo else None
+    return merge_target.target_branch(meta, default, CONFIG_DIR), default
+
+
+def new_code_delivery_eligibility(meta, purpose="merge", target=None):
     """Return whether this run has verified commits beyond its build base.
 
     Delivery consent is only safe when the build base is a strict ancestor of
@@ -5161,8 +5487,9 @@ def new_code_delivery_eligibility(meta, purpose="merge"):
     _delivery_checkout_blocker); purpose "pr" applies the push's looser
     checkout rule. A recorded buildBaseCommit that is missing,
     truncated, invented, or left behind by a rebase is metadata rot rather than
-    absent work, so fall back to the branch's fork point; everything else still
-    fails closed.
+    absent work, so fall back to the branch's fork point from `target` (the
+    branch the run merges into unless given); everything else still fails
+    closed.
     """
     if is_orchestration_worker(meta):
         return False, None, ORCHESTRATION_WORKER_DELIVERY_ERROR
@@ -5186,6 +5513,7 @@ def new_code_delivery_eligibility(meta, purpose="merge"):
     head = _merge_source_head(meta)
     if head is None:
         return False, None, "could not verify new code changes"
+    target = target or run_merge_branch(meta)[0]
     try:
         resolved_base = ""
         if base:
@@ -5202,7 +5530,7 @@ def new_code_delivery_eligibility(meta, purpose="merge"):
                     and candidate.startswith(base)):
                 resolved_base = candidate
         blocker = _delivery_checkout_blocker(repo, branch.strip(),
-                                             push_only=purpose == "pr")
+                                             push_only=purpose == "pr", target=target)
         if blocker:
             return False, None, blocker
         if resolved_base == head.lower():
@@ -5213,8 +5541,16 @@ def new_code_delivery_eligibility(meta, purpose="merge"):
             capture_output=True, text=True, timeout=3) if resolved_base else None
     except (OSError, subprocess.TimeoutExpired):
         return False, None, "could not verify new code changes"
+    # A branch that shares no commit with its target cannot merge there,
+    # however sound its recorded base: a run built on a plugin branch that
+    # lives apart from main must merge back into that branch.
+    fork_point = _repo_fork_point(repo, head, target)
+    if not fork_point and target and _shares_no_history(repo, head, target):
+        return False, None, (
+            "%s shares no history with %s — pick the branch it merges into"
+            % (branch.strip(), target))
     if ancestry is None or ancestry.returncode != 0:
-        resolved_base = _repo_fork_point(repo, head)
+        resolved_base = fork_point
         if not resolved_base:
             return False, None, "could not verify new code changes"
         if resolved_base == head.lower():
@@ -5235,7 +5571,7 @@ def new_code_delivery_eligibility(meta, purpose="merge"):
         if unmerged_parent:
             based_on = meta.get("basedOnRun") if isinstance(meta.get("basedOnRun"), dict) else {}
             label = based_on.get("title") or unmerged_parent
-            return False, head, "Merge %s (%s) to main first" % (label, unmerged_parent)
+            return False, head, "Merge %s (%s) to %s first" % (label, unmerged_parent, target)
     return True, head, None
 
 
@@ -5848,9 +6184,15 @@ def worktree_launches(meta):
 
 
 def _repo_worktree_server(meta):
+    """The project's Live dev server: its saved setting, else the one the
+    enabled package declares for its repository (rails_helpers.dev_server)."""
     entry = _repo_config_entry(meta.get("mainRepoPath"))
-    server = entry.get("worktreeServer") if entry is not None else None
-    return server if isinstance(server, dict) else None
+    if entry is None:
+        return None
+    server = entry.get("worktreeServer")
+    if isinstance(server, dict):
+        return server
+    return rails_helpers.dev_server(meta.get("mainRepoPath"))
 
 
 PROJECT_SCRIPT_ICONS = ("play", "test", "lint", "configure", "build", "debug")
@@ -6385,6 +6727,7 @@ def final_landing_actions_inject(run_id, page=None, *, delivery_only=False):
                 pr_offer.update({"disabled": True,
                                  "disabledReason": NO_REMOTE_REASON})
         merge_offers = []
+        branch_offers = []
         # Grouped delivery uses the same single queue entry as a single-repo
         # run: it is keyed to the primary participant, and orc-merge-main lands
         # every other participant repository ahead of it in that one dispatch.
@@ -6441,12 +6784,23 @@ def final_landing_actions_inject(run_id, page=None, *, delivery_only=False):
                 blocked = merge_disabled_reason
             else:
                 blocked = None
+            merge_into, default_branch = (
+                run_merge_branch(meta) if not grouped else (None, None))
             merge_offers = [
                 _merge_queue_offer(
                     action, empty, participants_waiting,
                     NO_REMOTE_REASON if no_remote and action
-                    in project_settings.PUSH_SHIP_ACTIONS else blocked)
+                    in project_settings.PUSH_SHIP_ACTIONS else blocked,
+                    merge_into or "main")
                 for action in project_settings.MERGE_SHIP_ACTIONS]
+            if not grouped:
+                own = next((offer for offer in merge_offers
+                            if offer.get("shipAction") == "merge"), None)
+                branch_offers = _merge_branch_offers(
+                    meta, merge_into, default_branch, empty, own)
+                if own is not None and merge_target.mode(_merge_branch_project(meta)) == "ask":
+                    merge_offers[merge_offers.index(own)] = _ask_merge_branch_lead(
+                        meta, own, merge_into)
             deploy_note = "" if receipt_error else _deploy_after_merge_note(
                 deploys.command_for(meta, CONFIG_DIR))
             if deploy_note:
@@ -6478,6 +6832,8 @@ def final_landing_actions_inject(run_id, page=None, *, delivery_only=False):
             for offer in offers if offer_others else ():
                 if offer is not delivery_lead:
                     actions.append(dict(offer, menu="delivery", alternative=True))
+            for offer in branch_offers if offer_others else ():
+                actions.append(dict(offer, menu="delivery", alternative=True))
         main_repo = meta.get("mainRepoPath")
         if (not delivery_only and isinstance(main_repo, str) and main_repo.strip()
                 and not receipt_error and not queue_state.get("queued")):
@@ -6762,8 +7118,11 @@ def _chat_delivery_html(inject, *, pr_preview=False, prebuilt=None):
             b'<link rel="stylesheet" href="/vendor/orc-ds.tokens.css">'
             b'<link rel="stylesheet" href="/orc-aliases.css">'
             b'<script type="module" src="/vendor/orc-ds.min.js"></script>'
-            b'<style>html, body { background: transparent; } body { margin: 0; font: 13px var(--orc-font-sans, system-ui); color: var(--text); }'
+            # The frame is sized to its bar and never scrolls: overflow would
+            # only draw scrollbars over the buttons. Labels keep to one line.
+            b'<style>html, body { background: transparent; overflow: hidden; } body { margin: 0; font: 13px var(--orc-font-sans, system-ui); color: var(--text); }'
             b'body #orc-next { position: static; margin: 0; box-shadow: none; }'
+            b'body #orc-next button { white-space: nowrap; }'
             # The Pull request tab pins this frame flush to the panel edges, so
             # the bar is a flat section inset like the PR header beneath it.
             + (b'body #orc-next { padding: 12px 16px; border: 0;'
@@ -6895,6 +7254,13 @@ def _chat_delivery_html(inject, *, pr_preview=False, prebuilt=None):
     if (restoreMenuFrame) restoreMenuFrame();
   }, { once: true });
   if (window.frameElement) window.frameElement.dispatchEvent(new Event('orc-delivery-ready'));
+  // The split button gains its chevron once defined; Chat sizes the bar's
+  // line again before that frame paints, so the button is never clipped.
+  if (window.frameElement && window.customElements && document.querySelector('orc-split-button')) {
+    customElements.whenDefined('orc-split-button').then(function () {
+      if (window.frameElement) window.frameElement.dispatchEvent(new Event('orc-delivery-ready'));
+    });
+  }
   resize();
 })();
 </script></body></html>""")
@@ -12487,7 +12853,7 @@ def _merge_source_head(meta):
     return head if result.returncode == 0 and re.fullmatch(r"[0-9a-fA-F]{40,64}", head) else None
 
 
-def _delivery_checkout_blocker(repo, branch, *, push_only=False):
+def _delivery_checkout_blocker(repo, branch, *, push_only=False, target=None):
     """Mirror bin/orc-merge-main's validate_checkout_identity: the primary
     checkout may hold the recorded branch *or* the default branch (an in-place
     merge captures the feature ref and checks out default itself), while a
@@ -12534,11 +12900,14 @@ def _delivery_checkout_blocker(repo, branch, *, push_only=False):
                     "run worktree to merge this run" % (branch, holder))
         return ("run worktree is not on %s — check it out to deliver this run"
                 % branch)
-    default = git("symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
-    default = default.split("/", 1)[1] if default and "/" in default else next(
-        (candidate for candidate in ("main", "master")
-         if git("rev-parse", "--verify", "--quiet", "refs/heads/%s" % candidate)),
-        None)
+    if target:
+        default = target
+    else:
+        default = git("symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
+        default = default.split("/", 1)[1] if default and "/" in default else next(
+            (candidate for candidate in ("main", "master")
+             if git("rev-parse", "--verify", "--quiet", "refs/heads/%s" % candidate)),
+            None)
     if default is None:
         return "could not verify new code changes"
     if current != default:
@@ -12973,7 +13342,7 @@ def merge_queue_request_consent(meta, payload):
 
 def enqueue_merge(run_id, expected_receipt_digest=None, expected_authority_digest=None,
                   push_after_merge=False, close_pane_after_merge=False,
-                  delivery_action=None):
+                  delivery_action=None, merge_branch=None):
     with run_mutation_lock(run_id), RUN_STATUS_LOCK:
         meta = run_meta(run_id)
         if not meta:
@@ -12997,9 +13366,29 @@ def enqueue_merge(run_id, expected_receipt_digest=None, expected_authority_diges
         branch = meta.get("branch")
         if not isinstance(branch, str) or not branch.strip():
             return None, "run has no branch"
-        eligible, head, eligibility_error = new_code_delivery_eligibility(meta)
+        # The Ship menu's Merge to <default branch> names its target; the run
+        # keeps it once queued so the merge lands where the click said.
+        picked = merge_target.clean_branch(merge_branch) if merge_branch is not None else None
+        if merge_branch is not None and not picked:
+            return None, "give a branch name"
+        if picked == branch:
+            return None, "a run cannot merge into its own branch"
+        repo = meta.get("mainRepoPath") or meta.get("repoPath")
+        if picked and isinstance(repo, str) and merge_target.branch_tip(
+                os.path.expanduser(repo), picked)[0] is None:
+            return None, "no branch named %s here or on origin" % picked
+        eligible, head, eligibility_error = new_code_delivery_eligibility(meta, target=picked)
         if not eligible:
             return None, eligibility_error
+        # The queued run merges where this click said, whatever the project's
+        # pin says by the time it reaches the front.
+        target = picked or run_merge_branch(meta)[0]
+        before = meta.get(merge_target.KEY)
+        frozen = bool(target)
+        if frozen and before != target:
+            meta[merge_target.KEY] = target
+            if not _write_run_meta(run_id, meta):
+                return None, "could not record the branch this run merges into"
         try:
             data = _merge_protocol(meta).enqueue(
                 run_id, branch, head, consent,
@@ -13010,9 +13399,33 @@ def enqueue_merge(run_id, expected_receipt_digest=None, expected_authority_diges
             invalidate_runs_body(queue_changed=True)
             state = _queue_state_from(meta, data)
         except (OSError, merge_queue.ProtocolError) as exc:
+            if frozen and before != target:
+                if before is None:
+                    meta.pop(merge_target.KEY, None)
+                else:
+                    meta[merge_target.KEY] = before
+                _write_run_meta(run_id, meta)
             return None, str(exc)
     _wake_merge_queue()
+    _remember_queued_merge_branch(meta, target, picked)
     return state, None
+
+
+def _remember_queued_merge_branch(meta, target, picked):
+    """After a merge is queued: a branch picked for it joins the project's
+    recent ones, and a project that asks which branch on every run starts
+    the next one from it. A failed write never fails the merge."""
+    repo = meta.get("mainRepoPath") or meta.get("repoPath")
+    mode = merge_target.mode(_merge_branch_project(meta))
+    if not target or not (picked or mode):
+        return
+    try:
+        error = _remember_merge_branch(repo, target, last=mode == "ask",
+                                       default=run_merge_branch(meta)[1])
+    except Exception as exc:  # noqa: BLE001 - bookkeeping only
+        error = str(exc)
+    if error:
+        print("orc-ui: could not remember merge branch %s: %s" % (target, error), file=sys.stderr)
 
 
 def remove_from_merge_queue(run_id):
@@ -15565,8 +15978,7 @@ def restore_run_status(run_id, claimed_status, restore_to="awaiting-gate"):
                 and meta["mergeConflict"].get("target") == "main"
                 and merge_repo_identity(meta) is not None):
             try:
-                if not _merge_protocol(meta).restore_resolution(run_id):
-                    return False
+                return _merge_protocol(meta).restore_resolution(run_id)
             except (OSError, merge_queue.ProtocolError):
                 return False
         meta["status"] = restore_to
@@ -17902,8 +18314,8 @@ TYPED_ENTRIES = (
 
 def typed_review_entry(mode, prompt):
     """A review, planning or run command typed into the plain composer, or a
-    bare PR link, launches its dedicated entry so the stub carries the right
-    route from the start.
+    PR link with at most a short ask to review it, launches its dedicated
+    entry so the stub carries the right route from the start.
     Start sends the plan mode unless Auto merge or a build-only draft sends the
     run mode; a typed command wins over either."""
     if mode not in ("orc", "orc-plan"):
@@ -17913,9 +18325,10 @@ def typed_review_entry(mode, prompt):
         match = re.match(r"\s*[/$]%s(?=\s|$)(.*)" % re.escape(skill), normalized, re.S)
         if match:
             return entry_mode, match.group(1).strip() or fallback
-    # A prompt that is only a PR link asks for nothing but its review, so it
-    # starts one, as `/orc-review <link>` would.
-    if run_pull_request.single_pr_link(run_chat.split_attachments(prompt.strip())[0]):
+    # A PR link alone, or with "help me review this", asks for nothing but its
+    # review, so it starts one, as `/orc-review <link>` would. Before this, the
+    # link plus words started a plan run that only opened the review run.
+    if run_pull_request.pr_review_ask(run_chat.split_attachments(prompt.strip())[0]):
         return "orc-review", prompt
     return mode, prompt
 
@@ -18296,6 +18709,27 @@ def note_pr_updates():
             invalidate_runs_body()
 
 
+def catch_up_pr_updates(review):
+    """A Zerohands review that left comments after the last PR read: read
+    again now, in the background, and record the runs' cards, so the review's
+    Address feedback arrives with its verdict instead of at the watch loop's
+    next read, minutes later."""
+    if not OWNS_NATIVE_APP or not isinstance(review, dict) or review.get("state") != "commented":
+        return
+    finished = _iso_epoch(review.get("finishedAt"))
+    service = pr_manager_service()
+    if finished is None or service is None:
+        return
+
+    def catch_up():
+        try:
+            if service.refresh_since(finished):
+                note_pr_updates()
+        except (ValueError, OSError):
+            pass
+    threading.Thread(target=catch_up, daemon=True).start()
+
+
 def app_plugin_service(identifier):
     """The running service of app plugin ``identifier``, or None while it is
     absent or disabled — the same answer that makes its routes 404."""
@@ -18306,6 +18740,12 @@ def pr_manager_service():
     """The enabled Pull requests plugin's manager, or None while disabled."""
     service = app_plugin_service("pull-requests")
     return service.manager() if service is not None else None
+
+
+def slack_link_service():
+    """The enabled Slack plugin's sign-in, or None while it is off."""
+    service = app_plugin_service("slack")
+    return service.link() if service is not None else None
 
 
 # The sidebar's project icon, found the way T3 Code finds one: well-known
@@ -19167,7 +19607,7 @@ def _reserve_launch(cwd, agent, mode, prompt, permission_args, launch_action,
                 qa_steps.write_json(os.path.join(run_dir, qa_steps.STEPS_FILE), seeded)
             # titlePending stays: the launch hook adopts only a stub that still
             # waits for its title, and `orc-local-review init` settles it.
-            stub.update(qa_review_stub_fields(qa["brief"], cwd))
+            stub.update(qa_review_stub_fields(qa["brief"], cwd, qa.get("project")))
         if not _write_run_meta(run_id, stub):
             message = 'could not save launch'
             _abort_reserved_stub(run_id, run_dir, adopted, "reserve", message)
@@ -19720,6 +20160,11 @@ def sync_live_build_worktrees_for_watch_tick(names, metas):
         if real_main not in main_heads:
             main_heads[real_main] = collision_radar.default_branch_head(real_main)
         main_branch, main_head = main_heads[real_main]
+        # A run that merges into a pinned branch keeps level with that branch.
+        target = merge_target.target_branch(meta, main_branch, CONFIG_DIR)
+        if target != main_branch:
+            main_branch, main_head = target, collision_radar.ref_sha(
+                real_main, "refs/heads/%s" % target)
         if not main_head:
             continue
         if meta.get("buildBaseCommit") == main_head:
@@ -22764,14 +23209,17 @@ def restore_candidates(only=None):
 
 
 def live_dev_servers():
+    """Every run's live generic dev server, a QA run's linked apps included."""
     live = []
     for run in scan_cached():
         meta = run.get("meta") or {}
-        worktree = meta.get("worktree")
-        if not isinstance(worktree, dict):
-            continue
-        server = worktree.get("server")
-        if isinstance(server, dict) and _worktree_server_alive(server):
+        trees = [meta.get("worktree")] + [qa_linked.worktree(repo) for repo in qa_linked.participants(meta)]
+        for worktree in trees:
+            if not isinstance(worktree, dict):
+                continue
+            server = worktree.get("server")
+            if not isinstance(server, dict) or not _worktree_server_alive(server):
+                continue
             live.append({
                 "run": run.get("id"),
                 "port": server.get("port"),
@@ -23276,9 +23724,11 @@ def servers_agent_request(data):
            fence, str(error).replace("`", "'")[:2000], fence, where))
 
 
-def begin_main_server_action(project, action):
+def begin_main_server_action(project, action, env=None):
     """(status, body, thread): validate one main-checkout server action and
-    run it in the background, so the request returns before a slow start."""
+    run it in the background, so the request returns before a slow start.
+    `env` adds variables the dev server starts with (a QA link's app
+    address)."""
     if action not in MAIN_SERVER_ACTIONS:
         return 400, {"error": "Unknown server action."}, None
     repo = configured_repo_cwd(project)
@@ -23293,18 +23743,18 @@ def begin_main_server_action(project, action):
             return 409, {"error": "A server action is already running for this project."}, None
         MAIN_SERVER_OPS[key] = {"action": action, "state": "running", "error": None}
     thread = threading.Thread(target=_run_main_server_action,
-                              args=(key, repo, action), daemon=True)
+                              args=(key, repo, action, env), daemon=True)
     thread.start()
     return 202, {"ok": True, "pending": action}, thread
 
 
-def _run_main_server_action(key, repo, action):
+def _run_main_server_action(key, repo, action, env=None):
     error = None
     for verb in MAIN_SERVER_ACTIONS[action]:
         try:
             res = subprocess.run(
                 [sys.executable, _worktree_helper_path(), verb, "--repo", repo],
-                capture_output=True, timeout=1200)
+                capture_output=True, timeout=1200, env={**os.environ, **env} if env else None)
         except (OSError, subprocess.SubprocessError) as exc:
             error = "Could not run orc-worktree: %s" % exc
             break
@@ -24837,6 +25287,7 @@ def scan():
                 continue
         pre_watch = None
         inv_watch = None
+        headless_before_entries = None
         if live_key is not None:
             headless_dir = run_dir + "/" + headless_session.STATE_DIR
             headless_mtime = _mtime_ns(headless_dir)
@@ -24845,6 +25296,14 @@ def scan():
                 for rel_name in (headless_session.STATE_FILE, "launch.json"):
                     hp = headless_dir + "/" + rel_name
                     pre_watch.append((hp, _file_stamp(hp)))
+                # turn_state() creates .turn.lock and .lock on its first read
+                # of a .headless dir that holds state without locks yet.
+                if not (os.path.exists(headless_dir + "/.turn.lock")
+                        and os.path.exists(headless_dir + "/.lock")):
+                    try:
+                        headless_before_entries = set(os.listdir(headless_dir))
+                    except OSError:
+                        headless_before_entries = None
             for dot_name in (
                     run_archive.RECORD, ".claude-question.json",
                     ".session-activity.json", ".session-launch.json",
@@ -25162,6 +25621,18 @@ def scan():
                             (state_path, None),
                             (launch_path, None),
                         ] + pre_watch[1:]
+                elif headless_before_entries is not None:
+                    post_mtime = _mtime_ns(headless_dir)
+                    if post_mtime is not None and post_mtime != headless_mtime:
+                        try:
+                            after_entries = set(os.listdir(headless_dir))
+                        except OSError:
+                            after_entries = None
+                        if (after_entries is not None
+                                and headless_before_entries <= after_entries
+                                and (after_entries - headless_before_entries) <= {".turn.lock", ".lock"}
+                                and _watch_matches(pre_watch[1:3])):
+                            effective_pre = [(headless_dir, post_mtime)] + pre_watch[1:]
                 turn_watch = []
                 turn = meta.get("headlessTurn")
                 if isinstance(turn, dict) and type(turn.get("turn")) is int:
@@ -25314,10 +25785,12 @@ def starts_own_work(meta):
     """Whether a run nested under another is its own work rather than part of
     the plan that run builds: a planning session has its own plan, and keeps
     it once Start work carries it on into its build in place, a follow-up or
-    fork started from a run (a context fork) is new work, and an Orchestrate
-    worker builds the task its coordinator handed it."""
+    fork started from a run (a context fork) is new work, an Orchestrate
+    worker builds the task its coordinator handed it, and a review checks
+    code rather than building the plan, so it shows no Plan tab."""
     return (meta.get("route") == PLANNING_ROUTE or run_relationships.plan_built_in_run(meta)
-            or meta.get("source") == "context-fork" or is_orchestration_worker(meta))
+            or meta.get("source") == "context-fork" or is_orchestration_worker(meta)
+            or local_review.is_review(meta))
 
 
 def inherit_plan_source(runs):
@@ -26436,6 +26909,7 @@ def _pr_state(url):
         res = subprocess.run(["gh", "pr", "view", url, "--json", "state"],
                              capture_output=True, timeout=10)
         if res.returncode != 0:
+            integrations.github_refused(res.stderr.decode("utf-8", "replace"))
             return None
         return json.loads(res.stdout).get("state")
     except (OSError, subprocess.SubprocessError, ValueError):
@@ -26639,19 +27113,10 @@ SERVER_STOP_SCHEDULE = {}
 def _run_server_running(name, meta):
     """Whether the run's own dev server is up, by the same signals the
     Servers page shows: orc-devd's status or the app probe for a devd
-    worktree, the recorded process for any other."""
-    wt = meta.get("worktree")
-    if not isinstance(wt, dict) or not wt.get("enabled"):
-        return False
-    devd_id = _devd_id(wt)
-    if devd_id:
-        with DEVD_STATUS_LOCK:
-            if (DEVD_STATUS.get(devd_id) or {}).get("running") is True:
-                return True
-        with WORKTREE_APP_HEALTH_LOCK:
-            return WORKTREE_APP_HEALTH.get(name) == "up"
-    server = wt.get("server")
-    return isinstance(server, dict) and _worktree_server_alive(server)
+    worktree, the recorded process for any other. A QA run's linked pull
+    requests' apps count too."""
+    return _root_server_running(name, meta) or any(
+        _linked_app_running(qa_linked.worktree(repo))[0] for repo in qa_linked.participants(meta))
 
 
 def _settled_server_stop_eligible(name, meta, config):
@@ -26670,8 +27135,61 @@ def _settled_server_stop_eligible(name, meta, config):
         and not _devd_family_open(meta)
 
 
+def _linked_app_running(wt):
+    """(running, url) of one linked participant's app: orc-devd's status for a
+    devd tree, the recorded process for any other."""
+    devd_id = _devd_id(wt)
+    if devd_id:
+        with DEVD_STATUS_LOCK:
+            row = DEVD_STATUS.get(devd_id) or {}
+        return row.get("running") is True, row.get("url") or wt.get("url")
+    server = wt.get("server")
+    return bool(isinstance(server, dict) and _worktree_server_alive(server)), wt.get("url")
+
+
+def _stop_linked_app(name, repo):
+    """(ok) for stopping one linked participant's app."""
+    devd_id = _devd_id(qa_linked.worktree(repo))
+    if devd_id:
+        return _devd("stop", devd_id)[0]
+    try:
+        res = subprocess.run([sys.executable, _worktree_helper_path(), "stop-server", "--run-dir",
+                              os.path.join(RUNS, name), "--repo-id", repo["id"]], capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return res.returncode == 0
+
+
 def _stop_run_server(name, meta):
-    """(ok) for stopping one run's dev server, leaving its checkout alone."""
+    """(ok) for stopping one run's dev server, leaving its checkout alone,
+    and a QA run's linked apps with it."""
+    linked = [_stop_linked_app(name, repo) for repo in qa_linked.participants(meta)
+              if _linked_app_running(qa_linked.worktree(repo))[0]]
+    if not all(linked):
+        print("settled-server-stop: %s: a linked app did not stop" % name, file=sys.stderr)
+    if not _root_server_running(name, meta):
+        return all(linked)
+    return _stop_root_server(name, meta) and all(linked)
+
+
+def _root_server_running(name, meta):
+    """Whether the run's own worktree app is up, leaving linked apps out."""
+    wt = meta.get("worktree")
+    if not isinstance(wt, dict) or not wt.get("enabled"):
+        return False
+    devd_id = _devd_id(wt)
+    if devd_id:
+        with DEVD_STATUS_LOCK:
+            if (DEVD_STATUS.get(devd_id) or {}).get("running") is True:
+                return True
+        with WORKTREE_APP_HEALTH_LOCK:
+            return WORKTREE_APP_HEALTH.get(name) == "up"
+    server = wt.get("server")
+    return isinstance(server, dict) and _worktree_server_alive(server)
+
+
+def _stop_root_server(name, meta):
+    """(ok) for stopping the run's own worktree app."""
     wt = meta.get("worktree")
     devd_id = _devd_id(wt)
     if devd_id:
@@ -27352,11 +27870,13 @@ def _worktree_helper_json(raw):
     return parsed if isinstance(parsed, dict) else {}
 
 
-def _run_generic_worktree_app_command(run_id, action, operation_token=None):
+def _run_generic_worktree_app_command(run_id, action, operation_token=None, env=None):
     """Worker for the generic adapter's start/stop/restart. `orc-worktree
     start-server|stop-server` owns the port pick, seeding, process-group kill
     and the worktree.server/url/started metadata, so this only relays the
-    outcome and invalidates the health cache, same as the rails worker."""
+    outcome and invalidates the health cache, same as the rails worker.
+    `env` adds variables the dev server starts with (a QA link's app
+    address)."""
     if operation_token:
         _update_worktree_operation(run_id, operation_token, "running")
     message = "command failed"
@@ -27366,7 +27886,7 @@ def _run_generic_worktree_app_command(run_id, action, operation_token=None):
             res = subprocess.run(
                 [sys.executable, _worktree_helper_path(), verb + "-server",
                  "--run-dir", os.path.join(RUNS, run_id)],
-                capture_output=True, timeout=300)
+                capture_output=True, timeout=300, env={**os.environ, **env} if env else None)
         except (OSError, subprocess.SubprocessError):
             ok = False
             break
@@ -28336,8 +28856,25 @@ def _orc_run_ids_by_merge_commit(releases_by_commit, source_repo=None):
     return result
 
 
-CHANGELOG_CACHE = {"key": None, "value": None, "version": None, "body": None, "etag": None}
+CHANGELOG_CACHE = {"key": None, "value": None, "version": None, "public": None, "body": None, "etag": None}
 CHANGELOG_CACHE_LOCK = threading.Lock()
+
+
+def orc_is_public_distribution():
+    """True when the running Orc came from a public export (distribution.json)."""
+    raw = _orc_release_file("distribution.json")
+    if not raw:
+        return False
+    try:
+        manifest = json.loads(raw)
+    except ValueError:
+        return False
+    if not isinstance(manifest, dict):
+        return False
+    audience = manifest.get("audience")
+    if audience is not None:
+        return audience == "public"
+    return bool(manifest.get("source"))
 
 
 def orc_changelog():
@@ -28359,6 +28896,7 @@ def orc_changelog():
                     key=(ORC_REPO_ROOT, file_key),
                     value=recorded,
                     version=None,
+                    public=None,
                     body=None,
                     etag=None,
                 )
@@ -28688,375 +29226,6 @@ def _config_projects(config, *, include_last_edited=True):
     return value
 
 
-class ProjectDeleteAuthorityError(Exception):
-    """A destructive project inventory could not be proved complete."""
-
-
-def _project_delete_digest(project):
-    return hashlib.sha256(canonical_path(project).encode()).hexdigest()[:16]
-
-
-def project_delete_journal_path(project):
-    return os.path.join(
-        RUNS, ".project-delete-%s.json" % _project_delete_digest(project))
-
-
-@contextlib.contextmanager
-def project_delete_lock(project):
-    """Serialize project deletion with run, queue, and merge mutations."""
-    os.makedirs(RUNS, exist_ok=True)
-    project_root = os.path.realpath(os.path.expanduser(canonical_path(project)))
-    lock_root = project_root if os.path.isdir(project_root) else CONFIG_DIR
-    project_fd = os.open(lock_root, os.O_RDONLY)
-    try:
-        fcntl.flock(project_fd, fcntl.LOCK_EX)
-        meta = {"mainRepoPath": project_root}
-        with open(merge_lock_path(meta), "a+") as handle:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-    finally:
-        fcntl.flock(project_fd, fcntl.LOCK_UN)
-        os.close(project_fd)
-
-
-def _project_delete_queue_entries(project):
-    data, error = _read_merge_queue({"mainRepoPath": os.path.expanduser(project)})
-    if error:
-        raise ProjectDeleteAuthorityError("project merge queue is malformed")
-    return list(data["entries"])
-
-
-def _project_slug(project):
-    name = os.path.basename(os.path.normpath(os.path.expanduser(project)))
-    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "project"
-
-
-def _project_private_paths(project):
-    """Resolve only Orc-private, deterministic project state."""
-    return {
-        "glossary": os.path.join(CONFIG_DIR, "context", _project_slug(project) + ".md"),
-    }
-
-
-def _validate_project_private_paths(private):
-    """Fail closed if an Orc-private parent escapes through a symlink."""
-    context_root = os.path.realpath(os.path.join(CONFIG_DIR, "context"))
-    lexical_root = os.path.abspath(os.path.join(CONFIG_DIR, "context"))
-    for path in private.values():
-        if not path:
-            continue
-        try:
-            lexical = os.path.abspath(path)
-            parent = os.path.realpath(os.path.dirname(path))
-            if (os.path.commonpath([lexical_root, lexical]) != lexical_root
-                    or os.path.commonpath([context_root, parent]) != context_root):
-                raise ProjectDeleteAuthorityError(
-                    "private context path escapes Orc ownership")
-        except (OSError, ValueError) as exc:
-            if isinstance(exc, ProjectDeleteAuthorityError):
-                raise
-            raise ProjectDeleteAuthorityError(
-                "private context ownership could not be verified") from exc
-
-
-def _project_worktree_error(project, wt):
-    if not isinstance(wt, dict) or not wt.get("enabled"):
-        return None
-    path = wt.get("path")
-    if not wt.get("managedByOrc"):
-        return "worktree was not created by Orc"
-    if not isinstance(path, str) or not path.strip():
-        return "managed worktree has no path"
-    root = os.path.realpath(os.path.expanduser(project)) + "-worktrees"
-    resolved = os.path.realpath(os.path.expanduser(path))
-    if not (resolved + os.sep).startswith(root + os.sep):
-        return "worktree path is outside the managed root"
-    if wt.get("adapter") not in (None, "generic", "rails"):
-        return "worktree adapter is not recognized"
-    return _worktree_dirty_error(resolved)
-
-
-def _project_delete_inventory(project):
-    project = canonical_path(project.strip()) if isinstance(project, str) else ""
-    if not project:
-        raise ProjectDeleteAuthorityError("missing project")
-    config, _mtime, config_error = read_config()
-    if config_error:
-        raise ProjectDeleteAuthorityError("config.json is malformed")
-    local, known_projects = [], set()
-    repos = config.get("repos") if isinstance(config.get("repos"), dict) else {}
-    for key in repos:
-        if isinstance(key, str):
-            known_projects.add(canonical_path(key))
-    try:
-        names = sorted(os.listdir(RUNS))
-    except FileNotFoundError:
-        names = []
-    except OSError as exc:
-        raise ProjectDeleteAuthorityError("could not inventory local runs") from exc
-    for name in names:
-        run_dir = os.path.join(RUNS, name)
-        if name.startswith(".") or not os.path.isdir(run_dir):
-            continue
-        meta_path = os.path.join(run_dir, "meta.json")
-        try:
-            with open(meta_path) as handle:
-                meta = json.load(handle)
-        except (OSError, ValueError) as exc:
-            raise ProjectDeleteAuthorityError(
-                "local run %s has malformed metadata" % name) from exc
-        # A No project run belongs to no project, so no deletion takes it.
-        if meta.get("noProject") is True:
-            continue
-        repo = meta.get("mainRepoPath") or meta.get("repoPath")
-        if not isinstance(repo, str) or not repo.strip():
-            raise ProjectDeleteAuthorityError(
-                "local run %s has no project identity" % name)
-        identity = canonical_path(repo)
-        known_projects.add(identity)
-        if identity == project:
-            local.append({
-                "runId": name,
-                "title": meta.get("title") or name,
-                "status": meta.get("status"),
-                "path": run_dir,
-                "worktree": meta.get("worktree"),
-            })
-    queues = _project_delete_queue_entries(project)
-    if project not in known_projects:
-        raise ProjectDeleteAuthorityError("project not found")
-
-    blockers = []
-    for run in local:
-        if run.get("status") in LIVE_STATUSES:
-            blockers.append({
-                "type": "run", "runId": run["runId"],
-                "title": run["title"], "status": run.get("status"),
-                "href": "#" + quote(run["runId"], safe=""),
-            })
-    for entry in queues:
-        blockers.append({
-            "type": "queue", "runId": entry["runId"],
-            "title": next((run["title"] for run in local
-                           if run["runId"] == entry["runId"]), entry["runId"]),
-            "status": "queued",
-            "href": "#" + quote(entry["runId"], safe=""),
-            "claimed": bool(entry.get("claimToken")),
-        })
-
-    worktrees = {}
-    for run in local:
-        wt = run.get("worktree")
-        if not isinstance(wt, dict) or not wt.get("enabled"):
-            continue
-        path = wt.get("path") or "run:%s" % run["runId"]
-        if path in worktrees:
-            continue
-        worktrees[path] = {"runId": run["runId"], "worktree": wt}
-        error = _project_worktree_error(project, wt)
-        if error:
-            blockers.append({
-                "type": "worktree", "runId": run["runId"],
-                "title": run["title"], "status": "unsafe",
-                "href": "#" + quote(run["runId"], safe=""),
-                "detail": error,
-            })
-
-    private = _project_private_paths(project)
-    _validate_project_private_paths(private)
-    hazards = []
-    slug = _project_slug(project)
-    collisions = sorted(other for other in known_projects
-                        if other != project and _project_slug(other) == slug)
-    if collisions and os.path.lexists(private["glossary"]):
-        blockers.append({
-            "type": "glossary-collision", "status": "ambiguous",
-            "title": "Project glossary is shared by multiple projects",
-            "projects": collisions,
-            "detail": "Rename or separate the colliding glossary before deletion",
-        })
-        private["glossary"] = None
-
-    inventory = {
-        "project": project,
-        "localRuns": local,
-        "worktrees": list(worktrees.values()),
-        "private": private,
-        "blockers": blockers,
-        "hazards": hazards,
-        "counts": {
-            "runs": len(local),
-            "localRuns": len(local),
-            "worktrees": len(worktrees),
-            "privateFiles": sum(bool(path and os.path.lexists(path))
-                                for path in private.values()),
-        },
-    }
-    token_body = {
-        "project": project,
-        "local": [(run["runId"], run.get("status"),
-                   (run.get("worktree") or {}).get("path")) for run in local],
-        "queues": [(entry["runId"], entry.get("sequence"),
-                    entry.get("claimToken")) for entry in queues],
-        "blockers": blockers,
-        "private": private,
-    }
-    inventory["confirmationToken"] = hashlib.sha256(json.dumps(
-        token_body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    return inventory
-
-
-def _normalize_project_delete_journal(journal):
-    if not isinstance(journal, dict) or journal.get("schemaVersion") != 1:
-        return journal
-    targets = journal.get("targets")
-    completed = journal.get("completed")
-    if isinstance(targets, dict):
-        targets.pop("remoteRuns", None)
-    if isinstance(completed, dict):
-        completed.pop("remoteKeys", None)
-    if journal.get("stage") == "remote":
-        journal["stage"] = "worktrees"
-        journal.pop("error", None)
-    return journal
-
-
-def project_delete_preview(project):
-    project = canonical_path(project.strip()) if isinstance(project, str) else ""
-    journal = None
-    try:
-        with open(project_delete_journal_path(project)) as handle:
-            journal = json.load(handle)
-    except FileNotFoundError:
-        pass
-    except (OSError, ValueError) as exc:
-        raise ProjectDeleteAuthorityError(
-            "project deletion journal is malformed") from exc
-    journal = _normalize_project_delete_journal(journal)
-    if journal is not None and not _valid_project_delete_journal(journal, project):
-        raise ProjectDeleteAuthorityError("project deletion journal is malformed")
-    try:
-        inventory = _project_delete_inventory(project)
-    except ProjectDeleteAuthorityError as exc:
-        if journal is None or str(exc) != "project not found":
-            raise
-        inventory = {
-            "project": project, "counts": {
-                "runs": 0, "localRuns": 0,
-                "worktrees": 0, "privateFiles": 0},
-            "blockers": [], "hazards": [],
-            "confirmationToken": journal["confirmationToken"],
-        }
-    result = {
-        "project": inventory["project"],
-        "counts": inventory["counts"],
-        "blockers": inventory["blockers"],
-        "hazards": inventory["hazards"],
-        "confirmationToken": (journal or inventory)["confirmationToken"],
-    }
-    if journal is not None:
-        result["progress"] = {
-            "stage": journal.get("stage"),
-            "completed": journal["completed"],
-        }
-    return result
-
-
-def _write_project_delete_journal(path, journal):
-    try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        fd, temporary = tempfile.mkstemp(
-            dir=os.path.dirname(path), prefix=".project-delete.", suffix=".tmp")
-        with os.fdopen(fd, "w") as handle:
-            json.dump(journal, handle, indent=2)
-            handle.write("\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, path)
-        return _fsync_directory(os.path.dirname(path))
-    except OSError:
-        with contextlib.suppress(OSError, UnboundLocalError):
-            os.unlink(temporary)
-        return False
-
-
-def _project_delete_progress(journal, stage, error=None):
-    journal["stage"] = stage
-    if error:
-        journal["error"] = error
-    else:
-        journal.pop("error", None)
-    journal["updatedAt"] = datetime.now(timezone.utc).isoformat().replace(
-        "+00:00", "Z")
-
-
-def _project_delete_retry(journal, path, stage, error):
-    _project_delete_progress(journal, stage, error)
-    _write_project_delete_journal(path, journal)
-    return ({
-        "ok": False, "complete": False, "retryable": True,
-        "project": journal["project"], "error": error,
-        "progress": {
-            "stage": stage, "completed": journal["completed"],
-        },
-    }, 200)
-
-
-def _valid_project_delete_journal(journal, project):
-    if (not isinstance(journal, dict)
-            or journal.get("schemaVersion") != 1
-            or journal.get("project") != project
-            or not isinstance(journal.get("confirmationToken"), str)
-            or not isinstance(journal.get("targets"), dict)
-            or not isinstance(journal.get("completed"), dict)):
-        return False
-    targets, completed = journal["targets"], journal["completed"]
-    if (not isinstance(targets.get("localRuns"), list)
-            or not isinstance(targets.get("worktrees"), list)
-            or not isinstance(targets.get("private"), dict)
-            or not isinstance(completed.get("worktrees"), list)
-            or not isinstance(completed.get("localRuns"), list)
-            or not isinstance(completed.get("privateFiles"), list)
-            or not isinstance(completed.get("config"), bool)
-            or not all(isinstance(value, str) for key in (
-                "worktrees", "localRuns", "privateFiles")
-                       for value in completed[key])):
-        return False
-    local_ids = []
-    for run in targets["localRuns"]:
-        run_id = run.get("runId") if isinstance(run, dict) else None
-        if (not isinstance(run_id, str) or not run_id
-                or run_id.startswith(".") or "/" in run_id or "\\" in run_id):
-            return False
-        local_ids.append(run_id)
-    if len(local_ids) != len(set(local_ids)):
-        return False
-    for target in targets["worktrees"]:
-        worktree = target.get("worktree") if isinstance(target, dict) else None
-        path = worktree.get("path") if isinstance(worktree, dict) else None
-        if (not isinstance(target, dict)
-                or target.get("runId") not in set(local_ids)
-                or not isinstance(worktree, dict)
-                or path is not None and not isinstance(path, str)):
-            return False
-    if set(targets["private"]) != {"glossary"}:
-        return False
-    private_targets = {value for value in targets["private"].values()
-                       if isinstance(value, str)}
-    worktree_targets = {
-        target["worktree"].get("path") or target["runId"]
-        for target in targets["worktrees"]}
-    local_targets = {run["runId"] for run in targets["localRuns"]}
-    return (all(value is None or isinstance(value, str)
-                for value in targets["private"].values())
-            and set(completed["worktrees"]).issubset(worktree_targets)
-            and set(completed["localRuns"]).issubset(local_targets)
-            and set(completed["privateFiles"]).issubset(private_targets))
-
-
 def _write_config_atomic(config):
     refusal = config_guard.test_refusal(CONFIG_PATH)
     if refusal:
@@ -29250,47 +29419,6 @@ def apply_attribution_changes(previous, updated):
         if result.returncode:
             failures.append(key)
     return failures
-
-
-def _remove_project_config(project):
-    try:
-        with config_write_guard():
-            return _remove_project_config_locked(project)
-    except OSError:
-        return None, "could not lock config.json"
-
-
-def _remove_project_config_locked(project):
-    config, _mtime, broken = read_config()
-    if broken:
-        return None, "config.json is malformed"
-    # read_config hands out its memoized object — this is the one caller that
-    # edits the parsed config in place, so it works on its own copy.
-    config = json.loads(json.dumps(config))
-    repos = config.get("repos")
-    if isinstance(repos, dict):
-        config["repos"] = {key: value for key, value in repos.items()
-                           if not isinstance(key, str)
-                           or canonical_path(key) != project}
-    ui = config.get("ui")
-    if isinstance(ui, dict) and isinstance(ui.get("projectOrder"), list):
-        ui["projectOrder"] = [key for key in ui["projectOrder"]
-                              if not isinstance(key, str)
-                              or canonical_path(key) != project]
-    worktree = config.get("worktree")
-    if isinstance(worktree, dict):
-        legacy = worktree.get("repos")
-        if isinstance(legacy, dict):
-            worktree["repos"] = {key: value for key, value in legacy.items()
-                                 if not isinstance(key, str)
-                                 or canonical_path(key) != project}
-        for field in ("railsWorktreeCliRepos", "cliRepos"):
-            values = worktree.get(field)
-            if isinstance(values, list):
-                worktree[field] = [key for key in values
-                                   if not isinstance(key, str)
-                                   or canonical_path(key) != project]
-    return _write_config_atomic(config)
 
 
 PATH_COMPLETION_LIMIT = 20
@@ -29556,23 +29684,14 @@ def github_repos_payload(query):
     return body
 
 
-SLACK_CALLBACK = "/api/integrations/slack/callback"
-
-
-def integrations_payload(redirect_uri=None, refresh=False):
+def integrations_payload(refresh=False):
     """Settings' Integrations page: each service's switch, whether it is
     connected and what Orc does with it on its own. Nothing here reads Slack
-    or Notion; GitHub's login is gh's own, cached by github_repos.
-    ``redirect_uri`` is where Slack sends its sign-in back to this server."""
+    or Notion; GitHub's login is gh's own, cached by github_repos. Slack's
+    card is the Slack plugin's own status, None while that plugin is off."""
     config, _mtime, _broken = read_config()
-    manager = pr_manager_service()
-    pr_status = None
-    if manager is not None:
-        try:
-            pr_status = manager.slack_status()
-        except (OSError, ValueError, KeyError, TypeError):
-            pr_status = {"onboarded": False, "useSlack": True, "mcpUrl": None, "channels": [],
-                         "signIn": {"appSaved": False, "signedIn": False, "clientId": None}}
+    slack_service = app_plugin_service("slack")
+    slack = slack_service.status() if slack_service is not None else None
     vaults_service = app_plugin_service("vaults")
     vaults = None
     if vaults_service is not None:
@@ -29587,20 +29706,20 @@ def integrations_payload(redirect_uri=None, refresh=False):
     gh_installed = bool(settings_backup.gh_path())
     login = github_repos.account(refresh=refresh) if gh_installed and not DEMO.active else None
     signing_in = GITHUB_CLI.signing_in() if gh_installed and not DEMO.active else False
-    return {"slack": integrations.slack_status(config, pr_status, redirect_uri),
+    return {"slack": integrations.slack_status(config, slack),
             "github": integrations.github_status(
                 config, login, gh_installed,
                 signing_in=signing_in, install=github_cli.gh_install()),
             "notion": integrations.notion_status(config, vaults)}
 
 
-def integrations_github_action(data, redirect_uri, local):
+def integrations_github_action(data, local):
     """(body, status) for the GitHub CLI sign-in and re-check actions."""
     action = data.get("action")
     if action not in ("sign-in", "check"):
         return {"error": "action must be sign-in or check"}, 400
     if action == "check":
-        return integrations_payload(redirect_uri, refresh=True), 200
+        return integrations_payload(refresh=True), 200
     if IS_PREVIEW or DEMO.active:
         return {"error": "Sign in to GitHub from Orc itself, not from a preview."}, 409
     if not local:
@@ -29611,43 +29730,7 @@ def integrations_github_action(data, redirect_uri, local):
         return {"error": str(error)}, 409
     except OSError as error:
         return {"error": "Could not open Terminal to sign in to GitHub: %s" % (error.strerror or error)}, 500
-    return integrations_payload(redirect_uri), 200
-
-
-def integrations_slack_action(data, redirect_uri, local):
-    """(body, status) for one of the Slack card's set-up steps. Saving the
-    Slack app and signing in handle secrets and open a browser sign-in, so
-    they happen only in Orc on this Mac."""
-    action = data.get("action")
-    manager = pr_manager_service()
-    if manager is None:
-        return {"error": "Turn on Pull requests in Settings, Plugins: it is what reads Slack."}, 409
-    if action == "check":
-        try:
-            manager.check_slack()
-        except run_pull_request.PrManagerError as error:
-            return {"error": error.message}, error.status
-        return integrations_payload(redirect_uri), 200
-    if action not in ("save-app", "forget-app", "sign-in", "sign-out"):
-        return {"error": "action must be save-app, forget-app, sign-in, sign-out or check"}, 400
-    if IS_PREVIEW or DEMO.active:
-        return {"error": "Set Slack up from Orc itself, not from a preview."}, 409
-    if not local:
-        return {"error": "Sign in to Slack from Orc on this Mac."}, 403
-    try:
-        if action == "save-app":
-            manager.save_slack_app(data.get("clientId"), data.get("clientSecret"))
-        elif action == "forget-app":
-            manager.forget_slack_app()
-        elif action == "sign-out":
-            manager.slack_sign_out()
-        else:
-            return {**integrations_payload(redirect_uri), "signInUrl": manager.slack_sign_in(redirect_uri)}, 200
-    except run_pull_request.PrManagerError as error:
-        return {"error": error.message}, error.status
-    except (keychain_secrets.SecretError, OSError):
-        return {"error": "Orc could not reach the Keychain to keep the Slack sign-in. Try again."}, 503
-    return integrations_payload(redirect_uri), 200
+    return integrations_payload(), 200
 
 
 def clone_project(raw_repo, raw_dir=None):
@@ -29688,194 +29771,6 @@ def clone_project(raw_repo, raw_dir=None):
     if status == 200:
         body["cloned"] = cloned
     return body, status
-
-
-def confirm_project_delete(project, confirmation_token):
-    project = canonical_path(project.strip()) if isinstance(project, str) else ""
-    journal_path = project_delete_journal_path(project)
-    with project_delete_lock(project):
-        try:
-            with open(journal_path) as handle:
-                journal = json.load(handle)
-        except FileNotFoundError:
-            journal = None
-        except (OSError, ValueError):
-            return ({"ok": False, "retryable": False,
-                     "error": "project deletion journal is malformed"}, 409)
-
-        journal = _normalize_project_delete_journal(journal)
-        if journal is not None and not _valid_project_delete_journal(
-                journal, project):
-            return ({"ok": False, "retryable": False,
-                     "error": "project deletion journal is malformed"}, 409)
-        try:
-            inventory = _project_delete_inventory(project)
-        except ProjectDeleteAuthorityError as exc:
-            # Final journal removal is itself retryable. Once every selected
-            # record is gone, "project not found" is expected authority, not
-            # permission to start a new deletion transaction.
-            if journal is None or str(exc) != "project not found":
-                return ({"ok": False, "retryable": True,
-                         "error": str(exc)}, 409)
-            inventory = {
-                "project": project, "localRuns": [],
-                "worktrees": [], "blockers": [], "hazards": [],
-                "counts": {"runs": 0, "localRuns": 0, "worktrees": 0,
-                           "privateFiles": 0},
-                "confirmationToken": journal["confirmationToken"],
-            }
-
-        if inventory["blockers"]:
-            return ({
-                "ok": False, "retryable": False,
-                "error": "project deletion is blocked",
-                "project": project,
-                "counts": inventory["counts"],
-                "blockers": inventory["blockers"],
-                "hazards": inventory["hazards"],
-                "confirmationToken": inventory["confirmationToken"],
-            }, 409)
-        if journal is None:
-            if confirmation_token != inventory["confirmationToken"]:
-                preview = project_delete_preview(project)
-                preview.update({"ok": False, "retryable": False,
-                                "error": "project inventory changed"})
-                return preview, 409
-            journal = {
-                "schemaVersion": 1, "project": project,
-                "confirmationToken": confirmation_token,
-                "targets": {
-                    "localRuns": inventory["localRuns"],
-                    "worktrees": inventory["worktrees"],
-                    "private": inventory["private"],
-                },
-                "completed": {
-                    "worktrees": [], "localRuns": [],
-                    "privateFiles": [], "config": False,
-                },
-                "stage": "worktrees",
-            }
-            if not _write_project_delete_journal(journal_path, journal):
-                return ({"ok": False, "retryable": True,
-                         "error": "could not create project deletion journal"}, 200)
-        else:
-            if confirmation_token != journal.get("confirmationToken"):
-                return ({"ok": False, "retryable": False,
-                         "error": "confirmation token does not own this retry"}, 409)
-            target_local = {run["runId"] for run in journal["targets"]["localRuns"]}
-            target_worktrees = {
-                target["worktree"].get("path") or target["runId"]
-                for target in journal["targets"]["worktrees"]}
-            if ({run["runId"] for run in inventory["localRuns"]} - target_local
-                    or {(target["worktree"].get("path") or target["runId"])
-                        for target in inventory["worktrees"]} - target_worktrees):
-                preview = project_delete_preview(project)
-                preview.update({"ok": False, "retryable": False,
-                                "error": "project inventory changed"})
-                return preview, 409
-
-        completed = journal["completed"]
-        for target in journal["targets"]["worktrees"]:
-            run_id, wt = target["runId"], target["worktree"]
-            marker = wt.get("path") or run_id
-            if marker in completed["worktrees"]:
-                continue
-            error = _project_worktree_error(project, wt)
-            if error:
-                return _project_delete_retry(
-                    journal, journal_path, "worktrees", error)
-            ok, error = _teardown_worktree(
-                run_id, wt, os.path.expanduser(project),
-                allow_disposable_cleanup=False)
-            if not ok:
-                return _project_delete_retry(
-                    journal, journal_path, "worktrees",
-                    error or "could not remove managed worktree")
-            completed["worktrees"].append(marker)
-            _project_delete_progress(journal, "worktrees")
-            if not _write_project_delete_journal(journal_path, journal):
-                return _project_delete_retry(
-                    journal, journal_path, "worktrees",
-                    "could not persist worktree cleanup progress")
-
-        runs_root = os.path.realpath(RUNS)
-        for target in journal["targets"]["localRuns"]:
-            run_id = target["runId"]
-            if run_id in completed["localRuns"]:
-                continue
-            run_path = os.path.join(RUNS, run_id)
-            resolved = os.path.realpath(run_path)
-            if (not run_id or run_id.startswith(".") or os.sep in run_id
-                    or not resolved.startswith(runs_root + os.sep)
-                    or os.path.islink(run_path)):
-                return _project_delete_retry(
-                    journal, journal_path, "local-runs",
-                    "local run path failed ownership validation")
-            try:
-                if os.path.isdir(run_path):
-                    shutil.rmtree(run_path)
-            except OSError as exc:
-                return _project_delete_retry(
-                    journal, journal_path, "local-runs",
-                    "could not remove local run %s: %s" % (run_id, exc))
-            completed["localRuns"].append(run_id)
-            _project_delete_progress(journal, "local-runs")
-            if not _write_project_delete_journal(journal_path, journal):
-                return _project_delete_retry(
-                    journal, journal_path, "local-runs",
-                    "could not persist local cleanup progress")
-
-        try:
-            _validate_project_private_paths(journal["targets"]["private"])
-        except ProjectDeleteAuthorityError as exc:
-            return _project_delete_retry(
-                journal, journal_path, "private-context", str(exc))
-        for key, path in journal["targets"]["private"].items():
-            if not path or path in completed["privateFiles"]:
-                continue
-            try:
-                if os.path.lexists(path):
-                    os.unlink(path)
-            except OSError as exc:
-                return _project_delete_retry(
-                    journal, journal_path, "private-context",
-                    "could not remove private %s: %s" % (key, exc))
-            completed["privateFiles"].append(path)
-            _project_delete_progress(journal, "private-context")
-            if not _write_project_delete_journal(journal_path, journal):
-                return _project_delete_retry(
-                    journal, journal_path, "private-context",
-                    "could not persist private cleanup progress")
-
-        config_mtime = None
-        if not completed["config"]:
-            config_mtime, error = _remove_project_config(project)
-            if error:
-                return _project_delete_retry(
-                    journal, journal_path, "config", error)
-            completed["config"] = True
-            _project_delete_progress(journal, "config")
-            if not _write_project_delete_journal(journal_path, journal):
-                return _project_delete_retry(
-                    journal, journal_path, "config",
-                    "could not persist config cleanup progress")
-        try:
-            os.unlink(journal_path)
-        except FileNotFoundError:
-            pass
-        except OSError as exc:
-            return _project_delete_retry(
-                journal, journal_path, "journal-finalize",
-                "cleanup finished but the journal could not be removed: %s" % exc)
-        if not _fsync_directory(os.path.dirname(journal_path)):
-            return _project_delete_retry(
-                journal, journal_path, "journal-finalize",
-                "cleanup finished but journal removal could not be made durable")
-        return ({
-            "ok": True, "complete": True, "retryable": False,
-            "project": project, "counts": inventory["counts"],
-            "hazards": inventory["hazards"], "configMtime": config_mtime,
-        }, 200)
 
 
 def parse_range(header, total):
@@ -30061,19 +29956,25 @@ def unadopted_qa_checkout(meta):
     return None
 
 
-def qa_brief(pr, checkout):
+def qa_brief(pr, checkout, linked=()):
     """What Review in Orc records about its pull request in inputs/qa.json.
     The title and author are someone else's words, so they stay data and the
     server words the prompt."""
-    return {"url": pr["url"], "repo": pr["repo"], "number": pr["number"], "title": pr["title"],
-            "author": pr["author"], "baseRef": pr["baseRef"], "checkout": checkout}
+    brief = {"url": pr["url"], "repo": pr["repo"], "number": pr["number"], "title": pr["title"],
+             "author": pr["author"], "baseRef": pr["baseRef"], "checkout": checkout}
+    if linked:
+        brief["linked"] = qa_linked.brief_entries(linked)
+    return brief
 
 
-def qa_review_stub_fields(brief, checkout):
+def qa_review_stub_fields(brief, checkout, project=None):
     """The launch stub of the review Review in Orc starts: which pull request
     it reviews, so the QA window walks it before `orc-local-review init`
-    runs, and the checkout as its worktree."""
+    runs, the checkout as its worktree, and each linked pull request's
+    checkout as a participant of its own."""
     return {
+        **qa_linked.roster(brief, project and canonical_path(project), checkout,
+                           lambda: new_worktree_operation("start")),
         "source": "pull-request", "sourceRef": brief["url"],
         "review": {"prUrl": brief["url"], "prAuthor": brief["author"], "prTitle": brief["title"],
                    "baseRef": brief["baseRef"]},
@@ -30086,9 +29987,14 @@ def qa_review_stub_fields(brief, checkout):
 
 def begin_qa_review(run_id, checkout):
     """Starts the review checkout's app beside Review in Orc's review, without
-    holding up the launch: the review's agent starts without waiting."""
+    holding up the launch: the review's agent starts without waiting. Each
+    linked pull request's app starts at the same time, in its own thread."""
     threading.Thread(target=_adopt_run_checkout, args=(run_id, checkout),
                      name="orc-qa-app", daemon=True).start()
+    for repo in qa_linked.participants(run_meta(run_id)):
+        threading.Thread(target=_adopt_linked_checkout,
+                         args=(run_id, repo["id"], qa_linked.worktree(repo).get("path")),
+                         name="orc-qa-linked-app", daemon=True).start()
 
 
 def new_worktree_operation(action, state="requested", error=None):
@@ -30097,6 +30003,37 @@ def new_worktree_operation(action, state="requested", error=None):
     if error:
         operation["error"] = error
     return operation
+
+
+def api_run_dir(path, suffix):
+    """`(run_id, run_dir)` for `/api/runs/<id><suffix>`; `(None, None)` for
+    another path, and an HTTP status in place of the folder when the id is
+    unsafe (400) or has no run (404)."""
+    prefix = "/api/runs/"
+    if not (path.startswith(prefix) and path.endswith(suffix)):
+        return None, None
+    run_id = path[len(prefix):-len(suffix)]
+    full = os.path.realpath(os.path.join(RUNS, run_id))
+    if (not run_id or run_id.startswith(".") or os.sep in run_id
+            or not full.startswith(os.path.realpath(RUNS) + os.sep)):
+        return run_id, 400
+    return run_id, (full if os.path.isdir(full) else 404)
+
+
+_ROUND_NEWS = {}
+ROUND_NEWS_SECONDS = 60
+
+
+def review_round_news(run_id, run_dir):
+    """local_review.round_news, asked of GitHub at most once a minute per round."""
+    meta = run_meta(run_id)
+    key = ((meta.get("review") or {}).get("resultDigest"), (meta.get("review") or {}).get("posted"))
+    cached = _ROUND_NEWS.get(run_id)
+    if cached and cached[0] == repr(key) and time.time() - cached[1] < ROUND_NEWS_SECONDS:
+        return cached[2]
+    news = local_review.round_news(meta, run_dir)
+    _ROUND_NEWS[run_id] = (repr(key), time.time(), news)
+    return news
 
 
 def review_checkout(url, required=False):
@@ -30212,14 +30149,7 @@ def _adopt_run_checkout(run_id, checkout):
     earlier QA run of the same pull request used the same checkout, so its
     app stops first: one checkout, one app."""
     token = ((run_meta(run_id).get("worktree") or {}).get("operation") or {}).get("token")
-    real = os.path.realpath(checkout)
-    for run in scan_cached():
-        worktree = (run.get("meta") or {}).get("worktree")
-        if (run.get("id") != run_id and isinstance(worktree, dict) and isinstance(worktree.get("server"), dict)
-                and isinstance(worktree.get("path"), str) and os.path.realpath(worktree["path"]) == real):
-            with contextlib.suppress(OSError, subprocess.SubprocessError):
-                subprocess.run([sys.executable, _worktree_helper_path(), "stop-server",
-                                "--run-dir", os.path.join(RUNS, run["id"])], capture_output=True, timeout=60)
+    _stop_other_apps_on(run_id, None, checkout)
     if token:
         _update_worktree_operation(run_id, token, "running")
     error = None
@@ -30242,6 +30172,74 @@ def _adopt_run_checkout(run_id, checkout):
     with WORKTREE_APP_HEALTH_LOCK:
         WORKTREE_APP_HEALTH.pop(run_id, None)
     invalidate_runs_body()
+
+
+def _stop_other_apps_on(run_id, repo_id, checkout):
+    """Stops the app another run, or another participant of this one, keeps
+    on `checkout`: an earlier QA run of the same pull request, or of a pull
+    request this one links to, used the same review checkout. One checkout,
+    one app."""
+    real = os.path.realpath(checkout)
+    for run in scan_cached():
+        meta = run.get("meta") or {}
+        owners = [(None, meta.get("worktree"))] + [
+            (repo["id"], qa_linked.worktree(repo)) for repo in qa_linked.participants(meta)]
+        for owner, worktree in owners:
+            if ((run.get("id"), owner) != (run_id, repo_id) and isinstance(worktree, dict)
+                    and isinstance(worktree.get("server"), dict) and isinstance(worktree.get("path"), str)
+                    and os.path.realpath(worktree["path"]) == real):
+                with contextlib.suppress(OSError, subprocess.SubprocessError):
+                    subprocess.run([sys.executable, _worktree_helper_path(), "stop-server",
+                                    "--run-dir", os.path.join(RUNS, run["id"]),
+                                    *(["--repo-id", owner] if owner else [])], capture_output=True, timeout=60)
+
+
+def _set_linked_operation(run_id, repo_id, token, state, error=None):
+    """Advances one linked participant's app operation, only while it is the
+    one `token` started."""
+    def change(repo):
+        operation = qa_linked.worktree(repo).get("operation")
+        if not isinstance(operation, dict) or operation.get("token") != token:
+            return False
+        operation.update(state=state, updatedAt=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"))
+        if error:
+            operation["error"] = error
+        else:
+            operation.pop("error", None)
+        return None
+    changed = qa_linked.update(os.path.join(RUNS, run_id), repo_id, change)
+    invalidate_runs_body()
+    return changed
+
+
+def _adopt_linked_checkout(run_id, repo_id, checkout, token=None):
+    """`_adopt_run_checkout` for a linked pull request's checkout: makes it
+    the participant's worktree and starts its app."""
+    repo = qa_linked.participant(run_meta(run_id), repo_id)
+    if repo is None or not isinstance(checkout, str):
+        return
+    token = token or (qa_linked.worktree(repo).get("operation") or {}).get("token")
+    _stop_other_apps_on(run_id, repo_id, checkout)
+    if token:
+        _set_linked_operation(run_id, repo_id, token, "running")
+    error = None
+    try:
+        res = subprocess.run(
+            [sys.executable, _worktree_helper_path(), "adopt-checkout", "--run-dir", os.path.join(RUNS, run_id),
+             "--path", checkout, "--repo-id", repo_id], capture_output=True, timeout=1200)
+    except (OSError, subprocess.SubprocessError) as exc:
+        error = "Could not run orc-worktree: %s" % exc
+    else:
+        payload = _worktree_helper_json(res.stdout if res.returncode == 0 else res.stderr)
+        started = payload.get("serverStart") or payload.get("devd") or {}
+        if res.returncode:
+            error = payload.get("error") or "The app could not be started."
+        elif isinstance(started, dict) and started.get("ok") is False:
+            error = started.get("error") or "The app could not be started."
+        elif payload.get("server") is None and not payload.get("devd") and isinstance(payload.get("serverSuggestion"), dict):
+            error = _qa_missing_server(repo.get("mainRepoPath"))["reason"]
+    if token:
+        _set_linked_operation(run_id, repo_id, token, "failed" if error else "succeeded", error)
 
 
 def _recreate_run_worktree(run_id, token):
@@ -30415,6 +30413,68 @@ def _qa_app_state(run_id, meta):
 
 
 QA_APP_STARTS = ("start", "restart", "recreate", "setup")
+APP_URL = re.compile(r"https?://[^\s\\]+")
+
+
+def _qa_linked_app(run_id, repo):
+    """One linked pull request's app as the QA window shows it, in the shape
+    of `_qa_app_state`, with the pull request it checks out."""
+    wt = qa_linked.worktree(repo)
+    pull = repo["pullRequest"]
+    project = repo.get("mainRepoPath") if isinstance(repo.get("mainRepoPath"), str) else None
+    operation = wt.get("operation") if isinstance(wt.get("operation"), dict) else {}
+    path = wt.get("path")
+    on_disk = isinstance(path, str) and os.path.isdir(path)
+    configured = bool(project) and (devd_launch.is_devd_repo(project)
+                                    or _repo_worktree_server({"mainRepoPath": project}) is not None)
+    can_start = on_disk and configured
+    running, url = _linked_app_running(wt)
+    url = url if isinstance(url, str) and APP_URL.fullmatch(url) else None
+    state, error = "none", None
+    if operation.get("state") in ("requested", "running") and operation.get("action") in QA_APP_STARTS:
+        state = "starting"
+    elif running and url:
+        state = "running"
+    elif operation.get("state") == "failed" and operation.get("action") in QA_APP_STARTS and configured:
+        state, error = "error", operation.get("error") or "The app could not be started."
+    elif can_start:
+        state = "stopped"
+    blocked = None
+    if state == "none":
+        blocked = _qa_missing_server(project) if on_disk else {
+            "reason": "The checkout of %s#%s is not on this computer any more." % (pull.get("repo"), pull.get("number")),
+            "fix": {"text": "Start review again from the pull request's page."}}
+    name = str(pull.get("repo") or repo["id"]).split("/")[-1]
+    return {"id": repo["id"], "label": "%s#%s" % (name, pull.get("number")), "title": pull.get("title") or "",
+            "pr": pull.get("url"), "state": state, "url": url if state == "running" else None,
+            "canStart": can_start, "error": error, "startAction": "start" if can_start else None,
+            "blocked": blocked, "problems": _qa_problems(run_id, wt)}
+
+
+def _qa_linked_apps(run_id, meta):
+    """Every linked pull request's app, in the order Start review listed them."""
+    return [_qa_linked_app(run_id, repo) for repo in qa_linked.participants(meta)]
+
+
+def _qa_linked_app_action(run_id, repo, do):
+    """Start or restart a linked pull request's app: adopting its checkout
+    again starts whatever is not running."""
+    if do not in ("start", "restart"):
+        raise qa_hub.ActionError(400, "unknown app action")
+    app = _qa_linked_app(run_id, repo)
+    if not app["canStart"]:
+        raise qa_hub.ActionError(409, (app["blocked"] or {}).get("reason") or "Orc can't start this app.")
+    if app["state"] == "starting":
+        return
+    if do == "restart" or app["state"] == "error":
+        _stop_linked_app(run_id, repo)
+    operation = new_worktree_operation(do)
+    qa_linked.update(os.path.join(RUNS, run_id), repo["id"],
+                     lambda found: found.setdefault("worktree", {}).update(operation=operation))
+    invalidate_runs_body()
+    threading.Thread(target=_adopt_linked_checkout,
+                     args=(run_id, repo["id"], qa_linked.worktree(repo).get("path"), operation["token"]),
+                     name="orc-qa-linked-app", daemon=True).start()
 
 
 def _qa_main_state(meta):
@@ -30462,8 +30522,12 @@ def _qa_shell_status(meta, terminal_allowed):
 
 
 def qa_app_action(run_id, meta, target, do):
-    """Start or restart the run's app or the project's main app, through
-    the same paths the run header and the Servers page use."""
+    """Start or restart the run's app, a linked pull request's app (`target`
+    is its participant id) or the project's main app, through the same paths
+    the run header and the Servers page use."""
+    linked = qa_linked.participant(meta, target) if target not in ("pr", "main") else None
+    if linked is not None:
+        return _qa_linked_app_action(run_id, linked, do)
     if target not in ("pr", "main") or do not in QA_APP_STARTS or (target == "main" and do in ("recreate", "setup")):
         raise qa_hub.ActionError(400, "unknown app action")
     if target == "main":
@@ -30509,6 +30573,11 @@ def qa_app_action(run_id, meta, target, do):
         raise qa_hub.ActionError(result.status if result else 500,
                                  ((result.data or {}).get("error") if result else None)
                                  or "The app could not be started.")
+    linked = qa_link_choice(run_id, meta)["linked"]
+    if linked:
+        # The linked run's row says why when its server can't start.
+        with contextlib.suppress(qa_hub.ActionError):
+            _qa_linked_begin(run_id, linked)
 
 
 def _qa_after_setup_fix(run_id):
@@ -30552,6 +30621,236 @@ def qa_setup_fix_action(run_id, meta, do, fix_id):
         raise qa_hub.ActionError(409, "The fix is still running.")
     qa_setup_fix.start(run_id, fix, run_checkout_dir(meta) or os.path.expanduser("~"),
                        lambda: _qa_after_setup_fix(run_id))
+
+
+# ---------- QA: the run a QA window tests with (ui/qa_link.py) ----------
+
+# How long a linked server waits for the run's own app to have an address
+# before it starts without one.
+QA_LINK_ADDRESS_WAIT = 180
+# Linked run ids whose start waits on the run's app: shown as Starting.
+QA_LINK_PENDING = set()
+QA_LINK_LOCK = threading.Lock()
+
+
+def _qa_open_runs():
+    """{run id: meta} of the runs a QA window may link, newest first, from a
+    recent scan of the run list."""
+    rows = [(entry.get("mtime") or 0, entry["id"], entry["meta"]) for entry in scan_recent(30) or []
+            if isinstance(entry, dict) and isinstance(entry.get("id"), str) and qa_link.is_open(entry.get("meta"))]
+    rows.sort(key=lambda row: row[0], reverse=True)
+    return {run_id: meta for _mtime, run_id, meta in rows}
+
+
+def qa_link_choice(run_id, meta):
+    """{linked, auto, found, open}: the run the QA window of `run_id` tests
+    with (None for none), whether QA picked it by itself, the plan's runs in
+    other repositories it could pick from, and every open run."""
+    open_runs = _qa_open_runs()
+    try:
+        members = run_notes.group_members(CONFIG_DIR, run_id, run_meta)["members"]
+    except Exception:  # a broken relationship store must not take QA down
+        members = []
+    found = qa_link.candidates(run_id, meta, [member["runId"] for member in members if member.get("runId")],
+                               open_runs)
+    linked, auto = qa_link.linked_id(meta, qa_link.auto_link(found))
+    if linked and (linked == run_id or not _existing_run_id(linked)):
+        linked, auto = None, False
+    return {"linked": linked, "auto": auto, "found": found, "open": open_runs}
+
+
+def _qa_linked_worktree(linked_meta):
+    """The linked run's own worktree when it is on disk, else None: then it
+    runs from its project's main checkout."""
+    wt = linked_meta.get("worktree") if isinstance(linked_meta.get("worktree"), dict) else {}
+    return wt if wt.get("enabled") and isinstance(wt.get("path"), str) and os.path.isdir(wt["path"]) else None
+
+
+def _qa_linked_branch_problem(linked_meta):
+    """Why a linked run that builds in its main checkout can't run from it:
+    the checkout is on another branch. QA says so and never switches it."""
+    repo, branch = linked_meta.get("mainRepoPath") or linked_meta.get("repoPath"), linked_meta.get("branch")
+    if not isinstance(repo, str) or not os.path.isdir(repo) or not isinstance(branch, str) or not branch:
+        return None
+    current = _git_value(repo, "rev-parse", "--abbrev-ref", "HEAD", timeout=10)
+    if not current or current == branch:
+        return None
+    return {"reason": "%s's checkout is on %s, not this run's branch %s." % (
+                qa_link.project_name(linked_meta) or "The project", current, branch),
+            "fix": {"text": "Check the branch out, then press Start.",
+                    "command": "git -C %s checkout %s" % (shlex.quote(repo), shlex.quote(branch))}}
+
+
+def _qa_app_address(run_id, meta):
+    """The address of the run's own app that a linked server is pointed at."""
+    return worktree_app_root_url(meta) or _qa_app_state(run_id, meta).get("url")
+
+
+def qa_linked_view(run_id, meta, choice=None):
+    """The QA window's Tested with row: the linked run, its server and the
+    variable that points it at this run's app, plus what the picker offers.
+    {"linked": None, "options": [...]} when no run is linked."""
+    choice = choice or qa_link_choice(run_id, meta)
+    linked = choice["linked"]
+    options = qa_link.options(run_id, meta, choice["found"], choice["open"], linked)
+    if not linked:
+        return {"linked": None, "options": options}
+    linked_meta = run_meta(linked)
+    server = _repo_worktree_server(linked_meta)
+    if _qa_linked_worktree(linked_meta) is not None:
+        state = dict(_qa_app_state(linked, linked_meta))
+    else:
+        state = dict(_qa_main_state(linked_meta))
+        problem = _qa_linked_branch_problem(linked_meta)
+        if problem:
+            state.update(canStart=False, blocked=problem)
+    with QA_LINK_LOCK:
+        if linked in QA_LINK_PENDING:
+            state.update(state="starting", url=None, error=None)
+    picked = next((item for item in options if item["runId"] == linked), qa_link.option(linked, linked_meta))
+    return {"linked": {**picked, "auto": choice["auto"], "state": state["state"], "url": state.get("url"),
+                       "canStart": bool(state.get("canStart")), "error": state.get("error"),
+                       "blocked": state.get("blocked") if state["state"] in ("none", "stopped") else None,
+                       "command": server.get("command") if server else None,
+                       "env": qa_link.env_name(server)},
+            "options": options}
+
+
+def qa_linked_mcp(run_id, meta, path="/mcp", linked=None):
+    """{label, name, url, headers} of the linked run's MCP server while its
+    server runs, else None. `linked` is the Tested with row already built."""
+    view = linked if linked is not None else qa_linked_view(run_id, meta)["linked"]
+    if not view or view["state"] != "running" or not view.get("url"):
+        return None
+    return {"label": view["title"], "name": view["project"] or "linked", "url": view["url"].rstrip("/") + path,
+            "headers": {}}
+
+
+def _qa_linked_startable(linked_meta):
+    """Raises ActionError with the plain reason when Orc can't start the
+    linked run's server."""
+    if _qa_linked_worktree(linked_meta) is not None:
+        start_action, blocked = _qa_app_plan(linked_meta)
+        if start_action is None:
+            raise qa_hub.ActionError(409, blocked["reason"])
+        return
+    problem = _qa_linked_branch_problem(linked_meta)
+    if problem:
+        raise qa_hub.ActionError(409, problem["reason"])
+    if _repo_worktree_server(linked_meta) is None:
+        raise qa_hub.ActionError(409, _qa_missing_server(linked_meta.get("mainRepoPath"))["reason"])
+
+
+def _qa_linked_begin(run_id, linked):
+    """Starts (or restarts) the linked run's server in the background, with
+    its app address variable set to this run's app once that has an
+    address."""
+    linked_meta = run_meta(linked)
+    _qa_linked_startable(linked_meta)
+    with QA_LINK_LOCK:
+        if linked in QA_LINK_PENDING:
+            return
+        QA_LINK_PENDING.add(linked)
+    threading.Thread(target=_qa_linked_start, args=(run_id, linked), name="orc-qa-linked", daemon=True).start()
+
+
+def _qa_linked_start(run_id, linked):
+    try:
+        name = qa_link.env_name(_repo_worktree_server(run_meta(linked)))
+        address = _qa_app_address(run_id, run_meta(run_id))
+        deadline = time.monotonic() + QA_LINK_ADDRESS_WAIT
+        while name and not address and time.monotonic() < deadline:
+            time.sleep(2)
+            address = _qa_app_address(run_id, run_meta(run_id))
+        env = {name: address} if name and address else None
+        linked_meta = run_meta(linked)
+        wt = _qa_linked_worktree(linked_meta)
+        if wt is None:
+            begin_main_server_action(linked_meta.get("mainRepoPath"), "restart", env=env)
+        elif wt.get("adapter") == "generic":
+            operation = new_worktree_operation("restart")
+            with RUN_STATUS_LOCK:
+                fresh = run_meta(linked)
+                fresh.setdefault("worktree", {})["operation"] = operation
+                _write_run_meta(linked, fresh)
+            with QA_LINK_LOCK:
+                QA_LINK_PENDING.discard(linked)
+            _run_generic_worktree_app_command(linked, "restart", operation["token"], env=env)
+        else:
+            # orc-devd wires a run's servers to each other itself.
+            with contextlib.suppress(qa_hub.ActionError):
+                qa_app_action(linked, linked_meta, "pr", "restart")
+    finally:
+        with QA_LINK_LOCK:
+            QA_LINK_PENDING.discard(linked)
+        invalidate_runs_body()
+
+
+def _qa_linked_stop(linked):
+    """Stops the server QA started for a linked run. orc-devd's apps stay
+    up: orc-devd keeps them for the run itself."""
+    linked_meta = run_meta(linked)
+    wt = _qa_linked_worktree(linked_meta)
+    if wt is None:
+        if _repo_worktree_server(linked_meta) is not None and _qa_linked_branch_problem(linked_meta) is None:
+            begin_main_server_action(linked_meta.get("mainRepoPath"), "stop")
+    elif wt.get("adapter") == "generic":
+        operation = new_worktree_operation("stop")
+        with RUN_STATUS_LOCK:
+            fresh = run_meta(linked)
+            fresh.setdefault("worktree", {})["operation"] = operation
+            _write_run_meta(linked, fresh)
+        threading.Thread(target=_run_generic_worktree_app_command, args=(linked, "stop", operation["token"]),
+                         name="orc-qa-linked-stop", daemon=True).start()
+
+
+def _qa_save_link(run_id, linked):
+    with RUN_STATUS_LOCK:
+        fresh = run_meta(run_id)
+        fresh[qa_link.LINK] = {"runId": linked, "at": qa_hub.now_iso()}
+        _write_run_meta(run_id, fresh)
+
+
+def qa_linked_action(run_id, meta, do, other=None):
+    """The QA window's Tested with row: link (or swap to) run `other`,
+    unlink, start, restart or stop the linked run's server."""
+    if do not in ("link", "unlink", "start", "restart", "stop"):
+        raise qa_hub.ActionError(400, "unknown linked run action")
+    current = qa_link_choice(run_id, meta)["linked"]
+    if do == "link":
+        if not isinstance(other, str) or other == run_id or not _existing_run_id(other):
+            raise qa_hub.ActionError(400, "Pick a run to test with.")
+        other_meta = run_meta(other)
+        if not qa_link.is_open(other_meta):
+            raise qa_hub.ActionError(409, "That run is closed, so QA can't test with it.")
+        if qa_link.project_key(other_meta) == qa_link.project_key(meta):
+            raise qa_hub.ActionError(409, "That run is in this run's own project.")
+        _qa_save_link(run_id, other)
+        if current and current != other:
+            _qa_linked_stop(current)
+        _qa_linked_begin(run_id, other)
+    elif do == "unlink":
+        _qa_save_link(run_id, None)
+        if current:
+            _qa_linked_stop(current)
+    elif current is None:
+        raise qa_hub.ActionError(409, "No run is linked to this QA.")
+    elif do == "stop":
+        _qa_linked_stop(current)
+    else:
+        _qa_linked_begin(run_id, current)
+
+
+def qa_linked_finish(run_id, meta, document, finished, title):
+    """Finish QA records the results on the linked run too, so its QA
+    settles with this one; Reopen QA takes them back."""
+    linked = qa_link_choice(run_id, meta)["linked"]
+    if not linked:
+        return
+    passed, failed, total = qa_hub.verdict_counts(os.path.join(RUNS, run_id), document)
+    by = {"runId": run_id, "title": title, "passed": passed, "failed": failed, "total": total}
+    if qa_hub.set_tested_with(os.path.join(RUNS, linked), linked, by, finished):
+        settle_qa_run(linked, finished)
 
 
 def qa_review_draft_run(run_id, meta):
@@ -30698,6 +30997,23 @@ RUN_ACTIONS_SERVICE = _LazyObject("RUN_ACTIONS_SERVICE", lambda: run_actions_api
 FEEDBACK_SERVICE = _LazyObject("FEEDBACK_SERVICE", lambda: feedback_api.Service(
     config_dir=lambda: CONFIG_DIR, version=orc_version,
     allow_network=lambda: plugin_runtime_context()["allow_network"]))
+PROJECT_DELETE_SERVICE = _LazyObject(
+    "PROJECT_DELETE_SERVICE",
+    lambda: project_delete.Service(
+        runs=lambda: RUNS,
+        config_dir=lambda: CONFIG_DIR,
+        live_statuses=lambda: LIVE_STATUSES,
+        canonical_path=lambda project: canonical_path(project),
+        read_config=lambda: read_config(),
+        config_guard=lambda: config_write_guard(),
+        write_config=lambda config: _write_config_atomic(config),
+        fsync_directory=lambda directory: _fsync_directory(directory),
+        merge_lock_path=lambda meta: merge_lock_path(meta),
+        read_merge_queue=lambda meta: _read_merge_queue(meta),
+        worktree_dirty_error=lambda path: _worktree_dirty_error(path),
+        teardown_worktree=lambda run_id, wt, repo, **kw: _teardown_worktree(run_id, wt, repo, **kw),
+    ),
+)
 
 
 def dispatch_domain(handler, method, path):
@@ -30708,6 +31024,8 @@ def dispatch_domain(handler, method, path):
             return QA_SERVICE.get(handler, path)
         if path == "/api/provider-usage":
             return PROVIDER_USAGE_SERVICE.get(handler, path)
+        if path == "/api/project-delete":
+            return PROJECT_DELETE_SERVICE.get(handler, path)
         if path.startswith("/runs/") and "/attachments/" in path:
             return ATTACHMENTS_SERVICE.get(handler, path)
         return False
@@ -30718,6 +31036,8 @@ def dispatch_domain(handler, method, path):
             return QA_SERVICE.post(handler, path)
         if path.startswith("/api/provider-usage/"):
             return PROVIDER_USAGE_SERVICE.post(handler, path)
+        if path == "/api/project-delete":
+            return PROJECT_DELETE_SERVICE.post(handler, path)
         if path == "/api/attachments":
             return ATTACHMENTS_SERVICE.post(handler, path)
         if path == "/api/feedback":
@@ -30830,6 +31150,34 @@ def qa_chat_diff(*args, **kwargs):
 
 def run_mutation_lock(*args, **kwargs):
     return RUN_ACTIONS_SERVICE.run_mutation_lock(*args, **kwargs)
+
+
+def project_delete_journal_path(*args, **kwargs):
+    return PROJECT_DELETE_SERVICE.journal_path(*args, **kwargs)
+
+
+def project_delete_lock(*args, **kwargs):
+    return PROJECT_DELETE_SERVICE.lock(*args, **kwargs)
+
+
+def _project_private_paths(*args, **kwargs):
+    return PROJECT_DELETE_SERVICE.private_paths(*args, **kwargs)
+
+
+def _validate_project_private_paths(*args, **kwargs):
+    return PROJECT_DELETE_SERVICE.validate_private_paths(*args, **kwargs)
+
+
+def _remove_project_config(*args, **kwargs):
+    return PROJECT_DELETE_SERVICE.remove_project_config(*args, **kwargs)
+
+
+def project_delete_preview(*args, **kwargs):
+    return PROJECT_DELETE_SERVICE.preview(*args, **kwargs)
+
+
+def confirm_project_delete(*args, **kwargs):
+    return PROJECT_DELETE_SERVICE.confirm(*args, **kwargs)
 
 
 def _snapshot_expiry(*args, **kwargs):
@@ -31235,17 +31583,6 @@ class ApplicationHandler:
                 "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'",
                 "X-Content-Type-Options": "nosniff",
             })
-        if path == "/api/project-delete":
-            query = self.path.split("?", 1)[1] if "?" in self.path else ""
-            project = (parse_qs(query).get("project") or [""])[0].strip()
-            if not project:
-                return self.json_error(400, "missing project", False)
-            try:
-                preview = project_delete_preview(project)
-            except ProjectDeleteAuthorityError as exc:
-                return self.json_error(409, str(exc), False)
-            return self.send_body(
-                json.dumps(preview).encode(), "application/json")
         if path == "/api/merge-candidates":
             query = parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
             candidates = [merge_candidate(run_id)
@@ -31345,29 +31682,29 @@ class ApplicationHandler:
             if card is None:
                 return self.json_error(404, "this run has no drafted review", False)
             return self.send_body(json.dumps(card).encode(), "application/json")
-        prefix, suffix = "/api/runs/", "/review-recap"
-        if path.startswith(prefix) and path.endswith(suffix):
-            run_id = path[len(prefix):-len(suffix)]
-            full = os.path.realpath(os.path.join(RUNS, run_id))
-            if (not run_id or run_id.startswith(".") or os.sep in run_id
-                    or not full.startswith(os.path.realpath(RUNS) + os.sep)):
-                return self.send_error(400)
-            if not os.path.isdir(full):
-                return self.send_error(404)
+        run_id, full = api_run_dir(path, "/review-round-news")
+        if isinstance(full, int):
+            return self.send_error(full)
+        if run_id:
+            # What reached a published PR review since its newest round, for
+            # Chat's Re-check the PR button.
+            news = review_round_news(run_id, full)
+            if news is None:
+                return self.json_error(404, "this review takes no other round now", False)
+            return self.send_body(json.dumps(news).encode(), "application/json")
+        run_id, full = api_run_dir(path, "/review-recap")
+        if isinstance(full, int):
+            return self.send_error(full)
+        if run_id:
             # The published review, as the side panel's Review view draws it.
             model = local_review.panel_model(full)
             if model is None:
                 return self.json_error(404, "this review has not published yet", False)
             return self.send_body(json.dumps(model).encode(), "application/json")
-        prefix, suffix = "/api/runs/", "/pr-round"
-        if path.startswith(prefix) and path.endswith(suffix):
-            run_id = path[len(prefix):-len(suffix)]
-            full = os.path.realpath(os.path.join(RUNS, run_id))
-            if (not run_id or run_id.startswith(".") or os.sep in run_id
-                    or not full.startswith(os.path.realpath(RUNS) + os.sep)):
-                return self.send_error(400)
-            if not os.path.isdir(full):
-                return self.send_error(404)
+        run_id, full = api_run_dir(path, "/pr-round")
+        if isinstance(full, int):
+            return self.send_error(full)
+        if run_id:
             # The finished feedback round as Chat's card draws it: each
             # comment with its outcome and editable reply (run_pr_threads).
             round_model = run_pr_threads.model(full, run_meta(run_id))
@@ -31403,7 +31740,9 @@ class ApplicationHandler:
                 return self.send_error(400)
             if not os.path.isdir(os.path.join(RUNS, run_id)):
                 return self.send_error(404)
-            return self.send_body(json.dumps(run_mcp.view(run_id, run_meta(run_id))).encode(), "application/json")
+            meta = run_meta(run_id)
+            return self.send_body(json.dumps(run_mcp.view(
+                run_id, meta, QA_SERVICE.linked_mcp_servers(run_id, meta))).encode(), "application/json")
         prefix, suffix = "/api/runs/", "/checks"
         if path.startswith(prefix) and path.endswith(suffix):
             run_id = path[len(prefix):-len(suffix)]
@@ -31637,11 +31976,13 @@ class ApplicationHandler:
             changelog_path = os.path.join(ORC_REPO_ROOT, release_version.CHANGELOG_FILE)
             file_key = stat_cache.optional_file_key(changelog_path)
             version = orc_version()
+            public = orc_is_public_distribution()
             if file_key is not None:
                 cache_key = (ORC_REPO_ROOT, file_key)
                 with CHANGELOG_CACHE_LOCK:
                     if (CHANGELOG_CACHE["key"] == cache_key
                             and CHANGELOG_CACHE.get("version") == version
+                            and CHANGELOG_CACHE.get("public") == public
                             and CHANGELOG_CACHE["body"] is not None):
                         body = CHANGELOG_CACHE["body"]
                         etag = CHANGELOG_CACHE["etag"]
@@ -31650,13 +31991,13 @@ class ApplicationHandler:
                         etag = None
                 if body is None:
                     releases = orc_changelog()
-                    body = json.dumps({"version": version, "changelog": releases}).encode()
+                    body = json.dumps({"version": version, "changelog": releases, "public": public}).encode()
                     etag = _etag(body)
                     with CHANGELOG_CACHE_LOCK:
                         if CHANGELOG_CACHE["key"] == cache_key:
-                            CHANGELOG_CACHE.update(version=version, body=body, etag=etag)
+                            CHANGELOG_CACHE.update(version=version, public=public, body=body, etag=etag)
             else:
-                body = json.dumps({"version": version, "changelog": orc_changelog()}).encode()
+                body = json.dumps({"version": version, "changelog": orc_changelog(), "public": public}).encode()
                 etag = _etag(body)
             if self.headers.get("If-None-Match") == etag:
                 return self._respond(304, b"", "application/json", {"ETag": etag})
@@ -31782,12 +32123,10 @@ class ApplicationHandler:
             refresh = parse_qs(self.path.partition("?")[2]).get("refresh") == ["1"]
             return self._respond(
                 200,
-                json.dumps(integrations_payload(self._slack_redirect_uri(), refresh=refresh)).encode(),
+                json.dumps(integrations_payload(refresh=refresh)).encode(),
                 "application/json",
                 {"Cache-Control": "no-store"},
             )
-        if path == "/api/integrations/slack/callback":   # SLACK_CALLBACK
-            return self.get_integrations_slack_callback()
         if path == "/api/github-repos":
             query = self.path.split("?", 1)[1] if "?" in self.path else ""
             return self.send_body(json.dumps(github_repos_payload(
@@ -32103,10 +32442,14 @@ class ApplicationHandler:
         self.orc_device, self.orc_device_token, self._device_cookie = None, None, None
         if LAN_ORIGIN_HEADER in self.headers:
             del self.headers[LAN_ORIGIN_HEADER]
+        raw_path = self.path.split("?", 1)[0]
+        is_remote_run_file = (self._lan_listener() and self.command == "GET"
+                              and raw_path.startswith(run_file_origin.REMOTE_PREFIX))
         remote_origin = self._remote_origin()
         if remote_origin:
+            allowed_origins = (None, "null", remote_origin) if is_remote_run_file else (None, remote_origin)
             if (self.headers.get("Host") != urlsplit(remote_origin).netloc
-                    or self.headers.get("Origin") not in (None, remote_origin)
+                    or self.headers.get("Origin") not in allowed_origins
                     or self.headers.get("Tailscale-Funnel-Request") is not None):
                 self.json_error(403, "use the private Tailscale address")
                 return False
@@ -32115,7 +32458,10 @@ class ApplicationHandler:
                 self.json_error(403, "this Orc only answers its own address")
                 return False
             return True
-        path = unquote(self.path.split("?", 1)[0])
+        if is_remote_run_file:
+            self._serve_remote_run_file(raw_path)
+            return False
+        path = unquote(raw_path)
         self.orc_device = self._device_session()
         if path == "/pair":
             self.serve_lan_pair()
@@ -32127,8 +32473,11 @@ class ApplicationHandler:
             view = self._phone_laptop_view(path)
             if view:
                 with self._held_by_device():
-                    peer_view.relay_from_phone(self, view, remote_origin, keep_out=(LAN_ORIGIN_HEADER,),
-                                               private_cookies=(lan_access.COOKIE, PHONE_LAPTOP_COOKIE))
+                    peer_view.relay_from_phone(
+                        self, view, remote_origin, keep_out=(LAN_ORIGIN_HEADER,),
+                        private_cookies=(lan_access.COOKIE, PHONE_LAPTOP_COOKIE),
+                        sandbox_redirect=self._remote_linked_redirect_target(raw_path, view),
+                    )
                 return False
             self.headers[LAN_ORIGIN_HEADER] = remote_origin or "http://%s" % (self.headers.get("Host") or "")
             return True
@@ -32139,6 +32488,68 @@ class ApplicationHandler:
             back = lan_access.pairing_return_path(path)
             self._respond(303, extra_headers={"Location": "/pair" if back == "/" else "/pair?return_to=" + quote(back)})
         return False
+
+    def _remote_linked_redirect_target(self, raw_path, view):
+        if self.command != "GET" or not raw_path.startswith("/runs/") or not (self.orc_device or {}).get("id"):
+            return None
+        parts = raw_path[len("/runs/"):].split("/", 1)
+        if len(parts) != 2:
+            return None
+        run_id = unquote(parts[0])
+        raw_rest = parts[1]
+        if raw_rest.startswith("checkout/"):
+            scope = "checkout"
+            relative = unquote(raw_rest[len("checkout/"):])
+        else:
+            scope = "run"
+            relative = unquote(raw_rest)
+            if relative in REMOTE_RUN_VIRTUAL_PATHS:
+                return None
+        query = self.path.split("?", 1)[1] if "?" in self.path else ""
+        return RUN_FILE_ORIGIN.remote_redirect_for(
+            self.headers, self.orc_device["id"], scope, run_id, relative, query,
+            peer_id=view.view_id,
+        )
+
+    def _serve_remote_run_file(self, raw_path):
+        parsed = run_file_origin.parse_remote_path(raw_path)
+        if not parsed:
+            return self.send_error(404)
+        token, run_id, relative = parsed
+        verified = RUN_FILE_ORIGIN.verify_remote(token, run_id)
+        if not verified:
+            return self.send_error(404)
+        device_id, peer_id, scope = verified
+        device = device_sessions.find_by_id(devices_path(), device_id)
+        if not device:
+            return self.send_error(404)
+        self.orc_device = device
+        device_sessions.seen(devices_path(), device, self._client_ip(), self._tailscale_login())
+        query = self.path.split("?", 1)[1] if "?" in self.path else ""
+        if peer_id:
+            if scope == "run" and relative in REMOTE_RUN_VIRTUAL_PATHS:
+                return self.send_error(404)
+            peer = LINK.find(peer_id)
+            view = LINK_VIEWS.get(peer["fingerprint"]) if peer else None
+            if not view or not view.server:
+                return self.send_error(404)
+            rel_path = "/".join(quote(part, safe="") for part in relative.split("/"))
+            prefix = f"/runs/{quote(run_id, safe='')}/checkout/" if scope == "checkout" else f"/runs/{quote(run_id, safe='')}/"
+            upstream_path = prefix + rel_path + ("?" + query if query else "")
+            with self._held_by_device():
+                peer_view.relay_from_phone(
+                    self, view, self._remote_origin(),
+                    keep_out=(LAN_ORIGIN_HEADER,),
+                    private_cookies=(lan_access.COOKIE, PHONE_LAPTOP_COOKIE),
+                    upstream_path=upstream_path,
+                    extra_headers=REMOTE_RUN_FILE_HEADERS,
+                    require_sandbox_for_active=True,
+                )
+            return None
+        full = RUN_FILE_ORIGIN.resolve_scoped(scope, run_id, relative)
+        if full is None or retired_gate_html(full):
+            return self.send_error(404)
+        return self.send_file(full, extra_headers=REMOTE_RUN_FILE_HEADERS)
 
     def _phone_laptop(self):
         """The linked laptop a phone shows, named by its cookie, or None."""
@@ -32554,18 +32965,22 @@ class ApplicationHandler:
     def send_run_file(self, scope, run_id, relative, full):
         """A file from a run folder or checkout. When Orc's own page, or the
         user, opens one that runs script as a page, it opens on the files
-        origin (ui/run_file_origin.py) with its own origin's features. Any
-        other load, and every load on the LAN, through the Tailscale address or
-        from a linked laptop, gets the file here, sandboxed."""
+        origin (ui/run_file_origin.py) with its own origin's features. On the
+        phone listener, a page load redirects to a device-signed path so its
+        subresources load without the SameSite=Strict session cookie while
+        staying sandboxed. Every other load gets the file here, sandboxed."""
         server = getattr(self, "server", None)
         location = None
-        if (not self._on_lan()
-                and not getattr(server, "orc_remote_origin", None)
-                and not self.headers.get(peer_view.LINKED_HEADER)
-                and not self._foreign_loopback_host()
-                and runs_script(full, disk_file_type(full))):
+        if runs_script(full, disk_file_type(full)):
             query = self.path.split("?", 1)[1] if "?" in self.path else ""
-            location = RUN_FILE_ORIGIN.redirect_for(self.headers, scope, run_id, relative, query)
+            if (not self._on_lan()
+                    and not getattr(server, "orc_remote_origin", None)
+                    and not self.headers.get(peer_view.LINKED_HEADER)
+                    and not self._foreign_loopback_host()):
+                location = RUN_FILE_ORIGIN.redirect_for(self.headers, scope, run_id, relative, query)
+            elif self._lan_listener() and self.orc_device and self.orc_device.get("id"):
+                location = RUN_FILE_ORIGIN.remote_redirect_for(
+                    self.headers, self.orc_device["id"], scope, run_id, relative, query)
         if not location:
             return self.send_file(full)
         self.send_response(307)
@@ -32706,7 +33121,7 @@ class ApplicationHandler:
 
     file_headers = staticmethod(disk_file_headers)
 
-    def send_file(self, full):
+    def send_file(self, full, extra_headers=None):
         ctype = disk_file_type(full)
         try:
             with open(full, "rb") as f:
@@ -32726,16 +33141,20 @@ class ApplicationHandler:
                     self.send_response(206 if parsed else 200)
                     self.send_header("Content-Type", ctype if clip else ctype + "; charset=utf-8")
                     self.send_header("Content-Length", str(remaining))
-                    self.send_header("Cache-Control", "no-cache")
                     self.send_header("Accept-Ranges", "bytes")
-                    for name, value in self.file_headers(full, ctype).items():
+                    file_hdrs = {
+                        "Cache-Control": "no-cache",
+                        **self.file_headers(full, ctype),
+                        **(extra_headers or {}),
+                    }
+                    for name, value in file_hdrs.items():
                         self.send_header(name, value)
                     if parsed:
                         self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
                     self.end_headers()
                     return http_transfer.write_file_body(self, f, remaining)
                 body = f.read()
-                headers = self.file_headers(full, ctype, body)
+                headers = {**self.file_headers(full, ctype, body), **(extra_headers or {})}
         except (BrokenPipeError, ConnectionResetError):
             return
         except OSError:
@@ -33034,6 +33453,7 @@ class ApplicationHandler:
             detail = run_pull_request.fetch(url, run_terminal.terminal_cwd(meta))
         except run_pull_request.PullRequestError as error:
             return self.json_error(error.status, error.message, False)
+        catch_up_pr_updates(detail.get("zerohands"))
         return self.send_body(json.dumps(detail).encode(), "application/json")
 
     def serve_run_pull_request_asset(self, run_id):
@@ -33881,6 +34301,14 @@ class ApplicationHandler:
 
     def post_pr_update_addressed(self, run_id):
         """A review round was started from a PR card; the card drops its button."""
+        return self.post_pr_update_card(run_id, pr_updates.mark_addressed)
+
+    def post_pr_update_dismissed(self, run_id):
+        """The user dismissed a failed push's card in Chat."""
+        return self.post_pr_update_card(run_id, pr_updates.dismiss)
+
+    def post_pr_update_card(self, run_id, change):
+        """Apply ``change(run_dir, card_id)`` to the PR card the body names."""
         run_dir = os.path.join(RUNS, run_id)
         if not os.path.isfile(os.path.join(run_dir, "meta.json")):
             return self.json_error(404, "run not found", False)
@@ -33889,7 +34317,7 @@ class ApplicationHandler:
         if not isinstance(card, str) or not card:
             return self.json_error(400, "expected a card id")
         try:
-            found = pr_updates.mark_addressed(run_dir, card)
+            found = change(run_dir, card)
         except OSError:
             return self.json_error(503, "Could not save that.", True)
         if not found:
@@ -33916,8 +34344,10 @@ class ApplicationHandler:
         data = self.read_json_object(1024 * 1024)
         if data is None:
             return self.json_error(400, "expected a JSON object")
-        status, body = run_mcp.act(run_id, run_meta(run_id), data,
-                                   client_info={"name": "orc", "title": "Orc", "version": orc_version() or "0.0.0"})
+        meta = run_meta(run_id)
+        status, body = run_mcp.act(run_id, meta, data,
+                                   client_info={"name": "orc", "title": "Orc", "version": orc_version() or "0.0.0"},
+                                   extra=QA_SERVICE.linked_mcp_servers(run_id, meta))
         return self._respond(status, json.dumps(body).encode(), "application/json")
 
     def _plan_export_run_dir(self, run_id):
@@ -33992,6 +34422,9 @@ class ApplicationHandler:
         addressed_match = re.fullmatch(r"/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/pr-update-addressed", path)
         if addressed_match:
             return self.post_pr_update_addressed(addressed_match[1])
+        dismissed_match = re.fullmatch(r"/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/pr-update-dismissed", path)
+        if dismissed_match:
+            return self.post_pr_update_dismissed(dismissed_match[1])
         read_match = re.fullmatch(r"/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/read", path)
         if read_match:
             return self.post_run_read(read_match[1])
@@ -34051,14 +34484,10 @@ class ApplicationHandler:
             return self.post_servers_agent()
         if path == "/api/project-verification":
             return self.post_project_verification()
-        if path == "/api/project-delete":
-            return self.post_project_delete()
         if path == "/api/project-add":
             return self.post_project_add()
         if path == "/api/project-clone":
             return self.post_project_clone()
-        if path == "/api/integrations/slack":
-            return self.post_integrations_slack()
         if path == "/api/integrations/github":
             return self.post_integrations_github()
         if path == "/api/sidebar-settled":
@@ -36666,15 +37095,18 @@ class ApplicationHandler:
             **({"run": dict(run, pending=state in ("launching", "needs-trust"))} if run else {})
         }).encode(), "application/json")
 
-    def start_qa_review(self, pr, checkout, launch, review_prompt):
+    def start_qa_review(self, pr, checkout, launch, review_prompt, linked=()):
         """Review in Orc on the pull request `pr` (a Pull requests detail)
         checked out at `checkout`: one run that reviews the code with
         `review_prompt` and types the QA steps, seeded at launch from the pull
         request's QA section, while the checkout's app starts. `launch` is the
-        chosen agent, project, model and Orchestrate setting."""
+        chosen agent, project, model and Orchestrate setting. `linked` are the
+        pull requests it links to that Start review was ticked for, each
+        checked out in its own project, whose apps start beside it."""
         return self.start_run({**launch, "mode": "orc-review", "prompt": review_prompt},
                               cwd=checkout, extra={"worktree": checkout},
-                              qa={"brief": qa_brief(pr, checkout), "body": pr.get("body")})
+                              qa={"brief": qa_brief(pr, checkout, linked), "body": pr.get("body"),
+                                  "project": launch.get("repo")})
 
     def start_run(self, data, cwd=None, extra=None, qa=None, composer=False, meta_fields=None):
         """Launch a conversation in the configured project `data["repo"]`.
@@ -37094,30 +37526,6 @@ class ApplicationHandler:
         return self.send_body(json.dumps(
             {"ok": True, "accepted": accepted, "dropped": dropped}).encode(), "application/json")
 
-    def post_project_delete(self):
-        try:
-            length = int(self.headers.get("Content-Length") or 0)
-        except ValueError:
-            return self.send_error(400)
-        if length <= 0 or length > 64 * 1024:
-            return self.send_error(400)
-        try:
-            data = json.loads(self.rfile.read(length))
-        except ValueError:
-            return self.json_error(400, "invalid JSON", False)
-        if (not isinstance(data, dict)
-                or not isinstance(data.get("project"), str)
-                or not data["project"].strip()
-                or not isinstance(data.get("confirmationToken"), str)
-                or not data["confirmationToken"].strip()):
-            return self.json_error(
-                400, "expected {project: string, confirmationToken: string}",
-                False)
-        result, status = confirm_project_delete(
-            data["project"], data["confirmationToken"])
-        return self._respond(
-            status, json.dumps(result).encode(), "application/json")
-
     def post_project_add(self):
         if not _origin_may_mutate(self.headers):
             return self.json_error(403, "cross-site project add rejected", False)
@@ -37138,41 +37546,14 @@ class ApplicationHandler:
         return self._respond(
             status, json.dumps(result).encode(), "application/json")
 
-    def _slack_redirect_uri(self):
-        # Slack takes plain HTTP only for localhost, and only for an app with PKCE on.
-        return "http://localhost:%d%s" % (self.server.server_address[1], SLACK_CALLBACK)
-
-    def post_integrations_slack(self):
-        if not _origin_may_mutate(self.headers):
-            return self.json_error(403, "cross-site POST rejected", False)
-        data = self.read_json_object(4 * 1024)
-        if data is None or not isinstance(data.get("action"), str):
-            return self.json_error(400, "expected {action: string}", False)
-        body, status = integrations_slack_action(data, self._slack_redirect_uri(), self._secret_entry_local())
-        return self._respond(status, json.dumps(body).encode(), "application/json")
-
     def post_integrations_github(self):
         if not _origin_may_mutate(self.headers):
             return self.json_error(403, "cross-site POST rejected", False)
         data = self.read_json_object(4 * 1024)
         if data is None or not isinstance(data.get("action"), str):
             return self.json_error(400, "expected {action: string}", False)
-        body, status = integrations_github_action(data, self._slack_redirect_uri(), self._secret_entry_local())
+        body, status = integrations_github_action(data, self._secret_entry_local())
         return self._respond(status, json.dumps(body).encode(), "application/json")
-
-    def get_integrations_slack_callback(self):
-        """Slack's sign-in comes back here, then on to the Slack card."""
-        if not self._secret_entry_local():
-            return self.json_error(403, "Sign in to Slack from Orc on this Mac.", False)
-        manager = pr_manager_service()
-        if manager is not None:
-            try:
-                manager.finish_slack_sign_in(parse_qs(urlsplit(self.path).query))
-            except OSError:
-                pass
-        return self._respond(302, b"", None, {"Location": "http://127.0.0.1:%d/#settings/integrations"
-                                                         % self.server.server_address[1],
-                                              "Cache-Control": "no-store"})
 
     def post_project_clone(self):
         if not _origin_may_mutate(self.headers):
@@ -37328,7 +37709,7 @@ class ApplicationHandler:
                 if action == "dev-server":
                     result = chat_settings.save_dev_server(
                         chat_settings_stores(), data.get("project"),
-                        {name: data.get(name) for name in ("command", "install", "copy")}, source,
+                        {name: data.get(name) for name in ("command", "install", "copy", "linkedAppEnv")}, source,
                         replace=data.get("replace") is True)
                 elif action == "deploy-command":
                     result = chat_settings.save_deploy_command(
@@ -37795,13 +38176,17 @@ class ApplicationHandler:
         pass
 
 
+# Exceeds Go's 90s default IdleConnTimeout so proxies close idle keep-alives cleanly.
+KEEP_ALIVE_TIMEOUT = 100
+
+
 class Handler(ApplicationHandler, BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     disable_nagle_algorithm = True
 
     def handle_one_request(self):
         # Release an idle keep-alive thread without timing out an active transfer.
-        self.connection.settimeout(30)
+        self.connection.settimeout(KEEP_ALIVE_TIMEOUT)
         self._body_reader = None
         self._raw_rfile = None
         self._connection_header_sent = False
@@ -37851,6 +38236,18 @@ class Handler(ApplicationHandler, BaseHTTPRequestHandler):
         else:
             self._body_reader = None
         return True
+
+
+class OrcHTTPServer(ThreadingHTTPServer):
+    """HTTP server tuned for proxied remote browsers with quiet expected disconnects."""
+
+    request_queue_size = 128
+
+    def handle_error(self, request, client_address):
+        _, exc, _ = sys.exc_info()
+        if isinstance(exc, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError)):
+            return
+        super().handle_error(request, client_address)
 
 
 class FileOriginHandler(BaseHTTPRequestHandler):
@@ -38288,6 +38685,8 @@ def __getattr__(name):
         return getattr(qa_hub_api, name)
     if name in ("TICKET_STATUSES", "TICKET_OPEN_STATUSES", "TICKET_IMAGES_MAX"):
         return getattr(tickets_api, name)
+    if name == "ProjectDeleteAuthorityError":
+        return project_delete.ProjectDeleteAuthorityError
     if name == "START_WORK_CONSENT":
         return _start_work_consent()
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
@@ -38313,10 +38712,10 @@ if __name__ == "__main__":
     run_terminal.configure_host(shell_host_dir())
     if sys.argv[2:3] == ["--listen-fd"]:
         from release_health import server_from_fd
-        server = server_from_fd(int(sys.argv[3]), Handler)
+        server = server_from_fd(int(sys.argv[3]), Handler, server_class=OrcHTTPServer)
     else:
         try:
-            server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+            server = OrcHTTPServer(("127.0.0.1", PORT), Handler)
         except OSError:
             print("port %d busy — viewer likely already running at %s" % (PORT, UI_URL))
             sys.exit(0)

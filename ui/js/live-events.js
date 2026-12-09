@@ -4,6 +4,8 @@
 
 const BACKOFF_MS = [3000, 6000, 12000, 30000];
 const RUN_SWITCH_DEBOUNCE_MS = 100;
+const STABLE_OPEN_MS = 10000;
+const MAX_QUICK_DROPS = 4;
 
 const listeners = new Map();
 let source = null;
@@ -12,6 +14,10 @@ let connected = false;
 let backoffIndex = 0;
 let reconnectTimer = 0;
 let switchTimer = 0;
+let stableTimer = 0;
+let openedAt = 0;
+let quickDrops = 0;
+let pausedForFlapping = false;
 let watchedRunId = null;
 let connectedRunId = null;
 let hadError = false;
@@ -32,15 +38,25 @@ function setConnected(next) {
 
 function canConnect() {
   return started
+    && !pausedForFlapping
     && typeof EventSource === 'function'
     && !document.hidden
     && globalThis.ORC_DISABLE_LIVE_EVENTS !== true
     && globalThis.ORC_LINK_VIEW !== true;
 }
 
+function resetFlapState() {
+  backoffIndex = 0;
+  quickDrops = 0;
+  pausedForFlapping = false;
+}
+
 function closeSource() {
   clearTimeout(switchTimer);
   switchTimer = 0;
+  clearTimeout(stableTimer);
+  stableTimer = 0;
+  openedAt = 0;
   if (source) {
     source.close();
     source = null;
@@ -84,13 +100,24 @@ function connect() {
   connectedRunId = targetRun;
   es.addEventListener('open', () => {
     if (source !== es) return;
-    backoffIndex = 0;
+    openedAt = Date.now();
     const recovered = hadError;
     hadError = false;
     setConnected(true);
-    if (recovered && typeof CustomEvent === 'function' && typeof document.dispatchEvent === 'function') {
+    if (recovered && quickDrops === 0 && typeof CustomEvent === 'function' && typeof document.dispatchEvent === 'function') {
       document.dispatchEvent(new CustomEvent('orc-viewer-reconnected'));
     }
+    clearTimeout(stableTimer);
+    stableTimer = setTimeout(() => {
+      stableTimer = 0;
+      if (source !== es) return;
+      backoffIndex = 0;
+      const hadFlaps = quickDrops > 0;
+      quickDrops = 0;
+      if (recovered && hadFlaps && typeof CustomEvent === 'function' && typeof document.dispatchEvent === 'function') {
+        document.dispatchEvent(new CustomEvent('orc-viewer-reconnected'));
+      }
+    }, STABLE_OPEN_MS);
   });
   es.addEventListener('message', event => {
     if (source !== es) return;
@@ -100,8 +127,15 @@ function connect() {
   });
   es.addEventListener('error', () => {
     if (source !== es) return;
+    const wasShort = openedAt === 0 || (Date.now() - openedAt) < STABLE_OPEN_MS;
+    if (wasShort) quickDrops += 1;
     hadError = true;
     closeSource();
+    if (quickDrops >= MAX_QUICK_DROPS) {
+      // Yield to the viewer's polling fallback instead of hammering a flapping proxy.
+      pausedForFlapping = true;
+      return;
+    }
     scheduleReconnect();
   });
 }
@@ -156,12 +190,12 @@ export function startLiveEvents() {
       reconnectTimer = 0;
       closeSource();
     } else {
-      backoffIndex = 0;
+      resetFlapState();
       connect();
     }
   });
   window.addEventListener('focus', () => {
-    if (!document.hidden && !source) {
+    if (!document.hidden && !source && canConnect() && quickDrops === 0) {
       backoffIndex = 0;
       connect();
     }
@@ -173,7 +207,7 @@ export function startLiveEvents() {
   });
   window.addEventListener('pageshow', event => {
     if (!event.persisted) return;
-    backoffIndex = 0;
+    resetFlapState();
     connect();
   });
   connect();

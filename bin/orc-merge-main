@@ -25,6 +25,7 @@ import collision_radar  # noqa: E402
 import deploys  # noqa: E402
 import early_resolution  # noqa: E402
 import distribution_policy  # noqa: E402
+import merge_target  # noqa: E402
 import release_version  # noqa: E402
 import runtime_updates  # noqa: E402
 
@@ -109,6 +110,19 @@ def default_branch(repo):
         if result.returncode == 0:
             return candidate
     raise MergeError("cannot determine the default branch safely")
+
+
+def run_target_branch(meta, repo, follow_pin=True):
+    """The branch this run merges into: its own pick, its project's pinned
+    merge branch, or the default branch (ui/merge_target.py). A pinned branch
+    that only origin has yet becomes a local branch tracking it."""
+    default = default_branch(repo)
+    branch = merge_target.target_branch(meta, default) if follow_pin else default
+    if branch != default:
+        error = merge_target.ensure_local_branch(repo, branch)
+        if error:
+            raise MergeError(error)
+    return branch
 
 
 def require_branch(repo, expected, label):
@@ -687,7 +701,7 @@ def start_desktop_update(repo, old_head):
     return True
 
 
-def validate_checkout_identity(meta):
+def validate_checkout_identity(meta, follow_pin=True):
     target = canonical_repo(meta.get("mainRepoPath") or "")
     configured_target = Path(meta.get("mainRepoPath", "")).expanduser().resolve()
     if configured_target != target:
@@ -704,9 +718,9 @@ def validate_checkout_identity(meta):
     branch = meta.get("branch")
     if not isinstance(branch, str) or not branch:
         raise MergeError("run has no recorded branch")
-    target_branch = default_branch(target)
+    target_branch = run_target_branch(meta, target, follow_pin)
     if branch == target_branch:
-        raise MergeError("refusing to merge default branch into itself")
+        raise MergeError("refusing to merge %s into itself" % target_branch)
     in_place = source == target
     if in_place:
         current = git_value(source, "symbolic-ref", "--quiet", "--short", "HEAD")
@@ -1019,7 +1033,10 @@ def _merge_main(runs_dir, run_id, claim_token, post_merge=False):
         require_resolution_merge_commit(target, attempt, target_head)
     warning = None
     release_info = None
-    versioned = is_orc_repository(target)
+    # Releases and the desktop update follow the default branch only: a merge
+    # into a pinned branch is not a release of Orc.
+    on_default = target_branch == default_branch(primary)
+    versioned = on_default and is_orc_repository(target)
     if not contained:
         try:
             # A resolution already under way owns this merge and checks for
@@ -1044,7 +1061,7 @@ def _merge_main(runs_dir, run_id, claim_token, post_merge=False):
     target_head = git_value(target, "rev-parse", "HEAD")
     attempt.git_merged(warning)
     attempt.finish(target_head, background=bool(claim_token), post_merge=post_merge,
-                   desktop_update=desktop_update_after_merge(target),
+                   desktop_update=desktop_update_after_merge(target) if on_default else None,
                    release_version=release_info[0] if release_info else None)
     # Landed: a fix prepared early is spent whether or not it was used.
     early_resolution.discard(primary, run_dir)
@@ -1158,7 +1175,7 @@ def merge_participant(runs_dir, run_id, participant):
             "mainRepoPath": participant.get("mainRepoPath"),
             "repoPath": participant.get("repoPath"),
             "branch": participant.get("branch"),
-        })
+        }, follow_pin=False)
     # Ordering is always primary lock -> participant lock, and merge_lock times
     # out rather than blocking forever, so a crossed pair of runs fails with
     # "another local merge operation is running" instead of deadlocking.
@@ -1355,7 +1372,7 @@ def early_resolution_state(runs_dir, run_id):
     state = early_resolution.read_state(run_dir)
     if not state or state.get("sourceHead") != entry["head"]:
         raise MergeError("Resolve now was not pressed for this queued HEAD")
-    target_branch = default_branch(primary)
+    target_branch = run_target_branch(meta, primary)
     target_head = git_value(primary, "rev-parse", "refs/heads/%s" % target_branch)
     return run_dir, primary, entry["head"], target_branch, target_head, state
 
@@ -1631,7 +1648,9 @@ def main(argv=None):
                 if tx is None:
                     way = clear_moved_conflict(runs_dir, args.run_id,
                                                released_only=args.released_only)
-                    print(CLEARED[way].format(run=args.run_id, branch=default_branch(target),
+                    print(CLEARED[way].format(run=args.run_id, branch=merge_target.target_branch(
+                                                  read_json(runs_dir / args.run_id / "meta.json"),
+                                                  default_branch(target)),
                                               run_dir=runs_dir / args.run_id))
                     return 0
                 print("claimed conflict resolution for %s at %s" % (

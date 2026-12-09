@@ -8,7 +8,30 @@ set -euo pipefail
 
 # launchd omits the directories where users install Claude and Codex.
 # Tests set ORC_UI_EXTRA_PATH to keep this computer's own tools out of reach.
-export PATH="$PATH:${ORC_UI_EXTRA_PATH-$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin}"
+merge_path() {
+  local IFS=: result="" entry restore_glob=0
+  case "$-" in
+    *f*) ;;
+    *) restore_glob=1; set -f ;;
+  esac
+  for entry in $1; do
+    [ -n "$entry" ] || continue
+    case ":$result:" in
+      *":$entry:"*) ;;
+      *) result="${result:+$result:}$entry" ;;
+    esac
+  done
+  for entry in $2; do
+    [ -n "$entry" ] || continue
+    case ":$result:" in
+      *":$entry:"*) ;;
+      *) result="${result:+$result:}$entry" ;;
+    esac
+  done
+  if [ "$restore_glob" = 1 ]; then set +f; fi
+  printf '%s\n' "$result"
+}
+export PATH="$(merge_path "$PATH" "${ORC_UI_EXTRA_PATH-$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin}")"
 
 # Orc's Python needs 3.11 (tomllib). Started from Finder, PATH begins with
 # /usr/bin, whose python3 is macOS's 3.9, and the viewer dies on import while
@@ -52,18 +75,31 @@ login_shell_path() {
   sed -n 's/^__ORC_LOGIN_PATH__=//p' "$out" | tail -n 1
   command rm -f "$out"
 }
+LOGIN_SHELL_PATH=""
+LOGIN_SHELL_PATH_READ=0
+ensure_login_shell_path() {
+  if [ "$LOGIN_SHELL_PATH_READ" = 0 ]; then
+    LOGIN_SHELL_PATH="$(login_shell_path)"
+    LOGIN_SHELL_PATH_READ=1
+  fi
+}
 find_python() {
   if [ -n "${ORC_PYTHON:-}" ]; then
-    python_ok "$ORC_PYTHON" && { printf '%s\n' "$ORC_PYTHON"; return 0; }
+    python_ok "$ORC_PYTHON" && return 0
     echo "orc-ui: ORC_PYTHON=$ORC_PYTHON is not Python 3.11 or newer; point it at one, or unset it to let Orc look" >&2
     return 1
   fi
-  python_in "$PATH" || python_in "$(login_shell_path)" || {
-    echo "orc-ui: Orc needs Python 3.11 or newer and found none on PATH or in your login shell (macOS's own /usr/bin/python3 is 3.9). Install one with 'brew install python', or set ORC_PYTHON to its path, then open Orc again." >&2
-    return 1
-  }
+  if ORC_PYTHON="$(python_in "$PATH")"; then
+    return 0
+  fi
+  ensure_login_shell_path
+  if ORC_PYTHON="$(python_in "$LOGIN_SHELL_PATH")"; then
+    return 0
+  fi
+  echo "orc-ui: Orc needs Python 3.11 or newer and found none on PATH or in your login shell (macOS's own /usr/bin/python3 is 3.9). Install one with 'brew install python', or set ORC_PYTHON to its path, then open Orc again." >&2
+  return 1
 }
-ORC_PYTHON="$(find_python)" || exit 69
+find_python || exit 69
 export ORC_PYTHON
 # Every python3 below, and the viewer and what it starts, use that one.
 python3() { "$ORC_PYTHON" "$@"; }
@@ -473,6 +509,7 @@ import json, os, subprocess, sys
 sys.path.insert(0, sys.argv[3])
 from run_lifecycle import SHIP_REVIEW, Snapshot, write_meta
 from run_relationships import retired_lifecycle
+import pushed_history
 frag = sys.argv[1]
 authority_helper = sys.argv[2]
 clean_title = sys.argv[4].strip() if len(sys.argv) > 4 else ""
@@ -604,6 +641,14 @@ if os.path.basename(frag) in ("pr-comments.html", "pr-review-questions.json"):
     elif not asking and state != "awaiting-push" and not replies_pending:
         print("WARN: %s has no unpushed fixes or unposted replies in its PR "
               "feedback round — not flipped to awaiting-gate" % run_id)
+    # A round whose commit no longer builds on the PR's branch on GitHub (a
+    # rebase or amend after the push) offers a push Orc can never make: it
+    # never force-pushes. Refuse it here, while the agent can still redo it.
+    elif state == "awaiting-push" and (replaced := pushed_history.replaced_tip(
+            meta.get("repoPath"), meta.get("branch"), feedback.get("commit"))):
+        print("WARN: %s — %s Record that commit in prFeedback and open the gate again; "
+              "not flipped to awaiting-gate" % (run_id, pushed_history.refusal(
+                  meta.get("branch"), replaced, feedback.get("commit"))))
     elif st in ("running", "complete", "awaiting-gate"):
         meta["status"] = "awaiting-gate"
         save()
@@ -736,10 +781,17 @@ case "${1:-open}" in
     # The viewer's own scripts run as python3 from PATH; when that is not the
     # interpreter chosen above, a link in front of PATH makes it so.
     daemon_path="$PATH"
-    if [ "$(type -P python3 || true)" != "$ORC_PYTHON" ]; then
+    if [ -z "${ORC_UI_EXTRA_PATH+x}" ]; then
+      ensure_login_shell_path
+      if [ -n "$LOGIN_SHELL_PATH" ]; then
+        daemon_path="$(merge_path "$daemon_path" "$LOGIN_SHELL_PATH")"
+      fi
+    fi
+    current_python="$(type -P python3 || true)"
+    if [ -z "$current_python" ] || [ "$(canonical "$current_python")" != "$(canonical "$ORC_PYTHON")" ]; then
       mkdir -p "$STATE_DIR/python-bin"
       ln -sfn "$ORC_PYTHON" "$STATE_DIR/python-bin/python3"
-      daemon_path="$STATE_DIR/python-bin:$PATH"
+      daemon_path="$(merge_path "$STATE_DIR/python-bin" "$daemon_path")"
     fi
     # serve_boot.py runs serve.py from cached bytecode: compiling it in the
     # server kept ~110 MB for the server's life. A release without it starts

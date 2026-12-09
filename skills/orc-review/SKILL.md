@@ -87,7 +87,7 @@ Write a result JSON and publish with `orc-local-review publish --run-dir <run-di
 - `verdict.ship` is `true` iff nothing has `blocking: true` and no required check
   failed. Add non-blocking notes (`blocking: false`) only when high-signal.
 - **Drafted GitHub review** (when `review.prUrl` is set): write
-  `pr-review-draft.json` (`schemaVersion: 1`, `round: 1`, `pr`, `author`,
+  `pr-review-draft.json` (`schemaVersion: 1`, `round` (the run's `review.round`), `pr`, `author`,
   `authorName`, `commit`, `verdict`, `recommended`: `REQUEST_CHANGES` / `COMMENT`
   / `APPROVE`, `suggestedNote` (a short overall note the user can take; never
   write `note`, so the review posts without one unless the user adds it),
@@ -108,5 +108,5 @@ Write a result JSON and publish with `orc-local-review publish --run-dir <run-di
   optional notes (`file:line`, failure path, suggested fix), say the GitHub review
   is drafted (nothing posted yet), and stop.
 
-New commits pushed to the PR re-run fresh against the new head — no repair mode,
-no multi-round history, no quiz UI, and no acknowledgment digests.
+A published PR review keeps its Chat: when the user asks to re-check the PR, or
+look at new commits or replies, read `references/another-round.md` and follow it.

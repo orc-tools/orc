@@ -45,6 +45,8 @@ EDGE = "edge"
 MAX_EDGE_CASES = 6
 STEP_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 MCP_NAME = re.compile(r"[^\s\x00-\x1f\x7f]{1,200}")
+# The linked pull request's app an MCP step calls, by repository.
+MCP_APP = re.compile(r"[A-Za-z0-9_.-]{1,100}(?:/[A-Za-z0-9_.-]{1,100})?")
 VERDICTS = ("pass", "fail")
 MAX_NOTE = 2000
 MAX_DIFFERENCES = 12
@@ -214,7 +216,7 @@ def _step(raw, number, taken):
         call = raw.get("mcp")
         if not isinstance(call, dict):
             raise QaError("%s: mcp must be an object with a tool" % where)
-        tool, arguments, path = call.get("tool"), call.get("arguments", {}), call.get("path")
+        tool, arguments, path, app = call.get("tool"), call.get("arguments", {}), call.get("path"), call.get("app")
         if not isinstance(tool, str) or not MCP_NAME.fullmatch(tool):
             raise QaError("%s: mcp.tool must name one tool" % where)
         if not isinstance(arguments, dict):
@@ -223,7 +225,10 @@ def _step(raw, number, taken):
             raise QaError("%s: mcp.arguments are too large" % where)
         if path is not None and not root_relative(path):
             raise QaError("%s: mcp.path must start with one /" % where)
-        step["mcp"] = {"tool": tool, "arguments": arguments, **({"path": path} if path else {})}
+        if app is not None and not (isinstance(app, str) and MCP_APP.fullmatch(app)):
+            raise QaError("%s: mcp.app must name a repository, like acme/mcp or mcp" % where)
+        step["mcp"] = {"tool": tool, "arguments": arguments, **({"path": path} if path else {}),
+                       **({"app": app} if app else {})}
     return step
 
 
@@ -414,7 +419,11 @@ def read_results(run_dir):
             "steps": {key: value for key, value in (steps if isinstance(steps, dict) else {}).items()
                       if isinstance(key, str) and isinstance(value, dict)},
             "finishedAt": document.get("finishedAt") if isinstance(document, dict)
-            and isinstance(document.get("finishedAt"), str) else None}
+            and isinstance(document.get("finishedAt"), str) else None,
+            # The run whose QA window tested this run with it, and what it
+            # found when it finished (qa_hub.set_tested_with).
+            "testedWith": document.get("testedWith") if isinstance(document, dict)
+            and isinstance(document.get("testedWith"), dict) else None}
 
 
 def write_results(run_dir, results):

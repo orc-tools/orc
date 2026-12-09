@@ -22,6 +22,9 @@ import { loadShipWhenDone, saveShipWhenDone, shipWhenDoneAction, shipWhenDoneOff
 import { compactAge, groupedPlanBuild, projectMonogramHtml } from './filters.js';
 import { groupWaitLabel, isPlanBuiltInRun, isPlanningClosed, isPlanningComplete, pairedBuildOf, planOf, presentRun, stateText } from './run-presentation.js';
 
+import { extendPlanTools, onPlanToolsChanged, planToolExtensions } from './app-plugins.js';
+export { extendPlanTools };
+
 export const PLAN_SOURCE = 'planning/planning.mdx';
 
 // Plugins add controls to the page and update the actions they handle.
@@ -31,23 +34,17 @@ export const PLAN_SOURCE = 'planning/planning.mdx';
 // and the `.plan-work` card; it owns what it adds, marking each node
 // `data-plan-extension="<id>"` with the id it registered under, so
 // unregistering removes its nodes and nobody else's.
-const planToolRenderers = new Set();
 const planViews = new Set();
-export function extendPlanTools(id, render) {
-  planToolRenderers.add(render);
+onPlanToolsChanged(() => {
   for (const view of planViews) if (view.model) planRunExtensions(view, view.planRun);
-  return () => {
-    planToolRenderers.delete(render);
-    document.querySelectorAll(`[data-plan-extension="${CSS.escape(id)}"]`).forEach(node => node.remove());
-  };
-}
+});
 
 function planRunExtensions(view, planRun) {
   const actions = view.root.querySelector('.plan-actions');
   const tools = view.root.querySelector('.plan-tools');
   const work = view.root.querySelector('.plan-work');
   if (!actions || !work) return;
-  for (const render of planToolRenderers) {
+  for (const render of planToolExtensions()) {
     try {
       render({ runId: planRun.id, meta: planRun.meta || {}, layout: view.layout, own: view.viewerId === planRun.id, actions, tools, work });
     } catch (error) {

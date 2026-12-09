@@ -60,56 +60,6 @@
 
 #run-files-body { flex: 1; min-height: 0; overflow: auto; }
 #run-files-action { max-width: 150px; min-width: 85px; }
-.files-settings { max-width: 720px; display: grid; gap: 20px; }
-.files-settings fieldset { min-width: 0; }
-.files-action-list { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
-.files-action { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 12px; }
-.files-action + .files-action, .files-add { border-top: 1px solid var(--border); }
-.files-action:has(.files-default :checked) { background: color-mix(in srgb, var(--accent) 7%, transparent); }
-.files-action-name, .files-action-script textarea {
-  min-width: 0; box-sizing: border-box; padding: 6px 10px; background: var(--bg);
-  border: 1px solid var(--control-border, var(--border)); border-radius: 8px; color: var(--text); font: inherit; font-size: 13px;
-}
-.files-action-name { flex: 1 1 200px; color: var(--heading); font-weight: 600; }
-.files-action-name::placeholder { font-weight: 400; }
-.files-action-name:focus-visible, .files-action-script textarea:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-.files-action-kind { flex: 0 0 124px; color: var(--muted-strong); font-size: 12px; }
-.files-default { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; color: var(--muted-strong); font-size: 12px; cursor: var(--orc-cursor-pointer, pointer); }
-.files-default:has(:checked) { color: var(--heading); }
-.files-default input { margin: 0; accent-color: var(--accent); }
-.files-remove {
-  padding: 6px 8px; border: 0; border-radius: 6px; background: none; color: var(--muted-strong);
-  font: inherit; font-size: 12px; cursor: var(--orc-cursor-pointer, pointer);
-}
-.files-remove:not(:disabled):hover { background: color-mix(in srgb, var(--red) 12%, transparent); color: var(--red-text); }
-.files-remove:focus-visible, .files-default input:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-.files-remove:disabled { opacity: .5; cursor: default; }
-.files-action-script { flex: 1 1 100%; display: grid; gap: 6px; }
-.files-action-script label, .files-add-label { color: var(--muted-strong); font-size: 12px; }
-.files-action-script textarea { width: 100%; resize: vertical; font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; }
-.files-action-empty { margin: 0; padding: 14px 12px; color: var(--muted-strong); font-size: 12px; }
-.files-add { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 12px; background: color-mix(in srgb, var(--heading) 3%, transparent); }
-.files-add-label { margin-right: 4px; }
-.files-add .settings-btn-inline { padding: 3px 10px; border-radius: 12px; }
-.files-add .settings-btn-inline::before { content: "+"; margin-right: 5px; color: var(--muted-strong); }
-.files-settings-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 4px; }
-.files-settings-footer[data-dirty] [data-save] { border-color: var(--accent); background: var(--accent); color: var(--bg); }
-.files-settings-footer[data-dirty] [data-save]:not(:disabled):hover {
-  border-color: color-mix(in srgb, var(--accent) 86%, var(--heading)); background: color-mix(in srgb, var(--accent) 86%, var(--heading)); color: var(--bg);
-}
-.files-settings-footer [role="status"] { flex: 1 1 240px; color: var(--muted-strong); font-size: 12px; }
-.files-settings-footer [data-state="error"] { color: var(--red-text); }
-.files-placeholders { display: grid; gap: 6px; margin: 0; }
-.files-placeholders > div { display: grid; grid-template-columns: 96px minmax(0, 1fr); align-items: baseline; gap: 12px; }
-.files-placeholders code {
-  padding: 1px 5px; border-radius: 4px; background: var(--code); color: var(--heading);
-  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px;
-}
-.files-placeholders dd { margin: 0; color: var(--text); font-size: 13px; }
-@media (pointer: coarse) {
-  .files-remove, .files-default, .files-add .settings-btn-inline, .files-settings-footer .settings-btn-inline { min-height: 44px; }
-  .files-action-name { min-height: 44px; }
-}
 @media (max-width: 520px) {
   #run-files-bar { flex-wrap: wrap; }
   #run-files-crumb { flex-basis: calc(100% - 110px); }

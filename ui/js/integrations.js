@@ -2,7 +2,7 @@
 // Notion: its switch (saved with the rest of Settings), whether it is
 // connected, and what Orc does with it on its own and how often.
 
-import { $, absoluteStamp, announce, esc, openSignIn } from './core.js';
+import { $, absoluteStamp, announce, esc } from './core.js';
 import { compactAge } from './filters.js';
 import { postGithubCliAction } from './github-cli.js';
 import { GITHUB_MARK_SVG } from './pr-badge.js';
@@ -88,88 +88,63 @@ function timeHtml(value, now) {
     ? `<time datetime="${esc(date.toISOString())}" title="${esc(absoluteStamp(date))}">${text}</time>` : text;
 }
 
-function stateHtml(tone, label, rest) {
+export function stateHtml(tone, label, rest) {
   return `<p class="integration-state"><span class="integration-state-${tone}">${esc(label)}</span> ${rest}</p>`;
 }
 
-const SLACK_APPS_URL = 'https://api.slack.com/apps';
+// The Slack plugin's own screen, where Orc signs in to Slack.
+export const SLACK_SETTINGS = '#settings/plugin/slack';
 
 function slackPace(slack) {
   const minutes = Math.round((slack.everySeconds || 180) / 60);
-  if (!slack.signIn?.signedIn) return 'When you click<small>Check now, until you sign in</small>';
+  if (!slack.signIn?.signedIn) return 'Not until you sign in';
   return slack.enabled === false ? `${minutes} min<small>while Pull requests is open</small>` : `${minutes} min<small>page open or not</small>`;
 }
 
-function slackChannelRows(slack) {
-  const channels = slack.channels?.length ? slack.channels : [{ name: 'eng-review-requests' }];
-  const how = slack.signIn?.signedIn ? 'A few requests to Slack’s MCP server with Orc’s own sign-in. No AI model runs.'
-    : 'Until you sign in, Check now asks Claude Code, which costs about a cent.';
-  return channels.map(channel => `<tr><td>Reads <code translate="no">#${esc(channel.name)}</code> for pull request links<small>${how}</small></td><td class="integration-num">${slackPace(slack)}</td></tr>`).join('');
-}
-
 const SLACK_STATES = {
-  'plugin-off': ['warn', 'Pull requests is off.', 'It is what reads Slack. Turn it on in <a href="#settings/plugins">Plugins</a>.'],
+  'plugin-off': ['muted', 'Slack is off.', 'Turn on the Slack plugin in <a href="#settings/plugins">Plugins</a> to read review channels for Pull requests.'],
+  'prs-off': ['warn', 'Pull requests is off.', 'Orc reads Slack for it. Turn it on in <a href="#settings/plugins">Plugins</a>.'],
+  'not-set-up': ['muted', 'Not set up.', 'Choose your repositories in <a href="#prs">Pull requests</a> first: Slack is read with them.'],
   'slack-off': ['muted', 'Off in Pull request settings.', 'Nothing is read from Slack until it is on there.'],
-  'signed-out': ['warn', 'Not signed in.', 'Until you sign in, Orc reads Slack only when you click Check now.'],
-  unread: ['muted', 'Not read yet.', 'Orc reads Slack once Pull requests is set up and has been opened.'],
+  'signed-out': ['warn', 'Not signed in.', `Orc reads Slack once you sign in from <a href="${SLACK_SETTINGS}">Slack settings</a>.`],
+  unread: ['muted', 'Not read yet.', 'Orc reads Slack once Pull requests has been opened.'],
 };
 
-function slackAppStep(slack) {
-  const signIn = slack.signIn || {};
-  if (signIn.appSaved) {
-    return `<li data-done><strong>Give Orc the app’s client ID and secret</strong><p>Saved for app <code translate="no">${esc(signIn.clientId || '')}</code>. The secret is in your Keychain.</p>
-      <orc-button size="compact" variant="ghost" data-slack-action="forget-app">Change</orc-button></li>`;
-  }
-  return `<li><strong>Give Orc the app’s client ID and secret</strong><p>From the app’s Basic Information. Orc keeps the secret in your Keychain.</p>
-      <div class="integration-app-fields" data-slack-app>
-        <label class="settings-field"><span>Client ID</span><input type="text" name="slack-client-id" autocomplete="off" spellcheck="false" inputmode="decimal" placeholder="1234567890.1234567890" value="${esc(signIn.clientId || '')}"></label>
-        <label class="settings-field"><span>Client secret</span><input type="password" name="slack-client-secret" autocomplete="off" spellcheck="false"></label>
-      </div>
-      <orc-button size="compact" variant="ghost" data-slack-action="save-app">Save</orc-button></li>`;
-}
-
-export function slackBodyHtml(slack, github) {
-  let state;
-  const signIn = slack.signIn || {};
+// The Slack plugin's state line, shared by its screen and the Integrations card.
+export function slackStateHtml(slack) {
   if (slack.state === 'connected') {
     const read = (slack.channels || []).filter(channel => channel.readAt).map(channel => channel.readAt).sort().pop();
-    state = stateHtml('ok', 'Connected', `Orc read Slack ${esc(lastRanText(read).toLowerCase())} with its own sign-in.`);
-  } else if (slack.state === 'error') {
-    const error = (slack.channels || []).map(channel => channel.error).find(Boolean) || 'Slack could not be read.';
-    state = stateHtml('warn', 'Couldn’t read Slack.', esc(error));
-  } else if (slack.pluginOn && !slack.onboarded && slack.state !== 'slack-off') {
-    state = stateHtml('muted', 'Not set up.', 'Choose your repositories in <a href="#prs">Pull requests</a> first: Slack is read with them.');
-  } else {
-    const [tone, label, rest] = SLACK_STATES[slack.state] || SLACK_STATES.unread;
-    state = stateHtml(tone, label, rest);
+    return stateHtml('ok', 'Connected', `Orc read Slack ${esc(lastRanText(read).toLowerCase())} with its own sign-in.`);
   }
-  if (slack.state === 'plugin-off') return state;
-  const notice = signIn.notice && !signIn.notice.ok ? `<p class="settings-note error" role="alert">${esc(signIn.notice.text)}</p>` : '';
-  const setUp = !signIn.signedIn && slack.state !== 'slack-off';
-  const scopes = (slack.scopes || []).map(scope => `<code translate="no">${esc(scope)}</code>`).join(' ');
-  const steps = setUp ? `<hr class="integration-rule">
-    <h3 class="integration-heading">Set up Slack</h3>
-    <ol class="integration-steps">
-      <li${signIn.appSaved ? ' data-done' : ''}><strong>Make a Slack app in your workspace</strong><p>Slack’s MCP server only lets in an app your workspace owns. In <a href="${SLACK_APPS_URL}" target="_blank" rel="noopener noreferrer">Your Apps</a>, create one from scratch. Under Agents, turn on the Slack Model Context Protocol (MCP) Server. Under OAuth &amp; Permissions, turn on PKCE, add the redirect URL <code translate="no">${esc(slack.redirectUri || 'http://localhost:4173/api/integrations/slack/callback')}</code>, and add the user token scopes ${scopes}. Then install it to your workspace; an admin may need to approve it.</p></li>
-      ${slackAppStep(slack)}
-      <li><strong>Sign in to Slack</strong><p>Slack asks once in your browser. Orc keeps its own sign-in, apart from Claude Code’s.</p>
-        <orc-button size="compact" variant="ghost" data-slack-action="sign-in"${signIn.appSaved ? '' : ' disabled title="Save the app’s client ID and secret first"'}>Sign in</orc-button></li>
-      <li><strong>Check the connection</strong><p>Orc reads ${slack.channels?.length > 1 ? 'your channels' : 'the channel'} once and shows what it found.</p>
-        <orc-button size="compact" variant="ghost" data-slack-action="check"${slack.checking ? ' disabled' : ''}>${slack.checking ? 'Checking…' : 'Check now'}</orc-button></li>
-    </ol>` : '';
-  const account = signIn.signedIn ? `<div class="integration-total"><span>Signed in with app <code translate="no">${esc(signIn.clientId || '')}</code></span>
-      <span class="integration-actions"><orc-button size="compact" variant="ghost" data-slack-action="check"${slack.checking ? ' disabled' : ''}>${slack.checking ? 'Checking…' : 'Check now'}</orc-button><orc-button size="compact" variant="ghost" data-slack-action="sign-out">Sign out</orc-button></span></div>` : '';
+  if (slack.state === 'error') {
+    const error = (slack.channels || []).map(channel => channel.error).find(Boolean) || 'Slack could not be read.';
+    return stateHtml('warn', 'Couldn’t read Slack.', esc(error));
+  }
+  const [tone, label, rest] = SLACK_STATES[slack.state] || SLACK_STATES.unread;
+  return stateHtml(tone, label, rest);
+}
+
+// What Orc reads in Slack and how often, and the notes under it.
+export function slackDoesHtml(slack, github) {
+  const channels = slack.channels?.length ? slack.channels : [{ name: 'eng-review-requests' }];
+  const rows = channels.map(channel => `<tr><td>Reads <code translate="no">#${esc(channel.name)}</code> for pull request links<small>A few requests to Slack’s MCP server with Orc’s own sign-in. No AI model runs.</small></td><td class="integration-num">${slackPace(slack)}</td></tr>`).join('');
   const waits = slack.state === 'connected' && github && !github.enabled
     ? '<p class="settings-note">Slack is read with GitHub in the background, so it waits while GitHub is off.</p>' : '';
-  return `${state}${notice}${account}${steps}
-    <hr class="integration-rule">
-    <h3 class="integration-heading">${setUp ? 'Once signed in' : 'What Orc does'}</h3>
-    <div class="integration-table-wrap"><table class="integration-table">
+  return `<div class="integration-table-wrap"><table class="integration-table">
       <thead><tr><th scope="col">What Orc does</th><th scope="col">How often</th></tr></thead>
-      <tbody>${slackChannelRows(slack)}</tbody>
+      <tbody>${rows}</tbody>
     </table></div>
     ${waits}
     <p class="settings-note">Channels are chosen in <a href="#settings/plugin/pull-requests">Pull request settings</a>.</p>`;
+}
+
+export function slackBodyHtml(slack, github) {
+  const state = slackStateHtml(slack);
+  if (slack.state === 'plugin-off') return state;
+  return `${state}
+    <hr class="integration-rule">
+    ${slackDoesHtml(slack, github)}
+    ${slack.state === 'signed-out' ? '' : `<p class="settings-note">Signing in and Check now are in <a href="${SLACK_SETTINGS}">Slack settings</a>.</p>`}`;
 }
 
 export function githubBodyHtml(github, now = Date.now()) {
@@ -307,32 +282,6 @@ async function githubAction(button) {
   }
 }
 
-async function slackAction(button) {
-  const action = button.dataset.slackAction;
-  const body = { action };
-  if (action === 'save-app') {
-    const fields = button.closest('li')?.querySelector('[data-slack-app]');
-    body.clientId = fields?.querySelector('[name="slack-client-id"]')?.value || '';
-    body.clientSecret = fields?.querySelector('[name="slack-client-secret"]')?.value || '';
-  }
-  button.disabled = true;
-  try {
-    const response = await fetch('/api/integrations/slack', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-    });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.error || `Slack set-up failed (${response.status}).`);
-    showStatus('');
-    announce({ 'save-app': 'Slack app saved.', 'forget-app': 'Slack app forgotten. Paste its details again.', 'sign-in': 'Finish signing in to Slack in your browser.', 'sign-out': 'Signed out of Slack.', check: 'Checking Slack…' }[action] || '');
-    button.blur();
-    if (mounted) { mounted.data = data; paint(data); }
-    if (action === 'sign-in' && typeof data.signInUrl === 'string') openSignIn(data.signInUrl);
-  } catch (error) {
-    showStatus(error.message, true);
-    button.disabled = false;
-  }
-}
-
 export function activateIntegrations() {
   const slot = $('settings-panel-integrations');
   if (!slot || (mounted && mounted.slot === slot)) return;
@@ -342,8 +291,6 @@ export function activateIntegrations() {
   mounted = { slot, grid, controller, timer: null };
   if (grid.hidden) showStatus('Checking integrations…');
   slot.addEventListener('click', event => {
-    const slackButton = event.target.closest('[data-slack-action]');
-    if (slackButton && !slackButton.disabled) return slackAction(slackButton);
     const ghButton = event.target.closest('[data-gh-action]');
     if (ghButton && !ghButton.disabled) githubAction(ghButton);
   }, { signal: controller.signal });

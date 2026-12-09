@@ -7,8 +7,10 @@ such as `orc-setting set factoryVisuals off`; Orc puts a line with Undo in
 the run's Chat. Only the settings `list` names can change or be offered.
 
 `orc-setting dev-server --project <project> --command '<command>'
-[--install '<command>'] [--copy <file> ...]` saves a project's Live dev
-server, with Edit and Undo in the Chat. `orc-setting deploy-command
+[--install '<command>'] [--copy <file> ...] [--app-url-env NAME]` saves a
+project's Live dev server, with Edit and Undo in the Chat. `--app-url-env`
+names the variable the server reads another app's address from when a QA
+window tests it with a run in another project. `orc-setting deploy-command
 --project <project> --command '<command>'` saves a project's Deploy after
 merge command, with Edit and Undo in the Chat. Both refuse to replace a saved
 value: say what you would change and ask, then pass `--replace`. Never run
@@ -75,7 +77,8 @@ def save_dev_server(args):
     run_dir, _status = run_dir_args.resolve(args, TOOL)
     result = call("/api/chat-settings/dev-server", {
         "project": args.project, "command": args.command_line, "install": args.install or "",
-        "copy": args.copy or [], "replace": args.replace, "source": {"kind": "run", "runId": run_dir.name}})
+        "copy": args.copy or [], "replace": args.replace, "source": {"kind": "run", "runId": run_dir.name},
+        **({"linkedAppEnv": args.app_url_env} if args.app_url_env is not None else {})})
     if not result.get("changed"):
         print("%s already has that dev server saved; nothing changed. Tell the user in one line." % result["label"])
         return
@@ -85,6 +88,8 @@ def save_dev_server(args):
         saved.append("install command %s" % entry["install"])
     if entry.get("copy"):
         saved.append("files to copy %s" % ", ".join(entry["copy"]))
+    if entry.get("linkedAppEnv"):
+        saved.append("app address variable %s" % entry["linkedAppEnv"])
     print("Saved %s: %s. This run's Chat shows it with Edit and Undo; tell the user in one line what you "
           "saved." % (entry["label"], "; ".join(saved)))
 
@@ -118,6 +123,9 @@ def main():
     server.add_argument("--install", help="the command that installs dependencies in a new worktree")
     server.add_argument("--copy", action="append", metavar="FILE",
                         help="a file to copy into each worktree, such as .env (repeat for more)")
+    server.add_argument("--app-url-env", metavar="NAME",
+                        help="the variable the server reads another app's address from when QA links it to "
+                             "a run in another project, such as APP_URL ('' clears it)")
     server.add_argument("--replace", action="store_true",
                         help="replace a dev server already saved, only after the user agreed")
     run_dir_args.add_arguments(server)

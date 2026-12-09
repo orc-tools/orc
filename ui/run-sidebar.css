@@ -709,6 +709,20 @@ a.pushed-tag:focus-visible, a.live-tag:focus-visible { outline: 2px solid curren
 #title .pushed-tag { color: color-mix(in srgb, var(--blue-text) 80%, var(--heading)); background: color-mix(in srgb, var(--accent) 15%, transparent); }
 #title .live-tag { background: color-mix(in srgb, var(--green) 15%, transparent); }
 #title .merged-tag { background: color-mix(in srgb, var(--purple) 16%, transparent); }
+/* The release pill sits in the run header before Settings has loaded its own stylesheet. */
+.settings-version {
+  display: inline-flex; align-items: center; text-decoration: none;
+  font-size: 12px; font-weight: 600; color: var(--accent-text);
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  padding: 1px 7px; border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+}
+.settings-version:hover { color: var(--heading); border-color: var(--accent); }
+.settings-version[hidden] { display: none; }
+.settings-version[href] { position: relative; }
+.settings-version[href]::after { content: ''; position: absolute; inset: -4px; }
+#title .settings-version { margin-left: 10px; vertical-align: middle; }
 .sr-only {
   position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
   overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;

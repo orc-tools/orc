@@ -245,6 +245,19 @@ a.vault-stat:hover { border-color: var(--orange); }
 .vault-ask .orc-attachment-field > textarea { resize: none; }
 .vault-new-attach { display: flex; align-items: center; gap: 6px; margin-top: -4px; }
 .vault-new-attach .vault-note { margin: 0; font-size: 12px; }
+/* What waits to build next: dashed like a queued message in a run's chat,
+   and opaque like the box under it. */
+.vault-queue { display: grid; gap: 6px; margin: 0 0 8px; padding: 0; list-style: none; }
+.vault-chat .vault-queue { margin: 0; }
+.vault-queued { display: grid; gap: 2px; padding: 6px 8px 4px 12px; border: 1px dashed var(--control-border, var(--border)); border-radius: 10px; background: var(--panel); font-size: 13px; }
+.vault-queued.is-error { border-color: color-mix(in srgb, var(--red-text) 45%, var(--border)); }
+.vault-queued-label { color: var(--muted-strong); font-size: 12px; }
+.vault-queued.is-error .vault-queued-label { color: var(--red-text); }
+.vault-queued-text { margin: 0; color: var(--text); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.vault-queued-actions { display: flex; justify-content: flex-end; gap: 2px; }
+.vault-queued-action { height: 24px; padding: 0 6px; border: 0; border-radius: 6px; background: none; color: var(--muted-strong); font: inherit; font-size: 11.5px; cursor: var(--orc-cursor-pointer, pointer); }
+.vault-queued-action:not(:disabled):hover { color: var(--accent-text); background: color-mix(in srgb, var(--chip) 55%, transparent); }
+.vault-queued-action:disabled { opacity: .5; cursor: default; }
 .vault-said { margin: 8px 2px 0; min-height: 20px; font-size: 13px; }
 .vault-said-line { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; margin: 0; padding: 8px 12px; border: 1px solid color-mix(in srgb, var(--orange) 45%, var(--border)); border-radius: 10px; background: var(--panel); color: var(--text); overflow-wrap: anywhere; }
 .vault-said-line strong { color: var(--heading); font-weight: 600; }

@@ -470,28 +470,13 @@ button.chat-work-line:has(> .chat-work-label > .chat-live):hover { background: c
   border-right: 1px solid var(--border); background: none; color: var(--accent-text); font: inherit;
   font-size: 12px; font-weight: 600; cursor: var(--orc-cursor-pointer, pointer);
 }
+.chat-files-play:last-child { border-right: 0; }
 .chat-files-head .chat-files-play { padding: 2px 8px 2px 0; }
 .chat-files-play svg { width: 14px; height: 14px; fill: currentColor; }
-/* The run's whole diff: the summary fills the card's one line, and only the
-   file count gives way when the lane is narrow. */
+/* A run's clips sit on one line at the foot of Chat. */
 .chat-files-bar { display: flex; align-items: stretch; white-space: nowrap; }
-.chat-files-bar .chat-files-summary {
-  flex: 1; min-width: 0; border: 0; background: none; color: inherit; font: inherit; font-size: 12px;
-  text-align: left; cursor: var(--orc-cursor-pointer, pointer);
-}
-.chat-files-bar .chat-files-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.chat-files-bar :is(.chat-stat, .chat-files-diff) { flex: none; }
-.chat-files-summary:has(+ .chat-files-assets) { padding-right: 2px; }
-.chat-files-assets {
-  flex: none; align-self: center; margin-right: 8px; padding: 2px 4px; border: 0; border-radius: 4px;
-  background: none; color: var(--accent-text); font: inherit; font-size: 12px;
-  text-decoration: underline; text-underline-offset: 2px; cursor: var(--orc-cursor-pointer, pointer);
-}
-.chat-files-play + .chat-files-assets, .chat-files-head .chat-stat + .chat-files-assets { margin-left: auto; }
-.chat-files-head .chat-files-assets { margin-right: 0; }
-.chat-files-play:hover, .chat-files-bar .chat-files-summary:hover, .chat-files-assets:hover { background: color-mix(in srgb, var(--chip) 45%, var(--panel)); }
-.chat .chat-files-play:focus-visible, .chat .chat-files-bar .chat-files-summary:focus-visible,
-.chat .chat-files-assets:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.chat-files-play:hover { background: color-mix(in srgb, var(--chip) 45%, var(--panel)); }
+.chat .chat-files-play:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .chat-files-list { margin: 0; padding: 4px 0; list-style: none; }
 .chat-files-list li { display: flex; align-items: center; gap: 10px; padding: 3px 14px; font-size: 12px; }
 .chat-files-path {
@@ -577,13 +562,13 @@ a.chat-pr-update:hover { background: color-mix(in srgb, var(--accent) 14%, trans
   color: inherit; text-decoration: none;
 }
 .chat-pr-update.has-action:has(> a.chat-pr-update-link:hover) { background: color-mix(in srgb, var(--accent) 14%, transparent); }
-.chat-pr-update-address {
+.chat-pr-update-address, .chat-push-dismiss {
   flex: none; margin: -4px -5px -4px 0; padding: 3px 10px; border-radius: 8px;
   border: 1px solid var(--border); background: var(--chip); color: var(--heading);
   font: inherit; font-size: 12px; cursor: var(--orc-cursor-pointer, pointer);
 }
-.chat-pr-update-address:not([aria-disabled="true"]):hover { background: var(--button-hover-chip); border-color: var(--accent); }
-.chat-pr-update-address:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.chat-pr-update-address:not([aria-disabled="true"]):hover, .chat-push-dismiss:hover { background: var(--button-hover-chip); border-color: var(--accent); }
+.chat-pr-update-address:focus-visible, .chat-push-dismiss:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .chat-pr-update-address[aria-disabled="true"] { opacity: .6; cursor: default; }
 .chat-pr-update-mark { flex: none; font-size: 16px; line-height: 1; }
 /* Who did what, then where, on one line; a narrow pane wraps the where. */
@@ -609,6 +594,13 @@ a.chat-pr-update:hover { background: color-mix(in srgb, var(--accent) 14%, trans
 .chat-push-detail { overflow-wrap: anywhere; }
 .chat-push-link { color: var(--accent-text); text-decoration: underline; text-underline-offset: 2px; white-space: nowrap; }
 .chat-push-time { margin-left: auto; font-size: 12px; color: var(--muted); }
+/* A re-review's Address feedback sits at the line's right edge, like a
+   review card's. */
+.chat-push-event > .chat-pr-update-address { align-self: center; margin-left: auto; }
+/* A failed push: Dismiss beside the time, git's words on their own line. */
+.chat-push-tries { font-size: 12px; color: var(--muted-strong); }
+.chat-push-event > .chat-push-dismiss { align-self: center; margin-left: 4px; }
+.chat-push-error { flex-basis: 100%; overflow-wrap: anywhere; }
 .chat-push-pulse {
   display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%;
   background: var(--cyan); vertical-align: 1px;
@@ -1279,16 +1271,15 @@ a.chat-pr-update:hover { background: color-mix(in srgb, var(--accent) 14%, trans
 :is(.chat-ship-media, .chat-ship-diff)[hidden] { display: none; }
 .chat-steps-row > .chat-delivery { order: 2; flex: 1 1 240px; width: auto; }
 .chat-steps-row > .chat-delivery[data-queue-notice] { flex: 1 1 100%; width: 100%; }
-/* A queued conflict's one line fills the rest of the row, beside the run's assets. */
+/* A queued conflict's one line fills the rest of the row, beside the run's clips. */
 .chat-steps-row > .chat-delivery[data-queue-notice][data-queue-line] { flex: 1 1 320px; width: auto; }
 /* While the run merges, a disabled Merging… button holds the Ship buttons'
    place: the frame's height, at the end of the line. */
 .chat-steps-row > .chat-delivery:has(> .ship-merging) {
   display: flex; align-items: center; justify-content: flex-end; flex: 0 0 auto; min-height: 44px; margin-left: auto;
 }
-/* The run's clips and assets, as a pill the height of a folded card. */
+/* The run's clips, as a pill the height of a folded card. */
 .chat-ship-media .chat-files-run { display: flex; align-items: stretch; min-height: 34px; box-sizing: border-box; border-radius: 10px; }
-.chat-ship-media .chat-files-assets { margin: 0 8px; }
 /* The link to the run's files, shown while the side panel that carries it is shut. */
 .chat-ship-files {
   display: inline-flex; align-items: center; gap: 8px; min-height: 34px; box-sizing: border-box; padding: 3px 12px;
@@ -1543,5 +1534,17 @@ a.chat-pr-update:hover { background: color-mix(in srgb, var(--accent) 14%, trans
   .chat-checks-card .run-check:has(> .run-check-label:focus-visible)::before { outline: 2px solid var(--focus); outline-offset: -2px; }
 }
 
+/* Re-check the PR: a published PR review's next round, over its composer. */
+.chat-review-round { display: flex; margin: 0 0 8px; }
+.chat-review-round[hidden] { display: none; }
+.chat-review-round-chip {
+  display: inline-flex; align-items: baseline; gap: 8px; min-height: 28px; padding: 4px 12px;
+  border: 1px solid var(--border); border-radius: 999px; background: transparent;
+  color: var(--heading); font: inherit; font-size: 13px; font-weight: 500;
+  cursor: var(--orc-cursor-pointer, pointer);
+}
+.chat-review-round-chip:hover { border-color: var(--accent); }
+.chat-review-round-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.chat-review-round-news { color: var(--muted-strong); font-size: 12px; font-weight: 400; }
 .chat-ship-hold { margin: 0 0 10px; padding: 12px; border: 1px solid var(--orange); border-radius: 8px; color: var(--text); font-size: 13px; line-height: 1.5; }
 .chat-ship-hold[hidden] { display: none; }

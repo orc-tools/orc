@@ -481,7 +481,14 @@ def gh(args, stdin=""):
     integrations.note("actions")
     result = subprocess.run([executable, *args], input=stdin, capture_output=True, text=True)
     if result.returncode != 0:
-        lines = (result.stderr or result.stdout).strip().splitlines()
+        message = result.stderr or result.stdout
+        until = integrations.github_refused(message)
+        if until is not None:
+            reset = datetime.datetime.fromtimestamp(until).strftime("%H:%M")
+            raise DraftError("GitHub's hourly limit for your account is used up until %s. "
+                             "Orc has paused its own GitHub checks until then, so post "
+                             "the review again after %s." % (reset, reset))
+        lines = message.strip().splitlines()
         raise DraftError("GitHub refused the review: %s" % (
             lines[-1] if lines else "gh exited %d" % result.returncode))
     return result.stdout

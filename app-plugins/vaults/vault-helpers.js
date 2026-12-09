@@ -113,6 +113,11 @@ const VAULT_PAGE_ASK_MAX = 8000;
 const vaultPaths = list => (Array.isArray(list) ? list.filter(path => typeof path === 'string' && path) : []);
 const vaultTurnAttachments = (item, inOrc) => (inOrc ? vaultPaths(item?.attachments)
   : [...vaultPaths(item?.attachments).filter(path => !path.startsWith('/')), ...vaultPaths(item?.placed)]);
+// What the user sent while a build ran, oldest first, as the server keeps it.
+function vaultQueue(detail) {
+  const queue = detail?.build?.queue;
+  return Array.isArray(queue) ? queue.filter(item => item && typeof item.id === 'string' && typeof item.prompt === 'string') : [];
+}
 function vaultPageState(detail, error = '', { inOrc = false } = {}) {
   const build = detail?.build || {};
   const building = build.state === 'building';
@@ -127,9 +132,13 @@ function vaultPageState(detail, error = '', { inOrc = false } = {}) {
     turns.push({ asked: String(build.prompt || ''), from: vaultBuildSource(build), at: build.startedAt || '', reply: '', failed: false, pending: true,
       attachments: vaultTurnAttachments(build, inOrc) });
   }
+  // Orc's own chat lists what waits above its box; a page hears it as the
+  // conversation's last turns.
+  const queued = inOrc ? [] : vaultQueue(detail).map(item => ({ asked: item.prompt, from: '', at: item.at || '', reply: '',
+    failed: false, pending: false, queued: true, attachments: vaultTurnAttachments(item, false) }));
   return {
     building, activity: building ? build.activity || 'Working' : '',
-    turns: turns.slice(-VAULT_PAGE_TURNS), error: String(error || ''),
+    turns: [...turns.slice(-VAULT_PAGE_TURNS), ...queued], error: String(error || ''),
   };
 }
 // What a page's message asks of Orc: {ask: text}, {stop: true} or {ready:
@@ -153,6 +162,18 @@ function vaultPageRequest(data) {
 const VAULT_GESTURE_MS = 5000;
 function vaultPageGesture({ active, sinceOrcInput, sinceShown }) {
   return !!active && Number(sinceOrcInput) > VAULT_GESTURE_MS && Number(sinceShown) > VAULT_GESTURE_MS;
+}
+// What the box held when the user last left this vault, kept per vault on
+// this browser so moving away and back does not lose it.
+const vaultDraftKey = slug => `orcVaultDraft:${slug}`;
+function vaultReadDraft(slug) {
+  try { return localStorage.getItem(vaultDraftKey(slug)) || ''; } catch { return ''; }
+}
+function vaultKeepDraft(slug, text) {
+  try {
+    if (text) localStorage.setItem(vaultDraftKey(slug), text);
+    else localStorage.removeItem(vaultDraftKey(slug));
+  } catch {}
 }
 // Where the things that float over a vault's page sit, as fractions of the
 // room each can move in: x 0 is the left edge and 1 the right, y 0 the top
@@ -206,4 +227,5 @@ function vaultPlaceNudge(at, key, home) {
 export {
   VAULT_NOTE_LIMIT, VAULT_SOUL_LIMIT, vaultBuildSource, vaultByteLength, vaultCountLabel, vaultHue, vaultLink, vaultMeterPercent, vaultMode, vaultNotePath, vaultNoteUrl, vaultPageUrl, vaultPlural, vaultSizeLabel, vaultToolLabel, vaultsByNeed,
   VAULT_PLACE_HOMES, vaultBuildEndedLine, vaultLayout, vaultPlaceFromPoint, vaultPlaceNudge, vaultPageGesture, vaultPageRequest, vaultPageState, vaultPermalink, vaultTrustsLink,
+  vaultKeepDraft, vaultQueue, vaultReadDraft,
 };

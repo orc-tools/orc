@@ -75,7 +75,12 @@ the `id` only onto the typed step that checks the same thing.
   with GET or HEAD). Never a host, a header, a key, a token or a guessed ID.
 - `mcp.tool` is the tool's exact name and `mcp.arguments` what worked against
   local data. Nothing that writes unless the change is about that write. Add
-  `mcp.path` only when the app serves MCP somewhere other than `/mcp`.
+  `mcp.path` only when the app serves MCP somewhere other than `/mcp`. When
+  the review started linked pull requests' apps beside its own (`linked` in
+  `inputs/qa.json`), the call goes to the one linked checkout that is an MCP
+  server; add `mcp.app` with that pull request's repository (such as
+  `acme/mcp`) only when several are, or to send it to a linked app Orc did
+  not pick.
 - `source` is `pr-body` when the steps come from the pull request's QA
   section (a heading such as `QA`, `QA steps`, `How to test` or `Test plan`),
   and `diff` when it had none and you wrote them from the change.

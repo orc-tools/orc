@@ -47,7 +47,7 @@ SPECIAL_ACTIONS = {
     "worktree-launch", "open-in", "needs-you-run", "needs-you-open",
     "rescue", "attachments", "pr-body", "pr-body-update",
     "pr-replies", "pr-review", "reviewer-request", "pr-review-post",
-    "merge-queue", "merge-queue-retry", "merge-queue-resolve", "merge-participant",
+    "merge-queue", "merge-queue-retry", "merge-queue-resolve", "merge-participant", "merge-branch",
     "evals-judge", "evals-pick",
 }
 ALLOWED_ACTIONS = JSON_ACTIONS.keys() | RUN_ACTIONS.keys() | SPECIAL_ACTIONS | {"delivery-groups"}
@@ -288,7 +288,20 @@ class Service:
                 return handler.json_error(409, consent_error, False)
             state, error = self.runtime["enqueue_merge"](
                 run_id, payload.get("receiptDigest"), payload.get("authorityDigest"),
-                **consent)
+                merge_branch=payload.get("mergeBranch"), **consent)
+            if error:
+                code = 404 if error == "run not found" else 409
+                return handler.json_error(code, error, False)
+            return handler.send_body(json.dumps(state).encode(), "application/json")
+        if action == "merge-branch":
+            # Pinning writes the project's settings, so only Orc's own pages may.
+            if not self.runtime["_origin_may_mutate"](handler.headers):
+                return handler.json_error(403, "cross-site request rejected")
+            payload = handler.read_json_object(64 * 1024)
+            if payload is None:
+                return handler.send_error(400)
+            state, error = self.runtime["set_run_merge_branch"](
+                run_id, payload.get("branch"), pin=payload.get("pin") is True)
             if error:
                 code = 404 if error == "run not found" else 409
                 return handler.json_error(code, error, False)
@@ -367,6 +380,8 @@ class Service:
                          and not (data.get("action") == "pr-push" and data.get("replyToComments") is True)))):
             if not self.runtime["_origin_may_mutate"](handler.headers):
                 return handler.json_error(403, "cross-site request rejected")
+            rereview = data.get("requestReview") is True and data.get("action") == "pr-push"
+            review_error = None
             if "feedbackCommit" in data:
                 commit = data["feedbackCommit"]
                 if not isinstance(commit, str) or not re.fullmatch("[0-9a-f]{40}(?:[0-9a-f]{24})?", commit):
@@ -374,6 +389,11 @@ class Service:
                 args = ["--feedback-commit", commit, "--action", data["action"]]
                 if data.get("postReplies") is True:
                     args.append("--post-replies")
+                if rereview:
+                    # orc-pr asks the reviewer itself once the push and
+                    # replies are on GitHub, and records it in prFeedback.
+                    review_args, review_error = self.runtime["round_review_request"](run_id, commit)
+                    args += review_args
                 unposted = self.runtime["pr_round_unposted_replies"](run_id)
                 error, already = self.runtime["run_pr_cli"](run_id, args)
             else:
@@ -384,15 +404,20 @@ class Service:
                     self.runtime["note_round_push"](run_id, data, error, False, {}, 0)
                 return handler.json_error(409, error)
             reply = {"alreadyPushed": True} if already else {}
-            if data.get("requestReview") is True and data.get("action") == "pr-push":
+            if rereview:
                 # Push everything & re-review: the reviewer reads the fixes
                 # once they are on GitHub. A failed request leaves the push
                 # done and says why.
-                _, _, request_error = self.runtime["request_reviewer_review"](run_id)
-                if request_error:
-                    reply["reviewRequestError"] = request_error
+                if "feedbackCommit" in data:
+                    asked, request_error = ((False, review_error) if review_error
+                                            else self.runtime["round_review_result"](run_id, commit))
                 else:
+                    _, _, request_error = self.runtime["request_reviewer_review"](run_id)
+                    asked = not request_error
+                if asked:
                     reply["reviewRequested"] = True
+                else:
+                    reply["reviewRequestError"] = request_error
             if "feedbackCommit" in data:
                 # Chat keeps the push as a card, so it reads the same after a reload.
                 self.runtime["note_round_push"](run_id, data, None, already, reply, unposted)

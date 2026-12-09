@@ -495,7 +495,20 @@ def _store_project_field(stores, project, field, value):
 
 def _server_detail(value):
     value = value or {}
-    return {"command": value.get("command"), "install": value.get("install"), "copy": value.get("copy") or []}
+    return {"command": value.get("command"), "install": value.get("install"), "copy": value.get("copy") or [],
+            "linkedAppEnv": value.get("linkedAppEnv")}
+
+
+LINKED_APP_ENV = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
+
+
+def _linked_app_env(value):
+    """The variable this project's dev server reads another app's address
+    from when a QA window links it (ui/qa_link.py), such as APP_URL."""
+    text = _one_line_text(value, "app address variable")
+    if text and not LINKED_APP_ENV.fullmatch(text):
+        raise SettingError("Name the app address variable as an environment variable, such as APP_URL.")
+    return text
 
 
 def save_dev_server(stores, project, values, source, *, replace=False):
@@ -505,11 +518,13 @@ def save_dev_server(stores, project, values, source, *, replace=False):
     says what it would change and asks first. Returns ``{changed, change}``."""
     source = _source(source)
     if not isinstance(values, dict):
-        raise SettingError("Send the dev server as {command, install, copy}.")
+        raise SettingError("Send the dev server as {command, install, copy, linkedAppEnv}.")
     command = _one_line_text(
         values.get("command"), "command", required_message="Give the command that starts the dev server.")
     install = _one_line_text(values.get("install"), "install command")
     copy = _server_copy(values.get("copy"))
+    # Left out, the saved variable stays: only a caller that names it changes it.
+    linked_env = _linked_app_env(values.get("linkedAppEnv")) if values.get("linkedAppEnv") is not None else None
     with _locked(stores.config_dir):
         config = stores.read_config() or {}
         key = _repo_key(config, project)
@@ -519,7 +534,8 @@ def save_dev_server(stores, project, values, source, *, replace=False):
                                "its settings first." % _project_name(key), 409)
         before = _current_server(entry)
         after = {**(before or {}), "command": command}
-        for name, value in (("install", install), ("copy", copy)):
+        changes = [("install", install), ("copy", copy)] + ([("linkedAppEnv", linked_env)] if linked_env is not None else [])
+        for name, value in changes:
             if value:
                 after[name] = value
             else:

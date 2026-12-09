@@ -11,7 +11,9 @@ import local_review
 import project_settings
 import mcp_inspect
 import qa_chat
+import qa_greg_actions
 import qa_hub
+import qa_linked
 import qa_sandbox
 import qa_setup_fix
 import qa_steps
@@ -114,23 +116,47 @@ class Service:
         return {"id": run_id, "title": title, "kind": "review" if pr else "run",
                 "pr": {key: pr.get(key) for key in ("url", "repo", "number", "author")} if pr else None}
 
+    @staticmethod
+    def steps_writing(meta):
+        """Whether an agent is writing the run's QA steps now: a QA run's agent
+        writes them while it runs, and a pull request's review writes or types
+        them while it reviews."""
+        return meta.get("status") == "running" and (is_qa_run(meta) or bool(reviewed_pull_request(meta)))
+
     def qa_payload(self, run_id, *, terminal_allowed=True):
         run_dir = os.path.join(self.runtime["RUNS"], run_id)
         meta = self.runtime["run_meta"](run_id)
         document = qa_steps.steps_for(run_dir, meta)
-        has_mcp_tab = bool(run_mcp.servers(run_id, meta))
+        linked = self.runtime["qa_linked_view"](run_id, meta)
+        mcp = self.runtime["qa_linked_mcp"](run_id, meta, linked=linked["linked"] or {})
+        has_mcp_tab = bool(mcp or run_mcp.servers(run_id, meta))
         review = self._qa_review_state(run_id, meta)
-        # A QA run's agent writes the steps while it runs; a pull request's review
-        # writes or types them while it reviews.
-        writing = meta.get("status") == "running" and (is_qa_run(meta) or bool(reviewed_pull_request(meta)))
+        writing = self.steps_writing(meta)
         payload = qa_hub.payload(
             run_dir, run_id, document, run=self._qa_run_view(run_id, meta), app=self.runtime["_qa_app_state"](run_id, meta),
             main=self.runtime["_qa_main_state"](meta), review=review, writing=writing,
-            mcp_server=self.qa_mcp_server_name(run_id, meta),
+            mcp_server=mcp["name"] if mcp else self.qa_mcp_server_name(run_id, meta),
             mcp_hash="%s/%s" % (run_id, "__mcp__") if has_mcp_tab else None, meta=meta,
             delivery=self.runtime["qa_failure_delivery"](run_id, meta))
         payload["shell"] = self.runtime["_qa_shell_status"](meta, terminal_allowed)
+        payload["linked"], payload["linkOptions"] = linked["linked"], linked["options"]
+        payload["linkedApps"] = self.runtime["_qa_linked_apps"](run_id, meta)
+        if payload["linkedApps"]:
+            # An MCP step a linked pull request answers names that app.
+            raw = {step["id"]: step for step in (document or {}).get("steps", [])}
+            for view in payload.get("steps") or []:
+                participant = qa_linked.mcp_participant(meta, raw[view["id"]]["mcp"].get("app")) \
+                    if view.get("kind") == "mcp" and view["id"] in raw else None
+                if participant is not None:
+                    view["mcp"]["server"] = qa_linked.project_name(participant)
         return payload
+
+    def linked_mcp_servers(self, run_id, meta):
+        """The linked run's MCP server as an extra entry for the run's MCP
+        tab (run_mcp.servers), while it runs."""
+        server = self.runtime["qa_linked_mcp"](run_id, meta)
+        return [{"id": run_mcp.LINKED_SERVER, "name": server["name"], "source": "linked", "url": server["url"],
+                 "headers": {}, "auto": True}] if server else []
 
     def qa_chat_diff(self, run_id, meta):
         """The change Greg is asked about, as a patch: a pull request against the
@@ -156,7 +182,21 @@ class Service:
         """Where an MCP step's call goes: {"main": ..., "pr": ...}, each {label,
         name, url, headers} or {label, error}. A devd project's run MCP answers
         for the run with the run's header and for main without it; any other
-        project is asked at its two apps' own addresses."""
+        project is asked at its two apps' own addresses. A linked pull request
+        that is the MCP server (`qa_linked.mcp_participant`) answers first,
+        then a linked run's MCP server (`qa_linked_mcp`)."""
+        participant = qa_linked.mcp_participant(meta, step["mcp"].get("app"))
+        if participant is not None:
+            # The linked pull request is the MCP server: its app answers for
+            # this change, and its project's main app for main.
+            app = self.runtime["_qa_linked_app"](run_id, participant)
+            main = self.runtime["_qa_main_state"]({"mainRepoPath": participant.get("mainRepoPath")})
+            return self._mcp_sides(app, main, qa_linked.project_name(participant), step)
+        linked = self.runtime["qa_linked_mcp"](run_id, meta, step["mcp"].get("path") or "/mcp")
+        if linked is not None:
+            # The linked MCP server reads this branch's app; nothing like it
+            # runs against main, so the step calls this side alone.
+            return {"pr": linked, "main": {"label": "main", "error": "The linked MCP server reads this branch only."}}
         app, main = self.runtime["_qa_app_state"](run_id, meta), self.runtime["_qa_main_state"](meta)
         found = run_mcp.run_server(run_id, meta)
         if found is not None:
@@ -165,7 +205,11 @@ class Service:
             return {"pr": {"label": app["label"], "name": name, "url": entry["url"], "headers": headers},
                     "main": {"label": "main", "name": name, "url": entry["url"],
                              "headers": {key: value for key, value in headers.items() if key.lower() != "x-orc-run"}}}
-        name = self.qa_mcp_server_name(run_id, meta)
+        return self._mcp_sides(app, main, self.qa_mcp_server_name(run_id, meta), step)
+
+    @staticmethod
+    def _mcp_sides(app, main, name, step):
+        """An MCP step's two calls, at each app's own address."""
         path = step["mcp"].get("path") or "/mcp"
         sides = {}
         for key, side, missing in (("pr", app, "The app is not running."), ("main", main, "main's app is not running.")):
@@ -174,6 +218,9 @@ class Service:
         return sides
 
     def qa_mcp_server_name(self, run_id, meta):
+        linked = self.runtime["qa_linked_mcp"](run_id, meta)
+        if linked is not None:
+            return linked["name"]
         found = run_mcp.run_server(run_id, meta)
         if found is not None:
             return found[0]
@@ -251,7 +298,10 @@ class Service:
                 if tab_id is None:
                     shell = qa_sandbox.get_terminal_shell(run_id, step_id, cwd, urls=urls)
                 else:
-                    shell = stack.enter_context(qa_sandbox.terminal_tab(run_id, tab_id, cwd, urls=urls))
+                    # A tab has the keys Greg's setups saved; a step's own
+                    # terminal runs the step's command as it was written.
+                    shell = stack.enter_context(qa_sandbox.terminal_tab(run_id, tab_id, cwd, urls=urls,
+                                                                        extra=self.qa_saved_secrets(run_id)))
             except (qa_sandbox.SandboxError, OSError) as exc:
                 ws.send_json({"type": "error", "message": str(exc)})
                 return
@@ -316,6 +366,8 @@ class Service:
                     seen)
             elif action == "app":
                 self.runtime["qa_app_action"](run_id, meta, data.get("target"), data.get("do"))
+            elif action == "linked":
+                self.runtime["qa_linked_action"](run_id, meta, data.get("do"), data.get("run"))
             elif action == "setup-fix":
                 self.runtime["qa_setup_fix_action"](run_id, meta, data.get("do"), data.get("fix"))
             elif action in ("finish", "reopen"):
@@ -323,16 +375,44 @@ class Service:
                     raise qa_hub.ActionError(409, "This run has no QA steps yet.")
                 qa_hub.set_finished(run_dir, run_id, action == "finish")
                 self.runtime["settle_qa_run"](run_id, action == "finish")
+                self.runtime["qa_linked_finish"](run_id, meta, document, action == "finish",
+                                                 self._qa_run_view(run_id, meta)["title"])
             else:
                 return handler.json_error(400, "unknown QA action")
         except qa_hub.ActionError as error:
             return handler.json_error(error.status, error.message)
         return handler.send_body(json.dumps(self.qa_payload(run_id)).encode(), "application/json")
 
+    def greg_host(self, run_id):
+        """What Greg's cards act on for one run (qa_chat's host)."""
+        return GregHost(self, run_id)
+
+    def qa_greg_guides(self, meta):
+        """Setup guidance enabled plugins give Greg for the change's
+        repository, as ``{"plugin", "text"}``."""
+        checkout = self.runtime["run_checkout_dir"](meta)
+        guides = []
+        with contextlib.suppress(Exception):
+            for row in self.runtime["APP_PLUGINS"].qa_greg_guides(checkout):
+                with contextlib.suppress(OSError, UnicodeDecodeError):
+                    guides.append({"plugin": row["plugin"], "text": row["path"].read_text(encoding="utf-8")})
+        return guides
+
+    def qa_saved_secrets(self, run_id):
+        """The keys Greg's setups saved for this run's QA window, read from
+        Secrets, for its terminals and later setups."""
+        values = {}
+        for name in qa_chat.saved_secrets(self.runtime["QA_CHAT_DIR"], run_id):
+            with contextlib.suppress(keychain_secrets.SecretError, OSError):
+                value = keychain_secrets.read(name)
+                if value:
+                    values[name] = value
+        return values
+
     def post_run_qa_chat(self, handler, run_id):
         """One action on Greg's chat from a QA window: send, stop, model,
-        leave or close. Every action but leave and close answers with the
-        chat."""
+        do, undo, leave or close. Every action but leave and close answers
+        with the chat."""
         # As post_run_qa: a turn is a process on this computer.
         if handler._on_lan():
             return handler.json_error(403, "QA runs on the computer Orc runs on.")
@@ -343,6 +423,7 @@ class Service:
             return handler.json_error(400, "expected a JSON object")
         action, session = data.get("action"), data.get("session")
         defaults = qa_chat.settings(self.runtime["read_config"]()[0])
+        host = self.greg_host(run_id)
         try:
             if action == "close":
                 qa_chat.close(self.runtime["QA_CHAT_DIR"], run_id, session)
@@ -355,11 +436,19 @@ class Service:
                 chat = qa_chat.send(
                     self.runtime["QA_CHAT_DIR"], run_id, session, data.get("text"), qa=self.qa_payload(run_id),
                     where={"step": data.get("step"), "page": data.get("page")},
-                    checkout=self.runtime["run_checkout_dir"](meta), defaults=defaults, diff=self.qa_chat_diff(run_id, meta))
+                    checkout=self.runtime["run_checkout_dir"](meta), defaults=defaults, diff=self.qa_chat_diff(run_id, meta),
+                    host=host, guides=self.qa_greg_guides(meta))
             elif action == "stop":
-                chat = qa_chat.stop(self.runtime["QA_CHAT_DIR"], run_id, session, defaults)
+                chat = qa_chat.stop(self.runtime["QA_CHAT_DIR"], run_id, session, defaults, host=host)
             elif action == "model":
-                chat = qa_chat.choose(self.runtime["QA_CHAT_DIR"], run_id, session, data.get("model"), data.get("effort"), defaults)
+                chat = qa_chat.choose(self.runtime["QA_CHAT_DIR"], run_id, session, data.get("model"), data.get("effort"),
+                                      defaults, host=host)
+            elif action == "do":
+                chat = qa_chat.do(self.runtime["QA_CHAT_DIR"], run_id, session, data.get("message"), data.get("act"),
+                                  defaults, host=host)
+            elif action == "undo":
+                chat = qa_chat.undo(self.runtime["QA_CHAT_DIR"], run_id, session, data.get("message"), data.get("act"),
+                                    defaults, host=host)
             else:
                 return handler.json_error(400, "unknown chat action")
         except qa_chat.ChatError as error:
@@ -375,7 +464,8 @@ class Service:
             return handler.json_error(404, "run not found", False)
         session = parse_qs(handler.path.partition("?")[2]).get("session", [None])[0]
         try:
-            chat = qa_chat.state(self.runtime["QA_CHAT_DIR"], run_id, session, qa_chat.settings(self.runtime["read_config"]()[0]))
+            chat = qa_chat.state(self.runtime["QA_CHAT_DIR"], run_id, session, qa_chat.settings(self.runtime["read_config"]()[0]),
+                                 host=self.greg_host(run_id))
         except qa_chat.ChatError as error:
             return handler.json_error(error.status, error.message)
         return handler._respond(200, json.dumps(chat).encode(), "application/json", {"Cache-Control": "no-store"})
@@ -515,3 +605,33 @@ class Service:
             self.post_run_qa(handler, qa[1])
             return True
         return False
+
+
+class GregHost:
+    """What Greg's cards act on (ui/qa_chat.py): the run's QA steps, its
+    checkout, the QA sandbox's environment and Secrets."""
+
+    def __init__(self, service, run_id):
+        self.service, self.run_id = service, run_id
+        self.run_dir = os.path.join(service.runtime["RUNS"], run_id)
+
+    def _meta(self):
+        return self.service.runtime["run_meta"](self.run_id)
+
+    def apply_step(self, action):
+        meta = self._meta()
+        return qa_greg_actions.apply_step_action(self.run_dir, self.run_id, meta, action,
+                                                 writing=self.service.steps_writing(meta))
+
+    def undo_step(self, action):
+        return qa_greg_actions.undo_step_action(self.run_dir, self.run_id, self._meta(), action)
+
+    def checkout(self):
+        return self.service.runtime["run_checkout_dir"](self._meta())
+
+    def setup_env(self):
+        return {**self.service.qa_saved_secrets(self.run_id), **self.service.qa_command_urls(self.run_id, self._meta())}
+
+    def save_secret(self, name, value):
+        keychain_secrets.save(name, keychain_secrets.validate_value(value))
+        keychain_secrets.remember(self.service.runtime["CONFIG_DIR"], name, run_id=self.run_id)

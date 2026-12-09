@@ -53,13 +53,13 @@ orc-pr-body-lint <run-dir>/pr-body.md --repo <checkout> --print-instructions
 ```
 
 For grouped delivery, pass each group's body path and checkout separately.
-Follow the printed instructions for content, structure, tone and length.
-They are editable under Settings → Projects → project → Delivery. With the
-default and no repo template, the headline is the first heading.
-Write visible notes, keep QA host-free, and omit AI attribution footers.
-Keep required review limitations and screenshots as described below.
+Follow the printed instructions (Settings → Projects → Delivery); their
+lengths are guidance, not caps. When the user asks for more, write it and note
+the trade-off in one line; never hold Ship over length. Write visible notes,
+keep QA host-free, omit AI footers, and keep review limitations and screenshots.
 
-Lint each finished body and fix reported violations:
+Lint each body and fix its errors; trim `warning:` lines unless the user
+asked for more:
 
 ```bash
 orc-pr-body-lint <run-dir>/pr-body.md --repo <checkout>
@@ -71,7 +71,7 @@ Add `--shots <run-dir>/shots/manifest.json` when captures exist. Never hand-auth
 The run's QA button walks these QA steps in a window beside the worktree app,
 each on the page `worktree.relevantLinks` gives it. Base the QA steps on the
 real flows exercised during self-verification (`../_shared/self-verification.md`),
-keeping them host-free and within the body cap; fold brief observed outcomes or
+keeping them host-free and short; fold brief observed outcomes or
 edge cases cleanly into the steps or a concise visible note without raw log
 dumps. Read `../_shared/qa-steps.md` **only when** a QA step is a command to
 run or an MCP call, or the change treats some setup differently that the QA

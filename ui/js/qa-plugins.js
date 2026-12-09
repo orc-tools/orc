@@ -34,6 +34,17 @@ export function qaBrowserPlugins(state = globalThis.ORC_APP_PLUGINS) {
     });
 }
 
+// Enabled plugins that contribute a QA window ES module (`contributes.qaWindow`).
+export function qaWindowPlugins(state = globalThis.ORC_APP_PLUGINS) {
+  return (state?.plugins || [])
+    .filter(plugin => plugin.enabled && !plugin.error && plugin.contributes?.qaWindow)
+    .map(plugin => ({
+      id: plugin.id,
+      base: plugin.base,
+      module: plugin.base + plugin.contributes.qaWindow,
+    }));
+}
+
 // The buttons the toolbar shows for the page at `url`.
 export function buttonsFor(plugins, url) {
   return plugins.filter(plugin => hostMatches(plugin.hosts, url))

@@ -4,7 +4,7 @@
 import { orcRegisterOverlayCloser } from './panel-navigation.js';
 import { defaultCostCurrency, validCostCurrency } from './currency.js';
 import { $, announce, esc, powerModeOf, POWER_MODES, RUN_MODE_LABEL, themeMode } from './core.js';
-import { canOpenPluginSettings, listedPlugin } from './app-plugins.js';
+import { canOpenPluginSettings, hubPlugin } from './app-plugins.js';
 import { modelLabel, prPushActionLabel, prPushActions } from './run-presentation.js';
 import { offersPermissionSwitch, permissionPreference, QA_CHAT_EFFORTS, qaChatChoice } from './launch-options.js';
 import { paintedFunMode, savedFunMode } from './fun-modes.js';
@@ -22,7 +22,7 @@ import {
   projectGeneratedFiles,
   projectName,
   projectRunsAtOnce,
-  projectShipOverride,
+  projectShipChoice,
   requestSettingsSpotlight,
   revealSettingsAnchor,
   settingsData,
@@ -481,7 +481,7 @@ export function buildSettingsIndex(overrides = {}) {
   const projects = Array.isArray(data.projects) ? data.projects : [];
   const pluginState = settingsSearchPluginState(overrides.pluginState);
   const allPlugins = Array.isArray(pluginState?.plugins) ? pluginState.plugins : [];
-  const toolPlugins = allPlugins.filter(plugin => !plugin.contributes?.theme && listedPlugin(plugin));
+  const toolPlugins = allPlugins.filter(hubPlugin);
   const themePlugins = allPlugins.filter(plugin => Boolean(plugin.contributes?.theme));
 
   const soundsOn = ui.sounds !== false;
@@ -525,7 +525,7 @@ export function buildSettingsIndex(overrides = {}) {
   const customSoundCount = allSounds().filter(s => s.custom).length;
 
   const shipOverrides = projects
-    .map(p => ({ name: projectName(p.path), key: p.key || p.path, action: projectShipOverride(mergedRepoEntry(repos, p.key || p.path)) }))
+    .map(p => ({ name: projectName(p.path), key: p.key || p.path, action: projectShipChoice(mergedRepoEntry(repos, p.key || p.path)) }))
     .filter(row => row.action);
 
   const items = [
@@ -1018,11 +1018,11 @@ export function buildSettingsIndex(overrides = {}) {
       section: 'integrations',
       sectionLabel: 'Integrations',
       title: 'Slack',
-      snippet: 'Read Slack for review requests, and the steps to sign Orc in to Slack',
+      snippet: 'Read Slack for review requests in the background, and when Orc last read it',
       pill: '',
       pillTone: 'muted',
-      keywords: ['slack', 'integrations', 'integration', 'mcp', 'sign in', 'slack app', 'client id', 'review requests', 'channel', 'background', 'automatic'],
-      controlsText: 'Read Slack for review requests Client ID Client secret Save Sign in Check now Sign out',
+      keywords: ['slack', 'integrations', 'integration', 'mcp', 'review requests', 'channel', 'background', 'automatic'],
+      controlsText: 'Read Slack for review requests',
       icon: SETTINGS_SEARCH_ICON_MAP.integrations,
       href: '#settings/integrations/slack',
       anchor: 'slack',
@@ -1032,7 +1032,7 @@ export function buildSettingsIndex(overrides = {}) {
       preview: {
         kind: 'tab-summary',
         legend: 'Slack',
-        hint: 'Reads your review channels for pull request links. Off stops the background reads; Check now still works.',
+        hint: 'Reads your review channels for pull request links. Off stops the background reads; signing in is in the Slack plugin’s settings.',
         button: 'Open Integrations',
       },
     },
@@ -1377,7 +1377,7 @@ export function buildSettingsIndex(overrides = {}) {
     const key = project.key || project.path;
     const name = projectName(project.path);
     const entry = mergedRepoEntry(repos, key);
-    const shipOverride = projectShipOverride(entry);
+    const shipOverride = projectShipChoice(entry);
     const worktree = entry.worktree === false ? 'Off' : entry.worktree === true ? 'On' : 'Default (on)';
     const attribution = entry.attribution !== false;
     const runsAtOnce = projectRunsAtOnce(entry);

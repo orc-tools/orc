@@ -9,6 +9,7 @@
 import { applyUiConfig } from './panel-navigation.js';
 import { afterFirstPaint } from './core.js';
 import { fetchConfigData } from './config-data.js';
+import { isStyleLoaded } from './lazy-css.js';
 import { pullHostTheme } from './host-theme.js';
 import { animationsOff, factoryVisualsEnabled, onFactoryVisualsChange, onReducedMotionChange, setAnimationsOff, setFactoryVisualsEnabled } from './motion.js';
 import { onSendOffsChange, sendOffsEnabled, setSendOffsEnabled } from './send-offs-state.js';
@@ -46,8 +47,10 @@ function followPrefs(prefs) {
 async function followConfig() {
   const data = await fetchConfigData({ fresh: true });
   applyUiConfig(data.config);
+  // The usage rows stay hidden until provider-usage.css has loaded, so they
+  // never draw unstyled; startProviderUsage shows them once it has.
   const panel = document.getElementById('sidebar-usage');
-  if (panel) panel.hidden = globalThis.ORC_SHOW_USAGE === false;
+  if (panel) panel.hidden = globalThis.ORC_SHOW_USAGE === false || !isStyleLoaded('/provider-usage.css');
 }
 
 // Applies whatever moved since the last revision this page saw. The first

@@ -11,7 +11,7 @@ import './fast-toggle.js';
 import { undoSettingChange } from './chat-settings.js';
 import { SHIP_ACTION_SETTINGS_HASH, requestDeployCommandEdit, requestDevServerSetup } from './settings-state.js';
 import { pushPick, pushSplitHtml, setPushPick } from './push-split.js';
-import { $, CHAT_KEY, PLANNING_PAGE, announce, relativeStamp, calendarAvailable, esc, flashcardMeeting, FLASHCARD_ASK, isFlashcardRun, parseFlashcardPrompt, fileUrl, linkHtml, hasOwnedLivePane, isDone, isHeadlessRun, isQuestionRun, isReadOnlyRun, isShipReady, mergeWrappingUp, reviewsForRun, runState, runs, sessionStatus, showInCalendar, showToast, startWorkLabel, stateText } from './core.js';
+import { $, CHAT_KEY, PLANNING_PAGE, announce, relativeStamp, calendarAvailable, esc, flashcardMeeting, FLASHCARD_ASK, isFlashcardRun, parseFlashcardPrompt, fileUrl, linkHtml, hasOwnedLivePane, isDone, isHeadlessRun, isQuestionRun, isReadOnlyRun, isShipReady, mergeWrappingUp, takesReviewRound, reviewsForRun, runState, runs, sessionStatus, showInCalendar, showToast, startWorkLabel, stateText } from './core.js';
 import { ATTACH_ACCEPT, autoGrow, bindPromptComposer, composerText, promptComposerHtml } from './prompt-composer.js';
 import { shortcutHint, shortcutMatches } from './shortcuts.js';
 import { bindChatSkills, bindSkillRefs, skillRefsHtml } from './chat-skills-state.js';
@@ -40,8 +40,8 @@ import { applyManualStepsCount, effectiveOpenSteps, manualStepsCard, releaseManu
 import { renderSecretRequests } from './secrets.js';
 import { pendingQuestionKey, markSentQuestions, releaseSentQuestions, settleSentQuestions } from './answer-mode-state.js';
 import { notePrRoundPush, prRoundCardPending, repaintPrRoundCard } from './pr-review-state.js';
-import { PUSH_KINDS, followReview, pushRowHtml } from './chat-push-events.js';
-import { ASSET_ICONS, assetCount, onRunDiffFiles, runDiffFiles } from './assets-state.js';
+import { PUSH_KINDS, addressButtonHtml, followReview, pushRowHtml } from './chat-push-events.js';
+import { ASSET_ICONS, onRunDiffFiles, runDiffFiles } from './assets-state.js';
 import { openAssetClips, openRunAsset, bindDictation, cancelDictation, canFinishDictation, finishDictation, ensureLaunchControls } from './secondary-screens.js';
 import { textDiagramSvg } from './text-diagram.js';
 import { iconButtonTooltip } from './control-tooltip.js';
@@ -318,6 +318,7 @@ export function mountChat(run, container) {
       <p class="chat-ship-missing" role="status" hidden>${ICONS.error}<span>${esc(agent)} stopped before opening Ship, so there is no Yeet or Merge button yet. Ask it to finish Ship.</span></p>
       <p class="chat-tasks-waiting" role="status" hidden></p>
       <ul id="chat-subagents-list" class="chat-subagents-list" aria-label="Subagent details" hidden></ul>
+      <div class="chat-review-round" hidden><button type="button" class="chat-review-round-chip" data-chat-action="review-round">Re-check the PR<span class="chat-review-round-news"></span></button></div>
       <div id="chat-switcher" class="chat-switcher" role="dialog" aria-label="Switch model or account" hidden></div>
       ${promptComposerHtml({ id: 'chat-prompt', label: `Message ${agent}`, rows: 2,
                              placeholder: `Reply to ${agent}…`, footer: `
@@ -674,7 +675,7 @@ function composerMode(run, session, working, starting) {
   if (launchAttempts.forRun(run.id)?.state === 'failed') return 'failed';
   const live = sessionTakesChat(meta);
   const answered = takesFollowUp(run);
-  if (isReadOnlyRun(meta) && !answered && !evalsChatOpen(meta)) return 'readonly';
+  if (isReadOnlyRun(meta) && !answered && !evalsChatOpen(meta) && !takesReviewRound(meta)) return 'readonly';
   if (starting) return 'starting';
   if (!live) return answered ? 'answered' : meta.sessionAlive === true ? 'detached' : 'offline';
   // The server refuses a message that the open question would take as its
@@ -1521,7 +1522,7 @@ function rowSpecKey(row, context) {
     return `${mounted?.runId || ''}|${open ? 1 : 0}|${stepMask}`;
   }
   if (row.kind === 'files') {
-    return `${row.fromDiff ? 1 : 0}|${row.hasDiff ? 1 : 0}|${row.assets ?? ''}|${row.tabAssets ?? ''}|${row.more ?? ''}|${row.count}`;
+    return `${row.fromDiff ? 1 : 0}|${row.hasDiff ? 1 : 0}|${row.clips?.length || 0}|${row.more ?? ''}|${row.count}`;
   }
   if (row.kind === 'plan') {
     return `${mounted?.runId || ''}|${runRefsKey(row.item?.detail || '')}`;
@@ -1586,25 +1587,18 @@ function clipsHtml(row) {
   return `<button type="button" class="chat-files-play" data-chat-action="clips" data-clips-row="${esc(row.id)}" data-focus-key="clips" aria-controls="run-panel-assets" title="${esc(clips.join('\n'))}">${ICONS.play}<span>${label}</span></button>`;
 }
 
-function assetsButtonHtml(count) {
-  return count
-    ? `<button type="button" class="chat-files-assets" data-chat-action="assets" data-focus-key="assets" aria-controls="run-diff">${count} asset${count === 1 ? '' : 's'}</button>` : '';
-}
-
 const filesWord = count => `${count} changed file${count === 1 ? '' : 's'}`;
 const statHtml = row => `<span class="chat-stat"><span class="chat-plus">+${row.additions}</span> <span class="chat-minus">−${row.deletions}</span></span>`;
-const openDiffLabel = row => `Open diff: ${filesWord(row.count)}, ${row.additions} added, ${row.deletions} removed`;
 
 const filesStripHtml = (clips, details) => `<div class="chat-files chat-files-run"><div class="chat-files-bar">${clips}${details}</div></div>`;
 
 // At Ship the run's diff leaves the conversation for the line beside the
-// delivery button: its clips and assets, and the link to its files while the
-// side panel, where the Pull request tab's own count is that link, is shut.
+// delivery button: its clips, and the link to its files while the side panel,
+// where the Pull request tab's own count is that link, is shut.
 function shipFilesHtml(row, { panelOpen }) {
   const clips = clipsHtml(row);
-  const assets = assetsButtonHtml(row.assets);
   return {
-    media: clips || assets ? filesStripHtml(clips, assets) : '',
+    media: clips ? filesStripHtml(clips, '') : '',
     diff: panelOpen ? '' : `<button type="button" class="chat-ship-files" data-chat-action="run-diff" data-focus-key="diff" aria-controls="run-diff">
       <span class="sr-only">Open diff: </span><span class="chat-ship-files-count">${row.count} file${row.count === 1 ? '' : 's'}</span> ${statHtml(row)}
     </button>`,
@@ -1613,19 +1607,12 @@ function shipFilesHtml(row, { panelOpen }) {
 
 function filesRowHtml(row) {
   const clips = clipsHtml(row);
-  // The run's whole diff is one card on one line: the Diff panel already lists
-  // its files, and the Assets tab its media.
+  // The run's whole diff has no card of its own: the header's side-panel
+  // button already counts its files and opens it. Only its clips stay.
   if (row.fromDiff && row.hasDiff) {
-    const summary = `<button type="button" class="chat-files-head chat-files-summary" data-chat-action="run-diff" data-focus-key="diff" aria-controls="run-diff" aria-label="${openDiffLabel(row)}">
-      <span class="chat-files-title">${filesWord(row.count)}</span>
-      ${statHtml(row)}
-      <span class="chat-files-diff">Open diff</span>
-    </button>`;
-    return `<div class="chat-row chat-row-files">${filesStripHtml(clips, summary + assetsButtonHtml(row.assets))}</div>`;
+    return clips ? `<div class="chat-row chat-row-files">${filesStripHtml(clips, '')}</div>` : '';
   }
-  // Only the last turn offers the Assets tab, sized to what it lists.
-  const folderAssets = assetsButtonHtml(row.tabAssets ?? (row.runFolderClips?.length || 0));
-  if (!row.count) return `<div class="chat-row chat-row-files">${filesStripHtml(clips, folderAssets)}</div>`;
+  if (!row.count) return clips ? `<div class="chat-row chat-row-files">${filesStripHtml(clips, '')}</div>` : '';
   // Diff rows name repo paths, so they open the diff at that file instead of
   // the file itself.
   const target = file => (row.fromDiff
@@ -1635,7 +1622,7 @@ function filesRowHtml(row) {
     <div class="chat-files-head">
       ${clips}<span class="chat-files-title">${filesWord(row.count)}</span>
       ${statHtml(row)}
-      ${row.hasDiff ? '<button type="button" class="chat-files-diff" data-chat-action="diff" aria-controls="run-diff">Open diff</button>' : ''}${folderAssets}
+      ${row.hasDiff ? '<button type="button" class="chat-files-diff" data-chat-action="diff" aria-controls="run-diff">Open diff</button>' : ''}
     </div>
     <ul class="chat-files-list">${row.files.map(file => `<li><button type="button" class="chat-mono chat-files-path" ${target(file)} title="${esc(file.path)}" aria-controls="run-diff">${esc(file.path)}</button><span class="chat-stat"><span class="chat-plus">+${file.additions}</span> <span class="chat-minus">−${file.deletions}</span></span></li>`).join('')}</ul>
     ${row.collapsible ? `<button type="button" class="chat-files-more" data-toggle="${esc(row.moreId)}" data-focus-key="toggle:${esc(row.moreId)}" aria-expanded="${!row.more}">${row.more ? `Show ${row.more} more file${row.more === 1 ? '' : 's'}` : 'Show fewer files'}</button>` : ''}
@@ -1685,7 +1672,7 @@ function rowHtml(row, context) {
     }
     case 'pr-update': {
       const item = row.item;
-      if (PUSH_KINDS.has(item.kind)) return pushRowHtml(item, context.pushReview);
+      if (PUSH_KINDS.has(item.kind)) return pushRowHtml(item, context.pushReview, { canAddress: context.canSwitch, blocker: context.addressBlocker });
       const where = [item.number ? `PR #${item.number}` : 'Pull request', item.source === 'slack' ? 'Slack' : 'GitHub'].join(' · ');
       const body = `<span class="chat-pr-update-mark" aria-hidden="true">${PR_UPDATE_MARKS[item.kind] || '🔔'}</span>`
         + `<span class="chat-pr-update-body"><span class="chat-pr-update-text">${esc(item.text || '')}</span><span class="chat-pr-update-where">${esc(where)}</span></span>`;
@@ -1693,9 +1680,9 @@ function rowHtml(row, context) {
       const link = cls => `<a class="${cls}" href="${esc(item.url)}" target="_blank" rel="noopener" data-focus-key="${esc(row.id)}">${body}</a>`;
       // A review's card also starts the round that addresses it; the link
       // and the button sit side by side, since a button cannot go in a link.
-      const blocker = context.addressBlocker;
-      const address = item.address && item.who && context.canSwitch
-        ? `<button type="button" class="chat-pr-update-address" data-chat-action="address-feedback" data-card="${esc(item.id)}" data-focus-key="${esc(row.id)}:address"${blocker ? ` aria-disabled="true" title="${esc(blocker)}"` : ''}>Address feedback${blocker ? `<span class="sr-only">: ${esc(blocker)}</span>` : ''}</button>` : '';
+      // A re-review's card leaves the button to the push's Zerohands line.
+      const address = item.address && item.who && context.canSwitch && context.pushReview?.address?.id !== item.id
+        ? addressButtonHtml(item, `${row.id}:address`, context.addressBlocker) : '';
       const card = address
         ? `<div class="chat-pr-update has-action">${linked ? link('chat-pr-update-link') : `<span class="chat-pr-update-link">${body}</span>`}${address}</div>`
         : linked ? link('chat-pr-update') : `<div class="chat-pr-update">${body}</div>`;
@@ -2385,7 +2372,7 @@ function syncDeliveryWidth(delivery) {
   if (!row || frame.style.position === 'fixed' || !row.getBoundingClientRect().width) return;
   const hasNotice = bar.classList.contains('orc-has-queue-notice');
   delivery.toggleAttribute('data-queue-notice', hasNotice);
-  // A queued conflict is one short line, so it shares the row with the run's assets.
+  // A queued conflict is one short line, so it shares the row with the run's clips.
   delivery.toggleAttribute('data-queue-line', hasNotice && !!bar.querySelector('.orc-queue-notice-split'));
   if (hasNotice) {
     delivery.style.flexBasis = '';
@@ -2706,6 +2693,25 @@ async function addressFeedback(run, session, button) {
   }).catch(() => {});
 }
 
+// A failed push's Dismiss hides its card now and tells the host, which keeps
+// it hidden after a reload. If that fails the card comes back and says why.
+async function dismissPushCard(runId, session, button) {
+  const cards = session.data.prUpdates || [];
+  const index = cards.findIndex(entry => entry.id === button.dataset.card);
+  if (index < 0) return;
+  const [card] = cards.splice(index, 1);
+  trackUsage('chat.dismiss-push', 'Chat › Dismiss failed push');
+  if (chatMounted(runId)) renderChat();
+  announce('Failed push dismissed');
+  const response = await fetch(`/runs/${encodeURIComponent(runId)}/pr-update-dismissed`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: card.id }),
+  }).catch(() => null);
+  if (response?.ok || response?.status === 404) return;
+  cards.splice(Math.min(index, cards.length), 0, card);
+  if (chatMounted(runId)) renderChat();
+  showToast('Could not dismiss that failed push. Try again.');
+}
+
 async function undoChatSetting(runId, button) {
   button.disabled = true;
   const session = sessions.get(runId);
@@ -2750,6 +2756,43 @@ function dismissDoneBar(runId, kind) {
   // Runs that left the list no longer need their entry.
   for (const id of Object.keys(all)) if (id !== runId && !runs.some(r => r.id === id)) delete all[id];
   try { localStorage.setItem(DONE_DISMISSED_KEY, JSON.stringify(all)); } catch {}
+}
+
+const REVIEW_ROUND_PROMPT = 'Re-check the PR: review its new commits and the author\'s replies.';
+const REVIEW_ROUND_NEWS_MS = 60_000;
+const plural = (count, one, many) => `${count} ${count === 1 ? one : many}`;
+
+// Re-check the PR, over a published PR review's composer, while GitHub has
+// new commits or replies from the author since its newest round.
+export function reviewRoundNews(news) {
+  if (!news || !(news.commits > 0 || news.replies > 0)) return '';
+  return [news.commits > 0 && plural(news.commits, 'new commit', 'new commits'),
+    news.replies > 0 && plural(news.replies, 'reply', 'replies')].filter(Boolean).join(' · ');
+}
+
+function renderReviewRound(root, run, session, busy) {
+  const row = root.querySelector('.chat-review-round');
+  if (!row) return;
+  const meta = run.meta || {};
+  const open = takesReviewRound(meta);
+  const key = open ? JSON.stringify([meta.review.resultDigest || '', meta.review.posted?.at || '']) : '';
+  const round = session.reviewRound;
+  // GitHub is asked again a minute on, as the server's answer is kept that long.
+  if (open && (round?.key !== key || Date.now() - round.at > REVIEW_ROUND_NEWS_MS)) {
+    const asked = session.reviewRound = { key, at: Date.now(), news: round?.key === key ? round.news : null };
+    fetch(`/api/runs/${encodeURIComponent(run.id)}/review-round-news`)
+      .then(response => response.ok ? response.json() : null)
+      .catch(() => null)
+      .then(news => {
+        if (session.reviewRound !== asked) return;
+        asked.news = news;
+        if (chatMounted(run.id)) renderChat();
+      });
+  }
+  const text = open ? reviewRoundNews(session.reviewRound?.news) : '';
+  row.hidden = !text || busy;
+  const label = row.querySelector('.chat-review-round-news');
+  if (label.textContent !== text) label.textContent = text;
 }
 
 function renderChat(options) {
@@ -2978,6 +3021,7 @@ function renderChat(options) {
     || doneBarDismissed(runId) === doneKind;
   done.dataset.kind = doneKind;
   done.hidden = doneHidden;
+  renderReviewRound(root, run, session, busy);
   if (!doneHidden) {
     const stepsLeft = session.loaded ? effectiveOpenSteps(runId, session.data.manualSteps) : openManualSteps(meta);
     const doneButton = done.querySelector('.chat-done-main');
@@ -3039,7 +3083,6 @@ function renderChat(options) {
     transcriptState: session.loaded ? session.data.state : 'waiting',
     hasDiff: (run.files || []).some(file => file.path === 'diff.patch'),
     diffFiles,
-    assetCount: assetCount(run),
     folderClips: runFolderClips(run.files),
     waitingOnYou,
     queueError: session.data.queueHeld ? null : session.data.queueError || null,
@@ -3752,7 +3795,9 @@ function syncComposer() {
   const attach = $('chat-attach');
   if (attach) attach.hidden = mode === 'readonly';
   const answering = mode === 'question';
-  prompt.placeholder = answering ? `Answer ${agent}'s question…` : `Reply to ${agent}…`;
+  const reviewRound = takesReviewRound(run.meta || {});
+  prompt.placeholder = answering ? `Answer ${agent}'s question…`
+    : reviewRound ? `Ask ${agent} to re-check, or reply about the review…` : `Reply to ${agent}…`;
   prompt.setAttribute('aria-label', answering ? `Answer ${agent}'s question` : `Message ${agent}`);
   if (send.textContent !== 'Send') send.textContent = 'Send';
   const typed = Boolean(prompt.value.trim() || window.orcTextareaHasAttachments?.(prompt));
@@ -3786,7 +3831,7 @@ function syncComposer() {
     question: session.sending ? 'Sending your answer…' : '',
     working: '',
     busy: '',
-    idle: '',
+    idle: reviewRound ? 'Re-check starts another review round in this run.' : '',
     answered: '',
   }[mode];
   const override = session.status && session.status.until > Date.now() ? session.status : null;
@@ -4250,27 +4295,16 @@ async function chatAction(action, button) {
   }
   // The diff docks beside the Chat (⌘B), so the conversation stays in view.
   if (action === 'diff') { revealDiffPanel(); return; }
-  // The run's card counts every file the run changed, so it opens the diff
-  // that lists them: the last turn alone may have changed none.
+  // The Ship line's link counts every file the run changed, so it opens the
+  // diff that lists them: the last turn alone may have changed none.
   if (action === 'run-diff') {
     const onShipLine = !!button.closest('.chat-ship-diff');
-    revealDiffPanel('diff', { scope: 'branch' });
     // The Ship line's link gives way to the panel it opened, so focus goes there with it.
-    if (onShipLine) $('run-panel-tab-diff').focus();
+    revealDiffPanel('diff', { scope: 'branch', focus: onShipLine });
     return;
   }
   if (action === 'clips') {
     openAssetClips(run, mounted.cardClips.get(button.dataset.clipsRow));
-    return;
-  }
-  if (action === 'assets') {
-    revealDiffPanel('assets');
-    const view = $('run-panel-assets');
-    if (view && !view.hidden) {
-      view.tabIndex = -1;
-      view.style.outline = 'none';
-      view.focus({ preventScroll: true });
-    }
     return;
   }
   if (action === 'retry') { retryTurn(runId, Number(button.dataset.turn), button); return; }
@@ -4285,6 +4319,7 @@ async function chatAction(action, button) {
   if (action === 'switch-model') { openChatSwitcher({ focusPicker: true }); return; }
   if (action === 'undo-setting') { undoChatSetting(runId, button); return; }
   if (action === 'address-feedback') { addressFeedback(run, session, button); return; }
+  if (action === 'dismiss-push') { dismissPushCard(runId, session, button); return; }
   // The link itself opens the project's page; this rings its setting block.
   if (action === 'edit-dev-server') { requestDevServerSetup(button.dataset.project); return; }
   if (action === 'edit-deploy-command') { requestDeployCommandEdit(button.dataset.project); return; }
@@ -4367,6 +4402,14 @@ async function chatAction(action, button) {
     } else {
       await postChat(runId, session, `PR action (${runId}): post replies`, 'Push comments');
     }
+    return;
+  }
+  if (action === 'review-round') {
+    if (session.sending) return;
+    trackUsage('chat.review-round', 'Chat › Re-check the PR');
+    session.sending = true;
+    syncComposer();
+    await postChat(runId, session, REVIEW_ROUND_PROMPT, 'Re-check the PR');
     return;
   }
   if (action === 'dismiss-done') {

@@ -4,13 +4,11 @@ team's Slack review channels. Reads change nothing. The three writes each
 follow a click on the page: merging a PR, asking GitHub for your own review,
 and putting your eyes reaction on a PR's Slack post.
 
-Slack is read through Slack's MCP server with Orc's own sign-in
-(slack_link.py): Orc calls the tools itself and no model runs, so a read
-costs a few HTTP requests and happens every SLACK_STALE_SECONDS, page open
-or not. Until you sign in, Orc never reads Slack on its own: Check now and
-the eyes button fall back to a headless Claude Code call that may use only
-the one or two Slack tools the job needs. Only the raw tool calls and results
-in its stream are parsed; the model's prose is never trusted."""
+Slack is read through Slack's MCP server with the Slack plugin's sign-in,
+which core hands the Manager as a `slack` callable: Orc calls the tools
+itself and no model runs, so a read costs a few HTTP requests and happens
+every SLACK_STALE_SECONDS, page open or not. With that plugin off or signed
+out, nothing here reads Slack, and the page acts as if Slack were off."""
 from __future__ import annotations
 
 import collections
@@ -19,17 +17,14 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import tempfile
 import threading
 import time
 from datetime import datetime, timezone
 
-import headless_session
 import integrations
 
-from . import slack_link
 import local_review
 import run_pull_request
 from run_pull_request import (
@@ -55,16 +50,22 @@ GITHUB_STALE_SECONDS = 60
 WATCH_STALE_SECONDS = 300
 # How old a channel's read may get, page open or not, once Orc is signed in.
 SLACK_STALE_SECONDS = 180
+# Where the Slack plugin stands, as options()' slackStatus: off, on but
+# signed out, or signed in and able to read.
+SLACK_OFF, SLACK_SIGNED_OUT, SLACK_READY = "off", "signed-out", "ready"
 DETAIL_CACHE_SECONDS = 30
 REPOS_CACHE_SECONDS = 120
 # How often the PRs behind review cards still waiting on you are checked, all
 # together in one GitHub request, page open or not.
 REVIEW_CHECK_SECONDS = 60
-SLACK_TIMEOUT = 120
 GITHUB_TIMEOUT = 45
 SEARCH_PAGES = 3
 LINKED_BATCH = 40
 GITHUB_WORKERS = 4
+# The pull requests one description links to that Review in Orc offers to
+# start beside it, and that the board links rows by.
+BODY_LINKS_MAX = 8
+LINKED_SHOWN_MAX = 5
 SLACK_WORKERS = 2
 SLACK_READ_CALLS = 4
 READ_CHANNEL = "mcp__slack__slack_read_channel"
@@ -74,18 +75,17 @@ GET_REACTIONS = "mcp__slack__slack_get_reactions"
 # asks about at most this many posts.
 REACTOR_LOOKUPS = 10
 SEARCH_CHANNELS = "mcp__slack__slack_search_channels"
-# Slack documents the tool as "Add reactions" without its identifier, so each
-# channel read learns the name from the tools Claude Code lists; this is the
-# guess until one has.
-DEFAULT_REACTION_TOOL = "mcp__slack__slack_add_reaction"
+# Slack documents the tool as "Add reactions" without its identifier, so the
+# reaction finds it in the server's tool list.
 REACTION_TOOL_RE = re.compile(r"mcp__slack__\w*add\w*reaction\w*")
 SLACK_CHANNEL_ID_RE = re.compile(r"[CG][A-Z0-9]+")
 # Slack channel names: lowercase letters, digits, hyphens, underscores, periods.
 SLACK_CHANNEL_NAME_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,79}")
 SLACK_TS_RE = re.compile(r"\d+(?:\.\d+)?")
 PICKED_UP_REACTION = "eyes"
-SLACK_NOT_CONNECTED = "Slack is not connected in Claude Code. Sign Orc in to Slack in Settings, Integrations."
-# The name Claude Code gives a tool of the server it calls "slack".
+SLACK_NOT_CONNECTED = "Orc is not signed in to Slack. Sign in from Settings, Slack."
+# Orc's names for Slack's tools carry the prefix Claude Code gives a server it
+# calls "slack"; server_tool strips it.
 CLAUDE_TOOL_PREFIX = "mcp__slack__"
 # Slack names the emoji in add_reaction's arguments with one of these.
 EMOJI_ARGUMENTS = ("emoji_name", "emoji", "name", "reaction")
@@ -116,6 +116,16 @@ LIST_FILTER_TEXT_MAX = 200
 STATUS_FILTERS = ("checks", "changes", "conflict", "approved", "draft")
 UPDATED_FILTERS = ("any", "day", "week", "quiet")
 ADVANCED_FILTERS = ("words", "without", "repo", "author", "reviewer", "ref", "from", "to")
+# How a list of your own groups and orders its rows, and the marks its tab can
+# wear: board-lists.js's GROUP_OPTIONS, SORT_OPTIONS and LIST_ICONS.
+LIST_GROUPS = ("team", "pickup")
+LIST_SORTS = ("newest", "oldest")
+LIST_ICONS = ("bolt", "team", "tree", "eye", "star")
+# Who is in which team, typed in the Slack step: a name for each team and the
+# GitHub logins in it. A typed name wins over the team Orc reads from Slack.
+TEAMS_MAX = 20
+TEAM_MEMBERS_MAX = 100
+TEAM_NAME_MAX = 40
 FILTER_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 # First match wins, so a PR that is approved but has new feedback or a
 # conflict lands in Needs your action; the page shows Ready to merge first.
@@ -289,6 +299,17 @@ class SlackNotConnected(SourceError):
         super().__init__(message)
 
 
+def repo_search_terms(needle):
+    """GitHub's repository search for what someone typed. `owner/name` looks
+    for `name` among that owner's repositories, since search reads the
+    slash as part of the name; `owner/` lists the owner's repositories."""
+    owner, slash, name = needle.strip().partition("/")
+    if slash and GITHUB_LOGIN_RE.fullmatch(owner):
+        name = name.strip()
+        return "user:%s%s archived:false" % (owner, " %s in:name" % name if name else "")
+    return "%s archived:false in:name" % needle.strip()
+
+
 def in_orgs(repo, orgs):
     return not orgs or repo.split("#", 1)[0].split("/", 1)[0].lower() in {org.lower() for org in orgs}
 
@@ -399,6 +420,7 @@ def normalize_list_filters(value):
         "repo": strings("repo"),
         "author": [login.lower() for login in strings("author")],
         "status": [item for item in strings("status") if item in STATUS_FILTERS],
+        "tag": strings("tag"),
     }
     if value.get("updated") in UPDATED_FILTERS[1:]:
         filters["updated"] = value["updated"]
@@ -443,6 +465,13 @@ def validate_board_lists(value):
         filters = normalize_list_filters(item.get("filters"))
         if filters:
             entry["filters"] = filters
+        if custom:
+            for key, allowed in (("group", LIST_GROUPS), ("sort", LIST_SORTS), ("icon", LIST_ICONS)):
+                value = item.get(key)
+                if value in allowed:
+                    entry[key] = value
+                elif value not in (None, "", "funnel"):
+                    raise PrManagerError(400, "Unknown list %s: %r." % (key, value))
         lists.append(entry)
     return lists
 
@@ -463,6 +492,44 @@ def read_board_lists(value):
             seen.add(entry["id"])
             lists.append(entry)
     return lists
+
+
+def validate_teams(value):
+    """Teams in their order, each with a name and the GitHub logins in it.
+    A login sits in one team: the first that names it."""
+    if not isinstance(value, list) or len(value) > TEAMS_MAX:
+        raise PrManagerError(400, "teams must be a list of at most %d teams." % TEAMS_MAX)
+    teams, names, placed = [], set(), set()
+    for item in value:
+        if not isinstance(item, dict):
+            raise PrManagerError(400, "Each team needs a name and members.")
+        name = _tidy(item.get("name") or "", "A team's name", TEAM_NAME_MAX)
+        if not name:
+            raise PrManagerError(400, "Give each team a name.")
+        if name.lower() in names:
+            raise PrManagerError(400, "The team %s appears twice." % name)
+        names.add(name.lower())
+        members = item.get("members") or []
+        if not isinstance(members, list) or len(members) > TEAM_MEMBERS_MAX:
+            raise PrManagerError(400, "%s can have at most %d members." % (name, TEAM_MEMBERS_MAX))
+        logins = []
+        for login in members:
+            login = login.strip().lstrip("@") if isinstance(login, str) else ""
+            if not GITHUB_LOGIN_RE.fullmatch(login):
+                raise PrManagerError(400, "%r in %s is not a GitHub name." % (login, name))
+            if login.lower() not in placed:
+                placed.add(login.lower())
+                logins.append(login)
+        teams.append({"name": name, "members": logins})
+    return teams
+
+
+def read_teams(value):
+    """Saved teams, or none when a hand edit broke them; saving stays strict."""
+    try:
+        return validate_teams(value) if value is not None else []
+    except PrManagerError:
+        return []
 
 
 BOARD_CHOICES = {
@@ -505,6 +572,7 @@ def settings(config):
         result["githubOrgs"] = orgs
     result["repoScope"] = normalize_repo_scope(raw.get("repoScope"))
     result["sections"] = raw.get("sections")
+    result["teams"] = read_teams(raw.get("teams"))
     return result
 
 
@@ -595,68 +663,8 @@ def parse_messages(text):
     return posts
 
 
-def _tool_result_texts(content):
-    if isinstance(content, str):
-        return [content]
-    if isinstance(content, list):
-        return [item.get("text") for item in content
-                if isinstance(item, dict) and isinstance(item.get("text"), str)]
-    return []
-
-
-def _stream_events(output):
-    for line in output.splitlines():
-        try:
-            event = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(event, dict):
-            yield event
-
-
-def _slack_connected(init_event):
-    servers = init_event.get("mcp_servers") or []
-    slack = next((s for s in servers if isinstance(s, dict) and s.get("name") == "slack"), None)
-    return bool(slack and slack.get("status") == "connected")
-
-
-def _content_items(event):
-    message = event.get("message")
-    content = message.get("content") if isinstance(message, dict) else None
-    return [item for item in content if isinstance(item, dict)] if isinstance(content, list) else []
-
-
-def parse_stream(output, channel_name=None, channel_id=None):
-    """The Slack facts in a `claude -p --output-format stream-json` stream:
-    whether Slack was connected, the channel read, and every read_channel
-    result's message text."""
-    found = new_found(channel_id)
-    reads = {}
-    for event in _stream_events(output):
-        if event.get("type") == "system" and event.get("subtype") == "init":
-            found["connected"] = _slack_connected(event)
-            found["reactionTool"] = next((tool for tool in event.get("tools") or []
-                                          if isinstance(tool, str) and REACTION_TOOL_RE.fullmatch(tool)), None)
-            continue
-        for item in _content_items(event):
-            if event.get("type") == "assistant" and item.get("type") == "tool_use" \
-                    and item.get("name") == READ_CHANNEL:
-                inputs = item.get("input")
-                target = inputs.get("channel_id") if isinstance(inputs, dict) else None
-                reads[item.get("id")] = target if isinstance(target, str) and SLACK_CHANNEL_ID_RE.fullmatch(target) else None
-            elif event.get("type") == "user" and item.get("type") == "tool_result" \
-                    and item.get("tool_use_id") in reads:
-                for text in _tool_result_texts(item.get("content")):
-                    if item.get("is_error"):
-                        found["toolErrors"].append(text)
-                    else:
-                        take_read(found, text, reads[item["tool_use_id"]], channel_name)
-    return found
-
-
-def new_found(channel_id=None, connected=None):
-    return {"connected": connected, "channelId": channel_id, "messages": [], "domains": [],
-            "readCalls": 0, "toolErrors": [], "reactionTool": None}
+def new_found(channel_id=None):
+    return {"channelId": channel_id, "messages": [], "domains": [], "readCalls": 0, "toolErrors": []}
 
 
 def take_read(found, text, target, channel_name):
@@ -697,13 +705,13 @@ def _schema_names(tool):
     return list(properties) if isinstance(properties, dict) else []
 
 
-def _direct(call):
-    """Run one direct Slack step, as the errors the readers already handle."""
+def _direct(link, call):
+    """Run one Slack step, as the errors the readers already handle."""
     try:
         return call()
-    except slack_link.NotSignedIn as error:
+    except link.NotSignedIn as error:
         raise SlackNotConnected(str(error)) from None
-    except slack_link.SlackError as error:
+    except link.SlackError as error:
         raise SourceError(str(error)) from None
 
 
@@ -728,12 +736,10 @@ def direct_channel_id(link, opts, tools):
 
 def read_direct(link, opts, channel_id, now):
     """read_channel's pages of the channel, called by Orc itself with its own
-    sign-in, as parse_stream would find them in a Claude Code stream."""
+    sign-in."""
     url = opts["slackMcpUrl"]
     tools = link.tools(url)
-    found = new_found(channel_id, True)
-    reaction = next((name for name in tools if REACTION_TOOL_RE.fullmatch(CLAUDE_TOOL_PREFIX + name)), None)
-    found["reactionTool"] = CLAUDE_TOOL_PREFIX + reaction if reaction else None
+    found = new_found(channel_id)
     read = server_tool(READ_CHANNEL)
     if read not in tools:
         raise SourceError("Slack's server has no %s tool for Orc to read the channel with." % read)
@@ -756,64 +762,16 @@ def read_direct(link, opts, channel_id, now):
     return found
 
 
-def claude_binary():
-    return os.environ.get("ORC_PR_MANAGER_CLAUDE") or shutil.which("claude")
-
-
-def slack_prompt(opts, channel_id, now):
-    oldest = int(now - opts["lookbackDays"] * 86400)
-    target = ("channel ID %s (#%s)" % (channel_id, opts["slackChannel"]) if channel_id else
-              "#%s; first find its channel ID with %s" % (opts["slackChannel"], SEARCH_CHANNELS))
-    return ("Read the Slack channel %s.\n"
-            "Call %s with oldest=\"%d\" and limit=100. If its pagination_info has a next_cursor, "
-            "call it again with that cursor, at most %d calls in total. Do not summarise or "
-            "change anything in Slack. When you have finished, reply with the single word done.\n"
-            % (target, READ_CHANNEL, oldest, SLACK_READ_CALLS))
-
-
-def slack_session(opts, tools, prompt, consequence):
-    """The stream of one headless Claude Code call that may use only `tools`
-    on Slack. `consequence` ends the message when Claude Code cannot run."""
-    binary = claude_binary()
-    if not binary:
-        raise SourceError("Claude Code is not installed, so %s." % consequence)
-    mcp = json.dumps({"mcpServers": {"slack": {"type": "http", "url": opts["slackMcpUrl"]}}})
-    argv = [binary, "-p", "--model", "haiku", "--effort", "low", "--tools", "",
-            "--setting-sources", "", "--mcp-config", mcp, "--strict-mcp-config",
-            "--no-session-persistence", "--permission-mode", "dontAsk",
-            "--allowedTools", *tools, "--output-format", "stream-json", "--verbose"]
-    env = {k: v for k, v in os.environ.items() if k not in ("ORC_RUN_ID",)}
-    env["CLAUDE_CODE_ENTRYPOINT"] = headless_session.CLAUDE_ENTRYPOINT
-    with tempfile.TemporaryDirectory(prefix="orc-pr-slack-") as cwd:
-        try:
-            result = subprocess.run(argv, input=prompt, cwd=cwd, env=env,
-                                    capture_output=True, text=True, timeout=SLACK_TIMEOUT)
-        except OSError:
-            raise SourceError("Claude Code could not be started, so %s." % consequence) from None
-        except subprocess.TimeoutExpired:
-            raise SourceError("Slack did not answer within %d seconds." % SLACK_TIMEOUT) from None
-    return result.stdout or ""
-
-
-def fetch_slack(opts, channel_id=None, now=None, previous=None, open_keys=(), link=None):
-    """One channel's posts: with Orc's own sign-in when `link` is given, else
-    through a Claude Code session."""
+def fetch_slack(opts, link, channel_id=None, now=None, previous=None, open_keys=()):
+    """One channel's posts, read with the Slack plugin's sign-in."""
     now = time.time() if now is None else now
     channel_id = opts.get("slackChannelId") or channel_id
-    if link is not None:
-        found = _direct(lambda: read_direct(link, opts, channel_id, now))
-    else:
-        tools = [READ_CHANNEL] if channel_id else [READ_CHANNEL, SEARCH_CHANNELS]
-        found = parse_stream(slack_session(opts, tools, slack_prompt(opts, channel_id, now), "Slack can't be read"),
-                             opts["slackChannel"], channel_id)
-    if found["connected"] is False:
-        raise SlackNotConnected()
+    found = _direct(link, lambda: read_direct(link, opts, channel_id, now))
     if not found["readCalls"]:
         if found["toolErrors"]:
             said = found["toolErrors"][0].strip()[:200]
             raise SourceError("Slack refused to read #%s%s" % (opts["slackChannel"], ": %s" % said if said else "."))
-        raise SourceError("Slack sent nothing back for #%s." % opts["slackChannel"] if link is not None
-                          else "Claude Code finished without reading #%s." % opts["slackChannel"])
+        raise SourceError("Slack sent nothing back for #%s." % opts["slackChannel"])
     posts = []
     seen = set()
     for text in found["messages"]:
@@ -822,10 +780,10 @@ def fetch_slack(opts, channel_id=None, now=None, previous=None, open_keys=(), li
                 seen.add((post["ts"], post["postedBy"]))
                 posts.append(post)
     posts.sort(key=lambda post: post["epoch"])
-    name_reactors(posts, previous, opts, found["channelId"], open_keys, link)
-    return {"posts": posts, "warning": unread_warning(found["messages"], posts, opts["slackChannel"]), "channel": opts["slackChannel"], "channelId": found["channelId"] or channel_id,
-            "domain": found["domains"][0] if found["domains"] else None,
-            "reactionTool": found["reactionTool"]}
+    name_reactors(posts, previous, opts, found["channelId"], link, open_keys)
+    return {"posts": posts, "warning": unread_warning(found["messages"], posts, opts["slackChannel"]),
+            "channel": opts["slackChannel"], "channelId": found["channelId"] or channel_id,
+            "domain": found["domains"][0] if found["domains"] else None}
 
 
 def parse_reactions(text):
@@ -845,26 +803,10 @@ def parse_reactors(text):
     return {name: [who for who, _user_id in people] for name, people in parse_reactions(text).items()}
 
 
-def fetch_reactors(opts, channel_id, stamps, link=None):
+def fetch_reactors(opts, channel_id, stamps, link):
     """Who reacted to each message in `stamps`, keyed by its timestamp. A
-    message Claude did not ask about, or Slack refused, is left out."""
-    if link is not None:
-        return _direct(lambda: reactors_direct(link, opts, channel_id, stamps))
-    prompt = ("For each of these messages in Slack channel ID %s, call %s once with that message_ts: %s.\n"
-              "Call nothing else and change nothing in Slack. When you have finished, reply with the "
-              "single word done.\n" % (channel_id, GET_REACTIONS, ", ".join(stamps)))
-    calls, found = {}, {}
-    for event in _stream_events(slack_session(opts, [GET_REACTIONS], prompt, "reactions can't be read")):
-        for item in _content_items(event):
-            if event.get("type") == "assistant" and item.get("type") == "tool_use" \
-                    and item.get("name") == GET_REACTIONS:
-                sent = item.get("input") if isinstance(item.get("input"), dict) else {}
-                if sent.get("channel_id") == channel_id and sent.get("message_ts") in stamps:
-                    calls[item.get("id")] = sent["message_ts"]
-            elif event.get("type") == "user" and item.get("type") == "tool_result" \
-                    and item.get("tool_use_id") in calls and not item.get("is_error"):
-                found[calls[item["tool_use_id"]]] = parse_reactions(" ".join(_tool_result_texts(item.get("content"))))
-    return found
+    message Slack refused is left out."""
+    return _direct(link, lambda: reactors_direct(link, opts, channel_id, stamps))
 
 
 def reactors_direct(link, opts, channel_id, stamps):
@@ -877,7 +819,7 @@ def reactors_direct(link, opts, channel_id, stamps):
     return found
 
 
-def name_reactors(posts, previous, opts, channel_id, open_keys=(), link=None):
+def name_reactors(posts, previous, opts, channel_id, link, open_keys=()):
     """Set each post's reactedBy and reactedById: the last read's people
     while its reactions are unchanged, else a lookup for the posts showing a
     picked-up reaction, open PRs' newest first. A lookup that fails leaves
@@ -909,40 +851,12 @@ def name_reactors(posts, previous, opts, channel_id, open_keys=(), link=None):
             post["reactedById"] = {name: [user_id for _who, user_id in pairs] for name, pairs in people.items()}
 
 
-def add_slack_reaction(opts, channel_id, ts, tool=None, link=None):
-    """Put the viewer's eyes reaction on one Slack message. Slack's answer is
-    read from the tool result. True when this call added it, False when the
-    viewer's reaction was already there."""
+def add_slack_reaction(opts, channel_id, ts, link):
+    """Put the viewer's eyes reaction on one Slack message. True when this
+    call added it, False when the viewer's reaction was already there."""
     if not (SLACK_CHANNEL_ID_RE.fullmatch(channel_id or "") and SLACK_TS_RE.fullmatch(ts or "")):
         raise SourceError("Orc does not know which Slack message to react to. Refresh and try again.")
-    if link is not None:
-        return _direct(lambda: react_direct(link, opts, channel_id, ts))
-    tool = tool if tool and REACTION_TOOL_RE.fullmatch(tool) else DEFAULT_REACTION_TOOL
-    prompt = ("Add the emoji reaction \"%s\" (no colons) to the Slack message with timestamp %s in "
-              "channel ID %s.\nCall %s exactly once and change nothing else in Slack. When you have "
-              "finished, reply with the single word done.\n" % (PICKED_UP_REACTION, ts, channel_id, tool))
-    connected, calls, results = None, {}, []
-    for event in _stream_events(slack_session(opts, [tool], prompt, "the reaction was not added")):
-        if event.get("type") == "system" and event.get("subtype") == "init":
-            connected = _slack_connected(event)
-        for item in _content_items(event):
-            if event.get("type") == "assistant" and item.get("type") == "tool_use" and item.get("name") == tool:
-                calls[item.get("id")] = item.get("input") if isinstance(item.get("input"), dict) else {}
-            elif event.get("type") == "user" and item.get("type") == "tool_result" \
-                    and item.get("tool_use_id") in calls:
-                results.append((calls[item["tool_use_id"]], bool(item.get("is_error")),
-                                " ".join(_tool_result_texts(item.get("content")))))
-    if connected is False:
-        raise SlackNotConnected()
-    if not results:
-        raise SourceError("Claude Code finished without adding the reaction. Add it in Slack instead.")
-    sent, failed, text = results[-1]
-    # The model fills in the call, so a success only counts for this message.
-    if ts not in sent.values() or channel_id not in sent.values():
-        raise SourceError("The reaction went to a different Slack message. Check the post in Slack.")
-    if failed and "already_reacted" not in text:
-        raise SourceError("Slack refused the reaction: %s" % (text.strip()[:200] or "no reason given"))
-    return not failed
+    return _direct(link, lambda: react_direct(link, opts, channel_id, ts))
 
 
 def react_direct(link, opts, channel_id, ts):
@@ -1179,6 +1093,22 @@ def body_ticket(body):
     return {"ref": ref, "url": "https://linear.app/%s/issue/%s" % (match[1], ref), "workspace": match[1]}
 
 
+def body_pull_links(body, own_url=None):
+    """The pull requests a description links to, as canonical URLs in the
+    order they first appear, leaving out the pull request itself."""
+    own = key_for_url(own_url)
+    found, seen = [], {own}
+    for match in PR_LINK_RE.finditer(body or ""):
+        url = "https://github.com/%s/%s/pull/%d" % (match[1], match[2], int(match[3]))
+        key = key_for_url(url)
+        if key not in seen:
+            seen.add(key)
+            found.append(url)
+            if len(found) == BODY_LINKS_MAX:
+                break
+    return found
+
+
 def ticket_for(record_body, head_ref, title, workspace):
     """Body link first, then the branch's `<author>/<ref>/...` slot (where
     `noticket` opts out), then a `REF | title` prefix."""
@@ -1356,7 +1286,11 @@ def resolve_tickets(records, fallback_workspace=None):
     workspace = next((t["workspace"] for t in (body_ticket(r["body"]) for r in records) if t),
                      None) or fallback_workspace
     for record in records:
-        record["ticket"] = ticket_for(record.pop("body", ""), record["headRef"], record["title"], workspace)
+        body = record.pop("body", "")
+        record["ticket"] = ticket_for(body, record["headRef"], record["title"], workspace)
+        links = [key_for_url(url) for url in body_pull_links(body, record["url"])]
+        if links:
+            record["bodyLinks"] = links
     return workspace
 
 
@@ -1414,6 +1348,66 @@ def _fetch_linked_batch(batch):
         if record:
             found.append(record)
     return found
+
+
+LINKING_SEARCH = """query($q: String!) {
+  search(query: $q, type: ISSUE, first: %d) { nodes { ...Pr } }
+}
+fragment Pr on PullRequest { %s }""" % (BODY_LINKS_MAX, PR_FIELDS)
+
+
+def fetch_linking(url):
+    """Open pull requests whose description links to the one at `url`."""
+    match = PR_LINK_RE.search(url or "")
+    if not match:
+        return []
+    query = '"github.com/%s/%s/pull/%s" in:body is:pr is:open' % (match[1], match[2], match[3])
+    data, _errors = graphql(LINKING_SEARCH, {"q": query})
+    own = key_for_url(url)
+    found = []
+    for node in _nodes((data or {}).get("search")):
+        record = normalize_pr(node)
+        if record and key_for_url(record["url"]) != own and own in {
+                key_for_url(link) for link in body_pull_links(record.get("body"))}:
+            found.append(record)
+    return found
+
+
+def linked_pulls(record, body, project_for):
+    """The open pull requests Review in Orc offers to start beside `record`:
+    the ones its description links to, then the ones whose description links
+    to it. `project_for(repo)` is the Orc project of a repository, or None.
+    Each says whether it can start (`start`) and, when not, why."""
+    urls = body_pull_links(body, record["url"])
+    found, errors = [], []
+    for read in (lambda: fetch_linked(urls), lambda: fetch_linking(record["url"])):
+        try:
+            found += read()
+        except SourceError as error:
+            errors.append(str(error))
+    order = {key_for_url(url): index for index, url in enumerate(urls)}
+    found.sort(key=lambda other: order.get(key_for_url(other["url"]), len(order)))
+    linked, seen = [], {key_for_url(record["url"])}
+    for other in found:
+        key = key_for_url(other["url"])
+        if key in seen or other["state"] != "OPEN":
+            continue
+        seen.add(key)
+        project = project_for(other["repo"])
+        if other["repo"].lower() == record["repo"].lower():
+            start = {"available": False, "project": None,
+                     "reason": "Same repository as this pull request. Review it on its own."}
+        elif not project:
+            start = {"available": False, "project": None, "reason": "No Orc project yet.", "addProject": True}
+        else:
+            start = {"available": True, "project": project, "reason": None}
+        linked.append({"url": other["url"], "repo": other["repo"], "number": other["number"],
+                       "title": other["title"], "author": other["author"], "isDraft": other["isDraft"],
+                       "baseRef": other["baseRef"], "headRef": other["headRef"],
+                       "via": "body" if key in order else "linking", "start": start})
+        if len(linked) == LINKED_SHOWN_MAX:
+            break
+    return {"items": linked, "error": errors[0] if errors and not linked else None}
 
 
 def _is_not_found(error):
@@ -1826,6 +1820,21 @@ def link_related(rows):
             if others:
                 row["linkedWith"] = others
             parent[root(row["url"])] = root(linked[0]["url"])
+    # A description that links another pull request links the two, whichever
+    # of them names the other.
+    by_key = {key_for_url(row["url"]): row for row in rows}
+    for row in rows:
+        for key in row.get("bodyLinks") or ():
+            other = by_key.get(key)
+            if other is None or other is row:
+                continue
+            for one, two in ((row, other), (other, row)):
+                with_ = one.setdefault("linkedWith", [])
+                if stack_of[one["url"]] != stack_of[two["url"]] and all(t["url"] != two["url"] for t in with_):
+                    with_.append(_pr_ref(two))
+                if not with_:
+                    one.pop("linkedWith")
+            parent[root(row["url"])] = root(other["url"])
 
     by_url = {row["url"]: row for row in rows}
 
@@ -1907,14 +1916,17 @@ def slack_channels(state, opts):
 
 def slack_metadata(state, opts):
     channels = slack_channels(state, opts)
-    connected = not channels or any(read.get("connected") is not False for read in channels.values())
+    # The Slack plugin as Manager.options found it: "off", "signed-out" or "ready".
+    plugin = opts.get("slackStatus", SLACK_READY)
+    connected = plugin == SLACK_READY and (
+        not channels or any(read.get("connected") is not False for read in channels.values()))
     enabled = opts.get("useSlack", True)
     shown = enabled and opts.get("repoScope") is not None and bool(channels) and connected
     errors = [(name, read["error"]) for name, read in channels.items() if read.get("error")] if shown else []
     error = " ".join("#%s: %s" % (name, err) if len(channels) > 1 else err for name, err in errors)
     times = [read["fetchedAt"] for read in channels.values() if read.get("fetchedAt")] if shown else []
     return {"channel": opts["slackChannel"], "channels": list(channels), "lookbackDays": opts["lookbackDays"],
-            "enabled": enabled, "connected": connected, "shown": shown,
+            "enabled": enabled, "plugin": plugin != SLACK_OFF, "connected": connected, "shown": shown,
             "ok": not errors, "error": error or None, "fetchedAt": max(times, default=None)}
 
 
@@ -1924,8 +1936,7 @@ def slack_posts(channels):
         if read.get("connected") is False:
             continue
         data = read.get("data") or {}
-        posts.extend(dict(post, channel=name, channelId=data.get("channelId"), domain=data.get("domain"),
-                          reactionTool=data.get("reactionTool"))
+        posts.extend(dict(post, channel=name, channelId=data.get("channelId"), domain=data.get("domain"))
                      for post in data.get("posts") or [])
     return posts
 
@@ -1971,16 +1982,36 @@ def slack_self(posts, authors, viewer):
     return counts.most_common(1)[0][0] if counts else None
 
 
-def detect_team(posts, authors, viewer):
-    counts, latest = collections.Counter(), {}
+def posted_teams(posts, authors):
+    """Each author's team as Slack shows it: the tag they post their own pull
+    requests under most often, other than All, the latest breaking a tie.
+    Keyed by lower-case GitHub login."""
+    counts, latest = collections.defaultdict(collections.Counter), collections.defaultdict(dict)
     for post in posts:
         for link in post["links"]:
-            if link["tag"] != "All" and viewer and authors.get(link["key"], "").lower() == viewer.lower():
-                counts[link["tag"]] += 1
-                latest[link["tag"]] = max(latest.get(link["tag"], 0), post["epoch"])
-    if not counts:
-        return None
-    return max(counts, key=lambda tag: (counts[tag], latest[tag]))
+            author = authors.get(link["key"], "").lower()
+            if link["tag"] != "All" and author:
+                counts[author][link["tag"]] += 1
+                latest[author][link["tag"]] = max(latest[author].get(link["tag"], 0), post["epoch"])
+    return {author: max(tags, key=lambda tag: (tags[tag], latest[author][tag])) for author, tags in counts.items()}
+
+
+def detect_team(posts, authors, viewer):
+    return posted_teams(posts, authors).get(viewer.lower()) if viewer else None
+
+
+def team_members(posts, authors, typed):
+    """Who is in which team: the typed teams, then each other author's team
+    from Slack. `order` lists the typed teams first, as typed, then the rest
+    by name, so Group by team draws them in that order."""
+    members = {author: {"team": team, "typed": False} for author, team in posted_teams(posts, authors).items()}
+    for team in typed:
+        for login in team["members"]:
+            members[login.lower()] = {"team": team["name"], "typed": True}
+    named = [team["name"] for team in typed]
+    known = {name.lower() for name in named}
+    order = named + sorted({item["team"] for item in members.values() if item["team"].lower() not in known})
+    return {"members": members, "order": order}
 
 
 def to_row(record, slack, orc_run, requested_keys):
@@ -2079,7 +2110,9 @@ def assemble(state, opts, refreshing, now=None):
         "github": {k: state["github"].get(k) for k in ("ok", "error", "fetchedAt")},
         "slack": slack_metadata(state, opts),
         "team": {"detected": detect_team(posts, authors, viewer),
-                 "tags": sorted({link["tag"] for post in posts for link in post["links"]})},
+                 "tags": sorted({link["tag"] for post in posts for link in post["links"]}),
+                 "teams": opts.get("teams") or [],
+                 **team_members(posts, authors, opts.get("teams") or [])},
         "notices": notices,
         "waiting": waiting_rows,
         # Every open post by someone else in the order it was posted, picked
@@ -2099,7 +2132,7 @@ def assemble(state, opts, refreshing, now=None):
     }
 
 
-def refresh_slack_channel(name, read, opts, now, open_keys, sources_changed, link=None):
+def refresh_slack_channel(name, read, opts, now, open_keys, sources_changed, link):
     if sources_changed is not None and sources_changed.is_set():
         return
     channel_opts = {**opts, "slackChannel": name,
@@ -2107,24 +2140,24 @@ def refresh_slack_channel(name, read, opts, now, open_keys, sources_changed, lin
     data = read.get("data") or {}
     read["attemptedAt"] = now
     try:
-        fresh = fetch_slack(channel_opts, data.get("channelId"), now, data.get("posts"), open_keys, link)
+        fresh = fetch_slack(channel_opts, link, data.get("channelId"), now, data.get("posts"), open_keys)
         read.update(error=fresh.pop("warning", None), fetchedAt=iso(now), data=fresh, connected=True)
     except SlackNotConnected as error:
         read.update(error=str(error), connected=False)
     except SourceError as error:
-        # Signed in, a failed read says nothing about the sign-in.
-        read.update(error=str(error), **({"connected": None} if link is not None else {}))
+        # A failed read says nothing about the sign-in.
+        read.update(error=str(error), connected=None)
     except Exception as error:   # a parser bug must not take GitHub down with it
         read.update(error="Slack could not be read: %s." % error)
 
 
 def refresh_state(previous, opts, runs_dir, now=None, force=False, slack=True, sources_changed=None,
-                  link=None, check=False):
+                  link=None):
     """A new state from GitHub, and from Slack, unless slack is False. With
-    Orc signed in to Slack (`link`), a channel is read when forced or when
-    its read is SLACK_STALE_SECONDS old. Signed out, Slack is read only for
-    `check`, Check now, through a Claude Code session. A source that fails
-    keeps its last good data and reports why."""
+    the Slack plugin's sign-in (`link`, None while that plugin is off), a
+    channel is read when forced or when its read is SLACK_STALE_SECONDS old.
+    Signed out, Slack is not read. A source that fails keeps its last good
+    data and reports why."""
     now = time.time() if now is None else now
     state = json.loads(json.dumps(previous))
     state["attemptedAt"] = now
@@ -2142,13 +2175,12 @@ def refresh_state(previous, opts, runs_dir, now=None, force=False, slack=True, s
             r["url"] for r in previous_linked if r["state"] != "MERGED" and in_scope(r["repo"], scope)
             and key_for_url(r["url"]) in linked_keys
         ])
-        direct = link if link is not None and signed_in(link, opts) else None
-        if slack and opts.get("useSlack", True) and opts.get("repoScope") is not None and (direct or check):
+        if slack and opts.get("useSlack", True) and opts.get("repoScope") is not None and signed_in(link, opts):
             with concurrent.futures.ThreadPoolExecutor(max_workers=SLACK_WORKERS) as slack_pool:
                 for name, read in channels.items():
-                    if force or check or slack_due(read, now, SLACK_STALE_SECONDS):
+                    if force or slack_due(read, now, SLACK_STALE_SECONDS):
                         slack_pool.submit(refresh_slack_channel, name, read, opts, now, open_keys, sources_changed,
-                                          direct)
+                                          link)
         try:
             github = fetch_github(searching.result(), visible_slack_posts(state, opts), opts.get("linearWorkspace"),
                                   state["github"].get("data"), prefetching.result(), orgs, repos)
@@ -2162,8 +2194,10 @@ def refresh_state(previous, opts, runs_dir, now=None, force=False, slack=True, s
 
 
 def signed_in(link, opts):
-    """Whether Orc's own Slack sign-in can read the configured server. A
-    Keychain that cannot be read counts as signed out."""
+    """Whether the Slack plugin's sign-in can read the configured server. A
+    plugin that is off, or a Keychain that cannot be read, counts as signed out."""
+    if link is None:
+        return False
     try:
         return link.signed_in(opts["slackMcpUrl"])
     except (OSError, ValueError):
@@ -2198,8 +2232,9 @@ class Manager:
 
     def __init__(self, config_dir, runs_dir, read_config, start=None, clock=time.time, slack=None):
         self.config_dir = config_dir
-        # Orc's own Slack sign-in, kept on this Mac beside the cache.
-        self.slack = slack or slack_link.Link(os.path.join(config_dir, "pr-manager", "slack-sign-in.json"))
+        # The Slack plugin's sign-in, asked for on each use: None while that
+        # plugin is off. Its errors hang on it, as NotSignedIn and SlackError.
+        self.slack = slack or (lambda: None)
         self.runs_dir = runs_dir
         self.cache_path = os.path.join(config_dir, "pr-manager", "cache.json")
         # The run Resolve the conflict started for each PR, keyed like key_for_url.
@@ -2213,7 +2248,6 @@ class Manager:
         self._refreshing = False
         self._sources_changed = threading.Event()
         self._refresh_pending = False
-        self._check_pending = False
         self._details = {}
         self._remotes = {}
         self._repos_cache = None
@@ -2225,8 +2259,14 @@ class Manager:
         self._review_checking = False
 
     def options(self):
+        """Pull requests settings, with where the Slack plugin stands as
+        slackStatus; that is never saved, so turning the plugin on again
+        brings back the Slack settings as they were."""
         config, _mtime, _error = self.read_config()
-        return settings(config if isinstance(config, dict) else {}), config
+        opts = settings(config if isinstance(config, dict) else {})
+        link = self.slack()
+        opts["slackStatus"] = SLACK_OFF if link is None else SLACK_READY if signed_in(link, opts) else SLACK_SIGNED_OUT
+        return opts, config
 
     def _state_locked(self):
         if self._state is None:
@@ -2239,15 +2279,13 @@ class Manager:
                 self._state = empty_state()
         return self._state
 
-    def request_refresh(self, force=False, slack=True, stale_after=GITHUB_STALE_SECONDS, after_save=False,
-                        check=False):
-        """Start a refresh when one is due. `check` is Check now: the only
-        read that may go through Claude Code while Orc is signed out of Slack."""
+    def request_refresh(self, force=False, slack=True, stale_after=GITHUB_STALE_SECONDS, after_save=False):
+        """Start a refresh when one is due."""
         opts, _config = self.options()
         if opts.get("repoScope") is None:
             return False
         slack = slack and opts.get("useSlack", True)
-        direct = slack and signed_in(self.slack, opts)
+        direct = slack and opts["slackStatus"] == SLACK_READY
         with self._lock:
             state = self._state_locked()
             now = self.clock()
@@ -2258,22 +2296,36 @@ class Manager:
                                              for read in slack_channels(state, opts).values()))
             if self._refreshing:
                 self._refresh_pending = self._refresh_pending or after_save
-                self._check_pending = self._check_pending or (check and after_save)
                 return False
             if not (force or stale):
                 return False
             self._refreshing = True
-        self._start(lambda: self._refresh(force, slack, check))
+        self._start(lambda: self._refresh(force, slack))
         return True
 
-    def _refresh(self, force=False, slack=True, check=False):
+    def refresh_since(self, moment):
+        """Read GitHub now, in the caller's thread, unless a read began at or
+        after ``moment`` (in clock seconds) or one is under way. Returns
+        whether it read."""
+        opts, config = self.options()
+        if opts.get("repoScope") is None or not integrations.enabled(config, "github"):
+            return False
+        with self._lock:
+            state = self._state_locked()
+            if self._refreshing or state.get("fetchedAt") is None or (state.get("attemptedAt") or 0) >= moment:
+                return False
+            self._refreshing = True
+        self._refresh(slack=False)
+        return True
+
+    def _refresh(self, force=False, slack=True):
         with self._lock:
             previous = self._state_locked()
             sources_changed = self._sources_changed
         try:
             opts, _config = self.options()
             state = refresh_state(previous, opts, self.runs_dir, self.clock(), force, slack, sources_changed,
-                                  self.slack, check)
+                                  self.slack())
         except Exception as error:
             state = json.loads(json.dumps(previous))
             state["attemptedAt"] = self.clock()
@@ -2286,11 +2338,11 @@ class Manager:
             except OSError as error:
                 state["github"].update(ok=False, error="The PR refresh could not be saved: %s." % error)
             self._state = state
-            pending, check_pending = self._refresh_pending, self._check_pending
-            self._refresh_pending = self._check_pending = False
+            pending = self._refresh_pending
+            self._refresh_pending = False
             self._refreshing = pending
         if pending:
-            self._start(lambda: self._refresh(force=True, check=check_pending))
+            self._start(lambda: self._refresh(force=True))
 
     def _save(self, state):
         _write_json(self.cache_path, state)
@@ -2341,6 +2393,8 @@ class Manager:
         # The page reaches these rows through its sections; sending them
         # twice would double the payload.
         del snapshot["mine"]
+        # Signed out, Refresh leaves Slack alone, so the page says why it is old.
+        snapshot["slack"]["signedIn"] = signed_in(self.slack(), opts)
         self._attach_conflict_drafts(snapshot)
         return snapshot
 
@@ -2380,8 +2434,8 @@ class Manager:
 
     def review_posts(self):
         """Each PR's Slack post from the last saved read, keyed like
-        key_for_url. The run list asks on every poll, so with Orc signed in to
-        Slack a read older than SLACK_STALE_SECONDS starts one background
+        key_for_url. The run list asks on every poll, so with the Slack plugin
+        signed in a read older than SLACK_STALE_SECONDS starts one background
         refresh, and never a first one: Slack is read only for someone who has
         completed onboarding and opened Pull requests."""
         opts, config = self.options()
@@ -2396,7 +2450,7 @@ class Manager:
         now = self.clock()
         # A refresh reads GitHub with Slack, so both switches must allow it.
         background = (integrations.enabled(config, "slack") and integrations.enabled(config, "github")
-                      and signed_in(self.slack, opts))
+                      and opts["slackStatus"] == SLACK_READY)
         if background and any(read.get("attemptedAt") is not None
                               and slack_due(read, now, SLACK_STALE_SECONDS) for read in reads):
             self.request_refresh()
@@ -2404,8 +2458,8 @@ class Manager:
         return {key: post for key, post in posts.items() if in_scope(key, scope)}
 
     def slack_status(self):
-        """What Settings' Integrations page shows of Slack, from the saved
-        reads alone: this never starts one."""
+        """What the Slack plugin's screen shows of Pull requests' Slack
+        reads, from the saved reads alone: this never starts one."""
         opts, _config = self.options()
         with self._lock:
             reads = slack_channels(self._state_locked(), opts)
@@ -2413,52 +2467,19 @@ class Manager:
         channels = [{"name": name, "connected": read.get("connected"), "error": read.get("error"),
                      "readAt": read.get("fetchedAt"), "attemptedAt": iso(read.get("attemptedAt"))}
                     for name, read in reads.items()]
-        try:
-            sign_in = self.slack.status(opts["slackMcpUrl"])
-        except (OSError, ValueError):
-            sign_in = {"appSaved": False, "signedIn": False, "clientId": None}
         return {"onboarded": opts.get("repoScope") is not None, "useSlack": opts.get("useSlack", True),
-                "mcpUrl": opts["slackMcpUrl"], "channels": channels, "checking": checking, "signIn": sign_in,
-                "scopes": list(slack_link.SCOPES), "everySeconds": SLACK_STALE_SECONDS}
-
-    def save_slack_app(self, client_id, client_secret):
-        try:
-            self.slack.save_app(client_id, client_secret)
-        except slack_link.SlackError as error:
-            raise PrManagerError(400, str(error)) from None
-        return self.slack_status()
-
-    def forget_slack_app(self):
-        self.slack.forget_app()
-        return self.slack_status()
-
-    def slack_sign_in(self, redirect_uri):
-        """The Slack page that signs Orc in, for the card to open."""
-        opts, _config = self.options()
-        try:
-            return self.slack.start(opts["slackMcpUrl"], redirect_uri)
-        except slack_link.SlackError as error:
-            raise PrManagerError(409, str(error)) from None
-
-    def finish_slack_sign_in(self, query):
-        """Settle Slack's answer, then read the channels with the new sign-in."""
-        notice = self.slack.finish(query)
-        if notice and notice.get("ok"):
-            self.request_refresh(force=True, after_save=True)
-        return notice
-
-    def slack_sign_out(self):
-        self.slack.sign_out()
-        return self.slack_status()
+                "channels": channels, "checking": checking, "everySeconds": SLACK_STALE_SECONDS}
 
     def check_slack(self):
-        """Read every review channel now, for the page's Check now."""
+        """Read every review channel now, for Check now on the Slack plugin's screen."""
         opts, _config = self.options()
         if opts.get("repoScope") is None:
             raise PrManagerError(409, "Choose your repositories in Pull requests first, then check Slack.")
         if not opts.get("useSlack", True):
             raise PrManagerError(409, "Slack is switched off in Pull requests settings.")
-        self.request_refresh(force=True, after_save=True, check=True)
+        if opts["slackStatus"] != SLACK_READY:
+            raise PrManagerError(409, SLACK_NOT_CONNECTED)
+        self.request_refresh(force=True, after_save=True)
         return self.slack_status()
 
     def review_outcomes(self, waiting=()):
@@ -2610,7 +2631,7 @@ class Manager:
         needle = (query or "").strip()
         if len(needle) >= 2:
             try:
-                data, _errors = graphql(REPO_SEARCH_QUERY, {"q": "%s archived:false in:name" % needle})
+                data, _errors = graphql(REPO_SEARCH_QUERY, {"q": repo_search_terms(needle)})
                 for node in _nodes(data.get("search")):
                     if not node.get("isArchived") and node.get("nameWithOwner"):
                         add_repo(node["nameWithOwner"])
@@ -2652,6 +2673,7 @@ class Manager:
         choices = {field: validate_choices(raw_scope[field], field, allowed, required)
                    for field, (allowed, required) in BOARD_CHOICES.items() if field in raw_scope}
         board_lists = validate_board_lists(raw_scope["boardLists"]) if "boardLists" in raw_scope else None
+        teams = validate_teams(raw_scope["teams"]) if "teams" in raw_scope else None
 
         source_changed = False
 
@@ -2671,6 +2693,10 @@ class Manager:
                 pr_cfg.pop("visibleLists", None)
             elif "visibleLists" in choices:
                 pr_cfg.pop("boardLists", None)
+            if teams:
+                pr_cfg["teams"] = teams
+            elif teams is not None:
+                pr_cfg.pop("teams", None)
             if "slackChannels" in choices:
                 primary = next(iter(choices["slackChannels"]), current["slackChannel"])
             else:
@@ -2854,6 +2880,7 @@ class Manager:
                   "conversation": conversation(node),
                   "commits": (node.get("commitCount") or {}).get("totalCount") or 0,
                   "review": self.review_availability(record["repo"], config),
+                  "linked": linked_pulls(record, body, lambda repo: self.project_for(repo, config)),
                   "merge": merge_availability(record, node.get("id"), node.get("headRefOid"),
                                               repo.get("viewerDefaultMergeMethod"), viewer)}
         if known:
@@ -2916,6 +2943,9 @@ class Manager:
         opts, _config = self.options()
         if not opts.get("useSlack", True):
             raise PrManagerError(409, "Slack is turned off in the Pull requests settings.")
+        link = self.slack()
+        if not signed_in(link, opts):
+            raise PrManagerError(409, SLACK_NOT_CONNECTED)
         with self._lock:
             state = self._state_locked()
             target = min((post for post in visible_slack_posts(state, opts)
@@ -2926,8 +2956,7 @@ class Manager:
             raise PrManagerError(409, "This pull request has no post in %s to react to." % names)
         ts, channel, channel_id = target["ts"], target["channel"], target["channelId"]
         try:
-            link = self.slack if signed_in(self.slack, opts) else None
-            added = add_slack_reaction(opts, channel_id, ts, target["reactionTool"], link)
+            added = add_slack_reaction(opts, channel_id, ts, link)
         except SourceError as error:
             raise PrManagerError(502, str(error)) from None
         with self._lock:

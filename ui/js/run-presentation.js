@@ -281,6 +281,11 @@ export function pairedBuildOf(run, list, byId = null) {
 export const isLocalReviewClosed = meta => isLocalReviewRun(meta) && meta.outcome === 'review'
   && meta.phase === 'done' && meta.status === 'complete';
 const reviewHasResult = meta => ['clean', 'flagged'].includes(meta.review?.state);
+// A published review of a pull request keeps its Chat: a message asks the
+// agent about it, or starts another round against the PR's new commits.
+export const takesReviewRound = meta => isLocalReviewRun(meta) && meta.remote !== true
+  && Boolean(meta.review?.prUrl) && reviewHasResult(meta)
+  && (isLocalReviewClosed(meta) || meta.status === 'awaiting-gate');
 // A review waiting at its gate with a result has only the reading left.
 const isLocalReviewResultIn = meta => isLocalReviewRun(meta) && meta.status === 'awaiting-gate' && reviewHasResult(meta);
 const planningState = meta => (meta && meta.planning && typeof meta.planning === 'object') ? meta.planning : {};

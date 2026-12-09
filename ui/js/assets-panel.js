@@ -4,17 +4,20 @@ import { clipError, clipPlayback, onClipChange, onClipTime, playClips, seekClip,
 import { revealDiffPanel } from './panel-navigation.js';
 import { assetsMenuAvailable, openAssetMenu } from './assets-menu.js';
 import {
-  ASSET_ICONS, assetCount, assetPathOnDisk, assetUrl, assetsTab, clipUrl,
+  ASSET_ICONS, assetGroup, assetPathOnDisk, assetUrl, assetsTab, clipUrl,
   clockTime, hasAssets, loadRunDiffFiles, mediaUrl, onRunDiffFiles,
   recordAssetMove, runAssets, runDiffFiles, unwrapMediaPath,
 } from './assets-state.js';
 export {
-  ASSET_ICONS, assetCount, assetPathOnDisk, clipUrl, clockTime, hasAssets,
+  ASSET_ICONS, assetPathOnDisk, clipUrl, clockTime, hasAssets,
   loadRunDiffFiles, mediaUrl, onRunDiffFiles, runDiffFiles,
 };
 
 const KIND_NAMES = { audio: 'Audio', video: 'Video', image: 'Image' };
+const GROUP_LABELS = { files: 'Changed files', pr: 'PR screenshots', mockups: 'Mockups', linked: 'Opened from chat' };
 const SEEK_STEP = 5;
+
+const isImagePair = asset => Boolean(asset?.built || (asset?.prShot && asset.before && asset.before.media === 'image' && asset.after?.media === 'image'));
 
 const assetPlayback = runId => clipPlayback(runId, 'assets');
 const durationKey = (runId, path) => `${runId}:${path}`;
@@ -50,8 +53,9 @@ function probeDurations(run, assets) {
 }
 
 // The pictures the stage shows for `asset`, as the picture viewer
-// (ui/js/palette.js) takes them: a mockup and what was built from it are one
-// pair, so the viewer switches between them; a lone image has no pair.
+// (ui/js/palette.js) takes them: a mockup and what was built from it, or a
+// PR screenshot's Before and After, are one pair so the viewer switches between
+// them; a lone image has no pair.
 function stagePictures(asset, runId) {
   const name = asset.path.split('/').pop();
   if (asset.built) {
@@ -59,6 +63,15 @@ function stagePictures(asset, runId) {
       { src: assetUrl(runId, asset), alt: `Mockup ${name}`, label: 'Mockup', set: 0 },
       { src: fileUrl(runId, asset.built.path), alt: `Built ${asset.built.flow || name}`, label: 'Built', set: 0 },
     ];
+  }
+  if (asset.prShot && asset.before && asset.before.media === 'image' && asset.after?.media === 'image') {
+    return [
+      { src: fileUrl(runId, asset.before.path), alt: `Before ${asset.flow}`, label: 'Before', set: 0 },
+      { src: fileUrl(runId, asset.after.path), alt: `After ${asset.flow}`, label: 'After', set: 0 },
+    ];
+  }
+  if (asset.prShot && asset.media === 'image') {
+    return [{ src: fileUrl(runId, asset.after.path), alt: `After ${asset.flow}`, label: '', set: -1 }];
   }
   return asset.media === 'image' ? [{ src: assetUrl(runId, asset), alt: name, label: '', set: -1 }] : [];
 }
@@ -70,7 +83,7 @@ function stageHtml(asset, runId) {
   if (!asset) return '';
   const name = esc(asset.path.split('/').pop());
   const pictures = stagePictures(asset, runId);
-  if (asset.built) {
+  if (isImagePair(asset)) {
     return pictures.map((picture, index) => `<figure class="assets-pair-pane">${zoomHtml(picture, index)}<figcaption>${esc(picture.label)}</figcaption></figure>`).join('\n      ');
   }
   if (asset.media === 'image') return zoomHtml(pictures[0], 0);
@@ -79,19 +92,38 @@ function stageHtml(asset, runId) {
 }
 
 function listHtml(assets, selected, runId, playing) {
+  const showGroups = assets.some(asset => asset.prShot);
+  let lastGroup = null;
   return assets.map(asset => {
-    const name = asset.path.split('/').pop();
-    const folder = asset.path.slice(0, -name.length).replace(/\/$/, '');
+    const group = assetGroup(asset);
+    let heading = '';
+    if (showGroups && group !== lastGroup) {
+      const next = lastGroup !== null ? ' assets-group-next' : '';
+      lastGroup = group;
+      heading = `<li class="assets-group${next}" role="presentation">${esc(GROUP_LABELS[group])}</li>`;
+    }
     const seconds = assetsTab.durations.get(durationKey(runId, asset.path));
-    const where = asset.planRun ? 'Plan mockup'
-      : asset.sourceRun ? `Run ${asset.sourceRun}`
-      : asset.external ? 'Session'
-      : asset.mockup ? 'Mockup'
-      : asset.runFolder ? 'Run folder' : '';
-    const meta = [KIND_NAMES[asset.media], asset.removed ? 'Removed' : '', where, Number.isFinite(seconds) ? clockTime(seconds) : ''].filter(Boolean).join(' · ');
+    let name, folder, meta, title;
+    if (asset.prShot) {
+      name = asset.flow;
+      folder = 'shots';
+      const pairLabel = asset.before ? 'Before / After' : 'After';
+      meta = [asset.media === 'video' ? KIND_NAMES.video : '', pairLabel, Number.isFinite(seconds) ? clockTime(seconds) : ''].filter(Boolean).join(' · ');
+      title = asset.before ? `${asset.before.path} → ${asset.after.path}` : asset.after.path;
+    } else {
+      name = asset.path.split('/').pop();
+      folder = asset.path.slice(0, -name.length).replace(/\/$/, '');
+      const where = asset.planRun ? 'Plan mockup'
+        : asset.sourceRun ? `Run ${asset.sourceRun}`
+        : asset.external ? 'Session'
+        : asset.mockup ? 'Mockup'
+        : asset.runFolder ? 'Run folder' : '';
+      meta = [KIND_NAMES[asset.media], asset.removed ? 'Removed' : '', where, Number.isFinite(seconds) ? clockTime(seconds) : ''].filter(Boolean).join(' · ');
+      title = asset.path;
+    }
     const current = asset === selected;
     const state = current && playing ? (playing.paused ? ', paused' : ', playing') : '';
-    return `<li><button type="button" class="assets-item${asset.removed ? ' is-removed' : ''}" data-asset="${esc(asset.path)}" data-focus-key="asset:${esc(asset.path)}"${current ? ' aria-current="true"' : ''} title="${esc(asset.path)}" aria-label="${esc(`${name}, ${meta}${state}`)}">
+    return `${heading}<li><button type="button" class="assets-item${asset.removed ? ' is-removed' : ''}" data-asset="${esc(asset.path)}" data-focus-key="asset:${esc(asset.path)}"${current ? ' aria-current="true"' : ''} title="${esc(title)}" aria-label="${esc(`${name}, ${meta}${state}`)}">
       <span class="assets-item-icon" aria-hidden="true">${ASSET_ICONS[asset.media]}</span>
       <span class="assets-item-name">${esc(name)}</span>
       <span class="assets-item-path chat-mono">${esc(folder)}</span>
@@ -151,6 +183,10 @@ function renderAssets() {
         <span class="assets-time"></span>
         <input type="range" class="assets-scrubber" aria-label="Seek" min="0" max="0" step="0.01" value="0" data-focus-key="seek">
         <span class="assets-duration"></span>
+        <div class="assets-image-meta" hidden>
+          <span class="assets-index"></span>
+          <button type="button" class="assets-fullscreen" data-zoom="0" data-focus-key="fullscreen" title="Open full screen (Enter)"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>Full screen</button>
+        </div>
       </div>
       <p class="assets-now"><span class="assets-now-name"></span><span class="assets-now-path chat-mono"></span><a class="assets-now-open" target="_blank" rel="noopener" hidden>Open mockup</a></p>
       <p class="assets-error" role="status" hidden></p>
@@ -158,13 +194,14 @@ function renderAssets() {
     <ul class="assets-list" style="scroll-padding-block:6px" aria-label="Assets"></ul>`;
   }
   const stage = body.querySelector('.assets-stage');
+  const pair = isImagePair(selected);
   const media = live && selected.media === 'video' ? playing.media : null;
-  const stageKey = `${selected.path}:${media ? 'live' : 'idle'}:${selected.built?.path || ''}`;
+  const stageKey = `${selected.path}:${media ? 'live' : 'idle'}:${selected.built?.path || ''}:${selected.before?.path || ''}`;
   if (stage.dataset.key !== stageKey) {
     stage.dataset.key = stageKey;
-    stage.dataset.kind = selected.built ? 'pair' : selected.media;
+    stage.dataset.kind = pair ? 'pair' : selected.media;
     stage.innerHTML = stageHtml(selected, run.id);
-    if (selected.media === 'image' && !selected.built) {
+    if (selected.media === 'image' && !pair) {
       const zoom = stage.querySelector('.assets-zoom');
       const img = zoom?.querySelector('img');
       if (img) {
@@ -190,7 +227,7 @@ function renderAssets() {
       stage.append(video);
     }
   }
-  if (selected.media === 'image' && !selected.built) {
+  if (selected.media === 'image' && !pair) {
     const failed = assetsTab.imageErrors.has(durationKey(run.id, selected.path));
     const zoom = stage.querySelector('.assets-zoom');
     const img = zoom?.querySelector('img');
@@ -198,6 +235,13 @@ function renderAssets() {
     if (zoom) zoom.disabled = failed;
   }
   body.querySelector('.assets-transport').dataset.kind = selected.media;
+  const imageMeta = body.querySelector('.assets-image-meta');
+  const isImage = selected.media === 'image';
+  imageMeta.hidden = !isImage;
+  if (isImage) {
+    body.querySelector('.assets-index').textContent = `${index + 1} / ${assets.length}`;
+    body.querySelector('.assets-fullscreen').disabled = !pair && assetsTab.imageErrors.has(durationKey(run.id, selected.path));
+  }
   const toggle = body.querySelector('.assets-toggle');
   const running = live && !playing.paused;
   toggle.disabled = !isClip(selected);
@@ -206,9 +250,10 @@ function renderAssets() {
   toggle.title = running ? 'Pause (Space)' : 'Play (Space)';
   body.querySelector('[data-assets-action="prev"]').disabled = index <= 0;
   body.querySelector('[data-assets-action="next"]').disabled = index >= assets.length - 1;
-  const name = selected.path.split('/').pop();
+  const name = selected.prShot ? selected.flow : selected.path.split('/').pop();
   body.querySelector('.assets-now-name').textContent = name;
   body.querySelector('.assets-now-path').textContent = selected.removed ? `Removed: ${selected.path}`
+    : selected.prShot ? (selected.before ? 'PR screenshots · Before / After' : 'PR screenshots · After')
     : selected.planRun ? `Plan ${selected.planRun}: ${selected.path}`
     : selected.sourceRun ? `Run ${selected.sourceRun}: ${selected.path}`
     : selected.mockup ? `Mockup: ${selected.path}`
@@ -288,7 +333,7 @@ export function openRunAsset(run, rawPath, { play = true, sourceRun = null } = {
   if (sourceRun) {
     const rel = normalized.replace(/^\/+/, '');
     if (sourceRun === run.id) {
-      target = existing.find(asset => asset.runFolder && (asset.path === rel || asset.listedPath === rel));
+      target = existing.find(asset => asset.runFolder && (asset.path === rel || asset.listedPath === rel || (asset.prShot && (asset.before?.path === rel || asset.after?.path === rel))));
     } else {
       target = existing.find(asset => (asset.sourceRun === sourceRun || asset.planRun === sourceRun)
         && (asset.path === rel || asset.listedPath === rel));
@@ -301,7 +346,7 @@ export function openRunAsset(run, rawPath, { play = true, sourceRun = null } = {
     if (runMatch) {
       const { ownerId, rel } = runMatch;
       if (ownerId === run.id) {
-        target = existing.find(asset => asset.runFolder && (asset.path === rel || asset.listedPath === rel))
+        target = existing.find(asset => asset.runFolder && (asset.path === rel || asset.listedPath === rel || (asset.prShot && (asset.before?.path === rel || asset.after?.path === rel))))
           || { path: rel, media, runFolder: true, linked: true };
       } else {
         target = existing.find(asset => (asset.sourceRun === ownerId || asset.planRun === ownerId)
@@ -317,7 +362,7 @@ export function openRunAsset(run, rawPath, { play = true, sourceRun = null } = {
           || { path: rel, media, linked: true };
       } else if (!normalized.startsWith('/') && !normalized.startsWith('~/')) {
         const rel = normalized.replace(/^\.\//, '');
-        target = existing.find(asset => asset.path === rel || asset.listedPath === rel);
+        target = existing.find(asset => asset.path === rel || asset.listedPath === rel || (asset.prShot && (asset.before?.path === rel || asset.after?.path === rel)));
         if (!target) {
           const inRun = (run.files || []).some(file => file.path === rel);
           target = { path: rel, media, ...(inRun ? { runFolder: true } : {}), linked: true };

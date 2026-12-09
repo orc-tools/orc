@@ -898,9 +898,11 @@ function stopRequest() {
 
 // The rows sit at the foot of the sidebar unless Settings → Account turns
 // Show usage in sidebar off (`ui.showUsage`).
+// provider-usage.css loads on demand, so the rows stay hidden until it has.
+let usageStyled = false;
 function showSidebarUsage(shown) {
   const panel = document.getElementById('sidebar-usage');
-  if (panel) panel.hidden = !shown;
+  if (panel) panel.hidden = !shown || !usageStyled;
 }
 
 export const mountUsageSettings = mountSettings;
@@ -914,9 +916,11 @@ export function usageSnapshot() {
 }
 
 export function startProviderUsage() {
-  loadStyle('/provider-usage.css');
   const panel = document.getElementById('sidebar-usage');
-  showSidebarUsage(window.ORC_SHOW_USAGE !== false);
+  loadStyle('/provider-usage.css').then(() => {
+    usageStyled = true;
+    showSidebarUsage(window.ORC_SHOW_USAGE !== false);
+  });
   suspended = false;
   // focusin has no on* property, so it needs a listener.
   panel.addEventListener('focusin', event => event.target.closest('.usage-row')?.classList.remove('usage-tooltip-dismissed'));

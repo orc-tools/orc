@@ -3,6 +3,7 @@
 // palette, Settings and `orc-setting sounds` always agree.
 
 import { $ } from './core.js';
+import { saveUiConfig } from './config-data.js';
 import { applyUiConfig, soundsSwitchOn } from './activity.js';
 import { syncSettingsUi } from './project-order.js';
 import { quietNow } from './quiet.js';
@@ -29,28 +30,13 @@ export function withSounds(config, on) {
 
 export const currentMuteSoundRow = () => muteSoundRow(soundsSwitchOn(), quietNow());
 
-// Saves Sound effects through config.json. A save that lost a race with
-// another writer reads the file again and tries once more.
+// Saves Sound effects through config.json.
 export async function saveSoundsEnabled(on) {
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const read = await fetch('/api/config', { cache: 'no-store', headers: { 'X-Orc-Config-Scope': 'slim' } });
-    if (!read.ok) throw new Error('Orc is not answering');
-    const { config, configMtime } = await read.json();
-    const next = withSounds(config, on);
-    const res = await fetch('/api/config', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ config: next, baseMtime: configMtime }),
-    });
-    if (res.status === 409) continue;
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
-    applyUiConfig(next);
-    // Settings keeps its own copy of the config; without this its next save
-    // would be refused as stale or put the old answer back.
-    syncSettingsUi({ sounds: next.ui.sounds }, body.configMtime);
-    const control = $('set-sounds');
-    if (control) control.checked = on;
-    return;
-  }
-  throw new Error('Settings changed somewhere else. Try again.');
+  const { config, configMtime } = await saveUiConfig({ sounds: withSounds({}, on).ui.sounds });
+  applyUiConfig(config);
+  // Settings keeps its own copy of the config; without this its next save
+  // would be refused as stale or put the old answer back.
+  syncSettingsUi({ sounds: config.ui.sounds }, configMtime);
+  const control = $('set-sounds');
+  if (control) control.checked = on;
 }

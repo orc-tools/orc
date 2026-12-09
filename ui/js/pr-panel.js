@@ -11,13 +11,12 @@ import { resolvePrUrls } from './pr-badge.js';
 import { detailsTag } from './details-tag.js';
 import { formatDuration } from './activity-model.js';
 import { LINEAR_MARK_SVG } from './agent-marks.js';
-import { $, artifactUrl, esc, externalizeLinks, fileUrl, mediaSignature, prPushPending, resolveRelativeUrls, runById, prBodySlug } from './core.js';
+import { $, EXTERNAL_ICON, artifactUrl, esc, externalizeLinks, fileUrl, mediaSignature, prPushPending, resolveRelativeUrls, runById, prBodySlug } from './core.js';
 import { openRunFile, fileReferenceLines, fileReferencePath } from './files-panel.js';
 import { checksSectionHtml } from './run-checks.js';
 import { agentWorking, isLocalReviewRun, shipMergingButtonHtml, shipMergingLabel } from './run-presentation.js';
 import { loadReviewRecap, openYourReview, reviewRecapParts } from './review-recap-panel.js';
 import { loadPrReview, prDraftFile } from './pr-review-card.js';
-import { rememberGithubPrBody, rememberLocalPrBody } from './pr-body-assets.js';
 import { openRunAsset } from './secondary-screens.js';
 import { loadRunDiffFiles } from './assets-state.js';
 import { prBodyPaths, prPanelAvailable } from './pr-panel-state.js';
@@ -29,7 +28,6 @@ let prPanelRetire = () => {};
 export function retirePrPanelUnlessRun(runId) { prPanelRetire(runId); }
 
 const PR_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><path d="M6 9v12"/></svg>';
-const EXTERNAL_ICON = '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M8 7h9v9"/></svg>';
 const CHEVRON_ICON = '<svg class="pr-section-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>';
 const COPY_ICON = '<svg width="16" height="16" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true" focusable="false"><path d="M208,34H88A14,14,0,0,0,74,48V74H48A14,14,0,0,0,34,88V208a14,14,0,0,0,14,14H168a14,14,0,0,0,14-14V182h26a14,14,0,0,0,14-14V48A14,14,0,0,0,208,34ZM170,208a2,2,0,0,1-2,2H48a2,2,0,0,1-2-2V88a2,2,0,0,1,2-2H168a2,2,0,0,1,2,2Zm40-40a2,2,0,0,1-2,2H182V88a14,14,0,0,0-14-14H86V48a2,2,0,0,1,2-2H208a2,2,0,0,1,2,2Z"/></svg>';
 // The eyes your team reacts with in Slack, as the mark on a person who has a PR.
@@ -298,6 +296,26 @@ async function savePrBody(runId, key, text) {
 // Crepe's toolbar and menus sit in the page flow under the text until it
 // applies, so the editor mounts only once this settles.
 let editorStyles = null;
+let editorModuleAttempt = 0;
+
+function waitBrief(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException('Aborted', 'AbortError'));
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 function ensureEditorStyles() {
   editorStyles ??= new Promise((resolve, reject) => {
     const link = document.createElement('link');
@@ -313,6 +331,34 @@ function ensureEditorStyles() {
     document.head.append(link);
   });
   return editorStyles;
+}
+
+async function loadEditorStyles(signal) {
+  try {
+    return await ensureEditorStyles();
+  } catch (firstError) {
+    if (signal?.aborted) throw firstError;
+    await waitBrief(250, signal);
+    return ensureEditorStyles();
+  }
+}
+
+async function loadEditorModule(signal) {
+  try {
+    return await import('/vendor/orc-editor.min.js');
+  } catch (firstError) {
+    if (signal?.aborted) throw firstError;
+    await waitBrief(250, signal);
+    const probe = await fetch('/vendor/orc-editor.min.js', { cache: 'no-store', signal });
+    if (!probe.ok) {
+      await probe.body?.cancel();
+      throw new Error(`editor bundle failed (${probe.status})`);
+    }
+    await probe.body?.cancel();
+    // Bust the rejected module-cache entry after confirming the asset fetches cleanly.
+    editorModuleAttempt += 1;
+    return import(`/vendor/orc-editor.min.js?retry=${editorModuleAttempt}`);
+  }
 }
 
 function retryPrImages(container, signal) {
@@ -412,7 +458,6 @@ function newPrBodySave(runId, path, text, size, onChange) {
         const data = await savePrBody(runId, path, text);
         save.size = data.size;
         save.savedText = text;
-        rememberLocalPrBody(runId, path, text, data.size, { edited: true });
         if (save.request === request) save.message = 'Saved';
       } catch (error) {
         if (error.status === 409) save.locked = true;
@@ -503,7 +548,7 @@ function mountPrBodyEditor(host, runId, key, save, updateDelivery) {
   async function mountRendered() {
     try {
       // Lazy: the editor bundle is by far the largest thing orc-ui serves.
-      const [{ Crepe, codeBlockTheme, fileReferencePlugin, htmlCommentPlugin, keepTightLists, nameTableActions, onDocumentChange }] = await Promise.all([import('/vendor/orc-editor.min.js'), ensureEditorStyles()]);
+      const [{ Crepe, codeBlockTheme, fileReferencePlugin, htmlCommentPlugin, keepTightLists, nameTableActions, onDocumentChange }] = await Promise.all([loadEditorModule(signal), loadEditorStyles(signal)]);
       if (signal.aborted) return;
       // Resolve only the displayed URL so editing preserves authored paths.
       const images = { proxyDomURL: url => artifactUrl(url, runId, key) };
@@ -545,6 +590,11 @@ function mountPrBodyEditor(host, runId, key, save, updateDelivery) {
       const area = mountPoint.querySelector('textarea');
       area.value = save.text;
       area.addEventListener('input', queueSave, { signal });
+      document.addEventListener('orc-viewer-reconnected', () => {
+        if (!signal.aborted && !crepeEditor && area.value === save.text) {
+          void mountRendered();
+        }
+      }, { once: true, signal });
     }
     mountPoint.removeAttribute('aria-busy');
   }
@@ -897,7 +947,6 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
       if (signal.aborted) return;
       host.removeAttribute('aria-busy');
       if (text === null) { host.innerHTML = '<p class="pr-error" role="status">Couldn\'t load this body.</p>'; continue; }
-      rememberLocalPrBody(run.id, path, text, save ? save.size : size);
       if (editable) {
         save ??= newPrBodySave(run.id, path, text, size, updateDelivery);
         const handle = mountPrBodyEditor(host, run.id, path, save, updateDelivery);
@@ -938,7 +987,7 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
     const data = response ? await response.json().catch(() => null) : null;
     if (shownState !== state || !resolvePrUrls(shownRun.meta).urls.includes(url) || state.url !== url) return false;
     state.switching = false;
-    if (response?.ok && data) { state.detail = data; state.error = null; rememberGithubPrBody(run.id, url, data); }
+    if (response?.ok && data) { state.detail = data; state.error = null; }
     else { state.detail = null; state.error = data?.error || "Orc couldn't reach the host"; }
     return true;
   }

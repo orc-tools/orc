@@ -4,6 +4,7 @@
 // GitHub here, and offers it in the #release-update banner above the page.
 
 import { $, esc } from './core.js';
+import { cachedConfigData } from './config-data.js';
 import { CLOSE_ICON } from './toast.js';
 
 const DESKTOP_UPDATE_POLL_MS = 15000;
@@ -268,18 +269,8 @@ $('release-update')?.addEventListener('click', event => {
 let current = null;
 export const desktopUpdateStatuses = () => current ? [current] : [];
 
-async function refreshDesktopUpdate() {
-  const attempt = installAttempt;
-  const startedWhilePosting = posting;
-  let update;
-  try {
-    const response = await fetch('/api/desktop-update', { cache: 'no-store' });
-    if (!response.ok) return;
-    update = await response.json();
-  } catch {
-    // Keep the last known state through the daemon restart that an install causes.
-    return;
-  }
+function applyDesktopUpdate(update, { startedWhilePosting = false, attempt = installAttempt } = {}) {
+  if (!update || typeof update !== 'object') return;
   if (!startedWhilePosting && attempt === installAttempt && JSON.stringify(update.release ?? null) !== JSON.stringify(release)) {
     release = update.release ?? null;
     postError = '';
@@ -293,6 +284,23 @@ async function refreshDesktopUpdate() {
   window.dispatchEvent(new Event('orc-desktop-update'));
 }
 
+async function refreshDesktopUpdate() {
+  const attempt = installAttempt;
+  const startedWhilePosting = posting;
+  let update;
+  try {
+    const response = await fetch('/api/desktop-update', { cache: 'no-store' });
+    if (!response.ok) return;
+    update = await response.json();
+  } catch {
+    // Keep the last known state through the daemon restart that an install causes.
+    return;
+  }
+  applyDesktopUpdate(update, { startedWhilePosting, attempt });
+}
+
 setInterval(refreshDesktopUpdate, DESKTOP_UPDATE_POLL_MS);
 window.addEventListener('focus', refreshDesktopUpdate);
-refreshDesktopUpdate();
+const initialDesktopUpdate = cachedConfigData()?.desktopUpdate;
+if (initialDesktopUpdate) applyDesktopUpdate(initialDesktopUpdate);
+else refreshDesktopUpdate();

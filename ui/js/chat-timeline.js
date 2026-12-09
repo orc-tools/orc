@@ -175,7 +175,7 @@ export function changedFiles(items) {
 
 // run_files.MEDIA_TYPES in ui/run_files.py, which serves them.
 const MEDIA_FILES = [
-  ['audio', /\.(mp3|wav|ogg|oga|opus|m4a|aac|flac)$/i],
+  ['audio', /\.(mp3|wav|ogg|oga|opus|m4a|aac|flac|orcclip)$/i],
   ['video', /\.(mp4|m4v|webm|mov|ogv)$/i],
   ['image', /\.(png|jpe?g|webp|gif|bmp|avif)$/i],
 ];
@@ -277,9 +277,7 @@ const FILES_SHOWN = 8;
 
 // `folderClips` are the run folder's own clips, which play after the
 // changed ones; a path the change already has plays once, from the change.
-// `tabAssets` is how many rows the Assets tab lists, given on the last turn so
-// its button counts what the tab shows, mockups included.
-function filesRow(id, files, { expanded, fromDiff, hasDiff, folderClips = [], tabAssets = null }) {
+function filesRow(id, files, { expanded, fromDiff, hasDiff, folderClips = [] }) {
   const moreId = `${id}:more`;
   const shown = expanded.has(moreId) ? files : files.slice(0, FILES_SHOWN);
   const changed = madeClips(files);
@@ -290,8 +288,6 @@ function filesRow(id, files, { expanded, fromDiff, hasDiff, folderClips = [], ta
     deletions: files.reduce((sum, file) => sum + file.deletions, 0),
     more: files.length - shown.length, moreId, collapsible: files.length > FILES_SHOWN, fromDiff, hasDiff,
     clips: [...changed, ...runFolder], runFolderClips: runFolder,
-    assets: tabAssets ?? new Set([...files.filter(file => file.media).map(file => file.path), ...runFolder]).size,
-    ...(tabAssets === null ? {} : { tabAssets }),
   };
 }
 
@@ -647,8 +643,6 @@ export function groupRows(items, { live = false, afterNotice = null, switchedAft
 //   diffFiles      the run's diff.patch per file, summed on the last settled
 //                  turn in place of that turn's own edits
 //   folderClips    runFolderClips(run.files), offered on the last settled turn
-//   assetCount     rows the run's Assets tab lists (0 when it is hidden),
-//                  counted by the last settled turn's assets button
 //   detailed       false keeps a live turn to what the agent said and the
 //                  step it is on now
 //   now            clock ms used to tell whether a quota reset time has passed
@@ -663,7 +657,7 @@ export function groupRows(items, { live = false, afterNotice = null, switchedAft
 export function chatRows(items, {
   working = false, expanded = new Set(), startPrompt = null, launch = null,
   queued = [], outbox = [], supported = true, transcriptState = 'ready',
-  agentName = 'The agent', hasDiff = false, diffFiles = null, folderClips = [], assetCount = null, waitingOnYou = false,
+  agentName = 'The agent', hasDiff = false, diffFiles = null, folderClips = [], waitingOnYou = false,
   queueStranded = false, queueError = null, answer = null, turnFailure = null,
   permissionFallback = null, detailed = true, now = Date.now(), prUpdates = [], settingChanges = [],
   autoMergeChanges = [], mergeConfirmation = null, background = null,
@@ -839,7 +833,7 @@ export function chatRows(items, {
       }
     }
     if (files.length || ownClips.length) {
-      rows.push(filesRow(`files:${id}`, files, { expanded, fromDiff, hasDiff, folderClips: ownClips, tabAssets: isLastWorkTurn ? assetCount : null }));
+      rows.push(filesRow(`files:${id}`, files, { expanded, fromDiff, hasDiff, folderClips: ownClips }));
     }
     const resetDivider = afterTurn.get(index);
     if (resetDivider) rows.push(resetDivider);

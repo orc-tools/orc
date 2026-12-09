@@ -17,12 +17,31 @@ from linked_pr import can_link, github_repo, linked_pr_url, query_open_pr, recor
 
 SHA = re.compile(r"[0-9a-fA-F]{7,64}")
 REFRESH_SECONDS = 60
+# GitHub allows 5,000 REST calls an hour per account, shared with everything
+# the user does there, so a repository's deployments are asked about at a
+# pace set by what it last answered: most projects never deploy and one call
+# every half hour is enough to notice when one starts.
+NO_DEPLOYMENTS_RECHECK_SECONDS = 30 * 60
+FAILED_DEPLOYMENTS_RECHECK_SECONDS = 5 * 60
+# A finished deployment's status rarely changes, and when a newer deployment
+# replaces it, that newer one heads the list anyway.
+SETTLED_STATUS_RECHECK_SECONDS = 10 * 60
+SETTLED_STATES = frozenset({"success", "failure", "error", "inactive"})
 POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="delivery-status")
 CACHE = {}
 LOCK = threading.Lock()
 _CACHE_GEN = 0
 _SIG_CACHE = {}
 _REPO_SIG_MEMO = {}
+_DEPLOY_LISTS = {}
+_DEPLOY_STATUSES = {}
+
+
+def forget_github_reads():
+    """Drop every remembered deployment list and status. For tests."""
+    with LOCK:
+        _DEPLOY_LISTS.clear()
+        _DEPLOY_STATUSES.clear()
 
 
 def cache_generation() -> int:
@@ -34,17 +53,21 @@ RUNTIME_COMMIT = (RUNTIME_ROOT.name if RUNTIME_ROOT.parent.name == "releases"
                   and re.fullmatch(r"[0-9a-f]{40,64}", RUNTIME_ROOT.name) else None)
 
 
-def command(args, cwd, timeout=8):
+def run(args, cwd, timeout=8):
     env = dict(os.environ, GH_PROMPT_DISABLED="1", GIT_TERMINAL_PROMPT="0")
     for key in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
                 "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"):
         env.pop(key, None)
     try:
-        result = subprocess.run(args, cwd=cwd, env=env, capture_output=True,
-                                text=True, timeout=timeout)
-        return result.stdout.strip() if result.returncode == 0 else None
+        return subprocess.run(args, cwd=cwd, env=env, capture_output=True,
+                              text=True, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired):
         return None
+
+
+def command(args, cwd, timeout=8):
+    result = run(args, cwd, timeout)
+    return result.stdout.strip() if result is not None and result.returncode == 0 else None
 
 
 def git(repo, *args):
@@ -53,9 +76,14 @@ def git(repo, *args):
 
 def api(repo, endpoint):
     integrations.note("run-prs")
-    raw = command(["gh", "api", endpoint], repo)
+    result = run(["gh", "api", endpoint], repo)
+    if result is None:
+        return None
+    if result.returncode != 0:
+        integrations.github_refused(result.stderr or result.stdout)
+        return None
     try:
-        return json.loads(raw) if raw is not None else None
+        return json.loads(result.stdout)
     except ValueError:
         return None
 
@@ -84,11 +112,52 @@ def deployment_online(url):
         return False
 
 
-def deployments(repo, slug):
-    """Newest successful deployment per environment; failed builds keep the last live one."""
+def deployment_rows(repo, slug, now):
+    """The repository's newest deployments, asked of GitHub only once the
+    last answer is due a recheck: every REFRESH_SECONDS while it has
+    deployments, rarely when it has none or the call failed."""
+    with LOCK:
+        listed = _DEPLOY_LISTS.get(slug)
+    if listed is not None:
+        wait = (FAILED_DEPLOYMENTS_RECHECK_SECONDS if listed["failed"]
+                else REFRESH_SECONDS if listed["rows"] else NO_DEPLOYMENTS_RECHECK_SECONDS)
+        if now - listed["at"] < wait:
+            return listed["rows"]
     rows = api(repo, f"repos/{slug}/deployments?per_page=20")
-    if not isinstance(rows, list):
-        return []
+    with LOCK:
+        if isinstance(rows, list):
+            _DEPLOY_LISTS[slug] = {"at": now, "rows": rows, "failed": False}
+            ids = {row.get("id") for row in rows if isinstance(row, dict)}
+            for gone in [key for key in _DEPLOY_STATUSES if key[0] == slug and key[1] not in ids]:
+                del _DEPLOY_STATUSES[gone]
+            return rows
+        # A failed read keeps the last answer it had instead of losing every badge.
+        kept = listed["rows"] if listed is not None else []
+        _DEPLOY_LISTS[slug] = {"at": now, "rows": kept, "failed": True}
+        return kept
+
+
+def deployment_status(repo, slug, deployment_id, now):
+    """A deployment's newest status. A settled one is reused for a while;
+    one still in progress is asked about every time."""
+    key = (slug, deployment_id)
+    with LOCK:
+        known = _DEPLOY_STATUSES.get(key)
+    if known is not None and known["status"].get("state") in SETTLED_STATES \
+            and now - known["at"] < SETTLED_STATUS_RECHECK_SECONDS:
+        return known["status"]
+    statuses = api(repo, f"repos/{slug}/deployments/{deployment_id}/statuses?per_page=1")
+    if not isinstance(statuses, list) or not statuses or not isinstance(statuses[0], dict):
+        return None
+    with LOCK:
+        _DEPLOY_STATUSES[key] = {"at": now, "status": statuses[0]}
+    return statuses[0]
+
+
+def deployments(repo, slug, now=None):
+    """Newest successful deployment per environment; failed builds keep the last live one."""
+    now = time.monotonic() if now is None else now
+    rows = deployment_rows(repo, slug, now)
     live, seen = [], set()
     for row in rows:
         if not isinstance(row, dict) or not isinstance(row.get("id"), int):
@@ -103,12 +172,11 @@ def deployments(repo, slug):
         sha = row.get("sha")
         if not isinstance(sha, str) or not SHA.fullmatch(sha):
             continue
-        statuses = api(repo, f"repos/{slug}/deployments/{row['id']}/statuses?per_page=1")
-        if not isinstance(statuses, list) or not statuses or not isinstance(statuses[0], dict):
+        status = deployment_status(repo, slug, row["id"], now)
+        if status is None:
             # Do not resurrect an older deployment when the current state is unknown.
             seen.add(key)
             continue
-        status = statuses[0]
         if status.get("state") == "inactive":
             seen.add(key)
         if status.get("state") != "success":
@@ -164,6 +232,9 @@ def branch_pr(repo, meta, slug):
         return None
     try:
         return query_open_pr(repo, branch.strip(), slug)
+    except subprocess.CalledProcessError as exc:
+        integrations.github_refused(exc.stderr)
+        return None
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
 

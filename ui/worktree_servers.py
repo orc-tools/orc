@@ -23,6 +23,7 @@ import json
 import time
 
 import command_suggestions
+import rails_helpers
 
 
 def activate(context):
@@ -53,6 +54,10 @@ def server_config(repo: Path, config: dict | None = None) -> dict | None:
         config = host.load_config()
     value, found = host.matching_value(config.get("repos"), repo, "worktreeServer")
     if not found or value is None:
+        # Unsaved: the dev server the enabled package declares for this
+        # repository, if any. A saved setting always wins.
+        value = rails_helpers.dev_server(str(repo))
+    if value is None:
         return None
     if not isinstance(value, dict):
         raise WorktreeError("worktreeServer must be a JSON object")
@@ -69,6 +74,10 @@ def server_config(repo: Path, config: dict | None = None) -> dict | None:
     install = value.get("install")
     if install is not None and (not isinstance(install, str) or not install.strip()):
         raise WorktreeError("worktreeServer.install must be a non-empty string")
+    linked_env = value.get("linkedAppEnv")
+    if linked_env is not None and (not isinstance(linked_env, str) or not re.fullmatch(
+            r"[A-Za-z_][A-Za-z0-9_]{0,63}", linked_env)):
+        raise WorktreeError("worktreeServer.linkedAppEnv must be an environment variable name")
     ready = value.get("readyTimeout", SERVER_READY_TIMEOUT)
     if (isinstance(ready, bool) or not isinstance(ready, (int, float))
             or not math.isfinite(ready) or ready < 0):

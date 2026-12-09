@@ -137,6 +137,39 @@ export function cornerAfterKey(corner, key) {
   return corner;
 }
 
+// The small label over a card, by what it does.
+const ACTION_KIND = {
+  page: 'Page', step: 'Step', 'add-step': 'Step added', 'edit-step': 'Step changed',
+  'move-step': 'Step moved', 'remove-step': 'Step removed', setup: 'Set up',
+};
+const STEP_ACTIONS = ['add-step', 'edit-step', 'move-step', 'remove-step'];
+const WINDOW_ACTIONS = ['page', 'step', 'tab'];
+
+// The label of a card's button, and whether it can be pressed.
+export function actionButton(action) {
+  if (WINDOW_ACTIONS.includes(action.kind)) {
+    return { label: action.kind === 'step' ? 'Shown' : 'Opened', act: 'again', press: true };
+  }
+  if (STEP_ACTIONS.includes(action.kind)) {
+    if (action.state === 'done') return { label: 'Undo', act: 'undo', press: true };
+    if (action.state === 'undone') return { label: 'Undone', act: null, press: false };
+    return { label: 'Not done', act: null, press: false };
+  }
+  if (action.state === 'running') return { label: 'Running…', act: null, press: false };
+  if (action.state === 'done') return { label: 'Done', act: null, press: false };
+  if (action.state === 'failed') return { label: 'Try again', act: 'do', press: true };
+  return { label: 'Do it', act: 'do', press: true };
+}
+
+// The setups in an answer still waiting for Do it, for its Do all button.
+export function waitingSetups(actions) {
+  return (actions || []).filter(action => action.kind === 'setup' && (action.state === 'ready' || action.state === 'failed'));
+}
+
+export function doAllLabel(count) {
+  return count === 2 ? 'Do both' : `Do all ${count}`;
+}
+
 // What Greg starts with, as the chips under his name.
 export function knownThings({ pr, review, steps, page, diff }) {
   const things = [pr?.number ? `PR #${pr.number}` : review ? 'this pull request' : 'this run'];
@@ -148,7 +181,7 @@ export function knownThings({ pr, review, steps, page, diff }) {
 
 // `where()` is the QA window's own state: {ready, review, pr, steps, step,
 // page}. `post(message)` reaches Orc.app; `native()` says whether it is there.
-export function mountGreg({ runId, root, pane, where, native, post, announce, escapeHtml, inlineMarkdown }) {
+export function mountGreg({ runId, root, pane, where, native, post, announce, escapeHtml, inlineMarkdown, perform = () => null, stepsChanged = () => {} }) {
   const sessionKey = 'orc-qa-chat-session:' + runId;
   const openKey = 'orc-qa-chat-open:' + runId;
   let session = stored(sessionStorage, sessionKey);
@@ -166,6 +199,7 @@ export function mountGreg({ runId, root, pane, where, native, post, announce, es
     sending: null,       // the message on its way, shown before the server has it
     stopping: false,
     error: null,
+    cardErrors: {},      // "message/card" → why a window card could not do its thing
     open: stored(sessionStorage, openKey) === '1',
     menu: false,
     corner: CORNERS.includes(stored(localStorage, CORNER_KEY)) ? stored(localStorage, CORNER_KEY) : 'br',
@@ -250,15 +284,33 @@ export function mountGreg({ runId, root, pane, where, native, post, announce, es
 
   function schedulePoll() {
     clearTimeout(pollTimer);
-    if (chat.data?.working) pollTimer = setTimeout(load, POLL_MS);
+    if (chat.data?.working || chat.data?.running) pollTimer = setTimeout(load, POLL_MS);
+  }
+
+  // Window cards: done here, as the answer that offered them lands.
+  function runWindowActions(message, index) {
+    for (const action of message.actions || []) {
+      if (!WINDOW_ACTIONS.includes(action.kind)) continue;
+      const problem = perform(action);
+      if (problem) chat.cardErrors[`${index}/${action.id}`] = problem;
+    }
   }
 
   function apply(data) {
     const was = chat.data;
     chat.data = data;
     if (was?.working && !data.working) {
-      const last = data.messages[data.messages.length - 1];
+      const index = data.messages.length - 1;
+      const last = data.messages[index];
       announce(last?.error ? 'Greg could not answer.' : last?.stopped ? 'Greg stopped.' : 'Greg answered.');
+      if (last?.actions?.length) {
+        runWindowActions(last, index);
+        if (last.actions.some(action => STEP_ACTIONS.includes(action.kind) && action.state === 'done')) stepsChanged();
+      }
+    }
+    if (was?.running && !data.running) {
+      const failed = data.messages.some(message => (message.actions || []).some(action => action.kind === 'setup' && action.state === 'failed'));
+      announce(failed ? 'A setup did not work.' : 'The setup finished.');
     }
     paint();
     schedulePoll();
@@ -315,17 +367,67 @@ export function mountGreg({ runId, root, pane, where, native, post, announce, es
     paint();
   }
 
+  async function pressCard(control) {
+    const message = Number(control.dataset.message);
+    const id = control.dataset.card || null;
+    const what = control.dataset.chat;
+    const action = chat.data?.messages?.[message]?.actions?.find(entry => entry.id === id);
+    if (what === 'again' && action) {
+      const problem = perform(action);
+      chat.cardErrors[`${message}/${id}`] = problem || undefined;
+      paint();
+      return;
+    }
+    control.disabled = true;
+    const done = await act({ action: what === 'undo' ? 'undo' : 'do', message, act: what === 'do-all' ? null : id });
+    if (done && what === 'undo') {
+      stepsChanged();
+      announce('Undone.');
+    }
+    paint();
+  }
+
   // ---------- drawing ----------
 
   function him(html, extra = '') {
     return `<div class="qa-chat-him${extra}"><img src="${escapeHtml(face)}" alt=""><div class="qa-chat-said">${html}</div></div>`;
   }
 
-  function messageHtml(message) {
+  function actionHtml(action, index) {
+    const button = actionButton(action);
+    const kind = action.kind === 'tab' ? action.tab : ACTION_KIND[action.kind] || action.kind;
+    const done = action.state === 'done' || action.state === 'undone' || WINDOW_ACTIONS.includes(action.kind);
+    const problem = chat.cardErrors[`${index}/${action.id}`] || action.error;
+    const saved = action.secretSaved ? `<span class="qa-act-note">Saved to Secrets as <code class="mono">${escapeHtml(action.secretSaved)}</code>.</span>` : '';
+    const command = action.kind === 'setup'
+      ? `<details class="qa-act-more"><summary>${action.output ? 'Command and output' : 'Command'}</summary><pre class="mono">${escapeHtml(action.command)}</pre>${action.output ? `<pre class="mono qa-act-output">${escapeHtml(action.output)}</pre>` : ''}</details>`
+      : '';
+    const control = button.press
+      ? `<button type="button" data-chat="${button.act}" data-message="${index}" data-card="${escapeHtml(action.id)}">${escapeHtml(button.label)}</button>`
+      : `<span class="qa-act-state">${escapeHtml(button.label)}</span>`;
+    return `<div class="qa-act${done ? ' is-done' : ''}${action.state === 'running' ? ' is-running' : ''}" data-state="${escapeHtml(action.state || '')}">
+      <span class="qa-act-kind">${escapeHtml(kind)}</span>
+      <span class="qa-act-what">${inlineMarkdown(action.what || '')}</span>
+      ${control}
+      ${problem ? `<span class="qa-act-note qa-error">${escapeHtml(problem)}</span>` : saved}
+      ${command}
+    </div>`;
+  }
+
+  function actionsHtml(message, index) {
+    if (!message.actions?.length) return '';
+    const waiting = waitingSetups(message.actions);
+    const all = waiting.length > 1 && !message.actions.some(action => action.state === 'running')
+      ? `<div class="qa-acts-all"><button type="button" data-chat="do-all" data-message="${index}">${doAllLabel(waiting.length)}</button></div>`
+      : '';
+    return `<div class="qa-acts">${message.actions.map(action => actionHtml(action, index)).join('')}</div>${all}`;
+  }
+
+  function messageHtml(message, index) {
     if (message.role === 'you') return `<div class="qa-chat-me">${escapeHtml(message.text)}</div>`;
     if (message.error) return him(`<p class="qa-error">${escapeHtml(message.error)}</p>`);
     const stopped = message.stopped ? '<p class="qa-chat-stopped">You stopped Greg here.</p>' : '';
-    return him((message.text ? markdown(message.text) : '') + stopped);
+    return him((message.text ? markdown(message.text) : '') + stopped + actionsHtml(message, index));
   }
 
   function paintMessages() {
@@ -335,7 +437,7 @@ export function mountGreg({ runId, root, pane, where, native, post, announce, es
     let html = list.map(messageHtml).join('');
     if (!list.length && !busy) {
       html = him(`<p>${escapeHtml(chat.data?.unavailable
-        || `Ask me what this ${where().review ? 'pull request' : 'run'} changes, why a step is there, or about what you are looking at.`)}</p>`, ' qa-chat-hello');
+        || `Ask me what this ${where().review ? 'pull request' : 'run'} changes, or tell me what to set up: steps to add or reword, pages or tabs to open, or test data such as a team or an API key.`)}</p>`, ' qa-chat-hello');
     }
     if (busy?.draft) html += him(markdown(busy.draft));
     if (busy) {
@@ -381,7 +483,7 @@ export function mountGreg({ runId, root, pane, where, native, post, announce, es
       knows.innerHTML = 'Has read ' + knownThings({
         pr: at.pr, review: at.review, steps: at.steps, page: at.page, diff: chat.data?.knowsDiff,
       }).map(thing => `<span>${escapeHtml(thing)}</span>`).join('');
-      input.placeholder = `Ask about this ${at.review ? 'PR' : 'run'} or what you're seeing…`;
+      input.placeholder = 'Ask, or tell Greg what to set up…';
       const busy = Boolean(working());
       const blocked = Boolean(chat.data?.unavailable);
       input.disabled = blocked;
@@ -583,6 +685,7 @@ export function mountGreg({ runId, root, pane, where, native, post, announce, es
     else if (what === 'menu') { chat.menu = !chat.menu; paint(); }
     else if (what === 'model') chooseModel(control.dataset.model, chat.data.effort);
     else if (what === 'effort') chooseModel(chat.data.model, control.dataset.effort);
+    else if (['do', 'do-all', 'undo', 'again'].includes(what)) pressCard(control);
   });
 
   // A reload looks like closing from here, so the server waits a moment for

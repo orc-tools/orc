@@ -14,16 +14,17 @@ import { ORCHESTRATE_MARK_PATHS } from './agent-marks.js';
 import { activateIntegrations, deactivateIntegrations } from './integrations.js';
 import { hideSkills, showSkills } from './secondary-screens.js';
 import {
-  SHIP_ACTIONS, defaultShipAction, knownShipAction,
+  MERGE_TO_BRANCH, SHIP_ACTIONS, defaultShipAction, knownShipAction,
   mergedRepoEntry, offerShipWhenDone, pendingSpotlightKey, prPushActionOf, projectName,
-  projectSettingsHash, projectShipOverride,
+  projectSettingsHash, projectShipChoice,
   registerProjectSpotlightHandler,
   setPendingSpotlightKey, setSettingsDirty,
   setSettingsRenderedHash, setSettingsViewActive, settingsData, settingsDeferredData,
   settingsDirty, settingsRenderedHash, settingsViewActive, shipActionLabel,
 } from './settings-state.js';
 export {
-  DEFAULT_SHIP_ACTION, SHIP_ACTIONS, SHIP_ACTION_SETTINGS_HASH, defaultShipAction, mergedRepoEntry,
+  DEFAULT_SHIP_ACTION, MERGE_TO_BRANCH, PROJECT_SHIP_ACTIONS, SHIP_ACTIONS, SHIP_ACTION_SETTINGS_HASH,
+  defaultShipAction, mergedRepoEntry, projectMergeBranchMode, projectShipChoice,
   offerShipWhenDone, prPushActionOf, projectName, projectOrderFromConfigPayload,
   projectSettingsTargetHash, projectShipAction, projectShipOverride, requestDeployCommandEdit,
   requestDevServerSetup, requestSettingsSpotlight, setSettingsData, setSettingsDeferredData,
@@ -495,10 +496,16 @@ export const projBoolFields = () => [...CORE_PROJ_BOOL_FIELDS, ...enabledHarness
 // top-level `shipAction` is the default; a project's own key overrides it,
 // and a project saved before this setting with `offerMergeToMain: false`
 // keeps delivering through a PR.
-export function writeProjectShipAction(base, value) {
+// Merge to branch saves as Merge to main with `mergeBranchMode`: "ask" when
+// `ask`, else "fixed". Any other choice drops the mode.
+export function writeProjectShipAction(base, value, ask = false) {
   delete base.shipAction;
   delete base.offerMergeToMain;
-  if (knownShipAction(value)) base.shipAction = knownShipAction(value);
+  delete base.mergeBranchMode;
+  if (value === MERGE_TO_BRANCH) {
+    base.shipAction = 'merge';
+    base.mergeBranchMode = ask ? 'ask' : 'fixed';
+  } else if (knownShipAction(value)) base.shipAction = knownShipAction(value);
 }
 export function writeDefaultShipAction(config, key, value) {
   const action = knownShipAction(value);
@@ -529,7 +536,7 @@ export function shipDefaultCardHtml(config, projects) {
   const fallback = defaultShipAction(config);
   const repos = config?.repos || {};
   const overrides = projects
-    .map(project => ({ project, action: projectShipOverride(mergedRepoEntry(repos, project.key || project.path)) }))
+    .map(project => ({ project, action: projectShipChoice(mergedRepoEntry(repos, project.key || project.path)) }))
     .filter(({ action }) => action);
   const chip = ({ project, action }, index) =>
     `<a class="ship-override" href="${projectSettingsHash(project.key || project.path)}"${index >= SHIP_OVERRIDES_SHOWN ? ' hidden' : ''}>${esc(projectName(project.path))} <span>${esc(shipActionLabel(action))}</span></a>`;
@@ -637,6 +644,41 @@ export function writeProjectDeployCommand(base, value) {
   delete base.deployCommand;
   const command = projectDeployCommand({ deployCommand: value });
   if (command) base.deployCommand = command;
+}
+
+// Mirrors clean_branch in merge_target.py: the branch every run in the
+// project merges into, starts from and opens its PR against. Empty means the
+// repository's default branch.
+export function projectMergeBranch(entry) {
+  const name = typeof entry?.mergeBranch === 'string' ? entry.mergeBranch.trim() : '';
+  if (!name || name.length > 200 || !/^[A-Za-z0-9._/+-]+$/.test(name)) return '';
+  if (/^[-/.]/.test(name) || /(\/|\.|\.lock)$/.test(name) || /\.\.|\/\/|\/\./.test(name) || name === 'HEAD') return '';
+  return name;
+}
+
+// Mirrors merge_target.recent and MAX_RECENT: the project's branches picked
+// most recently, newest first.
+export const MERGE_BRANCH_RECENT_MAX = 5;
+export function projectMergeBranchRecent(entry) {
+  const names = [];
+  for (const value of Array.isArray(entry?.mergeBranchRecent) ? entry.mergeBranchRecent : []) {
+    const name = projectMergeBranch({ mergeBranch: value });
+    if (name && !names.includes(name)) names.push(name);
+  }
+  return names.slice(0, MERGE_BRANCH_RECENT_MAX);
+}
+
+// A branch saved here joins the project's recent ones, first.
+export function writeProjectMergeBranch(base, value) {
+  const before = projectMergeBranch(base);
+  delete base.mergeBranch;
+  const name = projectMergeBranch({ mergeBranch: value });
+  if (!name) return;
+  base.mergeBranch = name;
+  if (name !== before || !projectMergeBranchRecent(base).includes(name)) {
+    base.mergeBranchRecent = [name, ...projectMergeBranchRecent(base).filter(other => other !== name)]
+      .slice(0, MERGE_BRANCH_RECENT_MAX);
+  }
 }
 
 // Toggles that no longer exist. Saving a project drops them.
@@ -914,12 +956,21 @@ export function changeLineHtml(line) {
   return `<li class="rel-change-typed"><span class="rel-type" translate="no">${esc(type)}</span><span class="rel-msg">${esc(m[3])}</span></li>`;
 }
 
-function changelogHtml(changelog) {
+export function changelogSubtitle(isPublic = false) {
+  return isPublic
+    ? 'What changed in each Orc release.'
+    : 'Orc automatically creates a release when a fresh run merges to main.';
+}
+
+export function changelogHtml(changelog, { isPublic = false } = {}) {
+  const empty = isPublic
+    ? 'No release notes yet.'
+    : 'No releases yet. Orc automatically creates the first release when a fresh run merges to main.';
   return changelog.length ? changelog.map(rel => `
     <section class="rel">
       <div class="rel-head"><h4 class="rel-ver">${rel.runId ? `<a class="settings-version" href="#${encodeURIComponent(rel.runId)}" aria-label="Open run for release ${esc(rel.version)}">${esc(rel.version)}</a>` : esc(rel.version)}</h4>${rel.date ? `<span class="rel-date" aria-label="Released ${esc(rel.date)}">${esc(rel.date)}</span>` : ''}</div>
       ${(Array.isArray(rel.changes) && rel.changes.length) ? `<ul class="rel-changes">${rel.changes.map(changeLineHtml).join('')}</ul>` : ''}
-    </section>`).join('') : '<p class="settings-hint">No releases yet. Orc automatically creates the first release when a fresh run merges to main.</p>';
+    </section>`).join('') : `<p class="settings-hint">${empty}</p>`;
 }
 
 let changelogData = null;
@@ -931,7 +982,8 @@ function renderChangelog() {
   const changelog = Array.isArray(changelogData?.changelog)
     ? changelogData.changelog
     : (Array.isArray(settingsData?.changelog) ? settingsData.changelog : []);
-  view.innerHTML = `${settingsHeaderHtml({ version, breadcrumb: true })}<section class="changelog-body cp-module" aria-labelledby="changelog-title"><h3 id="changelog-title" tabindex="-1">Changelog</h3><p class="settings-hint">Built from local git tags. Orc automatically creates a release when a fresh run merges to main.</p><div id="settings-changelog">${changelogHtml(changelog)}</div></section>`;
+  const isPublic = Boolean(changelogData?.public ?? settingsData?.public);
+  view.innerHTML = `${settingsHeaderHtml({ version, breadcrumb: true })}<section class="changelog-body cp-module" aria-labelledby="changelog-title"><h3 id="changelog-title" tabindex="-1">Changelog</h3><p class="settings-hint">${changelogSubtitle(isPublic)}</p><div id="settings-changelog">${changelogHtml(changelog, { isPublic })}</div></section>`;
   view.removeAttribute('aria-busy');
   focusChangelogHeading();
 }

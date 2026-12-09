@@ -7,7 +7,8 @@
 
    Run Control (.control-center, ui/control.css) is the same console for one
    run. It takes the tokens, the header, the rail's keys and the module from
-   here, and states only what differs. */
+   here, and states only what differs, so it loads this sheet before it draws
+   (js/artifact-content.js). */
 @property --cp-corner { syntax: "<length>"; inherits: true; initial-value: 12px; }
 @property --cp-bracket { syntax: "<color>"; inherits: true; initial-value: transparent; }
 @property --cp-level { syntax: "<number>"; inherits: true; initial-value: 1; }
@@ -307,6 +308,23 @@
   transition: border-color .15s ease, background-color .15s ease;
 }
 .ship-override span { color: var(--muted-strong); white-space: nowrap; }
+.proj-merge-more { display: grid; gap: 10px; margin-top: 10px; }
+.proj-merge-more[hidden], .proj-merge-recent[hidden] { display: none; }
+.proj-merge-recent { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.proj-merge-recent-title { margin-right: 2px; font-size: 12px; color: var(--muted-strong); }
+.proj-merge-chip {
+  max-width: 100%; padding: 2px 10px; border: 1px solid var(--border); border-radius: 12px;
+  background: var(--chip); color: var(--text); font: 500 12px/1.6 var(--orc-font-mono);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: var(--orc-cursor-pointer, pointer);
+  transition: border-color .15s ease, background-color .15s ease;
+}
+.proj-merge-chip:hover { border-color: var(--accent); background: var(--orc-button-hover-chip); }
+.proj-merge-chip[aria-pressed="true"] {
+  border-color: var(--green); color: var(--green-text);
+  background: color-mix(in srgb, var(--green) 10%, var(--chip));
+}
+.proj-merge-chip:focus-visible { outline: var(--orc-focus-ring); outline-offset: var(--orc-focus-offset); }
+@media (pointer: coarse) { .proj-merge-chip { min-height: 32px; } }
 .ship-override[hidden] { display: none; }
 .ship-overrides-more { background: transparent; color: var(--muted-strong); }
 .ship-override:hover, .ship-overrides-more:hover { border-color: var(--accent); background: var(--orc-button-hover-chip); }
@@ -635,19 +653,8 @@ orc-settings-rail.cp-rail { overflow: hidden; }
 #release-update-dialog .release-update-error:empty { display: none; }
 #release-update-dialog orc-button::part(button) { font-size: 13px; padding: 8px 12px; }
 
-.settings-version {
-  display: inline-flex; align-items: center; text-decoration: none;
-  font-size: 12px; font-weight: 600; color: var(--accent-text);
-  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  padding: 1px 7px; border-radius: 999px;
-  background: color-mix(in srgb, var(--accent) 13%, transparent);
-  border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
-}
-.settings-version:hover { color: var(--heading); border-color: var(--accent); }
-.settings-version[hidden] { display: none; }
-.settings-version[href], .settings-breadcrumb a { position: relative; }
-.settings-version[href]::after, .settings-breadcrumb a::after { content: ''; position: absolute; inset: -4px; }
-#title .settings-version { margin-left: 10px; vertical-align: middle; }
+.settings-breadcrumb a { position: relative; }
+.settings-breadcrumb a::after { content: ''; position: absolute; inset: -4px; }
 .settings-breadcrumb { margin: 0; min-width: 0; }
 .settings-back {
   display: inline-flex; align-items: center; gap: 6px;
@@ -1000,6 +1007,7 @@ orc-settings-rail.cp-rail { overflow: hidden; }
 }
 .shortcut-custom[hidden] { display: none; }
 .shortcut-actions { padding-top: 8px; border-top: 1px solid var(--border); }
+.shortcut-tips-switch { margin-top: 12px; }
 @media (max-width: 560px) {
   .shortcut-row { flex-wrap: wrap; padding: 4px 0; }
   .shortcut-text { flex-basis: 100%; }
@@ -1057,7 +1065,6 @@ orc-settings-rail.cp-rail { overflow: hidden; }
   min-width: 0; overflow-wrap: anywhere;
 }
 #settings-status:empty::after { content: "All changes saved"; content: "All changes saved" / ""; }
-.settings-note { font-size: 12px; color: var(--muted-strong); }
 .lan-settings { position: relative; gap: 18px; padding: 18px 16px; }
 .tailscale-help::part(summary) { color: var(--accent-text); font-size: 12px; }
 .tailscale-help ol { margin: 8px 0; padding-left: 20px; display: grid; gap: 4px; }
@@ -1092,9 +1099,6 @@ orc-settings-rail.cp-rail { overflow: hidden; }
 .lan-code { margin: 0 0 8px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
 .lan-code:empty { display: none; }
 .lan-code-value { font: 600 28px/1.1 var(--orc-font-mono, ui-monospace, monospace); letter-spacing: .18em; color: var(--heading); }
-.settings-note.warn { color: var(--yellow-text); }
-.settings-note.error { color: var(--red-text); }
-.settings-note.ok { color: var(--green-text); }
 /* Rows shared by the Agents card, the CLI compatibility card and the GitHub
    sign-in status: a bordered row with a name and a state line. */
 .agent-account-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
@@ -2557,4 +2561,58 @@ td.integration-num small { font: inherit; }
   .integration-steps li { grid-template-columns: 22px minmax(0, 1fr); }
   .integration-steps :is(orc-button, .integration-done) { grid-row: auto; grid-column: 2; justify-self: start; margin-top: 4px; }
   .integration-app-fields { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* Settings > General > File actions (files-browser-settings.js). These live
+   here, not in files-browser.css, because that sheet loads only when the
+   Files browser opens and this card shows in Settings first. */
+.files-settings { max-width: 720px; display: grid; gap: 20px; }
+.files-settings fieldset { min-width: 0; }
+.files-action-list { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.files-action { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 12px; }
+.files-action + .files-action, .files-add { border-top: 1px solid var(--border); }
+.files-action:has(.files-default :checked) { background: color-mix(in srgb, var(--accent) 7%, transparent); }
+.files-action-name, .files-action-script textarea {
+  min-width: 0; box-sizing: border-box; padding: 6px 10px; background: var(--bg);
+  border: 1px solid var(--control-border, var(--border)); border-radius: 8px; color: var(--text); font: inherit; font-size: 13px;
+}
+.files-action-name { flex: 1 1 200px; color: var(--heading); font-weight: 600; }
+.files-action-name::placeholder { font-weight: 400; }
+.files-action-name:focus-visible, .files-action-script textarea:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.files-action-kind { flex: 0 0 124px; color: var(--muted-strong); font-size: 12px; }
+.files-default { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; color: var(--muted-strong); font-size: 12px; cursor: var(--orc-cursor-pointer, pointer); }
+.files-default:has(:checked) { color: var(--heading); }
+.files-default input { margin: 0; accent-color: var(--accent); }
+.files-remove {
+  padding: 6px 8px; border: 0; border-radius: 6px; background: none; color: var(--muted-strong);
+  font: inherit; font-size: 12px; cursor: var(--orc-cursor-pointer, pointer);
+}
+.files-remove:not(:disabled):hover { background: color-mix(in srgb, var(--red) 12%, transparent); color: var(--red-text); }
+.files-remove:focus-visible, .files-default input:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.files-remove:disabled { opacity: .5; cursor: default; }
+.files-action-script { flex: 1 1 100%; display: grid; gap: 6px; }
+.files-action-script label, .files-add-label { color: var(--muted-strong); font-size: 12px; }
+.files-action-script textarea { width: 100%; resize: vertical; font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; }
+.files-action-empty { margin: 0; padding: 14px 12px; color: var(--muted-strong); font-size: 12px; }
+.files-add { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 12px; background: color-mix(in srgb, var(--heading) 3%, transparent); }
+.files-add-label { margin-right: 4px; }
+.files-add .settings-btn-inline { padding: 3px 10px; border-radius: 12px; }
+.files-add .settings-btn-inline::before { content: "+"; margin-right: 5px; color: var(--muted-strong); }
+.files-settings-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 4px; }
+.files-settings-footer[data-dirty] [data-save] { border-color: var(--accent); background: var(--accent); color: var(--bg); }
+.files-settings-footer[data-dirty] [data-save]:not(:disabled):hover {
+  border-color: color-mix(in srgb, var(--accent) 86%, var(--heading)); background: color-mix(in srgb, var(--accent) 86%, var(--heading)); color: var(--bg);
+}
+.files-settings-footer [role="status"] { flex: 1 1 240px; color: var(--muted-strong); font-size: 12px; }
+.files-settings-footer [data-state="error"] { color: var(--red-text); }
+.files-placeholders { display: grid; gap: 6px; margin: 0; }
+.files-placeholders > div { display: grid; grid-template-columns: 96px minmax(0, 1fr); align-items: baseline; gap: 12px; }
+.files-placeholders code {
+  padding: 1px 5px; border-radius: 4px; background: var(--code); color: var(--heading);
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px;
+}
+.files-placeholders dd { margin: 0; color: var(--text); font-size: 13px; }
+@media (pointer: coarse) {
+  .files-remove, .files-default, .files-add .settings-btn-inline, .files-settings-footer .settings-btn-inline { min-height: 44px; }
+  .files-action-name { min-height: 44px; }
 }

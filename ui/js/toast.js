@@ -82,15 +82,17 @@ export function showToast(message) {
 function render(item, next) {
   const before = item.options;
   item.options = { ...before, ...next };
-  const { title, description = '', tone = 'info', actions = [] } = item.options;
+  const { title, description = '', tone = 'info', actions = [], kind = '' } = item.options;
   const el = item.el;
   el.dataset.tone = tone;
+  if (kind) el.dataset.kind = kind;
+  else delete el.dataset.kind;
   el.setAttribute('role', tone === 'error' ? 'alert' : 'status');
   el.querySelector('.toast-icon').innerHTML = ICONS[tone] || ICONS.info;
   el.querySelector('.toast-title').textContent = title;
   const desc = el.querySelector('.toast-description');
-  desc.textContent = description;
-  desc.hidden = !description;
+  desc.replaceChildren(...descriptionNodes(description));
+  desc.hidden = !desc.textContent;
   const row = el.querySelector('.toast-actions');
   if (next.actions) row.replaceChildren(...actions.map(action => {
     const button = document.createElement('button');
@@ -104,13 +106,25 @@ function render(item, next) {
     return button;
   }));
   row.hidden = !actions.length;
-  el.toggleAttribute('data-inline-action', !description && actions.length === 1);
-  if (tone !== 'error' && (title !== before.title || tone !== before.tone)) speak(description ? `${title}. ${description}` : title);
+  el.toggleAttribute('data-inline-action', desc.hidden && actions.length === 1);
+  if (tone !== 'error' && (title !== before.title || tone !== before.tone)) speak(desc.textContent ? `${title}. ${desc.textContent}` : title);
   clearTimeout(item.timer);
   // A toast with a button stays long enough to reach for it.
   item.remaining = item.options.duration ?? (actions.length && tone !== 'loading' ? TOAST_MS : DURATION[tone] ?? DURATION.info);
   if (!region?.hasAttribute('data-expanded') && !document.hidden) startTimer(item);
   layout();
+}
+
+// A description is text, or a list of text and `{ key }` parts, each key
+// drawn as a keycap: ['Press ', { key: '⌘[' }, ' to lower it.'].
+function descriptionNodes(description) {
+  const parts = Array.isArray(description) ? description : [description];
+  return parts.filter(part => part || part === 0).map(part => {
+    if (typeof part !== 'object') return document.createTextNode(String(part));
+    const kbd = document.createElement('kbd');
+    kbd.textContent = part.key;
+    return kbd;
+  });
 }
 
 function startTimer(item) {

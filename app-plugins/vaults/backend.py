@@ -25,7 +25,7 @@ STANDALONE = re.compile(r"/vault/([a-z0-9-]+)(/manifest\.webmanifest)?")
 APP_FILES = {"vault-app.js": "text/javascript", "vault-app.css": "text/css", "vault-helpers.js": "text/javascript"}
 APP_FILE = re.compile(r"/vault-app/([a-z-]+\.(?:js|css))")
 HERE = Path(__file__).resolve().parent
-VAULT = re.compile(r"/api/vaults/([a-z0-9-]+)(/soul|/notes|/delete|/build|/stop|/undo|/settings|/tools|/links|/sync)?")
+VAULT = re.compile(r"/api/vaults/([a-z0-9-]+)(/soul|/notes|/delete|/build|/unqueue|/stop|/undo|/settings|/tools|/links|/sync)?")
 HISTORY_SHOWN = 20
 HOST = re.compile(r"[A-Za-z0-9.\-\[\]:]{1,255}\Z")
 HEAD = re.compile(r"<head(?:\s[^>]*)?>", re.I)
@@ -364,7 +364,12 @@ class Service:
         slug, action = match[1], match[2]
         if action == "/build":
             only(data, "prompt", "attachments")
-            self.builder.start(slug, data.get("prompt"), attachments=data.get("attachments"))
+            self.builder.ask(slug, data.get("prompt"), attachments=data.get("attachments"))
+        elif action == "/unqueue":
+            only(data, "id")
+            if not isinstance(data.get("id"), str):
+                raise vault_store.invalid("id names a waiting message.")
+            return 200, {"unqueued": self.builder.unqueue(slug, data["id"]), **self.detail(slug)}
         elif action == "/stop":
             only(data)
             self.builder.stop(slug)

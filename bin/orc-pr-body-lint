@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Enforce the PR-body caps from skills/orc-docs without dependencies.
+"""Check an Orc PR body against the orc-docs rules without dependencies.
 
-The caps only ever lived in skill prose, so a hand-authored `pr-body.md` that
-skipped the docs phase shipped a write-up instead of a headline. This linter is
-the mechanical guard: `/orc-docs pr` runs it before accepting a body and
-`/orc-pr` runs it before pushing.
+Rules that keep the PR honest and renderable (no AI footer, no placeholders,
+no local hosts, no raw HTML screenshots, the repo template's checklist kept)
+fail the lint. The default writing instructions' length and shape limits are
+guidance: a body that breaks them still passes, with each one printed as a
+warning, so a body the user asked to run longer can ship.
+`/orc-docs pr` runs it before accepting a body and `/orc-pr` before pushing.
 """
 
 from __future__ import annotations
@@ -285,44 +287,50 @@ def writing_instructions(path: Path, repo: Path | None) -> str:
     return project_settings.DEFAULT_PR_BODY_INSTRUCTIONS
 
 
-def check_default_style(lines: list[str], errors: list[str]) -> None:
+def check_default_style(lines: list[str], warnings: list[str]) -> None:
+    """Collect where the body departs from the default instructions' shape.
+
+    These are the instructions' guidance, so the caller reports them as
+    warnings, never as failures."""
     sections = headings(lines)
     titles = {title for title, _s, _e in sections}
 
     if not titles & set(CONTEXT_HEADINGS) and not lines[0].startswith("## "):
-        errors.append("no Context (or headline) section found")
+        warnings.append("no Context (or headline) section found")
     if not titles & set(QA_HEADINGS):
-        errors.append("no QA section found")
+        warnings.append("no QA section found")
 
     if titles & set(CONTEXT_HEADINGS) or lines[0].startswith("## "):
-        check_context(explainer_lines(lines, sections), errors)
-    check_qa(section_body(lines, sections, QA_HEADINGS), errors)
-    check_body_budget(lines, sections, errors)
+        check_context(explainer_lines(lines, sections), warnings)
+    check_qa(section_body(lines, sections, QA_HEADINGS), warnings)
+    check_body_budget(lines, sections, warnings)
 
 
 def edited_by_user(path: Path) -> bool:
     return user_authored(path, find_run_dir(path))
 
 
-def lint(path: Path, repo: Path | None) -> list[str]:
+def lint(path: Path, repo: Path | None) -> tuple[list[str], list[str]]:
+    """Return (errors, warnings): errors fail the lint, warnings are guidance."""
     errors: list[str] = []
+    warnings: list[str] = []
     try:
         text = path.read_text(encoding="utf-8")
     except OSError as exc:
-        return [f"cannot read pr body: {exc}"]
+        return [f"cannot read pr body: {exc}"], warnings
 
     lines = text.splitlines()
     if not [line for line in lines if line.strip()]:
-        return ["pr body is empty"]
+        return ["pr body is empty"], warnings
 
     if edited_by_user(path):
-        # The user wrote this body in Orc, so the agent's writing caps do not
-        # apply. Raw HTML still blocks: its screenshots never reach GitHub.
+        # The user wrote this body in Orc, so the agent's writing guidance does
+        # not apply. Raw HTML still blocks: its screenshots never reach GitHub.
         check_raw_html(text, errors)
-        return errors
+        return errors, warnings
 
     if writing_instructions(path, repo) == project_settings.DEFAULT_PR_BODY_INSTRUCTIONS:
-        check_default_style(lines, errors)
+        check_default_style(lines, warnings)
     check_template(text, lines, repo, errors)
     check_worktree_host(text, path, errors)
     check_deferred_findings(text, path, errors)
@@ -341,7 +349,7 @@ def lint(path: Path, repo: Path | None) -> list[str]:
             errors.append(f'placeholder text: "{line.strip()[:70]}"')
             break
 
-    return errors
+    return errors, warnings
 
 
 def check_raw_html(text: str, errors: list[str]) -> None:
@@ -428,7 +436,7 @@ def check_shot_images(body: Path, manifest: Path) -> list[str]:
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
-        description="Lint an Orc pr-body.md against the orc-docs caps."
+        description="Lint an Orc pr-body.md against the orc-docs rules."
     )
     parser.add_argument("pr_body", type=Path, help="path to pr-body.md")
     parser.add_argument(
@@ -447,17 +455,23 @@ def main(argv: list[str]) -> int:
         print(writing_instructions(args.pr_body, args.repo))
         return 0
 
-    errors = lint(args.pr_body, args.repo)
+    errors, warnings = lint(args.pr_body, args.repo)
     by_user = edited_by_user(args.pr_body)
     if args.ship is not None and not by_user:
         errors.extend(check_ship_images(args.pr_body, args.ship))
     if args.shots is not None and not by_user:
         errors.extend(check_shot_images(args.pr_body, args.shots))
+    for warning in warnings:
+        print(f"pr-body lint: warning: {warning} (guidance, not a blocker)")
     if errors:
         for error in errors:
             print(f"pr-body lint: {error}")
         return 1
-    print("pr-body lint: ok (your edit; writing caps skipped)" if by_user else "pr-body lint: ok")
+    if by_user:
+        print("pr-body lint: ok (your edit; writing guidance skipped)")
+    else:
+        print(f"pr-body lint: ok ({len(warnings)} warning{'s' if len(warnings) != 1 else ''})" if warnings
+              else "pr-body lint: ok")
     return 0
 
 

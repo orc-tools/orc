@@ -60,6 +60,18 @@ $('delete-confirm').onclick = async () => {
 const cancelDialog = $('cancel-dialog');
 let cancelTarget = null;
 let cancelDone = null;
+let cancelHooks = {};
+let cancelBusy = false;
+
+// The confirm says it is working while Orc cancels, and the dialog cannot be
+// dismissed half way.
+function setCancelBusy(busy) {
+  cancelBusy = busy;
+  const confirm = $('cancel-confirm');
+  confirm.disabled = busy;
+  confirm.innerHTML = busy ? '<span class="status-spinner" aria-hidden="true"></span>Cancelling…' : 'Cancel run';
+  $('cancel-dismiss').disabled = busy;
+}
 
 export async function changeRunPause(id, action) {
   const response = await fetch(`/runs/${encodeURIComponent(id)}/focus`, {
@@ -75,12 +87,16 @@ export async function changeRunPause(id, action) {
   reflectRunChange(id);
 }
 
-export function openCancel(id, { onCancelled = null } = {}) {
+// `onCancelling(id)` runs as the request goes out, `onFailed(id)` when it is
+// refused, and `onCancelled(id, reply)` once the run is cancelled, so the
+// screen that opened the dialog can show each state where it was.
+export function openCancel(id, { onCancelled = null, onCancelling = null, onFailed = null } = {}) {
   cancelTarget = id;
   cancelDone = onCancelled;
+  cancelHooks = { onCancelling, onFailed };
   $('cancel-run-id').textContent = id;
   $('cancel-input').value = '';
-  $('cancel-confirm').disabled = false;
+  setCancelBusy(false);
   cancelDialog.show();
   $('cancel-input').focus();
 }
@@ -134,17 +150,22 @@ async function surfaceStopNotices(cancelled, notes) {
 $('cancel-confirm').onclick = async () => {
   const id = cancelTarget;
   const done = cancelDone;
-  if (!id) return;
+  // Enter in the reason field clicks the confirm even while it is disabled.
+  if (!id || cancelBusy) return;
   const reason = $('cancel-input').value.trim();
-  $('cancel-confirm').disabled = true;
-  const { error, stopped, closed, note } = await postCancel(id, reason);
+  const { onCancelling, onFailed } = cancelHooks;
+  setCancelBusy(true);
+  onCancelling?.(id);
+  const reply = await postCancel(id, reason);
+  const { error, stopped, closed, note } = reply;
+  setCancelBusy(false);
   if (error) {
-    $('cancel-confirm').disabled = false;
+    onFailed?.(id);
     return showToast(error);
   }
   cancelDialog.close();
   reflectRunChange(id);
-  done?.(id);
+  done?.(id, reply);
   if (!stopped && note) return surfaceStopNotices('Run cancelled', [note]);
   announce(closed ? 'Run cancelled — agent stopped'
     : stopped ? 'Run cancelled — session interrupted' : 'Run cancelled');

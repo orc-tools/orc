@@ -974,10 +974,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func restartForUpdate(_ sender: Any?) {
         let pid = ProcessInfo.processInfo.processIdentifier
         let bundle = "\(NSHomeDirectory())/.orc/runtime/current/Orc.app"
+        let launcher = "\(NSHomeDirectory())/.local/bin/orc-ui"
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
         process.arguments = ["-c",
-            "while kill -0 \(pid) 2>/dev/null; do sleep 0.1; done; exec open \"\(bundle)\""]
+            "while kill -0 \(pid) 2>/dev/null; do sleep 0.1; done; \"\(launcher)\" stop >/dev/null 2>&1 || true; exec open \"\(bundle)\""]
         try? process.run()
         NSApp.terminate(nil)
     }

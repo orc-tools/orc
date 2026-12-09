@@ -23,8 +23,10 @@ import re
 import subprocess
 import threading
 import time
+from datetime import datetime, timezone
 from typing import Any
 
+import app_plugins
 import integrations
 from app_plugins import Registry
 from stat_cache import keep_recent
@@ -47,12 +49,28 @@ _lock = threading.Lock()
 _runs_cache: tuple[float, tuple[str, str], list[dict[str, Any]] | None] | None = None
 _jobs_cache: dict[int, tuple[float, list[str]]] = {}
 _comment_counts: dict[str, int | None] = {}
+_ORIG_REGISTRY = Registry
+_registry_cache: tuple[tuple[str, str], Registry] | None = None
+
+
+def _shared_registry() -> Registry:
+    global _registry_cache
+    if Registry is not _ORIG_REGISTRY:
+        return Registry()
+    key = (os.path.realpath(os.path.expanduser("~")), str(app_plugins.ROOT.resolve()))
+    with _lock:
+        if _registry_cache is not None and _registry_cache[0] == key:
+            return _registry_cache[1]
+    instance = Registry()
+    with _lock:
+        _registry_cache = (key, instance)
+    return instance
 
 
 def reviewer() -> dict[str, str] | None:
     """The enabled package's pull request reviewer, or None without one."""
     try:
-        return Registry().pull_request_reviewer()
+        return _shared_registry().pull_request_reviewer()
     except Exception:  # a broken package registry only costs the panel this row
         return None
 
@@ -228,6 +246,27 @@ def recently_requested(meta: dict[str, Any], pr_url: str, now: float) -> bool:
     stamp = last.get("epoch") if isinstance(last, dict) and last.get("pr") == pr_url else None
     return (isinstance(stamp, (int, float)) and not isinstance(stamp, bool)
             and 0 <= now - stamp < REQUEST_COOLDOWN_SECONDS)
+
+
+def record_request(meta: dict[str, Any], pr_url: str, now: float | None = None) -> str:
+    """Note on the run's meta that the reviewer was just asked about `pr_url`:
+    the PR comments tab's "Last asked" time and the request cooldown read it.
+    Returns the ISO time recorded."""
+    now = time.time() if now is None else now
+    stamp = datetime.fromtimestamp(now, timezone.utc).isoformat()
+    meta["reviewRequest"] = {"pr": pr_url, "at": stamp, "epoch": now}
+    return stamp
+
+
+def round_request(feedback: Any) -> dict[str, Any]:
+    """What a review round's Push everything & re-review recorded about asking
+    the reviewer (`prFeedback.reviewRequest`): {"commit", "at"} once asked,
+    {"commit", "error"} after a failed ask, else {}. A record left from
+    another round's commit counts as nothing."""
+    if not isinstance(feedback, dict):
+        return {}
+    record = feedback.get("reviewRequest")
+    return record if isinstance(record, dict) and record.get("commit") == feedback.get("commit") else {}
 
 
 def request_review(pr_url: str, config: dict[str, str] | None = None) -> str | None:

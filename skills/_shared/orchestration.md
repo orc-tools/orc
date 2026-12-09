@@ -29,7 +29,7 @@ branch: open them, link them, and end the turn.
 
 Every worker on the coordinator's own login draws on its one usage limit, and
 a worker that hits it fails. A role routed to another agent draws on that
-agent's limit instead. On 2026-11-09 a seven-task fan-out at high and xhigh effort used
+agent's limit instead. Once, a seven-task fan-out at high and xhigh effort used
 the whole 5-hour limit in about 20 minutes, and every worker failed together.
 Leaving Orchestrate on is safe only while fan-out stays small:
 

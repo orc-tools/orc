@@ -1,0 +1,13 @@
+{
+  "apiVersion": 2,
+  "id": "slack",
+  "name": "Slack",
+  "version": "1.0.0",
+  "description": "Orc's own Slack sign-in, so Pull requests can read your team's review channels and add 👀. Off until you turn it on.",
+  "icon": "icon.png",
+  "adoptOnUpgradeIf": ".orc/pr-manager/slack-sign-in.json",
+  "contributes": {
+    "frontend": "frontend.js",
+    "backend": "backend.py"
+  }
+}

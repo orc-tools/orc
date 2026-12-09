@@ -207,7 +207,8 @@ def needles_for(path, generic):
     if filename.endswith('.py') and stem.isidentifier():
         module = re.escape(stem)
         for form in (rf'\bimport {module}\b', rf'\bfrom {module} import\b',
-                     rf'\bfrom ui import (?:[\w, ]+, )?{module}\b', rf'\bui\.{module}\b'):
+                     rf'\bfrom ui import (?:[\w, ]+, )?{module}\b',
+                     rf'\b(?:ui|serve)\.{module}\b'):
             needles.append(Needle(stem, form))
     return needles
 
@@ -252,7 +253,7 @@ class Selection:
 CORE_LAYERS = {'python', 'javascript', 'shell'}
 
 
-def select(root, config, changed, browser):
+def select(root, config, changed, browser, *, stop_on_first_hit=False):
     inventory = test_inventory(root)
     texts = {}
 
@@ -272,8 +273,13 @@ def select(root, config, changed, browser):
     needs_smoke = False
 
     def scan(needles, reason, layers):
-        return [selection.add(test, reason) for test, layer in inventory.items()
-                if layer in layers and any(n.found_in(text_of(test)) for n in needles)]
+        hits = []
+        for test, layer in inventory.items():
+            if layer in layers and any(n.found_in(text_of(test)) for n in needles):
+                hits.append(selection.add(test, reason))
+                if stop_on_first_hit:
+                    break
+        return hits
 
     for path in changed:
         if matches_any(path, config.get('ignore', [])):
@@ -306,12 +312,17 @@ def select(root, config, changed, browser):
         # do with (a film's shot called terminal.js is not the terminal), so a
         # scan for those names would select the other code's tests.
         if not matches_any(path, config.get('ruleOnly', [])):
-            needles = [n for spelling in mirror_spellings(path, mirrors)
-                       for n in needles_for(spelling, generic)]
-            reason = f'references {path}'
-            hit_layers += scan(needles, reason, CORE_LAYERS)
-            if browser or browser_only:
-                hit_layers += scan(needles, reason, {'browser'})
+            if path.endswith('.py') and is_distinctive(stem, generic):
+                matching_test = f'tests/test_{stem}.py'
+                if matching_test in inventory:
+                    hit_layers.append(selection.add(matching_test, f'matching test module: {path}'))
+            if not (stop_on_first_hit and CORE_LAYERS.intersection(hit_layers)):
+                needles = [n for spelling in mirror_spellings(path, mirrors)
+                           for n in needles_for(spelling, generic)]
+                reason = f'references {path}'
+                hit_layers += scan(needles, reason, CORE_LAYERS)
+                if browser or browser_only:
+                    hit_layers += scan(needles, reason, {'browser'})
         has_spec = 'browser' in hit_layers
         if browser and not has_spec and matches_any(path, browser_default.get('paths', [])):
             selection.add(browser_default.get('test', ''),

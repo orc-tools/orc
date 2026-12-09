@@ -257,6 +257,14 @@ main:has(#head:not([hidden])) {
 .toast-close:hover { background: var(--chip); color: var(--heading); }
 .toast-close:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .toast[data-inline-action] { align-items: center; padding-block: 8px; }
+/* A "Did you know" tip (js/shortcut-tips.js) reads as a sentence, with its
+   keys drawn as keycaps like Settings' shortcut list. */
+.toast[data-kind="tip"] .toast-description { font-family: inherit; }
+.toast-description kbd {
+  display: inline-block; padding: 0 5px; border: 1px solid var(--control-border, var(--border));
+  border-bottom-width: 2px; border-radius: 4px; background: var(--chip); color: var(--heading);
+  font: 600 11px/1.5 "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
 .toast[data-inline-action] .toast-body {
   display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px;
 }
@@ -813,7 +821,12 @@ orc-select[size="compact"]::part(trigger) { padding-inline-end: 12px; }
 }
 #version-banner .version-feedback textarea:disabled { cursor: default; }
 #content-shell { flex: 1; min-height: 0; position: relative; overflow-y: auto; }
-#content-shell:has(> #content[hidden]) { display: none; }
+/* The shell has no hidden attribute of its own, so it keeps [hidden]'s
+   !important contract (shell-base.css) here. Tabs such as MCP and Factory set
+   it to display: flex from stylesheets the bundle loads after this one; at
+   equal specificity they won, and a hidden run pane took half of project
+   home's height. */
+#content-shell:has(> #content[hidden]) { display: none !important; }
 main:has(> #content-find), .run-panel-view:has(> #content-find) { position: relative; }
 #content-find {
   position: absolute; z-index: var(--z-sticky); top: 10px; right: 32px;

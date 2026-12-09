@@ -1,10 +1,11 @@
 import { $, esc, GEAR_ICON, revealRailKey } from './core.js';
 import { downloadPrivatePlugin, formatBytes } from './finder.js';
-import { applyAppPlugins, canOpenPluginSettings, listedPlugin, notePluginChange, pluginSettingsWide, refreshAppPlugins, mountPluginSettingsCards } from './app-plugins.js';
+import { applyAppPlugins, canOpenPluginSettings, hubPlugin, notePluginChange, pluginSettingsWide, refreshAppPlugins, mountPluginSettingsCards, themeOnlyPlugin } from './app-plugins.js';
 import { revealSettingsAnchor, settingsAnchorFromHash, settingsSkeletonHtml, settingsTabFromHash } from './settings.js';
 
 const mounts = new WeakMap();
-// The hub lists tools. Themes live in Appearance, drawn by ui/js/theme-gallery.js.
+// The hub lists tools, a plugin that also ships a theme included. Themes live
+// in Appearance, drawn by ui/js/theme-gallery.js.
 export const pluginSettingsHtml = () => '<section class="settings-card app-plugin-hub" id="app-plugin-settings" data-settings-anchor="plugin-hub" aria-labelledby="app-plugin-title"><h3 id="app-plugin-title" class="settings-label">Plugin hub</h3><p role="status">Loading plugins…</p></section>';
 
 export async function mutatePlugins(state, action, extra = {}) {
@@ -20,7 +21,6 @@ export async function mutatePlugins(state, action, extra = {}) {
   return result;
 }
 
-const isTheme = plugin => Boolean(plugin.contributes?.theme);
 // A plugin is on once it is installed and enabled. Everything else, a bundled
 // plugin never installed included, is off.
 export const pluginOn = plugin => Boolean(plugin.installed && plugin.enabled);
@@ -44,7 +44,7 @@ export const HUB_ICONS = {
   tileThemes: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a9 9 0 1 0 0 18h1.5a2.5 2.5 0 0 0 0-5H12a2 2 0 0 1 0-4h4a5 5 0 0 0 5-5c0-2.2-4-4-9-4Z"/><circle cx="7.5" cy="10.5" r="1"/><circle cx="10.5" cy="7.5" r="1"/><circle cx="15" cy="7.5" r="1"/></svg>',
 };
 
-export const pluginTileHtml = plugin => `<span class="app-plugin-icon app-plugin-tile" aria-hidden="true">${plugin && isTheme(plugin) ? HUB_ICONS.tileThemes : HUB_ICONS.tileTools}</span>`;
+export const pluginTileHtml = plugin => `<span class="app-plugin-icon app-plugin-tile" aria-hidden="true">${plugin && themeOnlyPlugin(plugin) ? HUB_ICONS.tileThemes : HUB_ICONS.tileTools}</span>`;
 export function pluginIconHtml(plugin) {
   const icon = plugin.icon || plugin.contributes?.theme?.icon;
   return icon && plugin.base
@@ -341,7 +341,7 @@ export async function mountPluginSettings(focusPlugin = null) {
   // Downloads. Only Orc on this Mac lists any.
   let zippable = [];
   let wasPluginsTab = settingsTabFromHash() === 'plugins';
-  const shownPlugins = () => state.plugins.filter(plugin => !isTheme(plugin) && listedPlugin(plugin));
+  const shownPlugins = () => state.plugins.filter(hubPlugin);
   const pluginIdFromAnchor = anchor => (anchor?.startsWith('plugin-') ? anchor.slice('plugin-'.length) : anchor);
   const tabOf = plugin => (isPrivatePlugin(plugin) ? 'private' : 'public');
   const tabMeta = tab => PLUGIN_TABS.find(item => item.id === tab) || PLUGIN_TABS[0];
@@ -605,7 +605,7 @@ export async function mountPluginSettings(focusPlugin = null) {
       render();
       const installed = state.plugins.find(plugin => plugin.id === result.installedId);
       const name = installed?.name || preview.name;
-      if (installed && isTheme(installed)) {
+      if (installed && themeOnlyPlugin(installed)) {
         hubMessage(`Installed ${name}. Pick it in Appearance.`);
         return;
       }
@@ -920,7 +920,7 @@ export async function renderPluginSettingsDetail(id) {
     head.querySelector('.app-plugin-icon')?.remove();
     // Disabled plugins keep package asset routes closed on the detail page, so fall back to the icon tile.
     if (plugin) head.insertAdjacentHTML('afterbegin', available ? pluginIconHtml(plugin) : pluginTileHtml(plugin));
-    if (plugin && isTheme(plugin)) {
+    if (plugin && themeOnlyPlugin(plugin)) {
       const back = $('app-plugin-settings-page').querySelector('.settings-back');
       if (back) {
         back.href = '#settings/appearance';

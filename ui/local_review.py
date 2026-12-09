@@ -586,14 +586,15 @@ def publish(run_dir, candidate):
         meta = active_meta(run_dir)
         state = meta["review"]
         if state.get("state") != "reviewing":
-            raise ReviewError("review is already published; start a fresh review for new commits")
+            raise ReviewError("review is already published; start another round with "
+                              "`orc-local-review round` to review new commits")
         initial = _initial_scope(run_dir)
         final, _patches, _new = scope(meta["repoPath"], state["baseRef"])
         execution = state.get("executionMode") or ("orchestrated" if meta.get("orchestration") is True else "inline")
         validated = validate_result(candidate, initial, final, execution)
         open_findings = [f for f in validated["findings"] if f["status"] == "open"]
         outcome = "clean" if validated["verdict"]["ship"] and not open_findings else "flagged"
-        result = {**validated, "round": 1, "state": outcome, "publishedAt": now()}
+        result = {**validated, "round": state.get("round") or 1, "state": outcome, "publishedAt": now()}
         write(run_dir, RESULT, result)
         render_recap(run_dir, meta, result)
         result_digest = digest(encoded(result))
@@ -682,3 +683,214 @@ def close(run_dir, result_digest=None):
         meta.update(outcome="review", phase="done", status="complete")
         write(run_dir, "meta.json", meta)
         return meta
+
+
+# What one round leaves behind. Another round moves them under
+# review/rounds/<round>/, so every reader of the newest round keeps its paths.
+ROUND_FILES = ("review/input-branch.patch", "review/input-staged.patch",
+               "review/input-unstaged.patch", "review/input-new-files.json",
+               "review/scope.json", "review/requirements.md", RESULT, SOURCE,
+               "pr-review-draft.json")
+
+
+def round_dir(number):
+    return "review/rounds/%04d" % number
+
+
+def published(meta):
+    """A PR review whose verdict is out: waiting on its report, or closed."""
+    if not is_review(meta) or meta.get("remote") is True:
+        return False
+    state = meta.get("review") if isinstance(meta.get("review"), dict) else {}
+    if not state.get("prUrl") or state.get("state") not in ("clean", "flagged"):
+        return False
+    if meta.get("status") == "complete":
+        return meta.get("outcome") == "review" and meta.get("phase") == "done"
+    return meta.get("status") == "awaiting-gate"
+
+
+def round_context(meta, run_dir):
+    """What a message to a published PR review does, for every turn's hook context."""
+    if not published(meta):
+        return ""
+    return ("[orc hook] Run `%s` is a pull request review whose verdict is published. When the "
+            "message asks to re-check the PR, review it again, or look at new commits or the "
+            "author's replies, run `orc-local-review round --run-dir %s` and follow Orc's "
+            "`orc-review/references/another-round.md`. Any other message, such as a question "
+            "about the review or a reworded comment, gets a plain answer and leaves the review "
+            "as it is." % (meta.get("runId"), run_dir))
+
+
+def git_no_hooks(repo, *args):
+    """git with repository hooks and the ext:: transport off, so moving to a
+    pull request's head cannot run a script the PR's author wrote. Review in
+    Orc's first checkout (pr_manager.git_no_hooks) runs the same way."""
+    return git_text(repo, "-c", "core.hooksPath=/dev/null", "-c", "protocol.ext.allow=never", *args)
+
+
+def pr_number(pr_url):
+    return int(pr_url.rstrip("/").rsplit("/", 1)[-1])
+
+
+def review_branch(pr_url):
+    """The branch Review in Orc checks a pull request out on."""
+    return "orc-review/pr-%d" % pr_number(pr_url)
+
+
+def remote_base(base_ref):
+    """The base branch's name on origin, or None for a base that is not one."""
+    for prefix in ("refs/remotes/origin/", "origin/"):
+        if base_ref.startswith(prefix):
+            name = base_ref[len(prefix):]
+            return name if re.fullmatch(r"[A-Za-z0-9._/-]{1,200}", name) and not name.startswith("-") else None
+    return None
+
+
+def fetch_pr_head(repo, base_ref, pr_url):
+    """Move the review checkout to the pull request's newest head on its
+    review branch, and refresh the base it is compared with."""
+    if git_no_hooks(repo, "status", "--porcelain", "--untracked-files=no"):
+        raise ReviewError("the review checkout has uncommitted changes; clean it before another round")
+    number = pr_number(pr_url)
+    pull_ref = "refs/orc-pull/%d/head" % number
+    refspecs = ["+refs/pull/%d/head:%s" % (number, pull_ref)]
+    base = remote_base(base_ref)
+    if base:
+        refspecs.append("+refs/heads/%s:refs/remotes/origin/%s" % (base, base))
+    git_no_hooks(repo, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", *refspecs)
+    head = git_no_hooks(repo, "rev-parse", "--verify", pull_ref + "^{commit}")
+    git_no_hooks(repo, "checkout", "-q", "-B", review_branch(pr_url), head)
+
+
+@contextlib.contextmanager
+def _draft_held(run_dir):
+    """Hold the drafted review's lock, which Post holds for its whole post
+    (pr_review_draft.post), so a round never moves a draft Post is sending."""
+    path = path_at(run_dir, ".pr-review-draft.lock")
+    with path.open("a+") as handle:
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise ReviewError("the drafted review is being posted; try again when it is on GitHub") from exc
+        yield
+
+
+def start_round(run_dir, fetch=fetch_pr_head):
+    """Open another round of a published PR review in the same run: keep the
+    last round under review/rounds/, move the checkout to the PR's new head,
+    and capture fresh scope and requirements, which carry the author's replies."""
+    with locked(run_dir), _draft_held(run_dir):
+        meta = read(run_dir, "meta.json")
+        if not published(meta):
+            raise ReviewError("only a published pull request review takes another round")
+        state = meta["review"]
+        repo = meta["repoPath"]
+        branch = review_branch(state["prUrl"])
+        # A review of your own checkout never moves it to someone's pushed head.
+        if git_text(repo, "rev-parse", "--abbrev-ref", "HEAD") != branch:
+            raise ReviewError("this review's checkout is not on %s, so it takes no other round; "
+                              "start a new review of the pull request" % branch)
+        number = state.get("round") or 1
+        before = git_text(repo, "rev-parse", "HEAD")
+        kept = round_dir(number)
+        moved = []
+        try:
+            fetch(repo, state["baseRef"], state["prUrl"])
+            for name in ROUND_FILES:
+                source = path_at(run_dir, name)
+                if source.exists():
+                    target = path_at(run_dir, kept + "/" + Path(name).name)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    os.replace(source, target)
+                    moved.append((source, target))
+            return _open_round(run_dir, meta, number, kept)
+        except BaseException:
+            # The last round stays the run's newest until the next one is whole.
+            for source, target in moved:
+                with contextlib.suppress(OSError):
+                    os.replace(target, source)
+            for name in ROUND_FILES:
+                if not any(source == path_at(run_dir, name) for source, _ in moved):
+                    with contextlib.suppress(OSError):
+                        path_at(run_dir, name).unlink()
+            with contextlib.suppress(ReviewError):
+                git_no_hooks(repo, "checkout", "-q", "-B", branch, before)
+            raise
+
+
+def _open_round(run_dir, meta, number, kept):
+    state = meta["review"]
+    repo = meta["repoPath"]
+    earlier = {"round": number, "verdict": state.get("verdict"), "state": state.get("state"),
+               "path": kept, **({"posted": state["posted"]} if state.get("posted") else {})}
+    for key in ("verdict", "finalScopeDigest", "resultDigest", "posted", "inputScopeDigest"):
+        state.pop(key, None)
+    state.update(round=number + 1, state="reviewing",
+                 earlierRounds=[*(state.get("earlierRounds") or []), earlier])
+    for key in ("outcome", "pendingQuestion"):
+        meta.pop(key, None)
+    meta.update(phase=PHASE, status="running")
+    captured = capture_scope(run_dir, meta)
+    state["inputScopeDigest"] = captured["digest"]
+    owner = pull_request_owner(repo, state["prUrl"])
+    requirements = ("Another round of this pull request review. The earlier round's result, "
+                    "recap and drafted review are in %s/." % kept)
+    write(run_dir, "review/requirements.md",
+          (requirements + gathered(repo, state["baseRef"], owner) + "\n").encode(), immutable=True)
+    write(run_dir, "meta.json", meta)
+    return meta
+
+
+def _after(stamp, since):
+    return isinstance(stamp, str) and isinstance(since, str) and stamp > since
+
+
+def round_news(meta, run_dir):
+    """What reached the pull request since the newest round: new commits, and
+    the author's replies. None when the run takes no other round, or GitHub
+    cannot say."""
+    if not published(meta):
+        return None
+    state = meta["review"]
+    try:
+        result = read(run_dir, RESULT)
+    except ReviewError:
+        return None
+    since = (state.get("posted") or {}).get("at") or result.get("publishedAt")
+    repo = meta.get("repoPath")
+    pr = gh_json(repo, "pr", "view", state["prUrl"], "--json", "author,headRefOid,commits,comments,reviews")
+    if not isinstance(pr, dict) or not repo:
+        return None
+    try:
+        reviewed = read(run_dir, "review/scope.json").get("head")
+        # Only Review in Orc's own checkout of the PR takes another round.
+        if git_text(repo, "rev-parse", "--abbrev-ref", "HEAD") != review_branch(state["prUrl"]):
+            return None
+    except ReviewError:
+        return None
+    oids = [c.get("oid") for c in pr.get("commits") or [] if isinstance(c, dict)]
+    if pr.get("headRefOid") == reviewed:
+        commits = 0
+    elif reviewed in oids:
+        commits = len(oids) - oids.index(reviewed) - 1
+    else:
+        # A force push rewrote what was reviewed.
+        commits = max(1, sum(1 for c in pr.get("commits") or []
+                             if isinstance(c, dict) and _after(c.get("committedDate"), since)))
+    author = ((pr.get("author") or {}).get("login") or "").lower()
+
+    def by_author(item, login_key="author"):
+        who = item.get(login_key) or {}
+        return isinstance(who, dict) and str(who.get("login") or "").lower() == author
+
+    replies = sum(1 for c in pr.get("comments") or []
+                  if isinstance(c, dict) and by_author(c) and _after(c.get("createdAt"), since))
+    replies += sum(1 for r in pr.get("reviews") or []
+                   if isinstance(r, dict) and by_author(r) and (r.get("body") or "").strip()
+                   and _after(r.get("submittedAt"), since))
+    number = pr_number(state["prUrl"])
+    pages = gh_json(repo, "api", "--paginate", "--slurp", "repos/{owner}/{repo}/pulls/%s/comments" % number)
+    if isinstance(pages, list):
+        replies += sum(1 for page in pages if isinstance(page, list) for c in page
+                       if isinstance(c, dict) and by_author(c, "user") and _after(c.get("created_at"), since))
+    return {"round": state.get("round") or 1, "commits": commits, "replies": replies}

@@ -288,14 +288,8 @@
 }
 .plan-step-talk q { color: var(--text); }
 .plan-step-talk-state { color: var(--accent-text); }
-/* Start work's button while its run launches: a turning ring before the label. */
-.plan-start-ring {
-  display: inline-block; flex: none; width: 9px; height: 9px; margin-right: 7px; vertical-align: -1px;
-  border-radius: 999px; border: 1.5px solid currentColor; border-right-color: transparent;
-  animation: plan-wait 900ms linear infinite;
-}
-@keyframes plan-wait { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .plan-start-ring { animation: none; } }
+/* .plan-start-ring and @keyframes plan-wait live in shell-base.css: the PR
+   review's Start step shows the ring too, and this sheet loads only with Plan. */
 /* Dimmed like any disabled button, but busy rather than refused. */
 orc-button[data-plan-starting]::part(button) { cursor: progress; }
 .plan-step-here { color: var(--accent-text); font-weight: 600; }

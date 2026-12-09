@@ -112,6 +112,15 @@ def find(path, token):
     return None
 
 
+def find_by_id(path, device_id):
+    if not device_id:
+        return None
+    for device in _read(path):
+        if hmac.compare_digest(str(device.get("id") or ""), device_id):
+            return device
+    return None
+
+
 def seen(path, device, ip, tailscale_login=None, now=None):
     """Records a request, writing at most once a minute per device unless its
     address changed."""
