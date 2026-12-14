@@ -28,6 +28,7 @@ import re
 import secrets
 import shlex
 import stat
+import sys
 import threading
 import time
 import urllib.parse
@@ -44,7 +45,11 @@ import skill_commands
 
 # A first read of a very long session finishes over the next polls instead of
 # holding one request for seconds.
-READ_BUDGET = 32 * 1024 * 1024
+READ_BUDGET = 8 * 1024 * 1024
+# A chat whose unread log is longer than one read opens on its last few
+# minutes first: a second reader starts this far from the end and answers
+# while the first one reads the whole log over the next polls.
+TAIL_BYTES = 4 * 1024 * 1024
 # Claude writes pasted images inline as base64, so a prompt line can run to
 # megabytes. Anything longer than this is skipped rather than buffered.
 LINE_LIMIT = 16 * 1024 * 1024
@@ -58,6 +63,7 @@ MCP_ARGUMENTS_LIMIT = 32 * 1024
 DIFF_LIMIT = 12000
 PLAN_LIMIT = 24000
 READERS_MAX = 96
+WATERFALL_READERS_MAX = 96
 # A conversation can start dozens of subagents, each with its own transcript.
 # Their readers keep only a summary and live in their own cache, so they never
 # push the conversation's reader out and force its next poll to start over.
@@ -127,9 +133,25 @@ PLAN_COMMANDS = skill_commands.entry_commands(("orc-plan",))
 ORC_COMMANDS = skill_commands.ENTRY_COMMANDS | skill_commands.entry_commands(("orc-fork", "orc-ostack"))
 
 _readers = collections.OrderedDict()
+_tail_readers = collections.OrderedDict()
 _summary_readers = collections.OrderedDict()
+_waterfall_readers = collections.OrderedDict()
 _readers_lock = threading.Lock()
 _paths = {}
+
+TIMESTAMP_BYTES = re.compile(rb'"timestamp"\s*:\s*"([^"\\]+)"')
+CODEX_RESPONSE_ITEM = re.compile(rb'^\s*\{(?:"timestamp"\s*:\s*"[^"]*"\s*,\s*)?"type"\s*:\s*"response_item"')
+CODEX_SUMMARY_KEEP = re.compile(
+    rb'"(?:session_meta|turn_context|task_started|task_complete|turn_aborted|token_count|sub_agent_activity)"')
+CODEX_WATERFALL_KEEP = re.compile(
+    rb'"(?:session_meta|turn_context|task_started|task_complete|turn_aborted|token_count|'
+    rb'sub_agent_activity|user_message|agent_message|patch_apply_end|context_compacted|item_started|item_completed)"')
+CLAUDE_SKIP_RECORD = re.compile(
+    rb'^\s*\{(?:"(?:parentUuid|isSidechain|userType|cwd|sessionId|version|gitBranch|slug|uuid|'
+    rb'timestamp|toolUseID|parentToolUseID)"\s*:\s*(?:"(?:[^"\\]|\\.)*"|true|false|null)\s*,\s*)*'
+    rb'"type"\s*:\s*"(progress|file-history-snapshot|last-prompt|pr-link|api-request-blob|api-request)"')
+CLAUDE_TOOL_RESULT_BYTES = re.compile(rb'"type"\s*:\s*"tool_result"')
+CLAUDE_ASSISTANT_ROLE_BYTES = re.compile(rb'"role"\s*:\s*"assistant"')
 
 
 def clip(text, limit):
@@ -464,6 +486,59 @@ def sent_note(command):
     return {"kind": kind, "to": to, "text": " ".join(loose)}
 
 
+# Orchestrate's tools, which a coordinator calls to hand work to a worker
+# and hear how it went. Chat shows each hand-off as a badge, not a tool line.
+ORCHESTRATOR = "orc-orchestrator"
+DELEGATE = "delegate_task"
+
+
+def orchestrator_tool(name):
+    """The orc-orchestrator tool a Claude MCP tool name calls, or None."""
+    server, _, tool = name[len("mcp__"):].partition("__") if name.startswith("mcp__") else ("", "", "")
+    return tool if server == ORCHESTRATOR and tool else None
+
+
+def handoff_request(arguments):
+    """What a delegate_task call asked for: its role, title and any agent or
+    model it named. The task Orc starts says who really runs it."""
+    data = arguments if isinstance(arguments, dict) else {}
+    target = data.get("target") if isinstance(data.get("target"), dict) else {}
+    role = data.get("role") if isinstance(data.get("role"), str) and data.get("role") else "general"
+    handoff = {"role": clip(role, 40)}
+    for key, value in (("title", data.get("title")), ("agent", target.get("providerInstanceId")),
+                       ("model", target.get("model"))):
+        if isinstance(value, str) and value:
+            handoff[key] = clip(value, 200)
+    return handoff
+
+
+def _task_records(text):
+    """The task records an orc-orchestrator tool answered with: one, or a list
+    under `tasks`."""
+    try:
+        value = json.loads(text)
+    except (TypeError, ValueError):
+        return []
+    rows = value.get("tasks") if isinstance(value, dict) and isinstance(value.get("tasks"), list) else [value]
+    return [row for row in rows if isinstance(row, dict) and isinstance(row.get("taskId"), str)]
+
+
+def handoff_task(handoff, task):
+    """handoff with what Orc's task record says: the agent and model running
+    it, its effort, its own run and how far it has got."""
+    out = dict(handoff)
+    selection = task.get("selection") if isinstance(task.get("selection"), dict) else {}
+    request = task.get("request") if isinstance(task.get("request"), dict) else {}
+    for key, value in (("taskId", task.get("taskId")), ("agent", selection.get("agent")),
+                       ("model", selection.get("model")), ("effort", selection.get("effort")),
+                       ("runId", task.get("childRunId")), ("state", task.get("state")),
+                       ("startedAt", task.get("createdAt")), ("finishedAt", task.get("finishedAt")),
+                       ("role", request.get("kind")), ("title", task.get("title") or request.get("title"))):
+        if isinstance(value, str) and value:
+            out[key] = clip(value, 200)
+    return out
+
+
 ADVISOR_STATUS = {"reading": "running", "answered": "done", "failed": "error", "dropped": "unanswered"}
 
 
@@ -473,21 +548,28 @@ def advisor_step(ask):
             "advisor": {key: ask[key] for key in ("model", "durationMs", "errorText") if ask.get(key) is not None}}
 
 
-def describe_claude_tool(name, data, cwd):
+def describe_command(command, description=None, light=False):
+    """(category, title, detail, extra) for a shell command tool call."""
+    command = command or ""
+    extra = {}
+    if isinstance(description, str) and description.strip():
+        extra["description"] = clip(description.strip(), 240)
+    note = sent_note(command)
+    if note:
+        if not light:
+            extra["note"] = {key: clip(value, 600) for key, value in note.items()}
+        whom = note.get("to") or "note %s" % note.get("id", "")
+        return ("command", _first_line("%s %s: %s" % (_NOTE_VERBS[note["kind"]], whom, note["text"]), 400),
+                None if light else clip(command, DETAIL_LIMIT), extra)
+    return "command", _first_line(command, 400), None if light else clip(command, DETAIL_LIMIT), extra
+
+
+def describe_claude_tool(name, data, cwd, light=False):
     """(category, title, detail, extra) for one Claude tool call."""
     data = data if isinstance(data, dict) else {}
     extra = {}
     if name == "Bash":
-        command = data.get("command") or ""
-        if data.get("description"):
-            extra["description"] = clip(data["description"], 240)
-        note = sent_note(command)
-        if note:
-            extra["note"] = {key: clip(value, 600) for key, value in note.items()}
-            whom = note.get("to") or "note %s" % note.get("id", "")
-            return ("command", _first_line("%s %s: %s" % (_NOTE_VERBS[note["kind"]], whom, note["text"]), 400),
-                    clip(command, DETAIL_LIMIT), extra)
-        return "command", _first_line(command, 400), clip(command, DETAIL_LIMIT), extra
+        return describe_command(data.get("command") or "", data.get("description"), light=light)
     if name in ("BashOutput", "KillShell", "KillBash"):
         return "command", name, None, extra
     if name == "Read":
@@ -498,7 +580,7 @@ def describe_claude_tool(name, data, cwd):
         return "read", title, None, extra
     if name in ("Edit", "MultiEdit", "Write", "NotebookEdit"):
         path = data.get("file_path") or data.get("notebook_path")
-        if isinstance(path, str) and os.path.isabs(path):
+        if not light and isinstance(path, str) and os.path.isabs(path):
             extra["fullPath"] = path
         return "edit", display_path(path, cwd), None, extra
     if name == "Grep":
@@ -509,44 +591,55 @@ def describe_claude_tool(name, data, cwd):
     if name == "Glob":
         return "search", clip(data.get("pattern") or "", 400), None, extra
     if name == "WebFetch":
-        return "web", clip(data.get("url") or "", 400), clip(data.get("prompt") or "", DETAIL_LIMIT) or None, extra
+        return "web", clip(data.get("url") or "", 400), (
+            None if light else clip(data.get("prompt") or "", DETAIL_LIMIT) or None), extra
     if name == "WebSearch":
         return "web", clip(data.get("query") or "", 400), None, extra
     if name in ("Agent", "Task"):
         title = data.get("description") or data.get("subagent_type") or "Agent"
-        if data.get("subagent_type"):
+        if not light and data.get("subagent_type"):
             extra["agentType"] = clip(data["subagent_type"], 80)
-        return "agent", clip(title, 240), clip(data.get("prompt") or "", DETAIL_LIMIT) or None, extra
+        return "agent", clip(title, 240), (
+            None if light else clip(data.get("prompt") or "", DETAIL_LIMIT) or None), extra
     if name == "TodoWrite":
-        todos = []
-        for todo in data.get("todos") or []:
-            if isinstance(todo, dict):
-                todos.append({"text": clip(todo.get("content") or todo.get("activeForm") or "", 300),
-                              "status": todo.get("status") if todo.get("status") in (
-                                  "pending", "in_progress", "completed") else "pending"})
-        extra["todos"] = todos[:50]
+        if not light:
+            todos = []
+            for todo in data.get("todos") or []:
+                if isinstance(todo, dict):
+                    todos.append({"text": clip(todo.get("content") or todo.get("activeForm") or "", 300),
+                                  "status": todo.get("status") if todo.get("status") in (
+                                      "pending", "in_progress", "completed") else "pending"})
+            extra["todos"] = todos[:50]
         return "todo", "Updated the task list", None, extra
     if name == "AskUserQuestion":
         questions = [q.get("question") for q in data.get("questions") or []
                      if isinstance(q, dict) and isinstance(q.get("question"), str)]
         title = questions[0] if questions else "Asked a question"
-        detail = "\n".join(questions[1:]) or None
+        detail = None if light else ("\n".join(questions[1:]) or None)
         return "question", clip(title, 400), clip(detail, DETAIL_LIMIT) if detail else None, extra
     if name == "advisor":
         return "advisor", "the advisor", None, extra
     if name == "ExitPlanMode":
-        return "plan", "Proposed a plan", clip(data.get("plan") or "", PLAN_LIMIT) or None, extra
+        return "plan", "Proposed a plan", None if light else (clip(data.get("plan") or "", PLAN_LIMIT) or None), extra
     if name == "Skill":
         return "skill", clip(data.get("skill") or data.get("command") or "skill", 200), None, extra
-    for module in harnesses.enabled().values():
+    for module in harnesses.chat_modules():
         tools = getattr(module, "CHAT_TOOLS", {})
         if name in tools:
             return tools[name](data, cwd)
+    if orchestrator_tool(name) == DELEGATE:
+        handoff = handoff_request(data)
+        if not light:
+            extra["handoff"] = handoff
+        task = data.get("task") if isinstance(data.get("task"), str) else ""
+        return "handoff", clip(handoff.get("title") or handoff["role"], 240), (
+            None if light else clip(task, DETAIL_LIMIT) or None), extra
     if name.startswith("mcp__"):
         _, _, rest = name.partition("__")
         server, _, tool = rest.partition("__")
-        return "mcp", "%s · %s" % (server, tool or "tool"), clip(_compact_json(data), DETAIL_LIMIT) or None, extra
-    detail = clip(_compact_json(data), DETAIL_LIMIT) if data else None
+        return "mcp", "%s · %s" % (server, tool or "tool"), (
+            None if light else clip(_compact_json(data), DETAIL_LIMIT) or None), extra
+    detail = None if light else (clip(_compact_json(data), DETAIL_LIMIT) if data else None)
     return "other", name, detail, extra
 
 
@@ -568,26 +661,30 @@ def _patch_lines(result):
 class Reader:
     """Incremental chat items for one transcript file. With ``summary_only``
     it keeps the file's Summary and builds no items; with ``text_only`` it
-    builds the message items alone, skipping the Summary, tools and thinking."""
+    builds the message items alone, skipping the Summary, tools and thinking;
+    with ``waterfall_only`` it builds only the lean items needed for the waterfall."""
 
-    def __init__(self, harness, path, summary_only=False, text_only=False):
+    def __init__(self, harness, path, summary_only=False, text_only=False, start=0, waterfall_only=False):
         self.harness = harness
         self.path = path
         self.summary_only = summary_only
         self.text_only = text_only
+        self.waterfall_only = waterfall_only
+        # A reader of the log's end starts mid-file, inside some record.
+        self.start = start
         self.lock = threading.Lock()
         self._reset(None)
 
     def _reset(self, identity):
         self.epoch = secrets.token_hex(4)
         self.identity = identity
-        self.offset = 0
+        self.offset = self.start
         self.rev = 0
         self.items = []
         self.index = {}
         self.image_records = {}
         self.record_offset = 0
-        self.discard_line = False
+        self.discard_line = self.start > 0
         self.behind = False
         self.cwd = None
         self.last_notice = None
@@ -599,8 +696,10 @@ class Reader:
         self.codex_legacy = False
         self.packed_read = False
         self.summary_stamp = None
+        self._waterfall_cache = None
         self.summary = run_subagents.Summary()
         self.mcp_calls = {}
+        self.handoffs = {}
         self.unreadable = 0
 
     @property
@@ -640,11 +739,14 @@ class Reader:
         seen = int(rev)
         return False, [dict(item) for item in self.items if item["rev"] > seen]
 
-    def poll(self):
+    def poll(self, budget=...):
         """Parse whatever the agent appended since the last poll."""
+        if budget is ...:
+            budget = READ_BUDGET
         packed = str(self.path).endswith(".gz")
         try:
-            if self.summary_only and self.summary_stamp is not None and not self.behind:
+            if ((self.summary_only or self.waterfall_only)
+                    and self.summary_stamp is not None and not self.behind):
                 if self.summary_stamp == self._file_stamp(os.stat(self.path)):
                     return True
             with open(self.path, "rb") as raw:
@@ -659,15 +761,21 @@ class Reader:
                 # A gzipped copy's size on disk is not the offset's scale.
                 size = None if packed else stat.st_size
                 if identity != self.identity or (size is not None and size < self.offset):
+                    if (self.harness == "gemini" and self.items and not self.summary_only
+                            and not self.waterfall_only and not self.text_only and self.start == 0
+                            and self._poll_gemini_incremental()):
+                        return True
                     self._reset(identity)
                 stream.seek(self.offset)
-                remaining = READ_BUDGET
-                while remaining > 0:
+                remaining = budget if budget is not None else 0
+                last_skipped = None
+                while budget is None or remaining > 0:
                     self.record_offset = stream.tell()
                     line = stream.readline(LINE_LIMIT)
                     if not line:
                         break
-                    remaining -= len(line)
+                    if budget is not None:
+                        remaining -= len(line)
                     if not line.endswith(b"\n"):
                         if len(line) >= LINE_LIMIT or self.discard_line:
                             self.discard_line = True
@@ -685,12 +793,38 @@ class Reader:
                     if (self.text_only and self.harness != "codex" and NO_MESSAGE.search(line)
                             and b'"role":"assistant"' not in line):
                         continue
+                    if self.harness != "codex":
+                        skip_match = CLAUDE_SKIP_RECORD.match(line)
+                        if skip_match and (skip_match.group(1) != b"progress" or b'"agent_progress"' not in line):
+                            if b'"timestamp"' in line:
+                                last_skipped = line
+                            continue
+                    if self.summary_only:
+                        if self.harness == "codex":
+                            if CODEX_RESPONSE_ITEM.match(line) or not CODEX_SUMMARY_KEEP.search(line):
+                                if b'"timestamp"' in line:
+                                    last_skipped = line
+                                continue
+                        elif (self.harness == "claude" and not self.summary.calls and not self.summary.sends
+                              and CLAUDE_TOOL_RESULT_BYTES.search(line)
+                              and not CLAUDE_ASSISTANT_ROLE_BYTES.search(line)
+                              and b"<task-notification>" not in line and b"Set effort level" not in line):
+                            if b'"timestamp"' in line:
+                                last_skipped = line
+                            continue
+                    elif self.waterfall_only and self.harness == "codex":
+                        if not self.codex_legacy and (
+                                CODEX_RESPONSE_ITEM.match(line) or not CODEX_WATERFALL_KEEP.search(line)):
+                            if b'"timestamp"' in line:
+                                last_skipped = line
+                            continue
                     try:
                         record = json.loads(line)
                     except (ValueError, UnicodeDecodeError):
                         continue
                     if isinstance(record, dict):
                         try:
+                            last_skipped = None
                             if not self.text_only:
                                 self.summary.feed(self.harness, record)
                             if self.summary_only:
@@ -702,12 +836,19 @@ class Reader:
                                 self._claude_advisor()
                         except Exception:  # noqa: BLE001 - a record shaped in a way the reader does not know
                             self._unreadable(record)
+                if last_skipped is not None:
+                    match = TIMESTAMP_BYTES.search(last_skipped)
+                    if match:
+                        try:
+                            self.summary.updated = match.group(1).decode("utf-8")
+                        except UnicodeDecodeError:
+                            pass
                 # Only a spent budget means more is waiting. A half-written last
                 # record is the agent mid-append, or a crash that left it so.
-                self.behind = remaining <= 0 and (
+                self.behind = budget is not None and remaining <= 0 and (
                     self.offset < size if size is not None else bool(stream.peek(1)))
                 self.packed_read = packed and not self.behind
-                if self.summary_only:
+                if self.summary_only or self.waterfall_only:
                     self.summary_stamp = self._file_stamp(stat)
         except (OSError, EOFError):
             return False
@@ -716,6 +857,48 @@ class Reader:
     @staticmethod
     def _file_stamp(stat):
         return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+    def _poll_gemini_incremental(self):
+        """Re-parse a replaced Gemini transcript without dropping ``epoch``
+        when the existing item ids still match at the prefix, so active chats
+        stream only changed or appended items."""
+        fresh = Reader(self.harness, self.path)
+        if not fresh.poll(budget=None):
+            return False
+        if len(fresh.items) < len(self.items):
+            return False
+        if not all(fresh.items[i]["id"] == self.items[i]["id"] for i in range(len(self.items))):
+            return False
+        for item in fresh.items:
+            old = self.index.get(item["id"])
+            if old is not None:
+                old_cmp = {k: v for k, v in old.items() if k != "rev"}
+                new_cmp = {k: v for k, v in item.items() if k != "rev"}
+                item["rev"] = old["rev"] if old_cmp == new_cmp else self._bump()
+            else:
+                item["rev"] = self._bump()
+        self.identity = fresh.identity
+        self.offset = fresh.offset
+        self.behind = fresh.behind
+        self.packed_read = fresh.packed_read
+        self.cwd = fresh.cwd
+        self.last_notice = fresh.last_notice
+        self.pending_bash = fresh.pending_bash
+        self.last_turn_start = fresh.last_turn_start
+        self.claude_enqueued = fresh.claude_enqueued
+        self.codex_legacy = fresh.codex_legacy
+        self.summary_stamp = fresh.summary_stamp
+        self._waterfall_cache = fresh._waterfall_cache
+        self.summary = fresh.summary
+        self.mcp_calls = fresh.mcp_calls
+        self.handoffs = fresh.handoffs
+        self.unreadable = fresh.unreadable
+        self.image_records = fresh.image_records
+        self.record_offset = fresh.record_offset
+        self.discard_line = fresh.discard_line
+        self.items = fresh.items
+        self.index = fresh.index
+        return True
 
     def _unreadable(self, record):
         """Skip a record this reader cannot parse, which usually means the
@@ -766,10 +949,37 @@ class Reader:
         uid = record.get("uuid") or secrets.token_hex(6)
         blocks = message.get("content")
         if record.get("isApiErrorMessage"):
-            self._add({"id": uid, "kind": "notice", "tone": "error", "at": at,
-                       "text": clip(_flatten(blocks) or "The model request failed", 600)})
+            if not self.waterfall_only:
+                self._add({"id": uid, "kind": "notice", "tone": "error", "at": at,
+                           "text": clip(_flatten(blocks) or "The model request failed", 600)})
             return
         if not isinstance(blocks, list):
+            return
+        if self.waterfall_only:
+            for position, block in enumerate(blocks):
+                if not isinstance(block, dict):
+                    continue
+                block_id = "%s:%d" % (uid, position)
+                block_type = block.get("type")
+                if block_type == "text":
+                    text = (block.get("text") or "").strip()
+                    if text and text != "(no content)":
+                        self._add({"id": block_id, "kind": "assistant", "at": at})
+                elif block_type in ("thinking", "redacted_thinking"):
+                    self._add({"id": block_id, "kind": "thinking", "at": at})
+                elif block_type in ("tool_use", "server_tool_use") and block.get("id"):
+                    name = block.get("name") or "tool"
+                    if name == "advisor" and self.summary.advisor.canonical(block["id"]) != block["id"]:
+                        # Claude Code dropped an ask and made it again: one step.
+                        continue
+                    category, title, _detail, extra = describe_claude_tool(
+                        name, block.get("input"), self.cwd, light=True)
+                    item = {"id": "tool:" + block["id"], "kind": "tool", "at": at,
+                            "name": name, "category": category, "title": title,
+                            "status": "running"}
+                    if extra.get("description"):
+                        item["description"] = extra["description"]
+                    self._add(item)
             return
         for position, block in enumerate(blocks):
             if not isinstance(block, dict):
@@ -1070,6 +1280,15 @@ class Reader:
         item = self.index.get("tool:" + str(block.get("tool_use_id")))
         if item is None:
             return
+        if self.waterfall_only:
+            status = "done"
+            if block.get("is_error"):
+                text = _flatten(block.get("content")).strip()
+                status = "declined" if text.startswith(DECLINED) else "error"
+            if isinstance(result, dict) and result.get("interrupted"):
+                status = "interrupted"
+            self._touch(item, status=status, endedAt=at)
+            return
         text = _flatten(block.get("content")).strip()
         changes = {"status": "done", "endedAt": at}
         if block.get("is_error"):
@@ -1103,6 +1322,13 @@ class Reader:
         elif category == "todo":
             if changes["status"] != "done":
                 changes["output"] = clip(text, OUTPUT_LIMIT)
+        elif category == "handoff":
+            task = next(iter(_task_records(text)), None)
+            if task:
+                changes["handoff"] = handoff_task(item.get("handoff") or {}, task)
+                self.handoffs[task["taskId"]] = item
+            elif changes["status"] != "done":
+                changes["output"] = clip(text, OUTPUT_LIMIT)
         else:
             if isinstance(result, dict) and isinstance(result.get("stdout"), str):
                 stdout, stderr = result.get("stdout") or "", result.get("stderr") or ""
@@ -1112,11 +1338,32 @@ class Reader:
         if images:
             changes["images"] = images
         self._touch(item, **changes)
+        if orchestrator_tool(item.get("name") or "") not in (None, DELEGATE):
+            self._follow_handoffs(text)
+
+    def _follow_handoffs(self, text):
+        """Move each hand-off badge on to the state a later task_status or
+        wait answer reports for its task."""
+        for task in _task_records(text):
+            item = self.handoffs.get(task["taskId"])
+            if item is not None and task.get("state") != item.get("handoff", {}).get("state"):
+                self._touch(item, handoff=handoff_task(item.get("handoff") or {}, task))
 
     def _claude_system(self, record):
         subtype = record.get("subtype")
         at = record.get("timestamp")
         uid = record.get("uuid") or secrets.token_hex(6)
+        if self.waterfall_only:
+            if subtype == "turn_duration":
+                item = {"id": uid, "kind": "turn-end", "at": at}
+                if isinstance(record.get("durationMs"), (int, float)):
+                    item["durationMs"] = int(record["durationMs"])
+                self._add(item)
+            elif subtype == "scheduled_task_fire":
+                self._turn_notice(uid, at, record.get("content") or "Scheduled task fired")
+            elif subtype == "compact_boundary":
+                self._add({"id": uid, "kind": "compaction", "at": at})
+            return
         if subtype == "turn_duration":
             item = {"id": uid, "kind": "turn-end", "at": at}
             if isinstance(record.get("durationMs"), (int, float)):
@@ -1159,7 +1406,7 @@ class Reader:
         # Codex 0.150) only have the raw calls, announced by legacy
         # user_message events, so those are read only after one of them.
         if kind == "response_item":
-            if payload.get("type") in ("custom_tool_call_output", "function_call_output") \
+            if not self.waterfall_only and payload.get("type") in ("custom_tool_call_output", "function_call_output") \
                     and not self.text_only:
                 images = self._record_images(record)
                 if images:
@@ -1210,11 +1457,15 @@ class Reader:
                 item["durationMs"] = int(payload["duration_ms"])
             self._add(item)
         elif event == "context_compacted":
-            self._add({"id": "compacted:%s:%s" % (at, self.rev), "kind": "compaction",
-                       "at": at, "text": "Conversation compacted"})
+            if self.waterfall_only:
+                self._add({"id": "compacted:%s:%s" % (at, self.rev), "kind": "compaction", "at": at})
+            else:
+                self._add({"id": "compacted:%s:%s" % (at, self.rev), "kind": "compaction",
+                           "at": at, "text": "Conversation compacted"})
         elif event in ("error", "stream_error"):
-            self._add({"id": "error:%s:%s" % (at, self.rev), "kind": "notice", "tone": "error",
-                       "at": at, "text": clip(payload.get("message") or "Codex reported an error", 600)})
+            if not self.waterfall_only:
+                self._add({"id": "error:%s:%s" % (at, self.rev), "kind": "notice", "tone": "error",
+                           "at": at, "text": clip(payload.get("message") or "Codex reported an error", 600)})
         elif event in ("item_started", "item_completed") and isinstance(payload.get("item"), dict):
             self._codex_item(payload["item"], at, event == "item_completed")
 
@@ -1239,6 +1490,14 @@ class Reader:
                 command, text = match.group(1), match.group(2) or ""
             self._user_prompt(uid, at, text, command, 0, None)
         elif item_type == "AgentMessage":
+            if self.waterfall_only:
+                has_text = any(isinstance(part, dict) and (part.get("text") or "").strip()
+                               for part in item.get("content") or [])
+                has_questions = any(isinstance(q, dict) and isinstance(q.get("title"), str)
+                                    for q in item.get("questions") or [])
+                if has_text or has_questions:
+                    self._add({"id": uid, "kind": "assistant", "at": at})
+                return
             text = "\n".join(part.get("text") or "" for part in item.get("content") or []
                              if isinstance(part, dict)).strip()
             questions = [{"title": clip(q["title"], 2000),
@@ -1253,15 +1512,33 @@ class Reader:
         elif self.text_only:
             return
         elif item_type == "Reasoning":
+            if self.waterfall_only:
+                self._add({"id": uid, "kind": "thinking", "at": at})
+                return
             text = "\n\n".join(part for part in item.get("summary_text") or []
                                if isinstance(part, str)).strip()
             self._add({"id": uid, "kind": "thinking", "at": at, "text": clip(text, DETAIL_LIMIT)})
         elif item_type == "ContextCompaction":
+            if self.waterfall_only:
+                self._add({"id": uid, "kind": "compaction", "at": at})
+                return
             # Codex 0.169 writes this item where older releases wrote a context_compacted event.
             self._add({"id": uid, "kind": "compaction", "at": at, "text": "Conversation compacted"})
         elif item_type == "CommandExecution":
             self._add(self._codex_command(item, uid, at, completed))
         elif item_type == "FileChange":
+            if self.waterfall_only:
+                changes = item.get("changes") or {}
+                if len(changes) == 1:
+                    path, change = next(iter(changes.items()))
+                    target = (change.get("move_path") if isinstance(change, dict) else None) or path
+                    title = display_path(target, self.cwd)
+                else:
+                    title = "%d files" % len(changes)
+                self._add({"id": uid, "kind": "tool", "at": at, "name": "FileChange",
+                           "category": "edit", "title": title,
+                           "status": self._codex_status(item, completed)})
+                return
             files, diffs = [], []
             for path, change in (item.get("changes") or {}).items():
                 change = change if isinstance(change, dict) else {}
@@ -1285,9 +1562,39 @@ class Reader:
             if entry["status"] != "done":
                 entry["output"] = clip(((item.get("stderr") or "") + (item.get("stdout") or "")).strip(), OUTPUT_LIMIT)
             self._add(entry)
-        elif item_type == "McpToolCall":
+        elif item_type == "McpToolCall" and item.get("server") == ORCHESTRATOR and item.get("tool") == DELEGATE:
+            if self.waterfall_only:
+                handoff = handoff_request(item.get("arguments"))
+                self._add({"id": uid, "kind": "tool", "at": at, "name": "mcp", "category": "handoff",
+                           "title": clip(handoff.get("title") or handoff["role"], 240),
+                           "status": self._codex_status(item, completed)})
+                return
             result = item.get("result")
             output = _flatten(result.get("content")) if isinstance(result, dict) else ""
+            handoff = handoff_request(item.get("arguments"))
+            task = next(iter(_task_records(output)), None)
+            entry = {"id": uid, "kind": "tool", "at": at, "name": "mcp", "category": "handoff",
+                     "title": clip(handoff.get("title") or handoff["role"], 240),
+                     "status": self._codex_status(item, completed),
+                     "handoff": handoff_task(handoff, task) if task else handoff}
+            arguments = item.get("arguments")
+            if isinstance(arguments, dict) and isinstance(arguments.get("task"), str):
+                entry["detail"] = clip(arguments["task"], DETAIL_LIMIT)
+            if not task and entry["status"] != "done":
+                entry["output"] = clip(output, OUTPUT_LIMIT)
+            self._add(entry)
+            if task:
+                self.handoffs[task["taskId"]] = self.index.get(uid) or entry
+        elif item_type == "McpToolCall":
+            if self.waterfall_only:
+                self._add({"id": uid, "kind": "tool", "at": at, "name": "mcp", "category": "mcp",
+                           "title": "%s · %s" % (item.get("server") or "mcp", item.get("tool") or "tool"),
+                           "status": self._codex_status(item, completed)})
+                return
+            result = item.get("result")
+            output = _flatten(result.get("content")) if isinstance(result, dict) else ""
+            if item.get("server") == ORCHESTRATOR and output:
+                self._follow_handoffs(output)
             entry = {"id": uid, "kind": "tool", "at": at, "name": "mcp",
                      "category": "mcp",
                      "title": "%s · %s" % (item.get("server") or "mcp", item.get("tool") or "tool"),
@@ -1414,6 +1721,9 @@ class Reader:
                               for part in parsed)
         elif parsed and all(part.get("type") in ("search", "list_files") for part in parsed):
             category = "search"
+        if self.waterfall_only:
+            return {"id": uid, "kind": "tool", "at": at, "name": "exec", "category": category,
+                    "title": clip(title, 400), "status": self._codex_status(item, completed)}
         output = item.get("aggregated_output")
         if not isinstance(output, str):
             stdout, stderr = item.get("stdout") or "", item.get("stderr") or ""
@@ -1644,12 +1954,12 @@ def locate(harness, owner, retry_seconds=None):
     return path
 
 
-def _cached_reader(cache, limit, harness, path, summary_only):
+def _cached_reader(cache, limit, harness, path, summary_only=False, waterfall_only=False):
     key = (harness, str(path))
     with _readers_lock:
         reader = cache.get(key)
         if reader is None:
-            reader = cache[key] = Reader(harness, path, summary_only)
+            reader = cache[key] = Reader(harness, path, summary_only, waterfall_only=waterfall_only)
         cache.move_to_end(key)
         while len(cache) > limit:
             cache.popitem(last=False)
@@ -1658,6 +1968,81 @@ def _cached_reader(cache, limit, harness, path, summary_only):
 
 def _reader(harness, path):
     return _cached_reader(_readers, READERS_MAX, harness, path, False)
+
+
+def waterfall_reader(harness, path):
+    """The reader for a run's waterfall: lean items and its own cache slot so
+    reading a long run does not contend with Chat's reader."""
+    return _cached_reader(_waterfall_readers, WATERFALL_READERS_MAX, harness, path, waterfall_only=True)
+
+
+def _unread(reader, path):
+    """Bytes of ``path`` that ``reader`` has still to read."""
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return 0
+    # A reader that has not read yet starts where it was made to.
+    same = reader.identity in (None, (stat.st_dev, stat.st_ino))
+    return stat.st_size - (reader.offset if same else 0)
+
+
+def _tail_reader(harness, path, create):
+    """The reader of the end of ``path``'s log, made when ``create``."""
+    key = (harness, str(path))
+    with _readers_lock:
+        tail = _tail_readers.get(key)
+        if tail is None and create:
+            try:
+                size = os.stat(path).st_size
+            except OSError:
+                return None
+            tail = _tail_readers[key] = Reader(harness, path, start=max(0, size - TAIL_BYTES))
+        if tail is not None:
+            _tail_readers.move_to_end(key)
+            while len(_tail_readers) > READERS_MAX:
+                _tail_readers.popitem(last=False)
+        return tail
+
+
+def _drop_tail_reader(harness, path):
+    with _readers_lock:
+        _tail_readers.pop((harness, str(path)), None)
+
+
+def _session_page(harness, path, cursor, tail_first):
+    """(reader, reset, items, tail) a chat request holding ``cursor`` gets from
+    one transcript; call with ``reader.lock`` of ``_reader(harness, path)`` held.
+
+    With ``tail_first``, a Claude or Codex log too long to read in one request answers
+    from its last few minutes (``tail``) until the whole log is read, so a long
+    chat opens at once instead of drawing itself again after every read. Each
+    later request reads one more part of the whole log, and the request after
+    the last part gets every item at once."""
+    reader = _reader(harness, path)
+    if (tail_first and harness in harnesses.CORE_AGENTS and not str(path).endswith(".gz")
+            and _unread(reader, path) > READ_BUDGET):
+        tail = _tail_reader(harness, path, create=True)
+        showing_tail = tail is not None and (cursor or "").partition(":")[0] == tail.epoch
+        if tail is not None and not showing_tail and _unread(tail, path) > TAIL_BYTES:
+            # Left from a visit long ago: its end is no longer the log's end.
+            _drop_tail_reader(harness, path)
+            tail = _tail_reader(harness, path, create=True)
+        if tail is not None:
+            # A client already showing the end has the whole log read next;
+            # a client opening the chat gets the end before any of it.
+            if showing_tail:
+                reader.poll()
+            if reader.behind or reader.offset == 0:
+                with tail.lock:
+                    tail.poll()
+                    reset, items = tail.since(cursor)
+                    return tail, reset, items, True
+    reader.poll()
+    if not reader.behind:
+        _drop_tail_reader(harness, path)
+    reset, items = reader.since(cursor)
+    return reader, reset, items, False
 
 
 def summary_reader(harness, path):
@@ -1755,6 +2140,23 @@ def session_transcript(meta):
     harness = harness_of(meta)
     if harness not in harnesses.CORE_AGENTS:
         return harness, _harness_transcript(meta)
+    owner = _owner(harness, meta) if harness else None
+    return harness, ((locate(harness, owner) or saved_conversation(meta)) if owner else None)
+
+
+def session_transcript_path(meta):
+    """Read-only counterpart to ``session_transcript``: returns an existing
+    non-empty transcript path without triggering harness transcript sync."""
+    harness = harness_of(meta)
+    if harness not in harnesses.CORE_AGENTS:
+        run_dir = _run_dir(meta)
+        if run_dir is None or harness is None:
+            return harness, None
+        path = Path(headless_session.harness_transcript(run_dir, harness))
+        try:
+            return harness, (path if path.is_file() and path.stat().st_size else None)
+        except OSError:
+            return harness, None
     owner = _owner(harness, meta) if harness else None
     return harness, ((locate(harness, owner) or saved_conversation(meta)) if owner else None)
 
@@ -1937,13 +2339,15 @@ def _history_items(meta, superseded, current_path=None, harness_run_dir=None):
     return items
 
 
-def timeline(meta, cursor=None, harness_run_dir=None):
+def timeline(meta, cursor=None, harness_run_dir=None, tail_first=False):
     """The chat payload for one run's session: the items ``cursor`` lacks.
 
     ``state`` says why a payload carries no items: ``waiting`` before the
     agent's hook has recorded its session, ``missing`` when the recorded
     session left no transcript on this machine. ``harness_run_dir`` reads a
-    harness package's turns from that folder instead of the run's."""
+    harness package's turns from that folder instead of the run's.
+    ``tail_first`` lets a long log answer from its end first: see
+    ``_session_page``. A payload marked ``tail`` holds only that end."""
     harness = harness_of(meta)
     effort = _effort(meta)
     if harness is None:
@@ -1965,13 +2369,12 @@ def timeline(meta, cursor=None, harness_run_dir=None):
         if path is None:
             return {"supported": True, "harness": harness, "state": "missing",
                     "items": [], "cursor": None, "reset": True, "effort": effort}
-        reader = _reader(harness, path)
-        with reader.lock:
-            reader.poll()
-            reset, items = reader.since(cursor)
+        with _reader(harness, path).lock:
+            reader, reset, items, tail = _session_page(harness, path, cursor, tail_first)
             return {"supported": True, "harness": harness, "state": "ready",
                     "items": items, "cursor": reader.cursor, "reset": reset,
-                    "more": reader.behind, "subagents": _subagents(meta, harness, path, reader),
+                    "more": tail or reader.behind, "tail": tail,
+                    "subagents": _subagents(meta, harness, path, reader),
                     "model": reader.summary.model, "effort": _effort(meta, reader)}
     history_key = "h%d:%s" % (len(superseded), superseded[-1].get("token") or len(superseded))
     if waiting or path is None:
@@ -1985,14 +2388,17 @@ def timeline(meta, cursor=None, harness_run_dir=None):
                     "items": prior_items, "cursor": wait_cursor, "reset": True, "effort": effort}
         return {"supported": True, "harness": harness, "state": "waiting" if waiting else "missing",
                 "items": [], "cursor": None, "reset": True, "effort": effort}
-    reader = _reader(harness, path)
     req_history, sep, req_cursor = (cursor or "").partition("|")
     same_history = bool(sep and req_history == history_key)
-    with reader.lock:
-        reader.poll()
-        reset, current_items = reader.since(req_cursor if same_history else None)
+    with _reader(harness, path).lock:
+        reader, reset, current_items, tail = _session_page(
+            harness, path, req_cursor if same_history else None, tail_first)
         combined_cursor = "%s|%s" % (history_key, reader.cursor)
-        if reset or not same_history:
+        if tail:
+            # The end comes first; the runs before it come with the whole log.
+            out_items = current_items
+            reset = reset or not same_history
+        elif reset or not same_history:
             prior_items = _history_items(meta, superseded, current_path=path, harness_run_dir=harness_run_dir)
             out_items = prior_items + current_items
             reset = True
@@ -2000,7 +2406,7 @@ def timeline(meta, cursor=None, harness_run_dir=None):
             out_items = current_items
         return {"supported": True, "harness": harness, "state": "ready",
                 "items": out_items, "cursor": combined_cursor, "reset": reset,
-                "more": reader.behind, "subagents": _subagents(meta, harness, path, reader),
+                "more": tail or reader.behind, "tail": tail, "subagents": _subagents(meta, harness, path, reader),
                 "model": reader.summary.model, "effort": _effort(meta, reader)}
 
 
@@ -2070,6 +2476,53 @@ def crew(meta, billed=None):
                 "advisor": advisor.snapshot(active=_active(meta)) if advisor else None, "more": reader.behind}
 
 
+def _waterfall_cache_key(cache_tag, reader, main, live, now, subagents, billed, workers):
+    active_worker = any(w.get("state") in ("queued", "launching", "running", "waiting") for w in workers)
+    now_bucket = round(now, 1) if (now is not None and (live or active_worker)) else None
+    subagents_sig = tuple(
+        (
+            row.get("id"), row.get("kind"), row.get("name"), row.get("role"),
+            row.get("model"), row.get("effort"), row.get("status"),
+            row.get("startedAt"), row.get("endedAt"), row.get("updatedAt"),
+            row.get("durationMs"), row.get("tokens"),
+            len(calls), calls[-1][0] if calls else None,
+            calls[-1][1].get("model") if calls else None,
+        )
+        for row in subagents
+        for calls in (billed.get(row.get("id"), ()),)
+    )
+    workers_sig = tuple(
+        (
+            w.get("taskId"), w.get("state"), w.get("updatedAt"), w.get("createdAt"),
+            w.get("childRunId"), w.get("live"), w.get("title"), w.get("text"),
+            w.get("role"), w.get("agent"), w.get("model"), w.get("effort"), w.get("error"),
+            (u.get("model"), u.get("effort"), u.get("updatedAt"), u.get("more"),
+             len(u.get("calls") or ()), u.get("stamp")) if u else None,
+        )
+        for w in workers
+        for u in (w.get("usage"),)
+    )
+    return (
+        cache_tag,
+        reader.epoch, reader.rev, reader.offset, len(reader.summary.ledger), reader.summary.tokens,
+        main["model"], main["effort"], bool(live), now_bucket,
+        subagents_sig, workers_sig,
+    )
+
+
+def _waterfall_build_tag(build):
+    closure = tuple(id(cell.cell_contents) for cell in (getattr(build, "__closure__", None) or ()))
+    globs = getattr(build, "__globals__", None) or {}
+    rw = globs.get("run_waterfall") or sys.modules.get("run_waterfall")
+    mp = globs.get("model_prices") or sys.modules.get("model_prices")
+    return (
+        getattr(build, "__code__", build),
+        closure,
+        getattr(rw, "build", None),
+        getattr(mp, "model_cost", None),
+    )
+
+
 def waterfall(meta, build, live=False, now=None, workers=()):
     """Run Control's waterfall for a run's own conversation: ``build`` (a
     run_waterfall.build with its price bound) over the chat items and model
@@ -2079,20 +2532,27 @@ def waterfall(meta, build, live=False, now=None, workers=()):
     harness, path = session_transcript(meta)
     if path is None:
         return None, False
-    reader = _reader(harness, path)
+    reader = waterfall_reader(harness, path)
     with reader.lock:
-        reader.poll()
+        reader.poll(budget=None)
         billed = {}
         subagents = run_subagents.snapshot(
-            harness, path, reader.summary, summary_reader, locate, active=live, billed=billed)
+            harness, path, reader.summary, summary_reader, locate,
+            active=live, billed=billed, read_all=True)
         main_model = reader.summary.model
         if harness == "gemini":
             gt = run_subagents._gemini_transcript()
             if gt is not None:
                 main_model = gt.orchestrator_model(main_model) or main_model
         main = {"model": main_model, "effort": _effort(meta, reader)["level"]}
-        return build([dict(item) for item in reader.items], reader.summary.calls_billed(),
-                     subagents, billed, live=live, now=now, workers=workers, main=main), reader.behind
+        cache_key = _waterfall_cache_key(
+            _waterfall_build_tag(build), reader, main, live, now, subagents, billed, workers)
+        if reader._waterfall_cache is not None and reader._waterfall_cache[0] == cache_key:
+            return reader._waterfall_cache[1], reader.behind
+        payload = build(reader.items, reader.summary.calls_billed(),
+                        subagents, billed, live=live, now=now, workers=workers, main=main)
+        reader._waterfall_cache = (cache_key, payload)
+        return payload, reader.behind
 
 
 def worker_usage(meta):
@@ -2105,9 +2565,11 @@ def worker_usage(meta):
         return None
     reader = summary_reader(harness, path)
     with reader.lock:
-        reader.poll()
+        reader.poll(budget=None)
         billed = {}
-        run_subagents.snapshot(harness, path, reader.summary, summary_reader, locate, active=False, billed=billed)
+        run_subagents.snapshot(
+            harness, path, reader.summary, summary_reader, locate,
+            active=False, billed=billed, read_all=True)
         calls, seen = [], set()
         for key, entry in [*reader.summary.calls_billed(), *(call for rows in billed.values() for call in rows)]:
             # A message a subagent shares with its parent is billed once.
@@ -2115,7 +2577,8 @@ def worker_usage(meta):
                 seen.add(key)
                 calls.append((key, entry))
         return {"model": reader.summary.model, "effort": _effort(meta, reader)["level"],
-                "updatedAt": reader.summary.updated, "calls": calls, "more": reader.behind}
+                "updatedAt": reader.summary.updated, "calls": calls, "more": reader.behind,
+                "stamp": reader.summary_stamp}
 
 
 def mcp_calls(meta, server):
@@ -2200,7 +2663,11 @@ def _read_transcript_image(harness, path, key):
         reader.poll()
         position = reader.image_records.get(key)
         if position is None:
-            return None
+            # An image the chat showed while it held only the log's end.
+            tail = _tail_reader(harness, path, create=False)
+            position = tail.image_records.get(key) if tail is not None else None
+            if position is None:
+                return None
         offset, wanted = position
         try:
             with _open_transcript(path) as stream:

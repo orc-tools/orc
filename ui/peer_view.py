@@ -4,7 +4,7 @@ Each linked laptop gets a loopback-only listener that forwards every request
 through the link to that laptop's own Orc, rewriting Host and Origin so that
 Orc treats the page as its own. While that laptop sleeps the listener answers
 with this laptop's own page and code and the last data it saw, read-only, and
-holds messages, question answers, new runs and messages to its assistant in a
+holds messages, question answers and new runs in a
 queue that replays when the laptop is back.
 
 `/api/link/` stays on this laptop: it describes the links from the viewer's
@@ -30,7 +30,7 @@ import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 import peer_link
 import runs_delta
@@ -50,12 +50,11 @@ STATIC = re.compile(r"^/(?:js|dist|vendor|theme-kit|assets|fonts|pwa)/|^/[\w.-]+
 # names them comes from here too. Only data comes from the saved copy.
 OWN_CODE_OFFLINE = re.compile(STATIC.pattern + r"|^/app-plugin-assets/|^/api/app-plugins$"
                               r"|^/(?:sounds|gallery-backdrops)/")
-NEVER_CACHE = re.compile(r"^/api/(?:link|events|live-events|lan|tailscale)\b|/terminal\b")
+NEVER_CACHE = re.compile(r"^/api/(?:link|events|live-events|lan|tailscale)\b|/terminal\b|^/api/runs/[^/]+/streams/")
 QUEUEABLE = (
     (re.compile(r"^/runs/([^/]+)/chat-send$"), "orc", "Message to %s"),
     (re.compile(r"^/runs/([^/]+)/answer-question$"), "orc", "Answer for %s"),
     (re.compile(r"^/api/new-conversation$"), "orc", "New run"),
-    (re.compile(r"^/api/orchestrator/send$"), "assistant", "Message to its assistant"),
 )
 TEXT_KEYS = ("text", "prompt")
 # Each fresh tunnel costs a TCP, TLS and CONNECT round trip before the request,
@@ -74,6 +73,11 @@ LINKED_HEADER = "X-Orc-Via-Link"
 # reaches a linked one without that laptop's terminals or settings. It can
 # only take rights away, so it needs no proof.
 PHONE_HEADER = "X-Orc-Via-Phone"
+PHONE_QA_APP = ("This run is on a linked laptop, and its app is on that laptop's localhost. "
+                "Open QA from that laptop's own phone address.")
+
+
+QA_PAGE = re.compile(r"/qa/[A-Za-z0-9][A-Za-z0-9_.-]*")
 
 
 def _mark_view(page):
@@ -217,7 +221,7 @@ class Queue:
         sent = 0
         with self._lock:
             for item in self.items():
-                if item["state"] != "waiting":
+                if item["state"] != "waiting" or not self.match(item["method"], item["path"]):
                     continue
                 try:
                     status, data = send(item["method"], item["path"], item["body"])
@@ -240,7 +244,7 @@ class Queue:
     def public(self):
         return [{key: item.get(key) for key in ("id", "label", "target", "path", "createdAt", "state", "error")}
                 | {"text": next((item["body"][k] for k in TEXT_KEYS if isinstance(item["body"].get(k), str)), None)}
-                for item in self.items()]
+                for item in self.items() if self.match(item["method"], item["path"])]
 
 
 def _unused(sock):
@@ -704,7 +708,9 @@ class _ViewHandler(BaseHTTPRequestHandler):
             return self._json(exc.status, {"error": str(exc)})
         if path == "/api/link" or path.startswith("/api/link/"):
             return self._relay_local(body, view=True)
-        transform = _mark_view if path == "/" and self.command == "GET" else None
+        # The QA window reads the mark too: it reaches the app it tests
+        # through the link, not this laptop's own localhost.
+        transform = _mark_view if self.command == "GET" and (path == "/" or QA_PAGE.fullmatch(path)) else None
         if self.command == "GET" and STATIC.match(path) and self.view.same_version():
             return self._relay_local(body)
         if self._loads_code(path) and self._page_code() == "here":
@@ -721,6 +727,9 @@ class _ViewHandler(BaseHTTPRequestHandler):
         preview = re.fullmatch(r"/runs/([^/]+)/preview", path)
         if preview and self.command == "GET":
             return self._preview(preview[1])
+        qa_app = re.fullmatch(r"/runs/([^/]+)/qa-app", path)
+        if qa_app and self.command == "GET":
+            return self._qa_app(qa_app[1])
         if self.headers.get("Upgrade", "").lower() == "websocket":
             return self._upgrade(body)
         peer = self.view.link.peer()
@@ -889,17 +898,40 @@ class _ViewHandler(BaseHTTPRequestHandler):
         self.close_connection = True
         peer_link.pipe(self.connection, upstream)
 
+    def _tunnelled(self, peer_path, missing):
+        """(target, local port) for a port the other laptop shares at
+        `peer_path`, or None once an error has been answered."""
+        try:
+            status, target = self.view.link.orc_request("GET", peer_path)
+        except peer_link.LinkError as exc:
+            self._json(503, {"error": str(exc), "offline": True})
+            return None
+        if status != 200 or not isinstance(target.get("port"), int):
+            self._json(status if status >= 400 else 409, {"error": target.get("error") or missing})
+            return None
+        return target, self.view.forwards.local_port(target["port"])
+
+    def _qa_app(self, run_id):
+        """GET /runs/<id>/qa-app?url=: where this laptop reaches an app the
+        run's QA window shows, as {"url"}, through its own tunnelled port.
+        That port is on this laptop's loopback, so a phone can't use it."""
+        if self.headers.get(PHONE_HEADER):
+            return self._json(409, {"error": PHONE_QA_APP})
+        url = (parse_qs(urlsplit(self.path).query).get("url") or [""])[0]
+        found = self._tunnelled("/api/link/qa-target/%s?url=%s" % (quote(run_id, safe=""), quote(url, safe="")),
+                                "That app isn't running for this run's QA.")
+        if found:
+            target, local = found
+            scheme = "https" if target.get("scheme") == "https" else "http"
+            self._json(200, {"url": "%s://127.0.0.1:%d%s" % (scheme, local, target.get("path") or "/")})
+
     def _preview(self, run_id):
         """Open a run's worktree app through its own tunnelled port."""
         query = parse_qs(urlsplit(self.path).query)
-        try:
-            status, target = self.view.link.orc_request(
-                "GET", "/api/link/worktree-target/%s" % run_id)
-        except peer_link.LinkError as exc:
-            return self._json(503, {"error": str(exc), "offline": True})
-        if status != 200 or not isinstance(target.get("port"), int):
-            return self._json(status if status >= 400 else 409, {"error": target.get("error") or "This run has no worktree app."})
-        local = self.view.forwards.local_port(target["port"])
+        found = self._tunnelled("/api/link/worktree-target/%s" % run_id, "This run has no worktree app.")
+        if not found:
+            return
+        target, local = found
         path = (query.get("path") or [target.get("path") or "/"])[0]
         if not path.startswith("/"):
             path = "/" + path

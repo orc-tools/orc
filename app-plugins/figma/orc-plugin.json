@@ -1,0 +1,15 @@
+{
+  "apiVersion": 3,
+  "id": "figma",
+  "name": "Figma",
+  "version": "1.0.0",
+  "description": "When a run links a Figma frame, its agent reads the design and its open comments, Chat shows them above the chat box, and before Ship the built screen is measured against the frame to the pixel and each comment is answered.",
+  "icon": "icon.png",
+  "onByDefault": true,
+  "contributes": {
+    "frontend": "frontend.js",
+    "backend": "backend.py",
+    "commands": {"orc-figma": "orc-figma"},
+    "skills": ["skills/figma"]
+  }
+}

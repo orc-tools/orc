@@ -532,11 +532,13 @@ export function mountGreg({ runId, root, pane, where, native, post, announce, es
   // step's toolbar stays clear, as his top corners keep it clear.
   function room() {
     if (getComputedStyle(button).position === 'fixed') {
-      return { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight, inset: 0 };
+      return { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight, floor: 0, inset: 0 };
     }
     const box = pane.getBoundingClientRect();
     const toolbar = pane.querySelector('.qa-toolbar');
-    return { left: box.left, top: box.top, width: box.width, height: box.height, inset: toolbar ? toolbar.offsetHeight : 0 };
+    // A panel docked along the pane's foot (the inspector's) is floor too.
+    const floor = parseFloat(pane.style.getPropertyValue('--qa-floor')) || 0;
+    return { left: box.left, top: box.top, width: box.width, height: Math.max(0, box.height - floor), floor, inset: toolbar ? toolbar.offsetHeight : 0 };
   }
 
   const clamp = (value, low, high) => Math.min(Math.max(value, low), Math.max(low, high));
@@ -568,7 +570,7 @@ export function mountGreg({ runId, root, pane, where, native, post, announce, es
     }
     if (vertical === 'b') {
       const bottom = area.height - top + 12;
-      Object.assign(card.style, { top: 'auto', bottom: `${bottom}px`, height: `${Math.max(200, Math.min(570, area.height - bottom - Math.max(area.inset, margin)))}px` });
+      Object.assign(card.style, { top: 'auto', bottom: `${bottom + area.floor}px`, height: `${Math.max(200, Math.min(570, area.height - bottom - Math.max(area.inset, margin)))}px` });
     } else {
       const from = top + size + 12;
       Object.assign(card.style, { bottom: 'auto', top: `${from}px`, height: `${Math.max(200, Math.min(570, area.height - from - margin))}px` });
@@ -583,7 +585,7 @@ export function mountGreg({ runId, root, pane, where, native, post, announce, es
     if (!native()) return;
     const rects = [];
     let greg = null;
-    for (const [node, radius] of [[button, null], [card, 12], ...Array.from(pane.querySelectorAll('[data-qa-cutout]:not([hidden])'), node => [node, 5])]) {
+    for (const [node, radius] of [[button, null], [card, 12], ...Array.from(pane.querySelectorAll('[data-qa-cutout]:not([hidden])'), node => [node, Number(node.dataset.qaCutoutRadius) || 5])]) {
       if (node.hidden) continue;
       const box = node.getBoundingClientRect();
       if (!box.width || !box.height) continue;
@@ -597,7 +599,8 @@ export function mountGreg({ runId, root, pane, where, native, post, announce, es
           greg.dot = hexColor(style.getPropertyValue('--accent'));
           greg.dotRing = hexColor(style.getPropertyValue('--bg'));
         }
-      } else rects.push({ ...rect, radius });
+      } else if (node.dataset?.qaCutout === 'show') rects.push({ ...rect, radius, hit: false });
+      else rects.push({ ...rect, radius });
     }
     const message = greg ? { action: 'cutouts', rects, greg } : { action: 'cutouts', rects };
     const key = JSON.stringify(message);
@@ -608,8 +611,10 @@ export function mountGreg({ runId, root, pane, where, native, post, announce, es
 
   button.addEventListener('pointerdown', event => {
     if (event.button !== 0) return;
-    const box = button.getBoundingClientRect();
-    drag = { id: event.pointerId, x: event.clientX, y: event.clientY, dx: event.clientX - box.left, dy: event.clientY - box.top, moved: false };
+    // The hover lift changes the painted rectangle, not the drop coordinates.
+    const area = room();
+    drag = { id: event.pointerId, x: event.clientX, y: event.clientY, moved: false,
+      dx: event.clientX - area.left - button.offsetLeft, dy: event.clientY - area.top - button.offsetTop };
     button.setPointerCapture?.(event.pointerId);
   });
   button.addEventListener('pointermove', event => {

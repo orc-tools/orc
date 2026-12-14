@@ -5,6 +5,10 @@
 // subagents a paved back room (the hatchery, the amber lab, the control desk)
 // kept by a hatchling. The paths are dirt tracks with the tour cars' guide
 // rail down the middle, and a finished job waits as an egg in its nest.
+// While the main agent works, the gate shows it: a tour jeep idling out for
+// commands, a trail of footprints for reading, a mallet carving a pier for
+// edits and an egg wobbling on the thatch for thought. Fossil bones of
+// finished work stack up on a dig beside it.
 // app-plugins/README.md documents the parts.
 
 // The slab's corners, going round from the left.
@@ -105,6 +109,8 @@ export default {
       horn: '#fff8e6', pupil: '#1c2a16', egg: '#fff6dc', speck: '#c9a36b', leaf: '#5f9a4a', leafDark: '#467a36', amber: '#e39a2e', bone: '#fff8e6',
       trackEdge: '#b99564', track: '#e0c693', rail: '#6b5235', stud: '#fff3d6',
       post: '#3d2715', crate: '#fff6dc', blip: '#467a36', ruin: '#c3d2ab', ruinSide: '#afbd98', ruinEdge: '#8a9a76', off: '#c3d2ab',
+
+      jeep: '#e2a63c', jeepStripe: '#467a36', tyre: '#2b2118', dust: '#e9d6ab', tag: '#d2453a', boneShade: '#d9cba6',
     },
     dark: {
       ground: '#1c1814', tuft: '#2b3521', print: '#28211b', shadow: 'rgba(0, 0, 0, 0.4)',
@@ -115,6 +121,8 @@ export default {
       horn: '#fff8e6', pupil: '#16210f', egg: '#fff6dc', speck: '#c9a36b', leaf: '#5f9a4a', leafDark: '#3f7332', amber: '#e39a2e', bone: '#efe6cf',
       trackEdge: '#2b221a', track: '#54412e', rail: '#1c1510', stud: '#c9a87a',
       post: '#c9a87a', crate: '#fff6dc', blip: '#9fd67f', ruin: '#26211c', ruinSide: '#1f1a16', ruinEdge: '#51463a', off: '#26211c',
+
+      jeep: '#e0a840', jeepStripe: '#3f7332', tyre: '#120c08', dust: '#b9aa90', tag: '#e8584a', boneShade: '#bfb293',
     },
   },
 
@@ -206,6 +214,74 @@ export default {
       front: kit.openBook(),
       creature: [-8, -8], creatureScale: 1.35, lamp: [-31, -4], page: [44, 6], label: 52, rim: { rx: 43, ry: 22 },
     };
+  },
+
+  // The main agent's work at the gate. The visitor centre's parts are in its
+  // own frame (the gate's piers stand at ±28, the thatch rises to -50).
+  work(kit, kind) {
+    const p = kit.palette;
+    const n = kit.n;
+    const at = (x, y, markup) => `<g transform="translate(${x} ${y})">${markup}</g>`;
+    const style = (delay, duration) => `style="animation-delay: ${delay}s${duration ? `; animation-duration: ${duration}s` : ''}"`;
+    const centre = markup => `<g transform="translate(0 -2) scale(1.12)">${markup}</g>`;
+    if (kind === 'run') {
+      // A tour jeep idling out of the gate, puffing exhaust.
+      const jeep = `<rect x="-11" y="-9" width="22" height="7" rx="1.6" fill="${p.jeep}"/>`
+        + `<path d="M-11 -5.4h22" stroke="${p.jeepStripe}" stroke-width="1.8"/>`
+        + `<path d="M-6 -9v-6h9l3 6" fill="none" stroke="${p.tyre}" stroke-width="1.4" stroke-linejoin="round"/>`
+        + `<polygon points="3.6,-14 5.2,-14 7.6,-9 4.4,-9" fill="${p.glass}"/>`
+        + `<circle cx="-6.5" cy="-1.6" r="3.2" fill="${p.tyre}"/><circle cx="6.5" cy="-1.6" r="3.2" fill="${p.tyre}"/>`
+        + `<circle cx="-6.5" cy="-1.6" r="1.2" fill="${p.stone}"/><circle cx="6.5" cy="-1.6" r="1.2" fill="${p.stone}"/>`
+        + `<circle cx="11" cy="-7" r="1.3" fill="${p.window}"/>`;
+      const puffs = [[-18, 20, 3.6, 0], [-21, 17, 4.6, -0.85], [-16, 15, 3, -1.7]]
+        .map(([x, y, r, delay]) => at(x, y, `<circle class="ff-puff" r="${r}" fill="${p.dust}" ${style(delay)}/>`)).join('');
+      return `<ellipse cx="2" cy="26" rx="15" ry="3" fill="${p.shadow}"/>` + puffs
+        + at(2, 26, `<g class="ff-drift" ${style(0, 0.5)}>${jeep}</g>`);
+    }
+    if (kind === 'read') {
+      // Tracking: a trail of three-toed prints lighting up, one after
+      // another, across the clearing to the gate.
+      const print = `<ellipse rx="3.4" ry="2.6"/><ellipse cx="-4.2" cy="-4.4" rx="1.5" ry="2.3"/><ellipse cy="-6" rx="1.5" ry="2.4"/><ellipse cx="4.2" cy="-4.4" rx="1.5" ry="2.3"/>`;
+      return [[74, 30, 0], [61, 22, 1], [48, 30, 2], [35, 22, 3]]
+        .map(([x, y, index]) => `<g transform="translate(${x} ${y}) rotate(-72) scale(1.25 .85)"><g class="ff-blink" fill="${p.doorway}" ${style(n(-0.4 * (3 - index)), 1.6)}>${print}</g></g>`).join('');
+    }
+    if (kind === 'edit') {
+      // A mallet carving claw marks into the right-hand pier, chips flying.
+      const mallet = `<path d="M0 0L7 -11" stroke="${p.wood}" stroke-width="2.4" stroke-linecap="round"/>`
+        + `<polygon points="3.4,-14.6 10.8,-10 8.4,-6.6 1,-11.2" fill="${p.stoneShade}"/><polygon points="3.4,-14.6 10.8,-10 10,-8.8 2.6,-13.4" fill="${p.stone}"/>`;
+      const chip = (x, y, delay) => at(x, y, `<polygon class="ff-flick" points="-1.6,-1 1.4,-1.6 1.2,1.4 -1,1.2" fill="${p.stone}" ${style(delay, 0.9)}/>`);
+      return centre(`<path class="ff-pulse" d="M24.6 -10l2 6.4M27.6 -11l.8 7M30.4 -10l-.8 6.4" stroke="${p.doorway}" stroke-width="1.3" stroke-linecap="round" fill="none"/>`
+        + at(36, -2, `<g class="ff-sway" ${style(0, 0.7)}>${mallet}</g>`)
+        + chip(33, -14, 0) + chip(37, -10, -0.3) + chip(31, -16.5, -0.6));
+    }
+    // Thinking: an egg on the thatch, wobbling as it gets ready to hatch.
+    const egg = `<ellipse cy="-6.6" rx="5.4" ry="6.8" fill="${p.egg}"/>`
+      + `<path d="M-4.6 -7.4l2.2 1.6l2 -2.2l2.2 2l2.6 -1.8" stroke="${p.speck}" stroke-width="1" fill="none" stroke-linejoin="round"/>`
+      + `<circle cx="-2" cy="-10" r=".9" fill="${p.speck}"/><circle cx="2.4" cy="-3" r=".8" fill="${p.speck}"/>`
+      + `<ellipse cx="-2" cy="-9.4" rx="1.4" ry="2" fill="#fff" opacity=".6"/>`;
+    const wobble = (x, flip, delay) => at(x, -43, `<path class="ff-blink" d="M0 -3q${2 * flip} 3 0 6" stroke="${p.thatchLine}" stroke-width="1.2" fill="none" stroke-linecap="round" ${style(delay, 0.8)}/>`);
+    return centre(`<ellipse cx="-12" cy="-37" rx="8" ry="2.6" fill="${p.wood}"/><path d="M-19 -37.6h14" stroke="${p.woodDark}" stroke-width="1"/>`
+      + at(-12, -37.4, `<g class="ff-sway" ${style(0, 1.8)}>${egg}</g>`)
+      + wobble(-21, -1, 0) + wobble(-3, 1, -0.4));
+  },
+
+  // A dig on a slab of its own beside the gate, where fossil bones of
+  // finished work stack up like logs.
+  pile(kit) {
+    const p = kit.palette;
+    return {
+      svg: slab(kit, { sx: 1.45, sy: .64, side: 5, top: 'earthIn', shadow: false })
+        + `<path d="M-33 1l8 5 34 2 26-5M-18-3l-2 9M18-4l2 9" stroke="${p.rockShade}" stroke-dasharray="3 2" fill="none"/>`
+        + `<path d="M-38 2l3-3 4 2 1 3ZM15 8l4-3 3 2Z" fill="${p.stone}"/><circle cx="-8" cy="6" r="1.6" fill="${p.amber}"/>`,
+      from: [0, -18], step: [11.5, 8.3],
+    };
+  },
+
+  piece(kit, failed) {
+    const p = kit.palette;
+    return `<path d="M-1.6-6C-2-10-7-8-5-4.3C-7-.6-2 .9-1.6-2.5H1.6C2 .9 7-.6 5-4.3C7-8 2-10 1.6-6Z" fill="${p.bone}" stroke="${p.rockShade}" stroke-width=".96"/>`
+      + `<path d="M-4.5-2.4q1 1.65 2.5-.9h4q1.3 2.55 2.5.9" stroke="${p.boneShade}" stroke-width="1.25" fill="none"/>`
+      + (failed ? kit.failureMark({ y: -4.2, fill: 'tag' }) : '');
   },
 
   // An egg in its nest.

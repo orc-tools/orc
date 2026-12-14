@@ -101,7 +101,7 @@
   background-color: var(--comic-strip-gold); border-color: var(--comic-strip-frame);
 }
 @media (min-width: 701px) and (min-height: 501px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {
-  :root[data-comic-strip][data-sidebar-collapsed] #sidebar-head::after { display: none; }
+  :root[data-comic-strip][data-sidebar-collapsed]:not([data-sidebar-motion]) #sidebar-head::after { display: none; }
 }
 :root[data-comic-strip] .nc-title::before {
   width: 100%; aspect-ratio: 5.2; max-height: 20vh;
@@ -398,15 +398,19 @@
   fill: light-dark(#ffe578, #ffda6b);
 }
 .newconv-prompt:has(#nc-send[hidden]) .comic-strip-burst { display: none; }
+/* The dimmed burst and its ink already show the disabled state. Dimming
+   the whole split button would stack the label behind the burst. */
+#new-view[data-comic-strip-page] #nc-start:has(> #nc-send[disabled]):not([open]) { opacity: 1; }
 /* The button keeps one width whatever its mode is called, and the nudge puts
    its letters on the middle of the burst's spiky body (62, 40 of its
    124 x 84), not the middle of its box. A name too long for one line wraps
-   and shrinks (frontend.js). The burst is the whole button, so the Plan
-   menu's arrow, which would sit under it, is left out; the button still
-   names what Enter does. */
-#new-view[data-comic-strip-page] #nc-start::part(trigger) { display: none; }
+   and shrinks (frontend.js). Keep the menu arrow to the left of the burst
+   so it stays clickable without shifting the label off centre. */
+#new-view[data-comic-strip-page] #nc-start::part(trigger) {
+  border-radius: var(--orc-split-button-radius); margin-inline-end: 12px;
+}
 #new-view[data-comic-strip-page] #nc-start:is(:hover, [open]) > #nc-send::part(button) { background: transparent; border-color: transparent; }
-#new-view[data-comic-strip-page] #nc-send { position: relative; z-index: 2; translate: 10.5px 3.3px; }
+#new-view[data-comic-strip-page] #nc-send { order: 1; position: relative; z-index: 2; translate: 10.5px 3.3px; }
 #new-view[data-comic-strip-page] #nc-send::part(button) {
   width: 96px; justify-content: center; text-align: center; white-space: nowrap;
   border: 0; background: transparent; box-shadow: none; opacity: 1;
@@ -448,6 +452,7 @@
 /* On phones the note tools are above the board, so the foot can use the dock's space. */
 @media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   .nc-scroll:has(> .nc-notes) > .comic-strip-foot { margin-bottom: 0; }
+  #new-view[data-comic-strip-page]:not(:has(.nc-note)) .nc-notes { min-height: 44px; }
 }
 .comic-strip-tier { position: relative; display: block; width: 100%; height: 100%; overflow: visible; }
 .comic-strip-tier-shadow polygon { fill: var(--comic-strip-shadow); }

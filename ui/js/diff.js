@@ -14,7 +14,7 @@ const COPY_ICON = '<svg viewBox="0 0 256 256" fill="currentColor" aria-hidden="t
   '<path d="M208,34H88A14,14,0,0,0,74,48V74H48A14,14,0,0,0,34,88V208a14,14,0,0,0,14,14H168a14,14,0,0,0,14-14V182h26a14,14,0,0,0,14-14V48A14,14,0,0,0,208,34ZM170,208a2,2,0,0,1-2,2H48a2,2,0,0,1-2-2V88a2,2,0,0,1,2-2H168a2,2,0,0,1,2,2Zm40-40a2,2,0,0,1-2,2H182V88a14,14,0,0,0-14-14H86V48a2,2,0,0,1,2-2H208a2,2,0,0,1,2,2Z"/></svg>';
 const COPIED_ICON = '<svg viewBox="0 0 256 256" fill="currentColor" aria-hidden="true" focusable="false">' +
   '<path d="M229.66,77.66l-128,128a8,8,0,0,1-11.32,0l-56-56a8,8,0,0,1,11.32-11.32L96,188.69,218.34,66.34a8,8,0,0,1,11.32,11.32Z"/></svg>';
-import { mediaKind } from './chat-timeline.js';
+import { filePathParts as diffPathParts, mediaKind } from './chat-timeline.js';
 import { mediaUrl } from './assets-state.js';
 import { clipPlayback, onClipChange, stopClips } from './clip-player.js';
 import { $, announce, esc, fileUrl, submitChord } from './core.js';
@@ -333,12 +333,6 @@ function parseDiffPatch(api, text) {
     pushBatch(batchStart === 0 && batchEnd === text.length ? text : text.slice(batchStart, batchEnd));
   }
   return files;
-}
-
-// splits "dir/sub/base.ext" into { dir: "dir/sub/", base: "base.ext" }
-function diffPathParts(p) {
-  const i = p.lastIndexOf('/');
-  return i === -1 ? { dir: '', base: p } : { dir: p.slice(0, i + 1), base: p.slice(i + 1) };
 }
 
 // BEGIN TESTABLE: file header actions
@@ -887,6 +881,17 @@ const DIFF_UNSAFE_CSS = '[data-separator="line-info-basic"] { height: 24px; }\n'
   // in diff-panel.css), so the library's bottom padding, which takes the
   // scrollbar's height off, would leave a file that fits with none.
   '[data-code] { padding-bottom: var(--diffs-gap-block, var(--diffs-gap-fallback)); }';
+
+// Maximize and Restore fade each file's code column in at its new width
+// (diff-panel.js) while the gutter's line numbers and markers stay. The fade
+// is one opacity per column, never one per line: a fade on every line, set
+// through an inherited variable, made each frame of the move two to five
+// times slower in WebKit.
+export function fadeDiffCode(root, timing) {
+  return [...root.querySelectorAll('.diff-host')]
+    .flatMap(host => [...(host.shadowRoot?.querySelectorAll('[data-content]') ?? [])])
+    .map(column => column.animate({ opacity: [0, 1] }, timing));
+}
 
 // The library only reports pointer-selected ranges; the option names here are
 // its own (enableGutterUtility is the hover "+" in the gutter, and a click or
@@ -2138,7 +2143,7 @@ export function renderDiffPanel(api, text, runId, { truncated = false, proof = n
     diffActiveScope = resolvedScope;
     diffViewedState = diffReadViewed(runId, resolvedScope);
   } else if (diffActiveScope !== resolvedScope) {
-    closeDiffJump(false);
+    clearDiffViews();
     diffCollapsedPaths = new Set();
     diffActiveScope = resolvedScope;
     diffViewedState = diffReadViewed(runId, resolvedScope);

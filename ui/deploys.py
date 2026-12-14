@@ -28,6 +28,7 @@ The record (`meta["deploy"]`):
   requestedAt  when it was queued
   command, branch, commit, startedAt, finishedAt, exitCode, error
   pid          the leading deploy's process, while it runs
+  attemptId    identifies the running deploy's exit file
   coveredBy    the run whose deploy stands for this one
   dismissedAt  when the user dismissed a failed deploy; retrying clears it
 
@@ -37,15 +38,20 @@ from __future__ import annotations
 
 import contextlib
 import datetime as _dt
+import functools
 import json
 import os
+import re
 import signal
 import subprocess
 import run_lifecycle
 import time
+import uuid
+from urllib.parse import quote
 
 import fcntl
 import hashlib
+import tempfile
 
 import merge_queue
 import project_settings
@@ -54,12 +60,15 @@ STATES = ("queued", "running", "deployed", "failed")
 PENDING_STATES = ("queued", "running")
 LOG_NAME = "deploy.log"
 EXIT_NAME = ".deploy-exit"
+PROVIDERS_FILE = "deploy-providers.json"
 TIMEOUT_SECONDS = 30 * 60
 KILL_GRACE_SECONDS = 5
 LOCK_WAIT_SECONDS = 30
 GIT_TIMEOUT = 30
 TAIL_LINES = 6
 LOG_VIEW_BYTES = 48_000
+MAX_PROVIDER_LABEL = 200
+MAX_PROVIDER_ARGS = 32
 
 
 class DeployError(Exception):
@@ -109,10 +118,122 @@ def blocking(meta):
     return pending(meta) or (failed(meta) and not dismissed(meta))
 
 
-def command_for(meta, config_dir=None):
-    """The deploy command saved for the run's project, or ''."""
+def providers_path(config_dir=None):
+    """Where enabled deploy-provider plugins publish repo -> tracker entries."""
+    base = config_dir or os.path.join(os.path.expanduser("~"), ".orc")
+    return os.path.join(base, PROVIDERS_FILE)
+
+
+def _normalize_provider_entry(entry):
+    if not isinstance(entry, dict):
+        return None
+    label = entry.get("label")
+    if not isinstance(label, str):
+        return None
+    label = label.strip()
+    if not label or len(label) > MAX_PROVIDER_LABEL or any(c in label for c in ("\n", "\r", "\0")):
+        return None
+    raw_argv = entry.get("argv")
+    if not isinstance(raw_argv, list) or not (1 <= len(raw_argv) <= MAX_PROVIDER_ARGS):
+        return None
+    argv = []
+    for item in raw_argv:
+        if not isinstance(item, str) or "\0" in item:
+            return None
+        argv.append(item)
+    if not argv[0].strip():
+        return None
+    out = {"label": label, "argv": argv}
+    live = project_settings.live_url({"liveUrl": entry.get("liveUrl")})
+    if live:
+        out["liveUrl"] = live
+    plugin_id = entry.get("pluginId")
+    if isinstance(plugin_id, str):
+        plugin_id = plugin_id.strip()
+        if plugin_id and len(plugin_id) <= 100 and not any(ord(c) < 32 for c in plugin_id):
+            out["pluginId"] = plugin_id
+    return out
+
+
+def read_providers(config_dir=None):
+    """Plugin-provided deploy trackers keyed by normalized repository path."""
+    try:
+        with open(providers_path(config_dir)) as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return {}
+    raw = data.get("repos") if isinstance(data, dict) else None
+    if not isinstance(raw, dict):
+        return {}
+    providers = {}
+    for repo, entry in raw.items():
+        if not isinstance(repo, str) or not repo.strip():
+            continue
+        normalized = _normalize_provider_entry(entry)
+        if not normalized:
+            continue
+        key = os.path.realpath(os.path.expanduser(repo))
+        providers[key] = normalized
+    return providers
+
+
+def write_providers(providers, config_dir=None):
+    """Persist plugin-provided deploy trackers atomically when changed."""
+    repos = {}
+    if isinstance(providers, dict):
+        for repo in sorted(providers):
+            if not isinstance(repo, str) or not repo.strip():
+                continue
+            normalized = _normalize_provider_entry(providers[repo])
+            if not normalized:
+                continue
+            key = os.path.realpath(os.path.expanduser(repo))
+            if key not in repos:
+                repos[key] = normalized
+    path = providers_path(config_dir)
+    serialized = json.dumps({"version": 1, "repos": dict(sorted(repos.items()))}, indent=2, sort_keys=True) + "\n"
+    try:
+        with open(path) as handle:
+            if handle.read() == serialized:
+                return False
+    except OSError:
+        pass
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".%s." % PROVIDERS_FILE, dir=os.path.dirname(path))
+    try:
+        with os.fdopen(fd, "w") as handle:
+            handle.write(serialized)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+    return True
+
+
+def target_for(meta, config_dir=None):
+    """Resolved deploy target for a run's project, or None.
+
+    An explicit per-project `deployCommand` always takes precedence over a
+    plugin-registered deploy provider.
+    """
     repo = meta.get("mainRepoPath") if isinstance(meta, dict) else None
-    return project_settings.deploy_command(project_settings.entry(repo, config_dir))
+    explicit = project_settings.deploy_command(project_settings.entry(repo, config_dir))
+    if explicit:
+        return {"command": explicit, "argv": None, "liveUrl": None}
+    key = project_key(meta)
+    if not key:
+        return None
+    entry = read_providers(config_dir).get(key)
+    if not entry:
+        return None
+    return {"command": entry["label"], "argv": list(entry["argv"]), "liveUrl": entry.get("liveUrl") or None}
+
+
+def command_for(meta, config_dir=None):
+    """The deploy command or provider label saved for the run's project, or ''."""
+    target = target_for(meta, config_dir)
+    return target["command"] if target else ""
 
 
 def request(meta, via, config_dir=None, clock=time.time):
@@ -229,6 +350,7 @@ def prepare_checkout(repo, branch_hint=None, merged_commit=None):
 # The wrapper outlives orc-ui: it records the command's exit code beside the
 # log, so a restart mid-deploy still learns how it ended.
 _WRAPPER = '"$0" -lc "$1"; code=$?; printf "%s\\n" "$code" > "$2.tmp" && mv -f "$2.tmp" "$2"'
+_ARGV_WRAPPER = 'exit_path="$1"; shift; "$@"; code=$?; printf "%s\\n" "$code" > "$exit_path.tmp" && mv -f "$exit_path.tmp" "$exit_path"'
 
 
 def login_shell(env):
@@ -240,6 +362,14 @@ def spawn_command(command, cwd, log_path, exit_path, env):
     """Start `command` detached in the user's login shell. Returns the Popen."""
     with open(log_path, "ab") as log:
         return subprocess.Popen(["/bin/sh", "-c", _WRAPPER, login_shell(env), command, exit_path],
+                                cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=log,
+                                stderr=subprocess.STDOUT, start_new_session=True)
+
+
+def spawn_argv(argv, cwd, log_path, exit_path, env):
+    """Start `argv` directly without shell interpolation. Returns the Popen."""
+    with open(log_path, "ab") as log:
+        return subprocess.Popen(["/bin/sh", "-c", _ARGV_WRAPPER, "_", exit_path, *argv],
                                 cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=log,
                                 stderr=subprocess.STDOUT, start_new_session=True)
 
@@ -283,10 +413,46 @@ def _alive(pid):
     except ProcessLookupError:
         return False
     except PermissionError:
-        return True
-    except OSError:
+        pass
+    except (OSError, OverflowError):
         return False
-    return True
+    # kill(pid, 0) also succeeds for a wrapper that has exited but has no reaper yet.
+    try:
+        result = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)],
+                                capture_output=True, text=True, timeout=2)
+    except (OSError, subprocess.TimeoutExpired):
+        return True
+    return result.returncode != 0 or not result.stdout.strip().startswith("Z")
+
+
+def _exit_path(run_dir, attempt):
+    if attempt is None:
+        return os.path.join(run_dir, EXIT_NAME)
+    if isinstance(attempt, str) and re.fullmatch(r"[0-9a-f]{32}", attempt):
+        return os.path.join(run_dir, "%s-%s" % (EXIT_NAME, attempt))
+    return None
+
+
+def _exit_code(run_dir, current):
+    attempt = current.get("attemptId")
+    path = _exit_path(run_dir, attempt)
+    if path is None:
+        return None
+    try:
+        with open(path, "rb") as handle:
+            if attempt is None:
+                # Legacy wrappers used one filename, which may hold a previous result.
+                started = parse_iso(current.get("startedAt"))
+                if started is None or os.fstat(handle.fileno()).st_mtime < started:
+                    return None
+            raw = handle.read(5)
+    except OSError:
+        return None
+    if re.fullmatch(rb"(0|[1-9][0-9]{0,2})\n", raw):
+        code = int(raw)
+        if code <= 255:
+            return code
+    return None
 
 
 def read_log(path, limit=LOG_VIEW_BYTES):
@@ -364,6 +530,10 @@ class Runner:
             return apply()
 
     def tick(self, run_ids):
+        # Reopen can remove meta.deploy while we still own its wrapper.
+        for pid, child in list(self.children.items()):
+            if child.poll() is not None:
+                del self.children[pid]
         groups = {}
         for run_id in run_ids:
             meta = self.read(run_id)
@@ -385,17 +555,20 @@ class Runner:
                    if current["state"] == "queued"
                    or (current["state"] == "running" and current.get("coveredBy") not in leaders)]
         if waiting:
-            self._start(waiting, runs)
+            self._start(waiting)
 
-    def _start(self, waiting, runs):
+    def _start(self, waiting):
         waiting.sort(key=lambda item: (str(item[2].get("requestedAt") or ""), item[0]))
-        leader_id, leader_meta, _ = waiting[-1]
-        command = command_for(leader_meta, self.config_dir)
-        if not command:
+        leader_id, leader_meta, queued = waiting[-1]
+        target = target_for(leader_meta, self.config_dir)
+        if not target:
             # The command was cleared since: the user deploys by hand again.
             for run_id, _meta, _current in waiting:
                 self._update(run_id, lambda meta: meta.pop("deploy", None) is not None)
             return
+        command = target["command"]
+        argv = target.get("argv")
+        live_url = target.get("liveUrl")
         started = iso_now(self.clock)
         repo = project_key(leader_meta)
         marker = marker_path(self.runs_dir, repo)
@@ -404,24 +577,31 @@ class Runner:
             # A deploy is still running: a stale write took its record back to
             # queued. Put the record back rather than start it twice.
             leader = current.get("leader")
-            if isinstance(leader, str):
-                self._finish_record(leader, {key: current.get(key) for key in
-                                             ("state", "command", "branch", "commit", "startedAt", "pid")})
+            for run_id, _meta, waiting_record in waiting:
+                if run_id == leader:
+                    fields = {key: current.get(key) for key in
+                              ("state", "command", "branch", "commit", "startedAt",
+                               "pid", "attemptId", "liveUrl")}
+                    self._finish_record(leader, fields, expected=waiting_record)
+                    break
             return
+        attempt = uuid.uuid4().hex
         try:
             with self._merge_lock(repo):
                 branch, commit = self.prepare(repo, target_branch(leader_meta), leader_meta.get("mergeCommit"))
-                child = self._spawn(leader_id, command, repo, branch, commit, started)
+                base = {"state": "running", "command": command, "branch": branch, "commit": commit,
+                        "startedAt": started, "attemptId": attempt}
+                if live_url:
+                    base["liveUrl"] = live_url
+                child = self._spawn(leader_id, repo, base, argv=argv)
         except DeployError as exc:
-            for run_id, _meta, _current in waiting:
+            for run_id, _meta, waiting_record in waiting:
                 self._finish_record(run_id, {"state": "failed", "command": command, "startedAt": started,
-                                             "finishedAt": started, "error": str(exc)})
+                                             "finishedAt": started, "error": str(exc)}, expected=waiting_record)
             return
-        self.children[child.pid] = child
-        base = {"state": "running", "command": command, "branch": branch, "commit": commit, "startedAt": started}
-        self._finish_record(leader_id, dict(base, pid=child.pid))
-        for run_id, _meta, _current in waiting[:-1]:
-            self._finish_record(run_id, dict(base, coveredBy=leader_id))
+        self._finish_record(leader_id, dict(base, pid=child.pid), expected=queued)
+        for run_id, _meta, waiting_record in waiting[:-1]:
+            self._finish_record(run_id, dict(base, coveredBy=leader_id), expected=waiting_record)
 
     @contextlib.contextmanager
     def _merge_lock(self, repo):
@@ -443,37 +623,40 @@ class Runner:
             finally:
                 fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
-    def _spawn(self, leader_id, command, repo, branch, commit, started):
+    def _spawn(self, leader_id, repo, fields, *, argv=None):
         """Start the leader's deploy and mark the project as deploying."""
         run_dir = os.path.join(self.runs_dir, leader_id)
         log_path = os.path.join(run_dir, LOG_NAME)
-        exit_path = os.path.join(run_dir, EXIT_NAME)
+        exit_path = _exit_path(run_dir, fields["attemptId"])
+        command = fields["command"]
         try:
-            for path in (exit_path, exit_path + ".tmp"):
-                if os.path.exists(path):
-                    os.unlink(path)
             with open(log_path, "w") as log:
-                log.write("$ %s\n# on %s at %s, %s\n\n" % (command, branch, commit, started))
-            child = self.spawn(command, repo, log_path, exit_path, deploy_env())
+                log.write("$ %s\n# on %s at %s, %s\n\n" %
+                          (command, fields["branch"], fields["commit"], fields["startedAt"]))
+            if argv and self.spawn is spawn_command:
+                child = spawn_argv(argv, repo, log_path, exit_path, deploy_env())
+            else:
+                child = self.spawn(command, repo, log_path, exit_path, deploy_env())
         except OSError as exc:
             raise DeployError("Could not start the deploy: %s" % exc) from None
+        self.children[child.pid] = child
         try:
-            _write_marker(marker_path(self.runs_dir, repo), {
-                "leader": leader_id, "pid": child.pid, "state": "running", "command": command,
-                "branch": branch, "commit": commit, "startedAt": started})
+            _write_marker(marker_path(self.runs_dir, repo), dict(fields, leader=leader_id, pid=child.pid))
         except OSError:
             pass
         return child
 
-    def _finish_record(self, run_id, fields):
+    def _finish_record(self, run_id, fields, *, expected):
         """Replace the run's deploy record's outcome fields, keeping why it was
         queued."""
         def change(meta):
-            current = record(meta) or {}
+            current = record(meta)
+            if current != expected:
+                return False
             kept = {key: current[key] for key in ("via", "requestedAt") if key in current}
             meta["deploy"] = {**kept, **{key: value for key, value in fields.items() if value is not None}}
             return True
-        self._update(run_id, change)
+        return self._update(run_id, change)
 
     def _stop(self, pid):
         """Stop a deploy's process group: TERM, then KILL after a grace."""
@@ -492,13 +675,6 @@ class Runner:
         except OSError:
             pass
 
-    def _exit_code(self, run_dir):
-        try:
-            with open(os.path.join(run_dir, EXIT_NAME)) as handle:
-                return int(handle.read().strip())
-        except (OSError, ValueError):
-            return None
-
     def _check(self, leader_id, runs):
         meta = self.read(leader_id)
         current = record(meta)
@@ -507,29 +683,23 @@ class Runner:
         run_dir = os.path.join(self.runs_dir, leader_id)
         pid = current.get("pid")
         child = self.children.get(pid)
-        if child is not None and child.poll() is not None:
-            self.children.pop(pid, None)
-        code = self._exit_code(run_dir)
+        running = child.poll() is None if child is not None else _alive(pid)
+        code = None
         error = None
-        if code is None:
+        if running:
             started = parse_iso(current.get("startedAt"))
-            if child is not None and child.returncode is None or child is None and _alive(pid):
-                if started is None or self.clock() - started < self.timeout:
-                    return
-                self._stop(pid)
-                error = "The deploy took longer than %d minutes, so Orc stopped it." % (self.timeout // 60)
-            else:
-                # Reaped with no exit file: the wrapper itself was killed.
-                code = self._exit_code(run_dir)
-                if code is None:
-                    error = "The deploy stopped before it reported how it ended."
-        if self.children.pop(pid, None) is not None:
-            try:
-                child.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                pass
+            if started is None or self.clock() - started < self.timeout:
+                return
+            self._stop(pid)
+            error = "The deploy took longer than %d minutes, so Orc stopped it." % (self.timeout // 60)
+        else:
+            code = _exit_code(run_dir, current)
+            if code is None:
+                error = "The deploy stopped before it reported how it ended."
         marker = marker_path(self.runs_dir, project_key(meta))
-        if (read_marker(marker) or {}).get("pid") == pid:
+        saved = read_marker(marker) or {}
+        if (saved.get("leader") == leader_id and saved.get("pid") == pid
+                and saved.get("attemptId") == current.get("attemptId") and not (running and _alive(pid))):
             try:
                 os.unlink(marker)
             except OSError:
@@ -539,12 +709,12 @@ class Runner:
         fields = {"state": "deployed" if ok else "failed", "command": current.get("command"),
                   "branch": current.get("branch"), "commit": current.get("commit"),
                   "startedAt": current.get("startedAt"), "finishedAt": finished,
-                  "exitCode": code, "error": error}
-        self._finish_record(leader_id, fields)
+                  "exitCode": code, "error": error, "liveUrl": current.get("liveUrl")}
+        saved_result = self._finish_record(leader_id, fields, expected=current)
         for run_id, _meta, other in runs:
             if run_id != leader_id and other.get("coveredBy") == leader_id and other["state"] == "running":
-                self._finish_record(run_id, dict(fields, coveredBy=leader_id))
-        if ok:
+                self._finish_record(run_id, dict(fields, coveredBy=leader_id), expected=other)
+        if ok and saved_result:
             self._clear_earlier_failures(leader_id, current.get("startedAt"), current.get("branch"))
 
     def _clear_earlier_failures(self, leader_id, started, branch):
@@ -576,7 +746,84 @@ class Runner:
             self._update(run_id, change)
 
 
-def view(runs_dir, run_id, meta, titles=None):
+_GITHUB_SLUG_RE = re.compile(r"^[\w.-]+/[\w.-]+$")
+_HEX_COMMIT_RE = re.compile(r"^[0-9a-fA-F]{4,64}$")
+_COMMAND_TOKEN_RE = re.compile(r"[^\s'\";&|()<>]+")
+
+
+def _candidate_repo_path(token):
+    if not token or token.startswith(("-", "/", "~")) or "://" in token or "=" in token:
+        return None
+    cleaned = token
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    if not cleaned or cleaned.endswith("/"):
+        return None
+    parts = cleaned.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        return None
+    if "/" not in token and ("." not in cleaned or cleaned.startswith(".") or cleaned.endswith(".")):
+        return None
+    return cleaned
+
+
+def _tracked_blobs_uncached(repo, ref, paths):
+    if not repo or not ref or not paths or not os.path.isdir(repo):
+        return frozenset()
+    query = "".join(f"{ref}:{path}\n" for path in paths)
+    try:
+        result = subprocess.run(
+            ["git", "-C", repo, "cat-file", "--batch-check=%(objecttype)"],
+            input=query, capture_output=True, text=True, errors="replace",
+            timeout=GIT_TIMEOUT, env=deploy_env())
+    except (subprocess.TimeoutExpired, OSError):
+        return frozenset()
+    if result.returncode != 0:
+        return frozenset()
+    lines = result.stdout.splitlines()
+    return frozenset(path for path, line in zip(paths, lines) if line.strip() == "blob")
+
+
+@functools.lru_cache(maxsize=256)
+def _tracked_blobs_for_commit(repo, commit, paths):
+    return _tracked_blobs_uncached(repo, commit, paths)
+
+
+def _command_github_links(command, github_slug, repo, ref, *, immutable_ref=False):
+    if not isinstance(command, str) or not command or not repo or not ref:
+        return []
+    matches = []
+    seen = []
+    seen_set = set()
+    for match in _COMMAND_TOKEN_RE.finditer(command):
+        path = _candidate_repo_path(match.group(0))
+        if not path:
+            continue
+        matches.append((match.start(), match.end(), path))
+        if path not in seen_set:
+            seen_set.add(path)
+            seen.append(path)
+    if not matches:
+        return []
+    paths_key = tuple(seen)
+    real_repo = os.path.realpath(os.path.expanduser(repo))
+    blobs = (_tracked_blobs_for_commit(real_repo, ref, paths_key)
+             if immutable_ref else _tracked_blobs_uncached(real_repo, ref, paths_key))
+    if not blobs:
+        return []
+    encoded_ref = quote(ref, safe="/")
+    return [
+        {
+            "start": start,
+            "end": end,
+            "path": path,
+            "url": f"https://github.com/{github_slug}/blob/{encoded_ref}/{quote(path, safe='/')}",
+        }
+        for start, end, path in matches if path in blobs
+    ]
+
+
+def view(runs_dir, run_id, meta, titles=None, *, github_slug=None, repo=None, live_url=None):
     """What the run's Chat card shows, or None when the run has no deploy."""
     current = record(meta)
     if not current:
@@ -588,6 +835,11 @@ def view(runs_dir, run_id, meta, titles=None):
                                              "startedAt", "finishedAt", "exitCode", "error", "dismissedAt")
            if current.get(key) is not None}
     out["log"] = log
+    resolved_live = live_url or current.get("liveUrl")
+    if current["state"] == "deployed" and resolved_live:
+        cleaned_live = project_settings.live_url({"liveUrl": resolved_live})
+        if cleaned_live:
+            out["liveUrl"] = cleaned_live
     if current["state"] == "failed":
         out["tail"] = current.get("error") or log_tail(log)
     if isinstance(covered, str) and covered:
@@ -595,4 +847,17 @@ def view(runs_dir, run_id, meta, titles=None):
         title = (titles or {}).get(covered)
         if title:
             out["coveredByTitle"] = title
+    if isinstance(github_slug, str) and _GITHUB_SLUG_RE.fullmatch(github_slug):
+        branch = out.get("branch") if isinstance(out.get("branch"), str) and out.get("branch").strip() else None
+        commit = out.get("commit") if isinstance(out.get("commit"), str) and _HEX_COMMIT_RE.fullmatch(out.get("commit").strip()) else None
+        if branch:
+            out["branchUrl"] = f"https://github.com/{github_slug}/tree/{quote(branch.strip(), safe='/')}"
+        if commit:
+            out["commitUrl"] = f"https://github.com/{github_slug}/commit/{commit.strip()}"
+        file_ref = commit.strip() if commit else (branch.strip() if branch else None)
+        links = _command_github_links(
+            out.get("command"), github_slug, repo or project_key(meta), file_ref,
+            immutable_ref=bool(commit))
+        if links:
+            out["commandLinks"] = links
     return out

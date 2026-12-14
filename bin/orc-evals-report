@@ -198,13 +198,14 @@ def gather(run_dir: Path) -> dict:
     for letter, entry in sorted(blind["letters"].items()):
         child = by_index[entry["index"]]
         candidate = candidates.get(entry["index"]) or {}
+        raw_fast = candidate.get("fast", evals.get("fast"))
         entry.update(label=child.get("label") or candidate.get("label"),
                      agent=candidate.get("agent"), model=candidate.get("model"),
                      effort=candidate.get("effort"), childRunId=child.get("childRunId"),
                      # An eval launched before candidates had their own
                      # toggles recorded one choice for all of them.
-                     **{key: candidate.get(key, evals.get(key)) is True
-                        for key in ("fast", "orchestration")})
+                     fast="ultrafast" if raw_fast == "ultrafast" else raw_fast is True,
+                     orchestration=candidate.get("orchestration", evals.get("orchestration")) is True)
         letters[letter] = candidate_facts(child, runs)
         letters[letter]["prompt"] = candidate.get("prompt") or evals.get("prompt")
     facts = {"schemaVersion": 2, "gatheredAt": now(), "prompt": evals.get("prompt"),

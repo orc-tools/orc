@@ -10,7 +10,7 @@ import { subscribeModelCatalog, syncModelCatalog } from './model-catalog.js';
 import { onReducedMotionChange, reducedMotion } from './motion.js';
 import { trackUsage } from './usage-tracking.js';
 import { modelRacks } from './orchestrate-catalogue.js';
-import { EFFORTS, EFFORT_NAMES, JOBS, LEAD, PLANNER, effortWords, landing, leadRoute, routePhrase, routeSpeed, routeTo, spanWithin } from './orchestrate-routes.js';
+import { EFFORTS, EFFORT_NAMES, JOBS, LEAD, PICTURE_MODELS, PICTURE_TOOLS, PLANNER, TASK_JOBS, effortWords, landing, leadRoute, routePhrase, routeSpeed, routeTo, spanWithin } from './orchestrate-routes.js';
 
 const SVG = 'http://www.w3.org/2000/svg';
 const LINKS = 22;
@@ -137,7 +137,7 @@ const jobHtml = (job, nth) => `
       <p class="orch-job-does">${esc(job.does)}</p>
     </div>
     <div class="orch-job-route">
-      <span class="orch-pick"><select data-orch-pick data-track="Job model list" aria-label="Model for ${esc(job.name)}"></select></span>
+      <span class="orch-pick"><orc-select data-orch-pick data-track="Job model list" aria-label="Model for ${esc(job.name)}"></orc-select></span>
       <div class="orch-effort" data-orch-effort>
         <div class="orch-effort-track">
           <span class="orch-effort-rail"></span><span class="orch-effort-fill"></span>
@@ -158,8 +158,8 @@ const boardHtml = showTrace => `
     <legend class="settings-label">Routes</legend>
     <div class="orch-top">
       <div class="orch-guide">
-        <p class="settings-hint orch-how orch-how-wide">Drag the jack on a job to a model, or press the jack and then a model. A cable moves from either end. Route a job below the Lead to turn Orchestrate on. An unplugged Planner plans on the Lead, and any other unplugged job is the lead’s call.</p>
-        <p class="settings-hint orch-how orch-how-narrow">Pick a model for each job. Route a job below the Lead to turn Orchestrate on. A Planner left on the Lead’s model plans on the Lead, and any other job left on Lead decides is the lead’s call. A wider window shows the routes as cables.</p>
+        <p class="settings-hint orch-how orch-how-wide">Drag the jack on a job to a model, or press the jack and then a model. A cable moves from either end. Set either the Planner or the Implementer to use its model for both jobs. Route a helper to turn Orchestrate on: the Implementer hands it tasks, and an unplugged helper is the Implementer’s call.</p>
+        <p class="settings-hint orch-how orch-how-narrow">Pick a model for each job. Set either the Planner or the Implementer to use its model for both jobs. Route a helper to turn Orchestrate on: the Implementer hands it tasks, and a helper left on Implementer decides is its call. A wider window shows the routes as cables.</p>
         ${showTrace ? `<p class="orch-trace-line" data-orch-trace-line aria-hidden="true"></p>` : ''}
       </div>
       <div class="orch-actions">
@@ -169,7 +169,17 @@ const boardHtml = showTrace => `
     </div>
     <div class="orch-stage" data-orch-stage>
       <svg class="orch-cables" data-orch-cables aria-hidden="true" focusable="false"></svg>
-      <div class="orch-jobs" data-orch-jobs>${JOBS.map(jobHtml).join('')}</div>
+      <div class="orch-jobs" data-orch-jobs>
+        ${JOBS.filter(job => job.single).map(jobHtml).join('')}
+        <details class="orch-helpers" data-orch-helpers>
+          <summary class="orch-helpers-head" data-track="Orchestrate helpers">
+            <span class="orch-helpers-name">Helpers</span>
+            <span class="orch-helpers-what">optional · ${TASK_JOBS.map(job => esc(job.name)).join(', ')}</span>
+            <span class="orch-helpers-show" aria-hidden="true"></span>
+          </summary>
+          <div class="orch-helpers-jobs">${TASK_JOBS.map((job, at) => jobHtml(job, at + 2)).join('')}</div>
+        </details>
+      </div>
       <div class="orch-models" data-orch-models></div>
       <svg class="orch-cables orch-cables-held" data-orch-held aria-hidden="true" focusable="false"></svg>
     </div>
@@ -183,10 +193,12 @@ export function mountBoard(slot, { signal, saved, loadRules, saveRules, changed,
   slot.innerHTML = boardHtml(showTrace);
   const part = name => slot.querySelector(`[data-orch-${name}]`);
   const stage = part('stage'), cableLayer = part('cables'), heldLayer = part('held');
-  const jobsHost = part('jobs'), modelsHost = part('models');
+  const jobsHost = part('jobs'), modelsHost = part('models'), helpers = part('helpers');
   const jobById = id => JOBS.find(job => job.id === id);
   const cardOf = id => jobsHost.querySelector(`[data-job="${id}"]`);
   const jackOf = id => cardOf(id).querySelector('[data-orch-jack]');
+  // A helper folded away under Helpers has no box, and so no cable.
+  const shownJob = id => !cardOf(id).closest('details:not([open])');
   const modelButton = (agent, model) => [...modelsHost.querySelectorAll('.orch-model')]
     .find(button => button.dataset.agent === agent && button.dataset.model === model) || null;
   const modelButtons = () => [...modelsHost.querySelectorAll('.orch-model')];
@@ -212,6 +224,8 @@ export function mountBoard(slot, { signal, saved, loadRules, saveRules, changed,
   let trace = null;
   let frame = 0, lastTick = 0;
   let disposed = false;
+  // Helpers opens by itself while a helper is routed, until it is pressed.
+  let helpersChosen = false;
 
   const cablesShown = () => getComputedStyle(cableLayer).display !== 'none';
   const within = element => {
@@ -228,11 +242,29 @@ export function mountBoard(slot, { signal, saved, loadRules, saveRules, changed,
   // ---- what the cards show ------------------------------------------------
 
   function optionsHtml(job, route, found) {
-    const open = job.id === LEAD ? 'The composer’s model' : job.id === PLANNER ? 'The Lead’s model' : 'Lead decides';
-    const groups = racks.map((rack, r) => `<optgroup label="${esc(rack.label)}">${rack.models.map((model, m) =>
-      `<option value="${r}:${m}"${found && found.rack === rack && found.model === model ? ' selected' : ''}>${esc(model.name)}</option>`).join('')}</optgroup>`).join('');
+    const open = job.id === LEAD ? 'Planner’s model' : job.id === PLANNER ? 'Implementer’s model' : 'Implementer decides';
+    if (job.draws) return `<option value=""${route ? '' : ' selected'}>${open}</option>${pictureOptions(route, found)}`;
+    // A dropdown has no groups, so each model names the agent it runs on.
+    const groups = racks.map((rack, r) => rack.models.map((model, m) =>
+      `<option value="${r}:${m}"${found && found.rack === rack && found.model === model ? ' selected' : ''}>${esc(model.name)} · ${esc(rack.label)}</option>`).join('')).join('');
     const lost = route && !found ? `<option value="?" selected disabled>${esc(route.model)} on ${esc(route.provider)} (not on offer)</option>` : '';
     return `<option value=""${route ? '' : ' selected'}>${open}</option>${lost}${groups}`;
+  }
+
+  // An Images job picks the tool that draws, one per agent that has one. It
+  // keeps the model its cable is on, and a new pick starts on its picture model.
+  function pictureOptions(route, found) {
+    const tools = racks.map((rack, r) => {
+      if (!PICTURE_TOOLS[rack.agent]) return '';
+      const here = found?.rack === rack;
+      const m = here ? rack.models.indexOf(found.model)
+        : Math.max(rack.models.findIndex(model => model.id === PICTURE_MODELS[rack.agent]), 0);
+      return `<option value="${r}:${m}"${here ? ' selected' : ''}>${esc(PICTURE_TOOLS[rack.agent])}</option>`;
+    }).join('');
+    const stray = found && !PICTURE_TOOLS[found.rack.agent]
+      ? `<option value="?" selected disabled>${esc(found.model.name)} (no picture tool)</option>` : '';
+    const lost = route && !found ? `<option value="?" selected disabled>${esc(route.model)} on ${esc(route.provider)} (not on offer)</option>` : '';
+    return `${lost}${stray}${tools}`;
   }
 
   function leadEffort(route, levels) {
@@ -242,7 +274,19 @@ export function mountBoard(slot, { signal, saved, loadRules, saveRules, changed,
     return levels.includes(DEFAULT_LEAD_EFFORT) ? DEFAULT_LEAD_EFFORT : levels[0];
   }
 
+  // An Images job takes no effort range: its row names the agent the tool runs on.
+  function paintPictures(card, route, found) {
+    const effort = card.querySelector('[data-orch-effort]');
+    effort.classList.add('is-off');
+    effort.dataset.levels = '';
+    card.querySelector('[data-orch-stops]').innerHTML = '';
+    const tool = found && PICTURE_TOOLS[found.rack.agent];
+    card.querySelector('[data-orch-words]').textContent = !found ? (route ? '' : 'Up to the Implementer')
+      : tool ? `Through ${found.rack.label}` : `${found.rack.label} has no picture tool`;
+  }
+
   function paintEffort(card, job, route, found) {
+    if (job.draws) return paintPictures(card, route, found);
     const levels = found ? EFFORTS.filter(level => found.levels.includes(level)) : [];
     const low = card.querySelector('[data-orch-low]'), high = card.querySelector('[data-orch-high]');
     const words = card.querySelector('[data-orch-words]');
@@ -263,7 +307,7 @@ export function mountBoard(slot, { signal, saved, loadRules, saveRules, changed,
       high.value = String(levels.indexOf(span[1]));
     }
     paintSpan(card, job);
-    if (!found) words.textContent = route ? '' : job.id === LEAD ? 'Set in the composer' : job.id === PLANNER ? 'Plans on the Lead' : 'Up to the lead';
+    if (!found) words.textContent = route ? '' : job.id === LEAD ? 'Builds on the Planner' : job.id === PLANNER ? 'Plans on the Implementer' : 'Up to the Implementer';
     else if (!levels.length) words.textContent = 'Sets its own effort';
     // A planner or lead route saved without an effort leaves it to the composer until a thumb moves.
     else if (job.single && !route.effort) words.textContent = 'The composer’s effort';
@@ -271,7 +315,7 @@ export function mountBoard(slot, { signal, saved, loadRules, saveRules, changed,
 
   function paintFast(card, job, route, found) {
     const toggle = card.querySelector('[data-orch-fast]');
-    toggle.classList.toggle('is-off', !found || !racks.some(rack => rack.fast));
+    toggle.classList.toggle('is-off', !found || job.draws || !racks.some(rack => rack.fast));
     toggle.selection = {
       agent: found?.rack.fast ? found.rack.agent : null,
       model: found?.model.id,
@@ -312,9 +356,11 @@ export function mountBoard(slot, { signal, saved, loadRules, saveRules, changed,
     paintFast(card, job, route, found);
     const note = card.querySelector('[data-orch-note]');
     note.hidden = !(route && !found);
-    note.textContent = note.hidden ? '' : job.id === LEAD
+    note.textContent = note.hidden ? '' : job.id === LEAD || (job.id === PLANNER && !routes[LEAD])
       ? 'This model is not on offer here, so this preset stays hidden from the model picker.'
-      : job.id === PLANNER ? 'This model is not on offer here, so plans start on the Lead.'
+      : job.id === PLANNER ? 'This model is not on offer here, so plans start on the Implementer.'
+      : job.draws ? `${route.provider === 'gemini' && !racks.some(rack => rack.agent === 'gemini')
+        ? 'Gemini is signed out' : 'This model is not on offer here'}, so the Implementer makes pictures itself.`
       : 'This model is not on offer here, so tasks with this job fail until you change it.';
     jackOf(job.id).setAttribute('aria-label', found
       ? `${job.name} cable, plugged into ${found.model.name}. Press to move it, Delete to unplug it.`
@@ -381,6 +427,7 @@ export function mountBoard(slot, { signal, saved, loadRules, saveRules, changed,
 
   function syncAll() {
     for (const job of JOBS) syncJob(job);
+    if (!helpersChosen && TASK_JOBS.some(job => routes[job.id])) helpers.open = true;
     syncModels();
     paintClear();
     fitWords();
@@ -406,7 +453,7 @@ export function mountBoard(slot, { signal, saved, loadRules, saveRules, changed,
     if (disposed) return;
     const shown = cablesShown();
     for (const job of JOBS) {
-      const found = shown && held?.job.id !== job.id ? landing(racks, routes[job.id]) : null;
+      const found = shown && held?.job.id !== job.id && shownJob(job.id) ? landing(racks, routes[job.id]) : null;
       const socket = found && socketOf(found);
       let cable = cables.get(job.id);
       if (!socket) {
@@ -687,17 +734,18 @@ export function mountBoard(slot, { signal, saved, loadRules, saveRules, changed,
     cardOf(trace.job)?.classList.remove('is-traced');
     const job = JOBS[index];
     if (!job) return stopTrace();
+    if (!shownJob(job.id)) return stepTrace(index + 1);
     trace.job = job.id;
-    const route = routes[job.id];
+    const route = routes[job.id] || (job.id === LEAD && routes[PLANNER]);
     cardOf(job.id).classList.add('is-traced');
     light([job.id]);
     const line = part('trace-line');
     line.style.setProperty('--job', tone(job));
     line.textContent = job.id === PLANNER
-      ? (route ? `${routePhrase(racks, route)} writes the plan when you press Start.` : 'No planner. Plans are written on the Lead.')
+      ? (route ? `${routePhrase(racks, route)} writes the plan when you press Start.` : 'No planner. Plans are written on the Implementer.')
       : job.id === LEAD
-      ? (route ? `${routePhrase(racks, route)} builds the plan and hands out tasks.` : 'No lead yet. Give the lead a model: a run cannot launch on this preset without one.')
-      : (route ? `${job.name} tasks go to ${routePhrase(racks, route)}.` : `${job.name} tasks go to whichever model the lead picks.`);
+      ? (route ? `${routePhrase(racks, route)} writes the code from the plan.` : 'Choose a Planner or an Implementer to launch this preset.')
+      : (route ? `${job.name} tasks go to ${routePhrase(racks, route)}.` : `${job.name} tasks go to whichever model the Implementer picks.`);
     const found = landing(racks, route);
     pulse(job.id, () => found && seat(modelButton(found.rack.agent, found.model.id), job));
     trace.timer = setTimeout(() => stepTrace(index + 1), route ? TRACE_STEP_MS : TRACE_STEP_MS * 0.7);
@@ -998,6 +1046,8 @@ export function mountBoard(slot, { signal, saved, loadRules, saveRules, changed,
   stage.addEventListener('focusout', event => { if (!stage.contains(event.relatedTarget)) light([]); }, { signal });
 
   part('trace')?.addEventListener('click', startTrace, { signal });
+  helpers.querySelector('summary').addEventListener('click', () => { helpersChosen = true; }, { signal });
+  helpers.addEventListener('toggle', () => layout(), { signal });
   part('clear').addEventListener('click', () => {
     stopTrace();
     release();
@@ -1009,7 +1059,7 @@ export function mountBoard(slot, { signal, saved, loadRules, saveRules, changed,
 
   const observer = new ResizeObserver(() => layout());
   observer.observe(stage);
-  for (const card of jobsHost.children) observer.observe(card);
+  for (const box of jobsHost.querySelectorAll('.orch-job, .orch-helpers')) observer.observe(box);
   const refit = () => {
     if (disposed) return;
     measuredFont = '';
@@ -1025,6 +1075,10 @@ export function mountBoard(slot, { signal, saved, loadRules, saveRules, changed,
     if (moved || JSON.stringify(routes) !== JSON.stringify(saved.routes)) {
       routes = structuredClone(saved.routes);
       preset = saved.preset;
+      if (moved) {
+        helpersChosen = false;
+        helpers.open = false;
+      }
       unsaved = false;
       if (moved) setStatus('');
       loadRacks();

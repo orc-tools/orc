@@ -4,7 +4,7 @@ import { createThemeController } from '../vendor/orc-ds.min.js';
 import { availableThemes, paintedFunMode, wireFunModeHost } from './fun-modes.js';
 import { renderThemeHtmlSlot } from './theme-components.js';
 import { esc, announce } from './dom-text.js';
-import { reducedMotion } from './motion.js';
+import { PANE_MOTION, paneGlide, reducedMotion } from './motion.js';
 import { PHONE_MEDIA } from './layout-media.js';
 import { resolvePrUrls } from './pr-badge.js';
 
@@ -317,7 +317,7 @@ export const RUN_MODE_LABEL = 'Run mode';
 const QUEUE_MODE_LABEL = 'Queue mode';
 export const POWER_MODES = [
   { value: 'standard', label: 'Standard', hint: 'Runs work in parallel, subject to each project’s run limit.' },
-  { value: 'low', label: QUEUE_MODE_LABEL, hint: 'Orc works through one run at a time across all projects, in sidebar priority order. Other runs wait their turn. Test and build workers are capped.' },
+  { value: 'low', label: QUEUE_MODE_LABEL, hint: 'Orc works through one run at a time across all projects.' },
 ];
 // Matches ui/power_mode.py: legacy `focused` reads as `low`, while legacy
 // `high` or `highPower: true` migrates to `standard`.
@@ -382,12 +382,46 @@ try {
 
 export { esc, announce } from './dom-text.js';
 
+const SUBDOMAIN_LOCALHOST = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.localhost$/;
+
+export function isLoopbackHostname(hostname) {
+  const host = String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  return host === 'localhost' || host === '127.0.0.1' || host === '::1' || SUBDOMAIN_LOCALHOST.test(host);
+}
+
+export function isLocalOrcUrl(url) {
+  if (!url || url.protocol !== 'http:') return false;
+  const host = String(url.hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  if (!['localhost', '127.0.0.1', '::1'].includes(host)) return false;
+  const orcPort = Number(globalThis.ORC_INSTANCE?.port);
+  if (!Number.isInteger(orcPort) || orcPort <= 0) return false;
+  return Number(url.port || 80) === orcPort;
+}
+
+export function remoteLocalHref(href) {
+  if (!globalThis.ORC_INSTANCE?.remote || globalThis.ORC_LINK_VIEW) return href;
+  if (typeof href !== 'string' || !/^https?:\/\//i.test(href)) return href;
+  try {
+    const url = new URL(href);
+    if (url.origin === location.origin || !isLoopbackHostname(url.hostname)) return href;
+    if (isLocalOrcUrl(url)) {
+      return url.pathname === '/' && url.hash ? url.hash : new URL(url.pathname + url.search + url.hash, location.origin).href;
+    }
+    const base = `${url.origin}${url.pathname}${url.search}`;
+    return `/tailscale/open?url=${encodeURIComponent(base)}${url.hash}`;
+  } catch {
+    return href;
+  }
+}
+
 // A link back into this Orc (agents print "Open in Orc.app" links for external
 // terminals) navigates in place rather than opening a second copy of the app.
 export function inAppHash(href) {
   try {
     const url = new URL(href);
-    return url.origin === location.origin && url.hash ? url.hash : null;
+    const sameOrc = url.origin === location.origin
+      || (Boolean(globalThis.ORC_INSTANCE?.remote && !globalThis.ORC_LINK_VIEW) && isLocalOrcUrl(url));
+    return sameOrc && url.pathname === '/' && url.hash ? url.hash : null;
   } catch (error) { return null; }
 }
 export function inAppLinkLabel(hash, text) {
@@ -400,8 +434,12 @@ export function inAppLinkLabel(hash, text) {
 // `text` is HTML the caller has already escaped.
 export function linkHtml(href, text) {
   const hash = inAppHash(href);
-  return hash ? `<a href="${esc(hash)}">${inAppLinkLabel(hash, text)}</a>`
-    : `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${text}</a>`;
+  if (hash) return `<a href="${esc(hash)}">${inAppLinkLabel(hash, text)}</a>`;
+  const resolved = remoteLocalHref(href);
+  if (resolved !== href) {
+    return `<a href="${esc(resolved)}" target="_blank" rel="noopener">${text}</a>`;
+  }
+  return `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${text}</a>`;
 }
 
 // A bare host counts only with a path after it, so `schema.sql` stays text.
@@ -540,21 +578,103 @@ let sidePanelOpen = false;
 const sidebarFoldChoice = () => { try { return localStorage.getItem(SIDEBAR_FOLD_KEY); } catch { return null; } };
 const windowFoldsSidebar = () => narrowWindow.matches || (sidePanelOpen && panelSqueezesRun.matches);
 
+// The run list's box goes when the sidebar folds, and its scroll position
+// with it, so a fold keeps the position for the next show.
+let foldedListScroll = 0;
 function setSidebarCollapsed(collapsed) {
   const button = $('sidebar-collapse');
+  const list = $('list');
   const label = collapsed ? 'Show sidebar' : 'Hide sidebar';
   const changed = document.documentElement.hasAttribute('data-sidebar-collapsed') !== collapsed;
-  document.documentElement.toggleAttribute('data-sidebar-collapsed', collapsed);
   button.setAttribute('aria-expanded', String(!collapsed));
   button.setAttribute('aria-label', label);
   button.title = label;
+  const qa = $('qa-browser-btn');
+  const anchor = collapsed ? $('sidebar-close') : button;
+  if (qa && anchor && qa.nextElementSibling !== anchor) {
+    const focused = document.activeElement === qa;
+    anchor.before(qa);
+    if (focused) qa.focus({ preventScroll: true });
+  }
+  if (changed && collapsed) foldedListScroll = list.scrollTop;
+  document.documentElement.toggleAttribute('data-sidebar-collapsed', collapsed);
+  if (changed && !collapsed) list.scrollTop = foldedListScroll;
   if (changed) document.dispatchEvent(new CustomEvent('orc:sidebar-fold', { detail: { collapsed } }));
+}
+
+// Hide and Show sidebar move the divider in one quick motion. While it moves
+// the sidebar keeps its open layout (run-sidebar.css), each row held at its
+// open width and clipped by the moving edge, so the names fade in place
+// instead of squeezing, and the strip's three buttons glide between their
+// two places. A second press starts from wherever the first one got to.
+// Only the button moves it: startup, the window and Focus mode fold at once.
+const SIDEBAR_FADES = '#run-sidebar > :not(#sidebar-head, #search-wrap, #sidebar-footer), #sidebar-head > :not(#qa-browser-btn, #sidebar-collapse, #focus-mode-exit), #search-wrap > :not(#new-btn), #sidebar-footer > :not(#settings-btn)';
+const SIDEBAR_RAIL = ['qa-browser-btn', 'sidebar-collapse', 'new-btn', 'settings-btn'];
+let sidebarMotion = null;
+let sidebarOpenWidth = 0;
+function stopSidebarMotion() {
+  sidebarMotion?.forEach(animation => animation.cancel());
+  sidebarMotion = null;
+  document.documentElement.removeAttribute('data-sidebar-motion');
+}
+function foldSidebar(collapse) {
+  const root = document.documentElement;
+  const sidebar = $('run-sidebar');
+  const drawer = getComputedStyle($('sidebar-toggle')).display !== 'none';
+  if (reducedMotion() || drawer) {
+    stopSidebarMotion();
+    setSidebarCollapsed(collapse);
+    return;
+  }
+  const wasFolded = root.hasAttribute('data-sidebar-collapsed');
+  const moving = !!sidebarMotion;
+  const fades = [...sidebar.querySelectorAll(SIDEBAR_FADES)];
+  const rail = SIDEBAR_RAIL.map(id => $(id));
+  const fromWidth = sidebar.getBoundingClientRect().width;
+  if (!moving && !wasFolded) sidebarOpenWidth = fromWidth;
+  const fromOpacity = fades.map(el => (moving ? Number(getComputedStyle(el).opacity) : wasFolded ? 0 : 1));
+  const fromRail = rail.map(el => el.getBoundingClientRect());
+  const list = $('list');
+  const scroll = moving || !wasFolded ? list.scrollTop : null;
+  stopSidebarMotion();
+  setSidebarCollapsed(collapse);
+  const toWidth = sidebar.getBoundingClientRect().width;
+  if (!collapse) sidebarOpenWidth = toWidth;
+  const toRail = rail.map(el => el.getBoundingClientRect());
+  root.setAttribute('data-sidebar-motion', '');
+  if (scroll !== null) list.scrollTop = scroll;
+  const style = getComputedStyle(sidebar);
+  const inner = (sidebarOpenWidth || toWidth) - parseFloat(style.borderLeftWidth) - parseFloat(style.borderRightWidth)
+    - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+  const rows = [...sidebar.children];
+  const rowWidths = rows.map(row => {
+    const margins = getComputedStyle(row);
+    return `${inner - parseFloat(margins.marginLeft) - parseFloat(margins.marginRight)}px`;
+  });
+  const timing = { ...PANE_MOTION, fill: 'both' };
+  const held = { duration: PANE_MOTION.duration, fill: 'both' };
+  // The rows' widths first, so the rail is measured where the open layout puts it.
+  const animations = rows.map((row, i) => row.animate({ width: [rowWidths[i], rowWidths[i]] }, held));
+  const divider = sidebar.animate({ width: [`${fromWidth}px`, `${toWidth}px`] }, timing);
+  animations.push(divider);
+  const openRail = rail.map(el => el.getBoundingClientRect());
+  fades.forEach((el, i) => animations.push(el.animate({ opacity: [fromOpacity[i], collapse ? 0 : 1] }, timing)));
+  rail.forEach((el, i) => {
+    if (!openRail[i].width || !toRail[i].width) return;
+    animations.push(el.animate({ transform: [paneGlide(fromRail[i], openRail[i]), paneGlide(toRail[i], openRail[i])] }, timing));
+  });
+  sidebarMotion = animations;
+  divider.finished.then(() => {
+    if (sidebarMotion === animations) stopSidebarMotion();
+  }, () => {});
 }
 // Focus mode folds it too, over any saved choice, and saves nothing.
 function syncSidebarFold() {
   const choice = sidebarFoldChoice();
   const focus = document.documentElement.hasAttribute('data-focus-mode');
-  setSidebarCollapsed(focus || choice === '1' || (choice !== '0' && windowFoldsSidebar()));
+  const collapse = focus || choice === '1' || (choice !== '0' && windowFoldsSidebar());
+  if (collapse !== document.documentElement.hasAttribute('data-sidebar-collapsed')) stopSidebarMotion();
+  setSidebarCollapsed(collapse);
 }
 $('sidebar-collapse').onclick = () => {
   const collapse = !document.documentElement.hasAttribute('data-sidebar-collapsed');
@@ -563,7 +683,7 @@ $('sidebar-collapse').onclick = () => {
     if (collapse === windowFoldsSidebar()) localStorage.removeItem(SIDEBAR_FOLD_KEY);
     else localStorage.setItem(SIDEBAR_FOLD_KEY, collapse ? '1' : '0');
   } catch (e) {}
-  setSidebarCollapsed(collapse);
+  foldSidebar(collapse);
 };
 narrowWindow.addEventListener('change', syncSidebarFold);
 panelSqueezesRun.addEventListener('change', syncSidebarFold);
@@ -926,13 +1046,13 @@ export function externalAppHref(url, runId) {
       }
     } catch {}
   }
-  return url;
+  return remoteLocalHref(url);
 }
 
 // A link to another site, or to a run's own HTML output, opens outside the
 // shell page instead of navigating it.
 export function leavesOrcShell(url) {
-  return url.origin !== location.origin || isStandaloneHtmlPath(url.pathname);
+  return url.origin !== location.origin || isStandaloneHtmlPath(url.pathname) || url.pathname === '/tailscale/open';
 }
 
 // _blank leaves Orc.app through its WKUIDelegate. The Orc-owned HTML names
@@ -940,6 +1060,16 @@ export function leavesOrcShell(url) {
 export function externalizeLinks(container) {
   container.querySelectorAll('a[href]').forEach(a => {
     try {
+      const rawHref = a.getAttribute('href');
+      if (typeof a.setAttribute === 'function') {
+        const hash = typeof inAppHash === 'function' ? inAppHash(rawHref) : null;
+        if (hash) {
+          a.setAttribute('href', hash);
+          return;
+        }
+        const rewritten = typeof remoteLocalHref === 'function' ? remoteLocalHref(rawHref) : rawHref;
+        if (rewritten && rewritten !== rawHref) a.setAttribute('href', rewritten);
+      }
       const url = new URL(a.getAttribute('href'), document.baseURI);
       if (!a.querySelector?.('img') && url.origin === location.origin
         && /^\/runs\/[^/]+\/.+\.(?:mp3|wav|ogg|oga|opus|m4a|aac|flac|orcclip|mp4|m4v|webm|mov|ogv|png|jpe?g|webp|gif|bmp|avif)$/i.test(url.pathname)) {
@@ -1156,13 +1286,19 @@ export function deliveryTagHtml(meta, { linkLive = true, withPushed = true, file
 function liveOrPushedTagHtml(status, { linkLive, withPushed, working }) {
   if (!working && status.live && typeof status.live === 'object') {
     const label = typeof status.live.label === 'string' ? status.live.label : 'deployment';
-    const title = esc(`Live in ${label}`);
-    if (!linkLive) return `<span class="live-tag" title="${title}">live</span>`;
-    const link = (href, name) => `<a class="live-tag" href="${esc(href)}" target="_blank" rel="noopener noreferrer" title="${title}" aria-label="${esc(name)}">live ↗</a>`;
+    let liveHref = '';
+    let liveHost = '';
     try {
       const parsed = new URL(status.live.url);
-      if (['https:', 'http:'].includes(parsed.protocol) && !parsed.username && !parsed.password) return link(parsed.href, `Open live ${label} deployment`);
+      if (['https:', 'http:'].includes(parsed.protocol) && !parsed.username && !parsed.password) {
+        liveHref = parsed.href;
+        liveHost = parsed.host;
+      }
     } catch (_) { /* A running desktop app has no deployment URL, so it links the run's commit. */ }
+    const title = esc(liveHost ? `Live in ${label} (${liveHost})` : `Live in ${label}`);
+    if (!linkLive) return `<span class="live-tag" title="${title}">live</span>`;
+    const link = (href, name) => `<a class="live-tag" href="${esc(href)}" target="_blank" rel="noopener noreferrer" title="${title}" aria-label="${esc(name)}">live ↗</a>`;
+    if (liveHref) return link(liveHref, `Open live ${label} deployment`);
     const commit = githubCommit(status.live.commitUrl);
     return commit
       ? link(status.live.commitUrl, `Open live commit ${commit.slice(0, 7)} on GitHub`)

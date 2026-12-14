@@ -5,7 +5,8 @@ import { deleteEvalsLineup, evalsLineupCount, evalsLineupSkipNotice, evalsLineup
 import { cliCompatLaunchNotice, cliCompatStatus } from './cli-compat.js';
 import { claudeSignedIn, cloudHarness, codexSignedIn, enabledHarnesses, harnessEffortLevels, harnessFixedEffort, harnessFor, harnessRunsIn, knownHarness } from './harnesses.js';
 import { currentLaunchPreset, launchPreset, launchPresets, pickLaunchPreset, subscribeLaunchPresets } from './launch-presets.js';
-import { browserLaunchStorage, effortLabel, fastLabel, isFastChoice, launchFastChoice, launchFastControlState, launchPermissionMode, launchTakesEffort, launchTakesFast, launchTakesPermissions, ncAgents, NC_DEFAULT_EFFORT, NC_EFFORT_OPTIONS, ncSavedAgent, ncSavedClaudeAccount, ncSupportsUltra, permissionDefaultSkips, rememberClaudeAccount, rememberLaunchAgent } from './launch-options.js';
+import { browserLaunchStorage, effortLabel, fastLabel, isFastChoice, launchEffortLevels, launchFastChoice, launchFastControlState, launchPermissionMode, launchTakesEffort, launchTakesFast, launchTakesPermissions, ncAgents, NC_DEFAULT_EFFORT, NC_EFFORT_OPTIONS, ncSavedAgent, ncSavedClaudeAccount, ncSupportsUltra, permissionDefaultSkips, rememberClaudeAccount, rememberLaunchAgent, rememberTimeLimit, savedTimeLimit, timeLimitApplies, timeLimitName } from './launch-options.js';
+import { DESIGN_DEFAULT_VARIATION, DESIGN_MAX_VARIANTS, DESIGN_MIN_VARIANTS, validDesignVariation } from './design-state.js';
 
 const LOCAL_MODELS = {
   claude: [
@@ -202,7 +203,7 @@ export function evalsStartBlocker(state) {
 // without changing a saved preference or imposing composer model defaults.
 export function effortControlState(value = NC_DEFAULT_EFFORT, ultraAvailable = false, allowedLevels = null) {
   const options = NC_EFFORT_OPTIONS.filter(([key]) =>
-    (key !== 'ultra' || ultraAvailable) && (!allowedLevels || allowedLevels.includes(key)));
+    (key !== 'persistent' || allowedLevels) && (key !== 'ultra' || ultraAvailable) && (!allowedLevels || allowedLevels.includes(key)));
   const requested = value === 'ultra' && !ultraAvailable && options.some(([key]) => key === 'max') ? 'max' : value;
   const fallback = options.some(([key]) => key === NC_DEFAULT_EFFORT) ? NC_DEFAULT_EFFORT : options[0]?.[0] || NC_DEFAULT_EFFORT;
   return { options, value: options.some(([key]) => key === requested) ? requested : fallback };
@@ -227,10 +228,13 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
   let pickedHere = null;
   let restoredPreset = null;
   let agent, model, fast = false, orchestration = false;
-  // Evals and its candidates live only while drafting one launch. A candidate
-  // is one row: its own agent, model, effort and launch toggles, and its own
-  // prompt when it has one. Its key names its row on screen and goes nowhere else.
+  // Keep the chosen rows apart from the subset this project can show.
+  // A launch clears task text from both panels, even the one out of view.
+  let savedCandidates = [], savedVariants = [];
   let evals = false, candidates = [], candidateKeys = 0;
+  // Design mode keeps 2..6 variant rows plus a round-level variation default.
+  // Each row inherits the default unless it sets its own variation stop.
+  let design = false, designVariation = DESIGN_DEFAULT_VARIATION, designVariants = [], designKeys = 0;
   // Orchestrate and the effort set over its lead are remembered: they stay as
   // the user left them across launches and reloads.
   // Releasing a ticket's settings returns Orchestrate to the user's own choice.
@@ -259,6 +263,7 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
   const savedFast = () => decodeFast(read(`orcNewConvFast:${agent}`));
   const rememberFast = () => write(`orcNewConvFast:${agent}`, encodeFast(fast));
   const selectedFast = () => launchFastChoice({ agent, model, fast, claudeAccount: account });
+  const levelsFor = (agent, model) => launchEffortLevels(capabilities, agent, model);
   const ultraAvailable = () => {
     const selected = launchModelSelection({ agent, model });
     return ncSupportsUltra(capabilities, selected.agent, selected.model);
@@ -268,7 +273,7 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
   // would restore for it.
   const effortFor = (pickAgent, pickModel) => {
     if (pickAgent === agent && pickModel === model) return effort;
-    const available = effortControlState(NC_DEFAULT_EFFORT, ncSupportsUltra(capabilities, pickAgent, pickModel), harnessEffortLevels(pickAgent, pickModel));
+    const available = effortControlState(NC_DEFAULT_EFFORT, ncSupportsUltra(capabilities, pickAgent, pickModel), levelsFor(pickAgent, pickModel));
     const saved = read(`orcNewConvEffort:${pickAgent}:${pickModel}`);
     return available.options.some(([key]) => key === saved) ? saved : modelDefaults[pickModel] || available.value;
   };
@@ -297,7 +302,7 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
       ...typeof pick.prompt === 'string' && { prompt: pick.prompt },
     };
     if (!launchTakesEffort({ agent: pick.agent, model: pickModel })) return { agent: pick.agent, model: pickModel, ...toggles };
-    const efforts = effortControlState(NC_DEFAULT_EFFORT, ncSupportsUltra(capabilities, pick.agent, pickModel), harnessEffortLevels(pick.agent, pickModel)).options;
+    const efforts = effortControlState(NC_DEFAULT_EFFORT, ncSupportsUltra(capabilities, pick.agent, pickModel), levelsFor(pick.agent, pickModel)).options;
     const chosen = efforts.some(([key]) => key === pickEffort) ? pickEffort : effortFor(pick.agent, pickModel);
     return { agent: pick.agent, model: pickModel, effort: chosen, ...toggles };
   };
@@ -307,7 +312,71 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
   };
   const clampCandidateEffort = candidate => !launchTakesEffort(candidate) ? candidate : {
     ...candidate,
-    effort: effortControlState(candidate.effort, ncSupportsUltra(capabilities, candidate.agent, candidate.model), harnessEffortLevels(candidate.agent, candidate.model)).value,
+    effort: effortControlState(candidate.effort, ncSupportsUltra(capabilities, candidate.agent, candidate.model), levelsFor(candidate.agent, candidate.model)).value,
+  };
+  const normalizeDesignVariant = pick => {
+    const base = normalizeCandidate({ agent: pick?.agent, model: pick?.model, effort: pick?.effort, fast: pick?.fast });
+    if (!base) return null;
+    const clean = {
+      agent: base.agent,
+      model: base.model,
+      ...base.effort && { effort: base.effort },
+      fast: base.fast,
+    };
+    const variation = pick?.variation && validDesignVariation(pick.variation) === pick.variation ? pick.variation : null;
+    return {
+      ...clean,
+      ...variation && { variation },
+      ...typeof pick?.note === 'string' && { note: pick.note },
+    };
+  };
+  const newDesignVariant = pick => {
+    const variant = normalizeDesignVariant(pick);
+    return variant && { key: ++designKeys, ...variant };
+  };
+  const composerDesignVariant = () => {
+    const preset = presetActive() && composerPreset();
+    const route = preset?.design || preset?.planner;
+    return route && normalizeDesignVariant({ ...route, effort: route.effort || effort })
+      || { ...current(), fast: selectedFast() };
+  };
+  const ensureDesignVariants = () => {
+    while (designVariants.length < DESIGN_MIN_VARIANTS) {
+      const next = newDesignVariant(composerDesignVariant());
+      if (!next) break;
+      designVariants = [...designVariants, next];
+    }
+  };
+  const designMixedModels = () => {
+    if (!design || evals) return false;
+    const first = composerDesignVariant();
+    return designVariants.some(variant => !sameModel(variant, first));
+  };
+  const designVariantRows = () => designVariants.map(variant => {
+    const takesEffort = launchTakesEffort(variant);
+    const fixed = takesEffort ? null : harnessFixedEffort(variant.agent, variant.model);
+    const modelName = knownLaunchModel(variant.agent, variant.model)?.[1] || variant.model || harnessFor(variant.agent)?.label || variant.agent;
+    return {
+      ...variant,
+      label: modelName,
+      takesEffort,
+      fixedEffort: fixed?.effort || null,
+      takesFast: launchTakesFast(variant),
+      effortLevels: fixed ? fixed.effortLevels : levelsFor(variant.agent, variant.model),
+      ultraAvailable: ncSupportsUltra(capabilities, variant.agent, variant.model),
+    };
+  });
+  // While every Design row still matches the composer's previous model, keep
+  // single-model Design runs in sync when the composer switches model/effort/fast.
+  const syncSingleModelDesign = prev => {
+    if (!prev || !designVariants.length) return;
+    if (!designVariants.every(variant => variant.agent === prev.agent && variant.model === prev.model)) return;
+    const base = composerDesignVariant();
+    if (sameModel(base, prev) && base.effort === prev.effort && base.fast === prev.fast) return;
+    designVariants = designVariants.map(variant => {
+      const updated = normalizeDesignVariant({ ...base, variation: variant.variation, note: variant.note });
+      return updated ? { key: variant.key, ...updated } : variant;
+    });
   };
   // A lineup row's model as the picker names it, or as it read when kept.
   const lineupRowName = row => knownLaunchModel(row.agent, row.model)?.[1]
@@ -343,7 +412,7 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
         fixedEffort: fixed?.effort || null,
         takesFast: launchTakesFast(candidate),
         takesOrchestration: harnessFor(candidate.agent)?.orchestration !== false,
-        effortLevels: fixed ? fixed.effortLevels : harnessEffortLevels(candidate.agent, candidate.model),
+        effortLevels: fixed ? fixed.effortLevels : levelsFor(candidate.agent, candidate.model),
         ultraAvailable: ncSupportsUltra(capabilities, candidate.agent, candidate.model),
       };
     });
@@ -353,6 +422,10 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
   const blocker = () => {
     if (unavailable[agent]) return unavailable[agent];
     if (!evals) {
+      if (design) {
+        const variant = designVariants.find(entry => unavailable[entry.agent]);
+        if (variant) return `A design variant cannot run here. ${unavailable[variant.agent]}`;
+      }
       if (!orchestration || !takesOrchestration()) return '';
       if (composerPreset()?.sleeping) return '';
       if (restoredPreset && launchPresets().length) return '';
@@ -428,7 +501,7 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
     else restoreEffort();
     const defaultEffort = effort;
     if (leadOverrides.effort) {
-      effort = effortControlState(leadOverrides.effort, ultraAvailable(), harnessEffortLevels(agent, model)).value;
+      effort = effortControlState(leadOverrides.effort, ultraAvailable(), levelsFor(agent, model)).value;
     }
     led = { from, want, to: { agent, model }, effort: defaultEffort, fast: defaultFast, route };
   };
@@ -437,7 +510,7 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
     const fixed = takesEffort ? null : harnessFixedEffort(agent, model);
     return {
       ...launchModelSelection({ agent, model }), effort, ultraAvailable: ultraAvailable(),
-      effortLevels: fixed ? fixed.effortLevels : harnessEffortLevels(agent, model),
+      effortLevels: fixed ? fixed.effortLevels : levelsFor(agent, model),
       takesEffort,
       fixedEffort: fixed?.effort || null,
       takesFast: launchTakesFast({ agent, claudeAccount: account }),
@@ -445,6 +518,10 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
       blocker: blocker(),
       fast: !evals && selectedFast(),
       orchestration: orchestrates(), evals,
+      design: Boolean(design && !evals),
+      designVariation,
+      designVariants: designVariantRows(),
+      designMixedModels: designMixedModels(),
       // The preset the model picker shows as chosen, while Orchestrate is on.
       preset: selection.selectedPreset,
       led: isLed(),
@@ -479,7 +556,7 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
   }
   function restoreEffort(defaultEffort = null) {
     if (!agent) { effort = NC_DEFAULT_EFFORT; return; }
-    const available = effortControlState(effort, ultraAvailable(), harnessEffortLevels(agent, model));
+    const available = effortControlState(effort, ultraAvailable(), levelsFor(agent, model));
     const saved = read(`orcNewConvEffort:${agent}:${model}`);
     effort = available.options.some(([key]) => key === saved) ? saved
       : (defaultEffort && available.options.some(([key]) => key === defaultEffort) ? defaultEffort
@@ -506,7 +583,13 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
       restoreEffort(legacy?.effort ?? savedEffort);
     } else if (force) restoreEffort();
   }
-  // Evals candidates belong to the draft. Preset preferences survive a launch.
+  const restoredCandidates = () => savedCandidates.map(newCandidate).filter(Boolean);
+  const restoreRows = () => {
+    candidates = evals ? restoredCandidates() : [];
+    designVariants = savedVariants.map(newDesignVariant).filter(Boolean);
+    if (design) ensureDesignVariants();
+  };
+  const withoutKeys = rows => rows.map(({ key, ...row }) => row);
   const saveDraft = () => {
     if (!draftRestored) return;
     const orchestrate = ownOrchestration ? 'on' : 'off';
@@ -516,7 +599,9 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
     const ownFast = ownOrchestration && isFastChoice(ownLeadOverrides.fast) ? encodeFast(ownLeadOverrides.fast) : '';
     if (ownFast !== (read(LEAD_FAST_KEY) || '')) write(LEAD_FAST_KEY, ownFast);
     const draft = {
-      ...evals && { evals: true, candidates: candidates.map(({ key, ...candidate }) => candidate) },
+      ...evals && { evals: true },
+      ...savedCandidates.length && { candidates: savedCandidates },
+      ...savedVariants.length && { designVariation, designVariants: savedVariants },
     };
     const next = Object.keys(draft).length ? JSON.stringify(draft) : '';
     if (next !== (read(DRAFT_OPTIONS_KEY) || '')) write(DRAFT_OPTIONS_KEY, next);
@@ -525,10 +610,15 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
     let draft = null;
     try { draft = JSON.parse(read(DRAFT_OPTIONS_KEY)); } catch {}
     if (draft && typeof draft === 'object') {
-      if (draft.evals === true) {
-        evals = true;
-        candidates = (Array.isArray(draft.candidates) ? draft.candidates : []).map(newCandidate).filter(Boolean).slice(0, EVALS_MAX_CANDIDATES);
+      evals = draft.evals === true;
+      designVariation = validDesignVariation(draft.designVariation);
+      if (Array.isArray(draft.candidates)) {
+        savedCandidates = draft.candidates.map(normalizeCandidate).filter(Boolean).slice(0, EVALS_MAX_CANDIDATES);
       }
+      if (Array.isArray(draft.designVariants)) {
+        savedVariants = draft.designVariants.map(normalizeDesignVariant).filter(Boolean).slice(0, DESIGN_MAX_VARIANTS);
+      }
+      restoreRows();
     }
     // A draft saved before Orchestrate became a preference carries it. One
     // that led on a hand-picked model ('own-model', or lead: false) is off.
@@ -560,14 +650,62 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
     accepted() {
       leadOverrides = ownLeadOverrides;
       if (isLed()) {
-        effort = effortControlState(leadOverrides.effort || led.effort, ultraAvailable(), harnessEffortLevels(agent, model)).value;
+        effort = effortControlState(leadOverrides.effort || led.effort, ultraAvailable(), levelsFor(agent, model)).value;
         fast = leadOverrides.fast ?? led.fast;
       } else if (evals) fast = savedFast();
-      // The rows go once the launch is accepted, so Use last lineup can bring them back.
+      // Use last lineup tracks launches independently of subsequent edits.
       if (evals && candidates.length) rememberLastEvalsLineup(storage, candidates, lineupRowName);
       evals = false;
-      candidates = [];
+      savedCandidates = savedCandidates.map(({ prompt, ...row }) => row);
+      savedVariants = savedVariants.map(({ note, ...row }) => row);
+      restoreRows();
       saveDraft();
+      return snapshot();
+    },
+    setDesign(active) {
+      const next = Boolean(active);
+      if (next === design && (!next || designVariants.length >= DESIGN_MIN_VARIANTS)) return snapshot();
+      design = next;
+      if (design) ensureDesignVariants();
+      return snapshot();
+    },
+    setDesignVariation(level) {
+      designVariation = validDesignVariation(level);
+      designVariants = designVariants.map(variant => {
+        if (variant.variation !== designVariation) return variant;
+        const copy = { ...variant };
+        delete copy.variation;
+        return copy;
+      });
+      return snapshot();
+    },
+    addDesignVariant() {
+      if (designVariants.length >= DESIGN_MAX_VARIANTS) return snapshot();
+      let base = composerDesignVariant();
+      if (designVariants.length) {
+        const last = designVariants.at(-1);
+        base = { agent: last.agent, model: last.model, ...last.effort && { effort: last.effort }, fast: last.fast };
+      }
+      const next = newDesignVariant(base) || newDesignVariant(composerDesignVariant());
+      if (!next) return snapshot();
+      designVariants = [...designVariants, next];
+      design = true;
+      return snapshot();
+    },
+    updateDesignVariant(index, change = {}) {
+      const { key, ...variant } = designVariants[index] || {};
+      if (!key) return snapshot();
+      const edited = { ...variant, ...change };
+      if (change.agent && !change.model) edited.model = launchModels()[change.agent]?.[0][0];
+      if (change.note === null) delete edited.note;
+      if (change.variation === null || change.variation === designVariation) delete edited.variation;
+      const next = normalizeDesignVariant(edited);
+      if (next) designVariants = designVariants.map((entry, at) => at === index ? { key, ...next } : entry);
+      return snapshot();
+    },
+    removeDesignVariant(index) {
+      if (designVariants.length <= DESIGN_MIN_VARIANTS) return snapshot();
+      designVariants = designVariants.filter((_, at) => at !== index);
       return snapshot();
     },
     // A new row copies the last one, so the next step is changing what differs.
@@ -664,7 +802,7 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
       for (const key of keys) {
         if (!Object.hasOwn(options, key)) continue;
         const value = key === 'effort'
-          ? effortControlState(options.effort, ultraAvailable(), harnessEffortLevels(agent, model)).value : options[key];
+          ? effortControlState(options.effort, ultraAvailable(), levelsFor(agent, model)).value : options[key];
         selection.choose({ [key]: value }, { remember: false });
       }
       if (ownPreset && typeof options.preset === 'string') {
@@ -674,6 +812,15 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
         orchestration = true;
       }
       if (Object.hasOwn(options, 'agent') || Object.hasOwn(options, 'model')) syncLead();
+      if (options.design && typeof options.design === 'object') {
+        design = true;
+        designVariation = validDesignVariation(options.design.variation);
+        const restored = (Array.isArray(options.design.variants) ? options.design.variants : [])
+          .map(row => newDesignVariant(row?.variation === designVariation ? { ...row, variation: null } : row))
+          .filter(Boolean).slice(0, DESIGN_MAX_VARIANTS);
+        designVariants = restored;
+        ensureDesignVariants();
+      }
       return snapshot();
     },
     // Reads the preset's lead route again, when the presets or the composer
@@ -703,7 +850,7 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
         if (choice.cloud === selected.cloud) return snapshot();
         takeOver(remember);
         ({ agent, model } = launchExecution({ ...selected, cloud: choice.cloud }));
-        effort = effortControlState(effort, ultraAvailable(), harnessEffortLevels(agent, model)).value;
+        effort = effortControlState(effort, ultraAvailable(), levelsFor(agent, model)).value;
         if (remember) {
           rememberLaunchAgent(agent, storage);
           write(`orcNewConvModel:${agent}`, model);
@@ -718,8 +865,11 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
           fast = savedFast();
           candidates = [];
         } else if (!evals && choice.evals && !candidates.length) {
-          const initial = newCandidate(composerCandidate());
-          if (initial) candidates = [initial];
+          candidates = restoredCandidates();
+          if (!candidates.length) {
+            const initial = newCandidate(composerCandidate());
+            if (initial) candidates = [initial];
+          }
         }
         evals = choice.evals;
         // A judge picked by hand gives the model back to a lead that holds it.
@@ -765,7 +915,7 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
           effort = legacyModel.effort;
           if (remember) write(`orcNewConvEffort:${agent}:${model}`, effort);
         }
-      } else if (launchTakesEffort({ agent, model }) && effortControlState(effort, ultraAvailable(), harnessEffortLevels(agent, model)).options.some(([key]) => key === choice.effort)) {
+      } else if (launchTakesEffort({ agent, model }) && effortControlState(effort, ultraAvailable(), levelsFor(agent, model)).options.some(([key]) => key === choice.effort)) {
         // The slider moves the lead's effort for this preset, or the model's own.
         effort = choice.effort;
         if (isLed()) {
@@ -784,19 +934,21 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
       // again there: hand the composer back before it is.
       if (isLed()) ({ agent, model, effort, fast } = led.from);
       led = null;
+      const changed = next.length !== hidden.size || next.some(id => !hidden.has(id));
       hidden = new Set(next);
       if (displaced && !hidden.has(displaced.from.agent)) {
         if (agent === displaced.to.agent && model === displaced.to.model) ({ agent, model } = displaced.from);
         displaced = null;
       }
-      candidates = candidates.filter(candidate => !hidden.has(candidate.agent));
+      if (changed) restoreRows();
       return snapshot();
     },
     refresh(nextCapabilities, nextAccounts) {
       capabilities = nextCapabilities || {};
       if (Array.isArray(nextAccounts)) {
         accounts = [...nextAccounts];
-        account = ncSavedClaudeAccount(accounts, storage);
+        // A refresh keeps the account in use, such as the one a run runs on.
+        if (!accounts.includes(account)) account = ncSavedClaudeAccount(accounts, storage);
       }
       const offered = new Set(ncAgents());
       if (displaced && !offered.has(displaced.from.agent)) displaced = null;
@@ -804,6 +956,8 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
         candidates = candidates.filter(candidate => offered.has(candidate.agent));
         if (!candidates.length) evals = false;
       }
+      designVariants = designVariants.filter(variant => offered.has(variant.agent));
+      if (design) ensureDesignVariants();
       syncLead();
       settle();
       // Config can arrive after a user selection. It changes availability, not
@@ -811,11 +965,12 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
       if (isLed()) {
         const updated = leadSetup(led.route);
         if (updated?.effort) led.effort = updated.effort;
-        effort = effortControlState(leadOverrides.effort || led.effort, ultraAvailable(), harnessEffortLevels(agent, model)).value;
+        effort = effortControlState(leadOverrides.effort || led.effort, ultraAvailable(), levelsFor(agent, model)).value;
       } else {
-        effort = effortControlState(effort, ultraAvailable(), harnessEffortLevels(agent, model)).value;
+        effort = effortControlState(effort, ultraAvailable(), levelsFor(agent, model)).value;
       }
       candidates = candidates.map(clampCandidateEffort);
+      designVariants = designVariants.map(clampCandidateEffort);
       return snapshot();
     },
     get value() {
@@ -838,6 +993,26 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
       return orchestrates() && launchPresets().length > 1 ? selection.selectedPreset : null;
     },
     get evals() { return evals; },
+    get design() { return Boolean(design && !evals); },
+    get designVariation() { return designVariation; },
+    get designVariants() { return designVariantRows(); },
+    get designMixedModels() { return designMixedModels(); },
+    get designConfig() {
+      if (!design || evals) return null;
+      ensureDesignVariants();
+      return {
+        variation: designVariation,
+        variants: designVariantRows().map(({ agent: vAgent, model: vModel, effort: vEffort, fast: vFast, variation, note, label }) => ({
+          agent: vAgent,
+          model: vModel,
+          ...vEffort && { effort: vEffort },
+          fast: vFast,
+          variation: validDesignVariation(variation || designVariation),
+          ...note?.trim() && { note: note.trim() },
+          label,
+        })),
+      };
+    },
     // What the server needs to launch one child each, named as its row is.
     // A row's own prompt is its typed text; the composer adds what every
     // candidate shares.
@@ -857,13 +1032,24 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
   // restore() picks an agent and then its model, so only the
   // outermost call settles.
   let depth = 0;
-  for (const name of ['open', 'reset', 'restore', 'choose', 'lead', 'addCandidate', 'updateCandidate', 'removeCandidate', 'loadLineup', 'setHidden']) {
+  let lastDesignRoute;
+  for (const name of ['open', 'reset', 'restore', 'choose', 'lead', 'addCandidate', 'updateCandidate', 'removeCandidate', 'loadLineup', 'setDesign', 'setDesignVariation', 'addDesignVariant', 'updateDesignVariant', 'removeDesignVariant', 'setHidden']) {
     const run = selection[name];
     selection[name] = (...args) => {
+      const previousCandidates = candidates, previousVariants = designVariants;
       depth += 1;
       try { run(...args); } finally { depth -= 1; }
       if (!depth) {
         settle();
+        if (['choose', 'lead', 'setHidden'].includes(name)) syncSingleModelDesign(lastDesignRoute);
+        lastDesignRoute = composerDesignVariant();
+        // Showing a panel or filtering rows for a project is not an edit.
+        if (previousVariants !== designVariants && name !== 'setHidden' && (name !== 'setDesign' || !savedVariants.length)) {
+          savedVariants = withoutKeys(designVariants);
+        }
+        if (previousCandidates !== candidates && name !== 'setHidden' && (name !== 'choose' || !savedCandidates.length)) {
+          savedCandidates = withoutKeys(candidates);
+        }
         saveDraft();
       }
       return snapshot();
@@ -874,7 +1060,7 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
   return selection;
 }
 
-export function mountLaunchSelection(root, { capabilities = {}, presetAgent, accounts = [] } = {}) {
+export function mountLaunchSelection(root, { capabilities = {}, presetAgent, accounts = [], loadEvalsCandidates = () => import('./evals-candidates.js'), loadDesignVariants = () => import('./design-variants.js') } = {}) {
   const selection = createLaunchSelection({ capabilities, presetAgent, accounts });
   const picker = root.querySelector('#nc-model');
   const slider = root.querySelector('#nc-effort');
@@ -887,9 +1073,10 @@ export function mountLaunchSelection(root, { capabilities = {}, presetAgent, acc
   const cliNotice = root.querySelector('#nc-cli-notice');
   // The Auto merge package keeps its own choice; the composer only hides it while Evals is on.
   const autoMergeSlot = root.querySelector('.nc-startbar-auto-merge');
-  const evalsToggle = root.querySelector('#nc-evals');
   const evalsPanel = root.querySelector('#nc-evals-panel');
+  const designPanel = root.querySelector('#nc-design-panel');
   const accountToggle = root.querySelector('#nc-account');
+  const timeLimitMenu = root.querySelector('#nc-time-limit');
   // Start waits on the candidates too, so each edit to them is a change.
   const editCandidates = state => {
     render(state);
@@ -904,7 +1091,7 @@ export function mountLaunchSelection(root, { capabilities = {}, presetAgent, acc
     change: (index, change) => editCandidates(selection.updateCandidate(index, change)),
     remove: index => {
       // Removing the last row leaves Evals, and takes the panel's focus with it.
-      if (!editCandidates(selection.removeCandidate(index)).evals) evalsToggle.focus();
+      if (!editCandidates(selection.removeCandidate(index)).evals) root.querySelector('#nc-start').menu.focus();
     },
     lineups: () => selection.lineups,
     // Each returns what the box shows next to its rows; screen readers hear it too.
@@ -935,14 +1122,50 @@ export function mountLaunchSelection(root, { capabilities = {}, presetAgent, acc
   let evalsRows = typeof globalThis.mountEvalsCandidates === 'function' ? mountRowsWith(globalThis.mountEvalsCandidates) : null;
   let evalsRowsLoading = null;
   let pendingEvalsFocus = false;
+  let latestState = null;
+  const mountDesignWith = mountFn => designPanel ? mountFn(designPanel, {
+    max: DESIGN_MAX_VARIANTS,
+    setVariation: level => editCandidates(selection.setDesignVariation(level)),
+    add: () => editCandidates(selection.addDesignVariant()),
+    change: (index, change) => editCandidates(selection.updateDesignVariant(index, change)),
+    remove: index => editCandidates(selection.removeDesignVariant(index)),
+  }) : null;
+  let designRows = typeof globalThis.mountDesignVariants === 'function' ? mountDesignWith(globalThis.mountDesignVariants) : null;
+  let designRowsLoading = null;
+  function ensureDesignRows() {
+    if (!designPanel) return Promise.resolve(null);
+    if (designRows) return Promise.resolve(designRows);
+    return (designRowsLoading ??= Promise.all([
+      loadDesignVariants(),
+      typeof ensureLaunchControls === 'function' ? ensureLaunchControls() : Promise.resolve(),
+    ]).then(([mod]) => {
+      designRows = mountDesignWith(mod.mountDesignVariants);
+      if (latestState && designRows) designRows.render(latestState);
+      return designRows;
+    }, err => {
+      designRowsLoading = null;
+      throw err;
+    }));
+  }
+  function renderDesign(state) {
+    const active = Boolean(state.design && !state.evals);
+    root.toggleAttribute?.('data-design', active);
+    if (designRows) {
+      designRows.render(state);
+    } else if (active && designPanel) {
+      ensureDesignRows().catch(() => {});
+    } else if (designPanel) {
+      designPanel.hidden = true;
+    }
+  }
   function ensureEvalsRows() {
     if (evalsRows) return Promise.resolve(evalsRows);
     return (evalsRowsLoading ??= Promise.all([
-      import('./evals-candidates.js'),
+      loadEvalsCandidates(),
       typeof ensureLaunchControls === 'function' ? ensureLaunchControls() : Promise.resolve(),
     ]).then(([mod]) => {
       evalsRows = mountRowsWith(mod.mountEvalsCandidates);
-      evalsRows.render(selection.value);
+      if (latestState) evalsRows.render(latestState);
       if (pendingEvalsFocus && selection.evals) {
         pendingEvalsFocus = false;
         evalsRows.focusAdd();
@@ -954,7 +1177,7 @@ export function mountLaunchSelection(root, { capabilities = {}, presetAgent, acc
     }));
   }
   function renderEvals(state) {
-    evalsToggle.checked = state.evals;
+    latestState = state;
     // The rows take the board's place, and their toggles the composer's own.
     root.toggleAttribute?.('data-evals', state.evals);
     if (evalsRows) {
@@ -966,7 +1189,7 @@ export function mountLaunchSelection(root, { capabilities = {}, presetAgent, acc
     }
   }
   function render(state) {
-    picker.selection = state;
+    picker.selection = { ...state, designLead: Boolean(state.design && !state.evals && state.designMixedModels) };
     const showEffort = state.takesEffort || Boolean(state.fixedEffort);
     slider.closest('.newconv-field').hidden = !showEffort;
     if (showEffort) slider.selection = state;
@@ -988,11 +1211,28 @@ export function mountLaunchSelection(root, { capabilities = {}, presetAgent, acc
     effortNotice.hidden = !state.effortNotice;
     renderCliNotice(state);
     renderEvals(state);
+    renderDesign(state);
     syncPackageToggles(state);
     accountToggle.accounts = state.claudeAccounts;
     accountToggle.value = state.claudeAccount;
     accountToggle.closest('.newconv-field').hidden = state.cloud || state.agent !== 'claude' || state.claudeAccounts.length < 2;
+    renderTimeLimit(state);
     return state;
+  }
+  function renderTimeLimit(state) {
+    if (!timeLimitMenu) return;
+    const applies = timeLimitApplies(state);
+    timeLimitMenu.closest('.newconv-field').hidden = !applies;
+    if (!applies) return;
+    const hours = savedTimeLimit(state.model);
+    timeLimitMenu.querySelector('.nc-time-limit-label').textContent = hours ? `Up to ${hours}h` : 'No limit';
+    timeLimitMenu.toggleAttribute('data-limited', hours > 0);
+    timeLimitMenu.setAttribute('trigger-label', hours
+      ? `Time limit: ${timeLimitName(hours)}. Codex is asked to finish within it`
+      : 'Time limit: none. Persistent keeps working until the task is done');
+    for (const item of timeLimitMenu.querySelectorAll('[data-time-limit]')) {
+      item.setAttribute('aria-checked', String(Number(item.dataset.timeLimit) === hours));
+    }
   }
   function renderCliNotice(state) {
     if (!cliNotice) return;
@@ -1058,17 +1298,17 @@ export function mountLaunchSelection(root, { capabilities = {}, presetAgent, acc
     };
     window.addEventListener('orc-cli-compat', onCliCompat);
   }
-  evalsToggle.addEventListener('click', () => {
-    if (editCandidates(selection.choose({ evals: !selection.evals })).evals) {
-      if (evalsRows) evalsRows.focusAdd();
-      else pendingEvalsFocus = true;
-    } else {
-      pendingEvalsFocus = false;
-    }
-  });
   fastToggle.addEventListener('change', () => render(selection.choose({ fast: fastToggle.speed })));
   permissionToggle?.addEventListener('change', () => { skipPermissions = permissionToggle.checked; });
   accountToggle.addEventListener('change', () => render(selection.choose({ claudeAccount: accountToggle.value })));
+  timeLimitMenu?.addEventListener('click', event => {
+    const item = event.target.closest?.('[data-time-limit]');
+    if (!item) return;
+    const hours = Number(item.dataset.timeLimit);
+    if (!rememberTimeLimit(selection.value.model, hours)) return;
+    renderTimeLimit({ ...selection.value, evals: selection.evals });
+    announce(`Time limit: ${timeLimitName(hours)}`);
+  });
   // Native range input updates the live value during a drag; change saves it.
   slider.addEventListener('input', () => render(selection.choose({ effort: slider.value }, { remember: false })));
   slider.addEventListener('change', () => render(selection.choose({ effort: slider.value })));
@@ -1088,7 +1328,23 @@ export function mountLaunchSelection(root, { capabilities = {}, presetAgent, acc
     // The picked preset, or null for the package's first.
     get orchestrationPreset() { return selection.orchestrationPreset; },
     get evals() { return selection.evals; },
+    setEvals(active) {
+      editCandidates(selection.choose({ evals: active }));
+      pendingEvalsFocus = active && !evalsRows;
+      if (active && evalsRows) evalsRows.focusAdd();
+    },
     get evalsCandidates() { return selection.evalsCandidates; },
+    get design() { return selection.design; },
+    get designVariation() { return selection.designVariation; },
+    get designVariants() { return selection.designVariants; },
+    get designMixedModels() { return selection.designMixedModels; },
+    get designConfig() { return selection.designConfig; },
+    setDesign: active => {
+      const before = selection.design;
+      const next = selection.setDesign(active);
+      if (before !== next.design || (next.design && !designRows)) render(next);
+      return next;
+    },
     get blocker() { return selection.blocker; },
     get evalsBlocker() {
       return evalsStartBlocker({ evals: selection.evals, evalsCandidates: selection.evalsCandidates });
@@ -1107,6 +1363,11 @@ export function mountLaunchSelection(root, { capabilities = {}, presetAgent, acc
     },
     get value() { return selection.value; },
     get claudeAccount() { return selection.claudeAccount; },
+    // The hours Codex's Persistent effort is asked to finish within, or 0.
+    get timeLimitHours() {
+      const state = { ...selection.value, evals: selection.evals };
+      return timeLimitApplies(state) ? savedTimeLimit(state.model) : 0;
+    },
     // Undefined while the switch is hidden, so the server picks the Settings default.
     get permissionMode() {
       const { agent } = selection.value;

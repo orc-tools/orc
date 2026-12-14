@@ -515,14 +515,19 @@ def when_label(when):
 
 
 def automation_setting(value):
-    """One automation as the page's builder writes it: ``{id, title, when, do}``."""
+    """One automation as the page's builder writes it, optionally with an alert: ``{id, title, when, do}``."""
     if not isinstance(value, dict):
         raise invalid("Each automation is an object.")
     identifier = value.get("id")
     if not isinstance(identifier, str) or not AUTOMATION_ID.fullmatch(identifier):
         raise invalid("An automation's id is lowercase letters, digits and hyphens, such as morning-docs.")
+    alert = value.get("alert") or {}
+    if not isinstance(alert, dict):
+        raise invalid("An automation's alert needs a condition and a message.")
     return {"id": identifier, "title": _line(value.get("title") or identifier, "An automation's title", AUTOMATION_TITLE_MAX),
             "when": when_setting(value.get("when")),
+            "alert": {"condition": _line(alert.get("condition"), "Alert condition", 320, required=False),
+                      "message": _line(alert.get("message"), "Alert message", 240, required=False)},
             "do": _text(value.get("do"), "An automation's do", AUTOMATION_DO_MAX).strip()}
 
 
@@ -844,6 +849,8 @@ class Store:
                 automation = automation_setting(item)
                 automation["label"] = when_label(automation["when"])
                 automation["enabled"] = item.get("enabled") is not False
+                # Only the Settings switch grants delivery. Never read this from automations.json.
+                automation["notify"] = item.get("notify") is True
                 for key in ("createdAt", "lastRun"):
                     if _moment(item.get(key)) is not None:
                         automation[key] = item[key]
@@ -921,7 +928,9 @@ class Store:
         if target.is_symlink():
             target.unlink()
         _write_json(target, {"calendar": settings["calendar"], "automations": [
-            {key: item[key] for key in ("id", "title", "when", "do")} for item in settings["automations"]]})
+            {**{key: item[key] for key in ("id", "title", "when", "do")},
+             **({"alert": item["alert"]} if any(item["alert"].values()) else {})}
+            for item in settings["automations"]]})
 
     def adopt_automations(self, slug):
         """Take up what the page's builder wrote in automations.json after a
@@ -951,9 +960,12 @@ class Store:
                     if old is None:
                         kept.append({**automation, "enabled": True, "createdAt": now()})
                         changes.append("Added an automation: %s (%s)." % (automation["title"], automation["label"].lower()))
-                    elif any(old[key] != automation[key] for key in ("title", "when", "do")):
+                    elif any(old[key] != automation[key] for key in ("title", "when", "do", "alert")):
                         # A new schedule starts from now, as a new automation would.
                         fresh = {} if old["when"] == automation["when"] else {"createdAt": now(), "lastRun": None, "ranFor": []}
+                        if old["notify"]:
+                            fresh["notify"] = False
+                            changes.append("Review the changes to %s and turn Notify me back on in Automations." % automation["title"])
                         kept.append({key: value for key, value in {**old, **automation, **fresh}.items() if value is not None})
                         changes.append("Changed an automation: %s (%s)." % (automation["title"], automation["label"].lower()))
                     else:
@@ -978,19 +990,36 @@ class Store:
             self._folder(slug)
             self._sync_automations(slug)
 
-    def set_automation(self, slug, identifier, *, enabled=None, delete=False):
+    def edit_automation(self, slug, data, *, enabled, notify):
+        updated = automation_setting(data)
+
+        def change(settings):
+            item = next((row for row in settings["automations"] if row["id"] == updated["id"]), None)
+            if not item:
+                raise VaultError(404, "This automation no longer exists.")
+            if updated["when"] != item["when"]:
+                item.update(createdAt=now(), lastRun=None, ranFor=[])
+            item.update(updated, enabled=enabled, notify=notify)
+
+        self._change_settings(slug, change)
+        self.restore_automations(slug)
+
+    def set_automation(self, slug, identifier, *, enabled=None, notify=None, delete=False):
         def change(settings):
             found = next((item for item in settings["automations"] if item["id"] == identifier), None)
             if found is None:
                 raise VaultError(404, "%s has no automation %s." % (slug, identifier))
             if delete:
                 settings["automations"].remove(found)
+            elif isinstance(notify, bool):
+                found["notify"] = notify
             elif not isinstance(enabled, bool):
                 raise invalid("enabled is true or false.")
             else:
                 found["enabled"] = enabled
         self._change_settings(slug, change)
-        self.restore_automations(slug)
+        if delete:
+            self.restore_automations(slug)
         return self.detail(slug)
 
     def due_automation(self, slug, moment, meetings=()):

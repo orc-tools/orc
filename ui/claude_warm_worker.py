@@ -18,7 +18,9 @@ own straight after the first ``result``. ``--replay-user-messages`` makes it
 echo every message it takes, with the ``uuid`` it was sent under, before the
 ``result`` that answers it, so the Orc turn ends only at a ``result`` with no
 injected message still unechoed. A message the worker never took goes back to
-the run's follow-up queue.
+the run's follow-up queue. So does one still unechoed ``steer_ack_seconds()``
+after the turn's last output: Orc then ends the turn and retires the worker,
+so the message is sent at the end of the turn and the next turn starts fresh.
 """
 from __future__ import annotations
 
@@ -38,6 +40,7 @@ IDLE_TTL_SECONDS = 120.0
 POLL_INTERVAL_SECONDS = 0.025
 RETIRE_WAIT_SECONDS = 2.0
 EXTERNAL_GRACE_SECONDS = 1.5
+STEER_ACK_SECONDS = 30.0
 
 TERMINAL_RUN_STATUSES = frozenset({
     "complete", "merged", "merged-to-parent", "cancelled", "failed",
@@ -70,6 +73,16 @@ def idle_ttl_seconds():
         return float(raw)
     except ValueError:
         return IDLE_TTL_SECONDS
+
+
+def steer_ack_seconds():
+    """How long a finished turn waits for the worker to echo a steered
+    message before giving up on it (``ORC_CLAUDE_STEER_ACK_SECONDS``)."""
+    raw = os.environ.get("ORC_CLAUDE_STEER_ACK_SECONDS")
+    try:
+        return float(raw) if raw and raw.strip() else STEER_ACK_SECONDS
+    except ValueError:
+        return STEER_ACK_SECONDS
 
 
 def system_ram_gb():
@@ -347,6 +360,10 @@ class _WarmWorker:
                 # Steered messages written to stdin and not yet echoed:
                 # [{"uuid": ..., "item": <follow-up queue item>}], in order.
                 "pending": [],
+                # When the turn last wrote anything or took a steer, and the
+                # steered messages given up on unechoed, which go back to the queue.
+                "active_at": time.monotonic(),
+                "untaken": [],
             }
             if self.thread is None:
                 self.thread = threading.Thread(
@@ -376,6 +393,7 @@ class _WarmWorker:
             complete = chunk[:last_nl + 1]
             consumed = last_nl + 1
         self.read_pos += consumed
+        info["active_at"] = time.monotonic()
         with contextlib.suppress(OSError):
             with open(info["turn_log_path"], "ab") as dst:
                 dst.write(complete)
@@ -482,6 +500,7 @@ class _WarmWorker:
                 self.finishing = False
                 self.cond.notify_all()
             _stop_process(self.process, wait=True)
+            _requeue(self.run_dir, info["untaken"])
             if recorded and on_exit is not None:
                 on_exit(self.run_dir)
             return False
@@ -539,6 +558,14 @@ class _WarmWorker:
                     # either lands before it (and holds the turn open) or
                     # is refused and queued.
                     done = info["saw_result"] and not info["bg_tasks"] and not info["pending"]
+                    if (not done and info["saw_result"] and not info["bg_tasks"]
+                            and time.monotonic() - info["active_at"] >= steer_ack_seconds()):
+                        # The worker finished and never took these: give
+                        # them back and start the next turn on a fresh one.
+                        info["untaken"] = [entry["item"] for entry in info["pending"]]
+                        info["pending"] = []
+                        self.stopping = True
+                        done = True
                     if done:
                         self.finishing = True
                 if done:
@@ -635,6 +662,33 @@ def _requeue(run_dir, items):
               % (len(items), run_dir, error), file=sys.stderr)
 
 
+def _refusal(worker, turn, pid):
+    """Why ``worker`` cannot take a steer for ``turn`` now, or None. Called
+    under ``worker.cond``."""
+    if worker is None or worker.pid != pid:
+        return "the run has no warm worker for this turn (it stopped or was replaced)"
+    if worker.process.poll() is not None:
+        return "the warm worker had exited"
+    if worker.retired or worker.stopping:
+        return "the warm worker was stopping"
+    info = worker.active_turn
+    if info is None or info["turn"] != turn or worker.finishing:
+        return "the warm worker had already finished the turn"
+    if not worker.echoes:
+        return "the warm worker never echoed a message it took (--replay-user-messages)"
+    return None
+
+
+def steer_refusal(run_dir, *, turn, pid):
+    """Why ``steer`` would refuse a message for ``turn`` now, or None."""
+    with _POOL_LOCK:
+        worker = _WORKERS.get(_norm_dir(run_dir))
+    if worker is None:
+        return _refusal(None, turn, pid)
+    with worker.cond:
+        return _refusal(worker, turn, pid)
+
+
 def steer(run_dir, *, turn, pid, text, item):
     """Write ``text`` to the warm worker running ``turn`` as a mid-turn
     message. Returns False, sending nothing, unless that turn is still
@@ -642,20 +696,20 @@ def steer(run_dir, *, turn, pid, text, item):
     norm = _norm_dir(run_dir)
     with _POOL_LOCK:
         worker = _WORKERS.get(norm)
-    if worker is None or worker.pid != pid:
+    if worker is None:
         return False
     message_uuid = str(uuid.uuid4())
     with worker.cond:
-        info = worker.active_turn
-        if (info is None or info["turn"] != turn or worker.finishing or worker.stopping
-                or worker.retired or not worker.echoes or worker.process.poll() is not None):
+        if _refusal(worker, turn, pid):
             return False
+        info = worker.active_turn
         try:
             worker.process.stdin.write(encode_user_message(text, message_uuid))
             worker.process.stdin.flush()
         except (OSError, ValueError, AttributeError):
             return False
         info["pending"].append({"uuid": message_uuid, "item": dict(item)})
+        info["active_at"] = time.monotonic()
         worker.cond.notify_all()
     return True
 

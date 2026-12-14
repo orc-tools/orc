@@ -46,8 +46,8 @@ GPT_LONG = {"above": token_usage.CODEX_LONG_CONTEXT, "input": 2, "cacheRead": 2,
 HAIKU_LONG = {"above": 100_000, "input": 5, "output": 5}
 
 # Claude rates verified 2026-11-13 and OpenAI rates 2026-10-15 (gpt-6.1-terra
-# and gpt-5.6-luna 2026-11-13, gpt-6.2-astra and gpt-6.2-sol 2026-11-17), each
-# against its source page.
+# and gpt-5.6-luna 2026-11-13, gpt-6.2-astra and gpt-6.2-sol 2026-11-17,
+# gpt-6.3-astra 2026-12-12), each against its source page.
 PRICES = {
     "claude-fable-5-2": claude(8.0, 40.0, 0.20),
     "claude-mythos-5-2": claude(8.0, 40.0, 0.20),
@@ -64,6 +64,7 @@ PRICES = {
     "claude-sonnet-4-6": claude(3.0, 15.0, 0.30),
     "claude-haiku-5-5": claude(0.10, 0.50, 0.01, HAIKU_LONG),
     "claude-haiku-4-5": claude(1.0, 5.0, 0.10),
+    "gpt-6.3-astra": openai(8.0, 0.4, 10.0, 40.0, GPT_LONG),
     "gpt-6.2-astra": openai(8.0, 0.4, 10.0, 40.0, GPT_LONG),
     "gpt-6.2-sol": openai(2.0, 0.1, 2.5, 10.0, GPT_LONG),
     "gpt-6-astra": openai(10.0, 1.0, 12.5, 50.0, GPT_LONG),

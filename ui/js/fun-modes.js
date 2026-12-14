@@ -141,6 +141,49 @@ export function setThemeLoader(loader) { themeLoader = loader; }
 // The theme a preview is waiting to paint, so a repaint does not undo it.
 export const pendingFunMode = () => pendingName;
 
+// A theme's --orc-font-sans-nudge suits the first typeface in its
+// --orc-font-sans, such as Ocean's Seravek. Where that typeface is missing,
+// as Seravek and Avenir Next are on Windows, labels draw in a fallback whose
+// capitals already sit on the middle, so the nudge comes off.
+const GENERIC_FAMILIES = new Set(['serif', 'sans-serif', 'monospace', 'cursive', 'fantasy', 'system-ui',
+  'ui-serif', 'ui-sans-serif', 'ui-monospace', 'ui-rounded', 'emoji', 'math', 'fangsong',
+  '-apple-system', 'blinkmacsystemfont']);
+const installedFonts = new Map();
+const unquote = family => family.trim().replace(/^(["'])(.*)\1$/, '$2');
+
+export function fontInstalled(family) {
+  if (GENERIC_FAMILIES.has(family.toLowerCase())) return true;
+  if (!installedFonts.has(family)) {
+    let installed = true;
+    try {
+      // A web font the page declares counts, loaded or not.
+      installed = [...document.fonts].some(face => unquote(face.family) === family) || (() => {
+        const context = document.createElement('canvas').getContext('2d');
+        const sample = 'mmmmmmmmmmlli WwQ@#';
+        return ['monospace', 'serif'].some(generic => {
+          context.font = `72px ${generic}`;
+          const bare = context.measureText(sample).width;
+          context.font = `72px "${family}", ${generic}`;
+          return context.measureText(sample).width !== bare;
+        });
+      })();
+    } catch {}
+    installedFonts.set(family, installed);
+  }
+  return installedFonts.get(family);
+}
+
+export function syncFontNudge(root = document.documentElement) {
+  // Pages without a full style engine, such as the Node test stubs, skip it.
+  try {
+    root.style.removeProperty('--orc-font-sans-nudge');
+    const style = getComputedStyle(root);
+    if (!parseFloat(style.getPropertyValue('--orc-font-sans-nudge'))) return;
+    const first = unquote(style.getPropertyValue('--orc-font-sans').split(',')[0] || '');
+    if (first && !fontInstalled(first)) root.style.setProperty('--orc-font-sans-nudge', '0px');
+  } catch {}
+}
+
 function paintFunMode(name) {
   for (const [funModeName, funModeHooks] of funModeRegistry) {
     if (funModeName !== name) funModeHooks.paint(false);
@@ -150,6 +193,7 @@ function paintFunMode(name) {
   document.documentElement.dataset.funMode = name;
   if (funModeRegistry.has(name)) funModeRegistry.get(name).paint(true);
   else paintDeclarativeThemeOn(name);
+  syncFontNudge();
   window.dispatchEvent(new Event('orc-theme-painted'));
 }
 

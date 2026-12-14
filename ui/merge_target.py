@@ -15,9 +15,11 @@ import subprocess
 import project_settings
 
 KEY = "mergeBranch"
-# Merge to branch (a project's Ship action): `shipAction: "merge"` plus this
-# key, "fixed" to merge every run into the project's branch, "ask" to ask
-# which branch on each run, starting from the last one picked.
+# Where a project's merges land (Settings' Merge into): "fixed" merges every
+# run into the project's branch, "ask" asks which branch on each run,
+# starting from the last one picked. It goes with any Ship action that
+# merges (Merge, Merge and push, Yeet it); without it runs merge into the
+# default branch, or into a branch pinned before the key existed.
 MODE_KEY = "mergeBranchMode"
 MODES = ("fixed", "ask")
 # The project's branches picked most recently, newest first, for the branch
@@ -49,8 +51,9 @@ def project_branch(main_repo, config_dir=None):
 
 
 def mode(project):
-    """"fixed" or "ask" when the project ships by Merge to branch, else None."""
-    if not isinstance(project, dict) or project.get("shipAction") != "merge":
+    """"fixed" or "ask" when the project merges into a branch of its own,
+    else None. A project on Open PR has no merge to aim."""
+    if not isinstance(project, dict) or project.get("shipAction") == "pr":
         return None
     value = project.get(MODE_KEY)
     return value if value in MODES else None

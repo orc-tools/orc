@@ -39,6 +39,9 @@ GITHUB_JOBS = (
     {"id": "pr-queue", "switch": True, "every": "60 s", "background": "3 to 5 min in the background",
      "title": "Refreshes your pull requests and review queue",
      "detail": "For the Pull requests screen and the sidebar."},
+    {"id": "pr-alerts", "switch": True, "every": "60 s",
+     "title": "Checks your open pull requests for comments, reviews and failed checks",
+     "detail": "When alerts are on. Also refreshes your pull requests for the board and sidebar."},
     {"id": "review-cards", "switch": True, "every": "60 s",
      "title": "Checks the pull requests behind review cards waiting on you",
      "detail": "One request for all of them, until you approve each or it merges or closes."},
@@ -161,7 +164,10 @@ def enabled(config, service: str, now: float | None = None) -> bool:
     and, for GitHub, no rate-limit pause is waiting to reset."""
     if not switched_on(config, service):
         return False
-    return service != "github" or github_paused_until(now) is None
+    if service == "github":
+        from github_provider import enabled as plugin_enabled
+        return plugin_enabled() and github_paused_until(now) is None
+    return True
 
 
 def iso(epoch: float | None) -> str | None:

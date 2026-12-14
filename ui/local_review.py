@@ -13,6 +13,7 @@ import tempfile
 from datetime import datetime, timezone
 
 import integrations
+import qa_sharing
 import run_lifecycle
 import review_context
 
@@ -240,6 +241,9 @@ def active_meta(run_dir):
 
 
 def gh_json(repo, *args):
+    from github_provider import enabled
+    if not enabled():
+        return None
     env = {k: v for k, v in os.environ.items() if k not in review_context.HOOK_GIT_ENV}
     try:
         integrations.note("actions")
@@ -299,12 +303,14 @@ def review_threads(repo, number):
         for root in comments if not root.get("in_reply_to_id"))
 
 
-def gathered(repo, base_ref, owner, ticket=None):
+def gathered(repo, base_ref, owner, ticket=None, *, run_dir=None):
     """PR description, background comments/threads, ticket, and commit log."""
     sections = [("Ticket", ticket.strip())] if ticket and ticket.strip() else []
     pr = gh_json(repo, "pr", "view", *([owner[2]] if owner[2] else []),
                  "--json", "number,title,body,comments,reviews") if owner else None
     if isinstance(pr, dict):
+        if run_dir is not None:
+            qa_sharing.seed_review(run_dir, pr.get("body"), repo)
         said = sorted(
             [(c.get("createdAt") or "", (c.get("author") or {}).get("login"), None, c.get("body"))
              for c in pr.get("comments") or []]
@@ -376,7 +382,7 @@ def initialize(run_dir, repo, harness, base_ref=None, requirements=None, title=N
         meta.pop("conditional", None)
         captured = capture_scope(run_dir, meta)
         meta["review"]["inputScopeDigest"] = captured["digest"]
-        full_requirements = requirements.rstrip() + gathered(repo, base_ref, owner, ticket) + "\n"
+        full_requirements = requirements.rstrip() + gathered(repo, base_ref, owner, ticket, run_dir=run_dir) + "\n"
         write(run_dir, "review/requirements.md", full_requirements.encode(), immutable=True)
         # Review in Orc's checkout app may have started while the scope was
         # captured, and orc-worktree saved its server under another lock.
@@ -836,7 +842,7 @@ def _open_round(run_dir, meta, number, kept):
     requirements = ("Another round of this pull request review. The earlier round's result, "
                     "recap and drafted review are in %s/." % kept)
     write(run_dir, "review/requirements.md",
-          (requirements + gathered(repo, state["baseRef"], owner) + "\n").encode(), immutable=True)
+          (requirements + gathered(repo, state["baseRef"], owner, run_dir=run_dir) + "\n").encode(), immutable=True)
     write(run_dir, "meta.json", meta)
     return meta
 

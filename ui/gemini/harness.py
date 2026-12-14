@@ -52,42 +52,70 @@ CONVERSATION = transcript.CONVERSATION
 SETTLE_SECONDS = 300
 
 
-# Where agy keeps its Google sign-in: the system keyring entry it logs as
-# "authenticated via keyring". `security` exits 44 when there is no such item.
-KEYCHAIN = ('gemini', 'antigravity')
+# Where an agy without `login --status` keeps its Google sign-in on a Mac: the
+# system keyring item it logs as "authenticated via keyring", saved for the
+# account "antigravity" by older agy and "antigravity-unified" by newer agy.
+# `security` exits 44 when there is no such item.
+KEYCHAIN_SERVICE = 'gemini'
+KEYCHAIN_ACCOUNTS = ('antigravity-unified', 'antigravity')
 KEYCHAIN_MISSING = 44
 # When agy cannot save a refreshed token to the keyring it logs "falling back
 # to file" and keeps the token here instead, and the keyring item can be gone.
 TOKEN_FILE = Path('.gemini', 'antigravity-cli', 'antigravity-oauth-token')
-SIGN_IN = 'Sign in to Antigravity CLI first: run agy in a terminal once.'
+SIGN_IN = 'Sign in to Gemini first: select Sign in on its card in Settings → Account.'
 
 
 def signed_in():
     """Whether agy is installed and signed in to Google: True, False, or
-    None when the check could not tell. Only reads whether agy's token file
-    or keychain item exists, never the token. Off macOS, agy's ~/.gemini
-    folder stands in for the keyring. ORC_GEMINI_SIGNED_IN=1 or 0 answers for
-    fixture servers."""
+    None when the check could not tell. agy answers itself through
+    `agy login --status` wherever it has that flag. An older agy is judged by
+    whether its token file or Keychain item exists on a Mac, never by the
+    token, and by its folder elsewhere. ORC_GEMINI_SIGNED_IN=1 or 0 answers
+    for fixture servers."""
     forced = os.environ.get('ORC_GEMINI_SIGNED_IN')
     if forced in ('0', '1'):
         return forced == '1'
-    if not shutil.which(BINARY) or not (Path.home() / '.gemini').is_dir():
+    binary = shutil.which(BINARY)
+    if not binary or not (Path.home() / '.gemini').is_dir():
         return False
+    try:
+        # Read agy's help here rather than through harness_compat: importing
+        # that from a background check can deadlock with harnesses' lock.
+        help_text = subprocess.run([binary, 'login', '--help'], stdin=subprocess.DEVNULL, capture_output=True,
+                                   text=True, timeout=5)
+        has_status = '--status' in (help_text.stdout or '') + (help_text.stderr or '')
+        if has_status:
+            result = subprocess.run([binary, 'login', '--status'], stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if has_status:
+        return {0: True, 1: False}.get(result.returncode)
     if sys.platform != 'darwin':
+        # The folder survives logout, but is all an old agy leaves to read.
         return True
+    return _saved_sign_in()
+
+
+def _saved_sign_in():
+    """Whether an old agy left a token file or Keychain item on this Mac."""
     try:
         if (Path.home() / TOKEN_FILE).stat().st_size > 0:
             return True
     except OSError:
         pass
-    try:
-        result = subprocess.run(['security', 'find-generic-password', '-s', KEYCHAIN[0], '-a', KEYCHAIN[1]],
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if result.returncode == KEYCHAIN_MISSING:
-        return False
-    return True if result.returncode == 0 else None
+    unclear = False
+    for account in KEYCHAIN_ACCOUNTS:
+        try:
+            result = subprocess.run(['security', 'find-generic-password', '-s', KEYCHAIN_SERVICE, '-a', account],
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            unclear = True
+            continue
+        if result.returncode == 0:
+            return True
+        unclear = unclear or result.returncode != KEYCHAIN_MISSING
+    return None if unclear else False
 
 
 def catalog():
@@ -283,15 +311,91 @@ def session_id(run_dir):
     return None
 
 
+_STEP_STATUS = {
+    'done': 'completed',
+    'completed': 'completed',
+    'in_progress': 'in_progress',
+}
+
+
+def _is_line(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 def _command(data, cwd):
     command = str(data.get('CommandLine') or '')
-    return 'command', run_chat._first_line(command, 400), run_chat.clip(command, run_chat.DETAIL_LIMIT), {}
+    summary = data.get('toolSummary')
+    return run_chat.describe_command(command, summary if isinstance(summary, str) else None)
 
 
-def _file(data, cwd):
-    path = data.get('TargetFile') or data.get('AbsolutePath') or data.get('FilePath') or ''
-    return 'edit', run_chat.display_path(path, cwd), None, {}
+def _read(data, cwd):
+    path = data.get('Path') or data.get('AbsolutePath') or data.get('FilePath') or ''
+    title = run_chat.display_path(path, cwd)
+    start, end = data.get('StartLine'), data.get('EndLine')
+    if title and _is_line(start) and _is_line(end):
+        title += ':%d-%d' % (start, end)
+    elif title and _is_line(start):
+        title += ':%d' % start
+    return 'read', title, None, {}
 
 
-CHAT_TOOLS = {'run_command': _command, 'write_to_file': _file,
-              'replace_file_content': _file, 'multi_replace_file_content': _file}
+def _edit(data, cwd):
+    path = data.get('Path') or data.get('TargetFile') or data.get('AbsolutePath') or data.get('FilePath') or ''
+    extra = {'fullPath': path} if isinstance(path, str) and os.path.isabs(path) else {}
+    return 'edit', run_chat.display_path(path, cwd), None, extra
+
+
+def _web(data, cwd):
+    query = data.get('query')
+    return 'web', run_chat.clip(str(query or ''), 400), None, {}
+
+
+def _subagent(data, cwd):
+    role = data.get('Role')
+    type_name = data.get('TypeName')
+    title = run_chat.clip(str(role or type_name or 'Agent'), 240)
+    extra = {'agentType': run_chat.clip(type_name, 80)} if isinstance(type_name, str) and type_name else {}
+    prompt = data.get('Prompt')
+    detail = run_chat.clip(prompt, run_chat.DETAIL_LIMIT) or None if isinstance(prompt, str) else None
+    return 'agent', title, detail, extra
+
+
+def _steps(data, cwd):
+    todos = []
+    for step in data.get('steps') or []:
+        if isinstance(step, dict):
+            todos.append({
+                'text': run_chat.clip(str(step.get('title') or ''), 300),
+                'status': _STEP_STATUS.get(step.get('status'), 'pending'),
+            })
+    return 'todo', 'Updated the task list', None, {'todos': todos[:50]}
+
+
+def _question(data, cwd):
+    questions = [q.get('question').strip() for q in data.get('questions') or []
+                 if isinstance(q, dict) and isinstance(q.get('question'), str) and q.get('question').strip()]
+    title = run_chat.clip(questions[0], 400) if questions else 'Asked a question'
+    detail = run_chat.clip('\n'.join(questions[1:]), run_chat.DETAIL_LIMIT) if len(questions) > 1 else None
+    return 'question', title, detail, {}
+
+
+def _plan(data, cwd):
+    plan = data.get('plan')
+    detail = run_chat.clip(plan, run_chat.PLAN_LIMIT) or None if isinstance(plan, str) else None
+    return 'plan', 'Proposed a plan', detail, {}
+
+
+CHAT_TOOLS = {
+    'run_command': _command,
+    'read_file': _read,
+    'edit_file': _edit,
+    'write_file': _edit,
+    'write_to_file': _edit,
+    'replace_file_content': _edit,
+    'multi_replace_file_content': _edit,
+    'search_web': _web,
+    'invoke_subagent': _subagent,
+    'update_steps': _steps,
+    'ask_question': _question,
+    'exit_plan_mode': _plan,
+}

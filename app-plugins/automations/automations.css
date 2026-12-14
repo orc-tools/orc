@@ -1,0 +1,289 @@
+#automations-view { flex: 1; min-width: 0; min-height: 0; overflow: auto; font-size: 14px; line-height: 1.5; color: var(--text); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+#automations-view [hidden] { display: none; }
+#automations-view > .stage { margin: 0 auto; max-width: 1060px; padding: 26px 30px 52px; }
+#automations-view :is(h1, h2, h3, p, ul, dl, dd, pre) { margin: 0; }
+#automations-view :is(h1, h2, h3, strong) { color: var(--heading); font-weight: 600; }
+#automations-view h1 { font-size: 24px; line-height: 1.25; font-weight: 700; }
+#automations-view h2 { font-size: 17px; line-height: 1.3; }
+#automations-view h3 { font-size: 15px; line-height: 1.3; }
+#automations-view svg { width: 16px; height: 16px; flex: none; vertical-align: middle; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round; }
+#automations-view :is(button, summary) { cursor: pointer; }
+#automations-view a.primary { text-decoration: none; }
+#automations-view :is(:where(a.primary), button) { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 6px 12px; border-radius: 8px; font: inherit; font-size: 12px; color: var(--heading); background: var(--chip); border: 1px solid var(--border); }
+#automations-view button:hover { border-color: var(--accent); }
+#automations-view .primary { font-size: 13px; padding: 7px 14px; background: var(--accent); border-color: var(--accent); color: var(--bg); }
+#automations-view a.primary:hover { color: var(--bg); }
+#automations-view .primary:hover { color: var(--bg); background: color-mix(in srgb, var(--accent) 86%, var(--heading)); }
+#automations-view :is(.quiet, .link) { background: none; border: 0; padding: 0; font: inherit; text-align: left; justify-content: start; }
+#automations-view .link { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: color-mix(in srgb, currentColor 60%, transparent); color: var(--accent-text); }
+#automations-view :is(.link:hover, .quiet:hover, summary:hover) { color: var(--accent-text); text-decoration-color: currentColor; }
+#automations-view :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#automations-view :is(code, pre) { font: 400 12.5px/1.7 var(--orc-font-mono, monospace); }
+#automations-view :is(.subtle, small) { color: var(--muted-strong); font-size: 12px; }
+#automations-view :is(.top, .actions) { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+#automations-view .notice { color: var(--orange); }
+#automations-view .good { color: var(--green-text); }
+#automations-view .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: currentColor; flex: none; }
+#automations-view orc-select { width: 100%; min-width: 0; }
+#automations-view orc-select::part(trigger) { font-size: 14px; background: var(--bg); }
+#automations-view :is(input:not([type=checkbox]), textarea) { font: inherit; font-size: 14px; color: var(--heading); background: var(--bg); padding: 7px 10px; min-width: 0; width: 100%; border: 1px solid var(--border); border-radius: 8px; caret-color: var(--accent); }
+#automations-view :is(:is(input:not([type=checkbox]), textarea):focus) { border-color: var(--green); }
+@media (max-width: 600px) {
+  #automations-view h1 { font-size: 20px; }
+  #automations-view .primary { padding: 7px 11px; }
+}
+@media (pointer: coarse) { #automations-view :is(button, summary) { min-height: 44px; } }
+#automations-view > .overview :is(.tools, nav, .search, footer, .title) { display: flex; align-items: center; }
+#automations-view > .overview :is(.tools, footer) { justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+#automations-view > .overview .tools { margin: 20px 0 12px; }
+#automations-view > .overview nav { gap: 3px; }
+#automations-view > .overview nav button { font-size: 13px; padding: 5px 11px; background: none; color: var(--muted-strong); border: none; border-radius: var(--tab-radius, 6px); }
+#automations-view > .overview nav button[aria-pressed=true] { font-weight: 600; color: var(--accent-text); background: color-mix(in srgb, var(--accent) 16%, transparent); }
+#automations-view > .overview nav button:hover { color: var(--accent-text); }
+#automations-view > .overview .search { position: relative; width: 221px; }
+#automations-view > .overview .search svg { position: absolute; left: 10px; color: var(--muted-strong); }
+#automations-view > .overview .search input[type=search] { padding: 6px 8px 6px 33px; font-size: 13px; }
+#automations-view > .overview .list { background: var(--panel); border-radius: 10px; border: 1px solid var(--border); }
+#automations-view > .overview .line { display: grid; grid-template-columns: 1.14fr 1fr .88fr 36px; gap: 12px; align-items: center; padding: 12px 16px; }
+#automations-view > .overview .labels { color: var(--muted-strong); font-size: 12px; font-weight: 500; padding-block: 9px; }
+#automations-view > .overview .labels span:last-child { text-align: center; }
+#automations-view > .overview .row { font-size: 13px; border-top: 1px solid var(--border); }
+#automations-view > .overview .title { gap: 12px; }
+#automations-view > .overview .title > svg { height: 18px; width: 18px; color: var(--muted-strong); }
+#automations-view > .overview .name { display: inline-flex; align-items: center; color: var(--heading); text-decoration: underline; text-underline-offset: 3px; text-decoration-color: color-mix(in srgb,var(--heading) 30%,transparent); font-size: 14px; font-weight: 600; }
+#automations-view > .overview small { display: block; margin-top: 2px; }
+#automations-view > .overview .result a { display: inline-flex; align-items: center; font-weight: 500; text-decoration: none; }
+#automations-view > .overview .result a:hover { text-decoration: underline; text-underline-offset: 3px; }
+#automations-view > .overview :is(.result > :is(a,button)) { gap: 5px; }
+#automations-view > .overview :is(.result > :is(a,button) svg) { height: 14px; width: 14px; }
+#automations-view > .overview .result .dot { margin-right: 2px; width: 7px; height: 7px; }
+#automations-view > .overview .decision button { font-weight: 500; }
+#automations-view > .overview .to-result { color: var(--accent-text); }
+#automations-view > .overview :is(.result button:hover, .name:hover) { text-decoration: underline; text-underline-offset: 3px; }
+#automations-view > .overview :is(.off .name, .off .timing) { color: var(--muted-strong); }
+#automations-view > .overview .switch { display: flex; justify-content: center; align-items: center; }
+#automations-view > .overview .switch input { margin: 0; appearance: none; cursor: pointer; background: var(--muted); width: 36px; height: 20px; border-radius: 12px; padding: 2px; }
+#automations-view > .overview .switch input::before { content: ""; display: block; width: 16px; height: 16px; border-radius: 50%; background: var(--panel); }
+#automations-view > .overview .switch input:checked { background: var(--green); }
+#automations-view > .overview .switch input:checked::before { transform: translateX(16px); }
+#automations-view > .overview footer { font-size: 12px; color: var(--muted-strong); margin-top: 12px; }
+@media (max-width: 880px) {
+#automations-view > .overview { padding: 18px; }
+#automations-view > .overview .line { padding-inline: 12px; }
+#automations-view > .overview .title { gap: 8px; }
+}
+@media (max-width: 760px) {
+#automations-view > .overview .labels { display: none; }
+#automations-view > .overview .row { grid-template-columns: 1fr auto; gap: 8px 10px; padding: 14px; }
+#automations-view > .overview .row:nth-child(2) { border: 0; }
+#automations-view > .overview .switch { grid-area: 1/2; }
+#automations-view > .overview :is(.timing, .result) { grid-column: 1/-1; padding-left: 26px; }
+#automations-view > .overview :is(.timing small, .result small) { display: inline; }
+#automations-view > .overview :is(.timing small, .result small)::before { content: " · "; }
+#automations-view > .overview .result > button { vertical-align: baseline; }
+}
+@media (max-width: 540px) {
+#automations-view > .overview { padding: 16px 12px; }
+#automations-view > .overview .search { width: 100%; }
+#automations-view > .overview .tools { margin-top: 14px; gap: 10px; }
+#automations-view > .overview :is(.title button, .row .result button, nav button) { min-height: auto; }
+#automations-view > .overview .title .name { line-height: 1.4; }
+#automations-view > .overview .result small { display: block; }
+#automations-view > .overview .result small::before { content: ""; }
+}
+#automations-view > .editor { max-width: 1110px; }
+#automations-view > .editor a { color: var(--accent-text); text-decoration: none; }
+#automations-view > .editor a:hover { text-decoration: underline; text-underline-offset: 3px; }
+#automations-view > .editor :is(.back, .on, .buttons, .next, .step-head, .result, .add summary, .filters, .when) { display: flex; align-items: center; }
+#automations-view > .editor .back { width: fit-content; gap: 6px; font-size: 13px; margin-bottom: 14px; }
+#automations-view > .editor .back svg { width: 15px; height: 15px; }
+#automations-view > .editor h1 { font-weight: 600; }
+#automations-view > .editor .buttons { gap: 8px; flex-wrap: wrap; }
+#automations-view > .editor .buttons button { padding: 6px 14px; font-size: 13px; }
+#automations-view > .editor .on { gap: 8px; font-size: 13px; padding-right: 10px; cursor: pointer; }
+#automations-view > .editor .on input { appearance: none; cursor: pointer; margin: 0; width: 36px; height: 20px; padding: 2px; background: var(--muted); border-radius: 12px; }
+#automations-view > .editor .on input::before { display: block; content: ""; width: 16px; height: 16px; background: var(--panel); border-radius: 50%; }
+#automations-view > .editor .on input:checked { background: var(--green); }
+#automations-view > .editor .on input:checked::before { transform: translateX(16px); }
+#automations-view > .editor :is(.on:has(input:checked) .paused, .on:has(input:not(:checked)) .active) { display: none; }
+#automations-view > .editor .next { gap: 7px; font-size: 13px; color: var(--muted-strong); margin-top: 7px; }
+#automations-view > .editor .next svg { color: var(--accent); }
+#automations-view > .editor .next strong { font-weight: 500; }
+#automations-view > .editor :is(.next .pause-text, header:has(.on input:not(:checked)) .next .scheduled) { display: none; }
+#automations-view > .editor header:has(.on input:not(:checked)) .next .pause-text { display: inline; }
+#automations-view > .editor .workspace { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.02fr); gap: 30px; margin-top: 24px; border-top: 1px solid var(--border); padding-top: 18px; }
+#automations-view > .editor .bar { min-height: 32px; gap: 10px; margin-bottom: 12px; }
+#automations-view > .editor .bar small { font-size: 12px; }
+#automations-view > .editor summary { list-style: none; }
+#automations-view > .editor summary::-webkit-details-marker { display: none; }
+#automations-view > .editor details > summary .fold { display: inline-flex; color: var(--muted-strong); transform: rotate(-90deg); }
+#automations-view > .editor details[open] > summary .fold { transform: none; }
+#automations-view > .editor details > summary:hover .fold { color: var(--accent-text); }
+#automations-view > .editor .flow { display: grid; }
+#automations-view > .editor .step { border: 1px solid var(--border); border-radius: 10px; background: var(--panel); min-width: 0; }
+#automations-view > .editor .step-head { gap: 12px; padding: 13px 14px; }
+#automations-view > .editor .source { display: grid; place-items: center; flex: none; width: 32px; height: 32px; background: color-mix(in srgb, var(--accent) 12%, transparent); border-radius: 8px; color: var(--accent-text); }
+#automations-view > .editor .source svg { width: 19px; height: 19px; }
+#automations-view > .editor .step-copy { display: grid; gap: 2px; flex: 1; }
+#automations-view > .editor .step-copy strong { font-size: 14px; }
+#automations-view > .editor .step-copy small { font-size: 13px; }
+#automations-view > .editor .step-label { font-size: 12px; color: var(--muted-strong); }
+#automations-view > .editor .connector { margin-left: 30px; width: 1px; height: 22px; background: var(--border); }
+#automations-view > .editor .fields { display: grid; gap: 12px; margin: 0 14px; padding: 12px 0 14px; border-top: 1px solid var(--border); }
+#automations-view > .editor .fields label { display: grid; gap: 5px; min-width: 0; color: var(--text); font-size: 13px; font-weight: 500; }
+#automations-view > .editor :is(.fields textarea, .fields input[type=text]) { font-size: 13px; line-height: 1.55; font-weight: 400; }
+#automations-view > .editor .fields orc-select::part(trigger) { min-height: 36px; font-size: 13px; }
+#automations-view > .editor .fields textarea { resize: vertical; min-height: 103px; }
+#automations-view > .editor .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+#automations-view > .editor .more summary { font-size: 13px; display: flex; gap: 8px; align-items: center; color: var(--accent-text); }
+#automations-view > .editor .more .pair { margin-top: 8px; }
+#automations-view > .editor .add { justify-self: start; width: 100%; }
+#automations-view > .editor .add summary { gap: 6px; width: fit-content; margin-left: 14px; font-size: 13px; padding: 6px 10px; color: var(--accent-text); border: 1px solid var(--border); border-radius: 8px; }
+#automations-view > .editor .add summary:hover { border-color: var(--accent); }
+#automations-view > .editor .add .fields { border: none; padding: 10px 0; }
+#automations-view > .editor .filters { gap: 2px; border: none; margin: 0; padding: 0; min-width: 0; }
+#automations-view > .editor .filters label { position: relative; color: var(--muted-strong); font-size: 12px; cursor: pointer; }
+#automations-view > .editor .filters span { display: block; padding: 5px 9px; border-radius: 6px; }
+#automations-view > .editor .filters input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+#automations-view > .editor .filters label:hover { color: var(--accent-text); }
+#automations-view > .editor .filters input:checked + span { color: var(--accent-text); background: color-mix(in srgb, var(--accent) 16%, transparent); font-weight: 600; }
+#automations-view > .editor .filters input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
+#automations-view > .editor :is(.history:has(#automation-ran:checked) .event:not(.ran), .history:has(#automation-skipped:checked) .event:not(.skipped), .history:has(#automation-failed:checked) .event:not(.failed)) { display: none; }
+#automations-view > .editor .events { padding: 10px 14px; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; }
+#automations-view > .editor .event:not(:last-child) { border-bottom: 1px solid var(--border); }
+#automations-view > .editor :is(.history:has(#automation-skipped:checked) .skipped, .history:has(#automation-failed:checked) .failed) { border-bottom: none; }
+#automations-view > .editor .event-head { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 4px 10px; padding: 13px 0; }
+#automations-view > .editor :is(.event:first-child .event-head, .history:has(#automation-skipped:checked) .skipped .event-head, .history:has(#automation-failed:checked) .failed .event-head) { padding-top: 3px; }
+#automations-view > .editor :is(.event:last-child:not([open]) .event-head, .history:has(#automation-skipped:checked) .skipped:not([open]) .event-head, .history:has(#automation-failed:checked) .failed:not([open]) .event-head) { padding-bottom: 3px; }
+#automations-view > .editor .event-head strong { font-size: 14px; }
+#automations-view > .editor .event-head small { grid-column: 1/-1; font-size: 12px; }
+#automations-view > .editor .result { gap: 5px; font-size: 12px; font-weight: 500; }
+#automations-view > .editor .result svg { width: 14px; height: 14px; stroke-width: 2.2; }
+#automations-view > .editor .ran .result { color: var(--green-text); }
+#automations-view > .editor .skipped .result { color: var(--muted-strong); }
+#automations-view > .editor .failed .result { color: var(--red-text); }
+#automations-view > .editor .trace { margin: 0 0 14px; padding-top: 10px; border-top: 1px solid var(--border); font-size: 13px; }
+#automations-view > .editor .trace dl { display: grid; grid-template-columns: max-content minmax(0,1fr); gap: 6px 12px; }
+#automations-view > .editor .trace dt { color: var(--muted-strong); }
+#automations-view > .editor .trace .preview p { margin-top: 7px; color: var(--muted-strong); }
+#automations-view > .editor .event[open] .event-head { padding-bottom: 10px; }
+#automations-view > .editor .trace details { margin-top: 12px; }
+#automations-view > .editor .trace summary { display: flex; align-items: center; gap: 5px; color: var(--accent-text); font-size: 13px; }
+#automations-view > .editor .notes { margin: 8px 0 0; padding-left: 20px; display: grid; gap: 4px; }
+#automations-view > .editor .note { margin: 12px 0 0; color: var(--muted-strong); font-size: 12px; }
+@media (max-width: 945px) {
+#automations-view > .editor { padding: 20px; }
+#automations-view > .editor .workspace { gap: 20px; }
+#automations-view > .editor .fields textarea { min-height: 126px; }
+}
+@media (max-width: 820px) {
+#automations-view > .editor { max-width: 630px; }
+#automations-view > .editor .workspace { grid-template-columns: minmax(0,1fr); gap: 24px; }
+#automations-view > .editor .bar { margin-bottom: 10px; }
+}
+@media (max-width: 540px) {
+#automations-view > .editor { padding: 16px 12px; }
+#automations-view > .editor .workspace { margin-top: 16px; padding-top: 14px; }
+#automations-view > .editor .bar { gap: 6px; }
+#automations-view > .editor .buttons { justify-content: space-between; width: 100%; }
+#automations-view > .editor .buttons .on { margin-right: auto; }
+#automations-view > .editor .buttons button { padding-inline: 10px; }
+#automations-view > .editor .next { align-items: flex-start; margin-top: 12px; }
+#automations-view > .editor .next svg { margin-top: 2px; }
+#automations-view > .editor .step-head { padding: 12px; display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 2px 10px; }
+#automations-view > .editor :is(.source, .step-head .fold) { grid-row: 1/3; }
+#automations-view > .editor .step-head .fold { grid-column: 3; }
+#automations-view > .editor .step-label { grid-column: 2; grid-row: 1; }
+#automations-view > .editor .step-copy { grid-column: 2; grid-row: 2; }
+#automations-view > .editor .connector { margin-left: 28px; height: 16px; }
+#automations-view > .editor .fields { margin-inline: 12px; }
+#automations-view > .editor .events { padding-inline: 12px; }
+#automations-view > .editor .fields textarea { min-height: 148px; }
+#automations-view > .editor .event-head { gap: 4px 6px; padding: 12px 0; }
+#automations-view > .editor .trace dl { gap: 6px 10px; }
+#automations-view > .editor .filters span { padding: 6px 7px; }
+}
+@media (pointer: coarse) {
+#automations-view > .editor .fields textarea { min-height: 172px; }
+#automations-view > .editor :is(.on, .filters span) { display: flex; align-items: center; min-height: 44px; }
+}
+#automations-view > .decisions { max-width: 880px; padding: 16px 20px; display: grid; gap: 18px; }
+#automations-view > .decisions article { background: var(--panel); border: 1px solid color-mix(in srgb, var(--orange) 45%, var(--border)); border-radius: 8px; overflow: hidden; min-width: 0; }
+#automations-view > .decisions .head { background: color-mix(in srgb, var(--orange) 10%, var(--panel)); display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 12px 16px; border-bottom: 1px solid var(--border); }
+#automations-view > .decisions .head h2 { flex: 1 1 auto; display: flex; align-items: center; gap: 10px; font-size: 15px; }
+#automations-view > .decisions .head .dot { width: 10px; height: 10px; color: var(--orange); }
+#automations-view > .decisions .head span { color: var(--muted-strong); font-size: 13px; }
+#automations-view > .decisions .summary { padding: 12px 16px; }
+#automations-view > .decisions .summary p { max-width: 78ch; }
+#automations-view > .decisions .proof { display: flex; align-items: baseline; flex-wrap: wrap; justify-content: space-between; gap: 6px 14px; margin-top: 8px; font-size: 13px; }
+#automations-view > .decisions .proof .good { display: inline-flex; align-items: center; gap: 6px; }
+#automations-view > .decisions .patch { border-top: 1px solid var(--border); }
+#automations-view > .decisions summary { padding: 8px 16px; font-size: 13px; color: var(--heading); }
+#automations-view > .decisions summary code { margin-left: 4px; }
+#automations-view > .decisions pre { padding: 6px 0; background: var(--bg); white-space: pre-wrap; }
+#automations-view > .decisions pre span { display: block; padding: 1px 16px; }
+#automations-view > .decisions .del { background: color-mix(in srgb, var(--red) 12%, transparent); color: var(--red-text); }
+#automations-view > .decisions .add { background: color-mix(in srgb, var(--green) 12%, transparent); color: var(--green-text); }
+#automations-view > .decisions footer { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; color: var(--muted-strong); font-size: 13px; padding: 12px 16px; border-top: 1px solid var(--border); }
+#automations-view > .decisions footer button { flex: none; }
+#automations-view > .decisions footer code { color: var(--text); }
+#automations-view > .decisions .totals { display: flex; gap: 6px 14px; flex-wrap: wrap; align-items: baseline; font-size: 14px; }
+#automations-view > .decisions .concerns { list-style: none; padding: 0; }
+#automations-view > .decisions .concerns li { display: grid; grid-template-columns: 136px minmax(0,1fr); gap: 4px 12px; padding: 12px 16px; border-top: 1px solid var(--border); }
+#automations-view > .decisions .concerns li > span { font-size: 13px; font-weight: 500; line-height: 1.65; }
+#automations-view > .decisions .alive { color: var(--red-text); }
+#automations-view > .decisions .reply { grid-column: 2; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 14px; font-size: 13px; }
+#automations-view > .decisions .reply svg { width: 13px; height: 13px; }
+#automations-view > .decisions .review-foot { justify-content: space-between; }
+#automations-view > .decisions .changes { min-width: 0; }
+#automations-view > .decisions .changes summary { padding: 2px 0; color: var(--accent-text); }
+#automations-view > .decisions .changes ul { margin-top: 6px; padding-left: 16px; }
+@media(max-width:620px) {
+#automations-view > .decisions { padding: 12px; gap: 12px; }
+#automations-view > .decisions .head > span { margin-left: 20px; }
+#automations-view > .decisions .concerns li { grid-template-columns: minmax(0, 1fr); }
+#automations-view > .decisions .reply { grid-column: 1; margin-top: 4px; }
+#automations-view > .decisions :is(.head, footer, .summary, .concerns li) { padding: 12px; }
+#automations-view > .decisions .proof .good { align-items: flex-start; }
+#automations-view > .decisions .proof .good svg { margin-top: 2px; }
+#automations-view > .decisions .head h2 { width: 100%; }
+#automations-view > .decisions pre span { padding-inline: 10px; }
+}
+#automations-view .empty { padding: 24px; color: var(--muted-strong); }
+#automations-view .empty strong { display: block; margin-bottom: 6px; }
+#automations-view .message:not(:empty) { color: var(--orange); margin: 12px auto; max-width: 1000px; padding-inline: 12px; }
+#automations-view .output-text { white-space: pre-wrap; max-height: 340px; overflow: auto; padding-block: 8px; }
+#automations-view button:disabled { cursor: default; opacity: .6; }
+#automations-view .preview-result { margin: 12px 0; }
+#automations-view .step summary { cursor: pointer; }
+#automations-view .pair { grid-template-columns: repeat(2, minmax(0,1fr)); }
+#automations-view .fields .check { display: flex; align-items: center; gap: 6px; }
+#automations-view .days { display: flex; flex-wrap: wrap; gap: 6px 10px; }
+#automations-view .days input { margin: 0; }
+#automations-view .fields { min-width: 0; }
+#automations-view .editor .trace pre { white-space: pre-wrap; }
+#automations-view .editor .filters input { margin: 0; padding: 0; }
+#automations-view .editor .buttons { max-width: 100%; }
+#automations-view .editor .manage { margin-top: 18px; font-size: 13px; }
+#automations-view .editor .add-actions { display: flex; align-items: center; gap: 12px; }
+#automations-view .editor .manage summary { color: var(--muted-strong); }
+#automations-view .editor .preview-result { font-size: 13px; }
+#automations-view .editor .preview-result:empty { display: none; }
+#automations-view :is(.editor, .decisions) .link { font-size: 13px; color: var(--accent-text); }
+#automations-view .decisions video { max-width: 100%; }
+#automations-view .decisions .reply > details { width: 100%; }
+#automations-view .decisions pre { max-height: 360px; overflow: auto; }
+#automations-view .decisions .reply textarea { min-height: 100px; }
+#automations-view .decisions .reply summary { padding: 0; }
+#automations-view .editor .more summary { margin-bottom: 8px; }
+#automations-view .editor .step-head { min-height: 48px; }
+#automations-view .editor .on input { flex: none; }
+#automations-view .editor .flow { grid-template-columns: minmax(0, 1fr); }
+#automations-view .editor .notes { padding-left: 18px; }
+#automations-view .editor .source svg { fill: none; }
+@media (max-width: 620px) {
+  #automations-view > .stage { padding: 16px 12px 42px; }
+  #automations-view .editor .bar { flex-wrap: wrap; }
+  #automations-view .editor .top { align-items: center; }
+  #automations-view .editor .row { min-width: 0; }
+}

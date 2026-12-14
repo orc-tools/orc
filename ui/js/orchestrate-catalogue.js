@@ -11,7 +11,7 @@ function levelsFor(agent, model, capabilities) {
   if (!launchTakesEffort({ agent, model })) return [];
   const offered = harnessEffortLevels(agent, model);
   return NC_EFFORT_OPTIONS.map(([level]) => level).filter(level =>
-    (level !== 'ultra' || ncSupportsUltra(capabilities, agent, model)) && (!offered || offered.includes(level)));
+    level !== 'persistent' && (level !== 'ultra' || ncSupportsUltra(capabilities, agent, model)) && (!offered || offered.includes(level)));
 }
 
 // `capabilities` is /api/config's launchEffort, which says where Ultra works.

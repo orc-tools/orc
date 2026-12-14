@@ -15,6 +15,7 @@ update. `--check` only checks.
 
 import argparse
 import contextlib
+from datetime import datetime, timezone
 import json
 import os
 import subprocess
@@ -23,6 +24,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "ui"))
+import design_plan  # noqa: E402
 import plan_check  # noqa: E402
 
 from run_lifecycle import Snapshot, write_meta
@@ -38,12 +40,16 @@ def main():
     parser.add_argument("--title", help="the run's title, at most 80 characters")
     parser.add_argument("--check", action="store_true",
                         help="check the plan and change nothing")
+    design = parser.add_mutually_exclusive_group()
+    design.add_argument("--design", choices=("preview", "compare", "plan"),
+                        help="publish planning/design.json as a visual round")
+    design.add_argument("--use-design", metavar="ROUND:OPTION",
+                        help="prepare a visual plan from a published option, e.g. 1:A")
     args = parser.parse_args()
     run_dir = Path(args.run_dir).expanduser().resolve()
     meta_path = run_dir / "meta.json"
     try:
         meta = json.loads(meta_path.read_text())
-        text = (run_dir / SOURCE).read_text(encoding="utf-8")
     except (OSError, ValueError) as exc:
         print("orc-plan-ready: %s" % exc, file=sys.stderr)
         return 2
@@ -53,6 +59,25 @@ def main():
     if meta.get("outcome") or meta.get("status") == "cancelled":
         print("orc-plan-ready: %s is closed" % run_dir.name, file=sys.stderr)
         return 2
+    planning = meta.get("planning") if isinstance(meta.get("planning"), dict) else {}
+    record = None
+    try:
+        if meta.get("designMode") is True:
+            if args.design or args.use_design:
+                record = design_plan.prepare(run_dir, planning, args.design, args.use_design)
+                text = design_plan.document(record)
+            elif planning.get("designStage") in ("compare", "plan"):
+                text = (run_dir / SOURCE).read_text(encoding="utf-8")
+                design_plan.check_current(run_dir, planning, text)
+            else:
+                raise ValueError("Design requires --design or --use-design")
+        elif args.design or args.use_design:
+            raise ValueError("This is not a Design run")
+        else:
+            text = (run_dir / SOURCE).read_text(encoding="utf-8")
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        print("orc-plan-ready: %s" % exc, file=sys.stderr)
+        return 1
     problems = plan_check.check(text, run_dir)
     if problems:
         print("orc-plan-ready: the plan is not ready to read:", file=sys.stderr)
@@ -63,12 +88,22 @@ def main():
         print(json.dumps({"ok": True, "words": plan_check.words(text)}))
         return 0
     meta = Snapshot(meta)
-    planning = meta.get("planning") if isinstance(meta.get("planning"), dict) else {}
-    meta["planning"] = {**planning, "state": "complete", "round": planning.get("round", 0)}
+    preview = args.design == "preview"
+    meta["planning"] = {**planning, "state": "preview" if preview else "complete",
+                        "round": planning.get("round", 0)}
+    if record:
+        meta["planning"].update(
+            designStage=record["stage"],
+            designRound=planning.get("designRound", 0) if preview else record["round"],
+        )
+        # Once pictures arrive, make the tab visible immediately, including while B renders.
+        meta["planReveal"] = {"version": 1, "revealedAt": datetime.now(timezone.utc).isoformat()}
     if args.title and args.title.strip():
         meta["title"] = args.title.strip()
     meta.pop("titlePending", None)
     try:
+        if record:
+            design_plan.publish(run_dir, record, text)
         write_meta(meta_path, meta, caller="orc-plan-ready")
     except (OSError, ValueError) as exc:
         print("orc-plan-ready: %s" % exc, file=sys.stderr)
@@ -77,6 +112,9 @@ def main():
     with contextlib.suppress(OSError):
         (run_dir / QUESTIONS).unlink()
     run_id = str(meta.get("runId") or run_dir.name)
+    if preview:
+        print(json.dumps({"ok": True, "preview": run_id + "/planning/planning.html"}))
+        return 0
     command = [str(ROOT / "bin" / "orc-ui"), "open", "--gate", "%s/planning/planning.html" % run_id]
     if args.title:
         command += ["--title", args.title]

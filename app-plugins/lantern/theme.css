@@ -1,0 +1,216 @@
+/* The paper above the print doubles as the reading colour on artifact pages.
+   Night follows both the manual choice and the system setting. */
+:root[data-lantern] {
+  color-scheme: light;
+  --bg: #f8ecd6; --panel: #fff8e9; --border: #bcaa90;
+  --text: #304151; --heading: #142d41; --muted: #766e64; --accent: #006468;
+  --accent-soft: #d1e4d9; --chip: #eee1c9; --code: #f0e5ce;
+  --green: #37643d; --yellow: #865c0e; --red: #a02b43;
+  --purple: #70428c; --cyan: #19617e; --orange: #9d430d;
+  --lantern-seal: #af3520; --lantern-gold: #ab7b40;
+  --lantern-picture: url("./day.webp");
+  --lantern-banks: url("./sunset.webp");
+  --lantern-waves: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='24' viewBox='0 0 48 24'%3E%3Cg fill='none' stroke='%23c39153' stroke-opacity='.19' stroke-width='1.1'%3E%3Cpath d='M-24 24a30 30 0 0 1 48 0 30 30 0 0 1 48 0M-24 30a30 30 0 0 1 48 0 30 30 0 0 1 48 0M0 12a30 30 0 0 1 48 0M5 13a30 30 0 0 1 38 0M10 15q14-9 28 0M-14 3q14-9 28 0M34 3q14-9 28 0'/%3E%3C/g%3E%3C/svg%3E");
+  --lantern-branch: url("./blossom.webp");
+  --lantern-line: color-mix(in srgb, var(--lantern-gold) 60%, var(--border));
+  --blue-text: var(--accent);
+  --ready-text: var(--green);
+  --focus: var(--accent);
+  --orc-button-radius: 8px;
+  --orc-radius-sm: 6px;
+  --orc-radius-md: 10px;
+  --sidebar-bg: var(--lantern-waves) var(--bg);
+  --sidebar-border-color: var(--lantern-line);
+  --run-row-radius: 8px;
+  --run-row-gap: 4px;
+  --run-row-border-width: 1px;
+  --run-row-border-color: color-mix(in srgb, var(--border) 52%, transparent);
+  --run-row-bg: var(--panel);
+  --run-row-hover-bg: color-mix(in srgb, var(--accent-soft) 50%, var(--panel));
+  --run-row-active-bg: var(--accent-soft);
+  --run-row-active-border-color: var(--accent);
+  --settled-shelf-bg: var(--panel);
+  --settled-shelf-border-color: var(--lantern-line);
+  --settled-shelf-radius: 12px 12px 0 0;
+  --tab-bar-bg: var(--bg);
+  --tab-bar-border-color: var(--lantern-line);
+  --tab-indicator-color: var(--accent-soft);
+  --tab-radius: 8px;
+  --composer-bg: var(--panel);
+  --composer-border-color: var(--lantern-line);
+  --composer-radius: 12px;
+  --composer-shadow: inset 0 0 0 3px var(--panel), inset 0 0 0 4px color-mix(in srgb, var(--lantern-gold) 34%, transparent);
+  --chat-bubble-user-bg: var(--accent-soft);
+  --chat-bubble-radius: 12px 12px 4px 12px;
+  --chat-bubble-border-color: var(--border);
+  --dialog-bg: var(--panel);
+  --dialog-border-color: var(--lantern-line);
+  --card-bg: var(--panel);
+  --card-radius: 10px;
+  --nc-mist-alpha-low: 0;
+  --nc-mist-alpha-high: 0;
+  --nc-firefly-alpha: 0;
+}
+:root[data-lantern][data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #101f34; --panel: #152a40; --border: #486173;
+  --text: #e1e4d9; --heading: #fff1d1; --muted: #8aa3b0; --accent: #71d7d1;
+  --accent-soft: #1a424d; --chip: #243b50; --code: #0b1b2c;
+  --green: #98d696; --yellow: #f6cf7a; --red: #ff8f91;
+  --purple: #d0adf7; --cyan: #89cded; --orange: #ffa36a;
+  --lantern-seal: #ff916e; --lantern-gold: #e2b375;
+  --lantern-picture: url("./night.webp"); --lantern-banks: url("./moonrise.webp");
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-lantern]:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #101f34; --panel: #152a40; --border: #486173;
+    --text: #e1e4d9; --heading: #fff1d1; --muted: #8aa3b0; --accent: #71d7d1;
+    --accent-soft: #1a424d; --chip: #243b50; --code: #0b1b2c;
+    --green: #98d696; --yellow: #f6cf7a; --red: #ff8f91;
+    --purple: #d0adf7; --cyan: #89cded; --orange: #ffa36a;
+    --lantern-seal: #ff916e; --lantern-gold: #e2b375;
+    --lantern-picture: url("./night.webp"); --lantern-banks: url("./moonrise.webp");
+  }
+}
+
+:root[data-lantern] ::selection { background: var(--accent); color: var(--panel); }
+:root[data-lantern] :is(input, textarea) { caret-color: var(--accent); }
+:root[data-lantern] :is(#sidebar-status, #sidebar-usage, #sidebar-footer, #radio-now) { background: var(--panel); }
+:root[data-lantern] :is(orc-button:is(:not([variant]), [variant="primary"]), orc-split-button) {
+  --orc-green: var(--accent);
+  --orc-button-text: var(--panel);
+}
+:root[data-lantern] :is(.dot[data-part="status-lamp"], .session-status.running .dot) {
+  position: relative; width: 9px; height: 9px; border-radius: 40%;
+}
+:root[data-lantern] :is(.dot[data-part="status-lamp"], .session-status.running .dot)::before {
+  content: ""; position: absolute; inset: -1px 2px;
+  border-block: 1.5px solid var(--heading);
+  background: linear-gradient(90deg, transparent 30%, var(--panel) 30% 55%, transparent 55%);
+  opacity: .8;
+}
+:root[data-lantern] .logo-slash { color: var(--lantern-seal); }
+:root[data-lantern] .logo-word { font-weight: 700; letter-spacing: .04em; }
+:root[data-lantern] #logo-icon { transform-origin: 50% 85%; }
+:root[data-lantern] #head {
+  background: linear-gradient(105deg, var(--bg) 44%, transparent 88%), var(--lantern-waves) var(--bg);
+}
+:root[data-lantern] #cmdk-layout::before {
+  background: var(--lantern-branch) right top / auto 110% no-repeat, var(--lantern-waves) var(--bg);
+}
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  :root[data-lantern] .newconv-prompt,
+  :root[data-lantern] .newconv-prompt:has(textarea:focus-visible):not([data-suppress-focus-ring]) {
+    border-color: color-mix(in srgb, var(--lantern-gold) calc(var(--typing-heat) * 100%), var(--typing-heat-rest));
+    --typing-glow: 0 0 14px color-mix(in srgb, var(--lantern-gold) calc(var(--typing-heat) * 44%), transparent);
+  }
+}
+:root[data-lantern] .nc-tray { background: var(--panel); border-color: var(--lantern-line); }
+:root[data-lantern] .nc-title { font-weight: 700; }
+:root[data-lantern] .nc-project-switch { color: var(--lantern-seal); }
+:root[data-lantern] .nc-note {
+  --note-paper: linear-gradient(to bottom, var(--lantern-paper) 60%, transparent), var(--lantern-waves), var(--lantern-paper);
+  --lantern-paper: color-mix(in srgb, var(--note-tint) 8%, var(--panel));
+  --note-edge: color-mix(in srgb, var(--note-tint) 38%, var(--lantern-line));
+  --note-rule: transparent;
+  --note-trim: inset 0 0 0 3px var(--lantern-paper), inset 0 0 0 4px color-mix(in srgb, var(--note-edge) 46%, transparent);
+  --note-lean: .55;
+  --note-radius: 6px;
+  --note-fold: 16px;
+  --note-tape: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 62 24'%3E%3Cg fill='none' stroke-linecap='round'%3E%3Cpath d='M2 15Q20 15 25 9C31 1 21 1 19 6C16 17 42 17 43 7C44 1 31 2 36 9Q41 15 60 15M22 21L35 8M40 21L27 8' stroke='%239c3220' stroke-width='4'/%3E%3Cpath d='M2 14Q20 14 25 8C31 0 21 0 19 5C16 16 42 16 43 6C44 0 31 1 36 8Q41 14 60 14M22 20L35 7M40 20L27 7' stroke='%23ffd27e' stroke-width='1.35'/%3E%3C/g%3E%3Ccircle cx='31' cy='12' r='4.2' fill='%23ed6140' stroke='%23812c1e'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+:root[data-lantern] .nc-note-tape { clip-path: none; top: -13px; height: 24px; rotate: none; }
+
+/* The print stays against the bottom of the window while the board scrolls.
+   A wash over the sky joins it to the paper above at any aspect ratio. */
+:root[data-lantern] #new-view:not(.newconv) {
+  background: var(--lantern-branch) right top / min(20%, 29vh, 300px) auto no-repeat var(--bg);
+}
+:root[data-lantern] #new-view:not(.newconv)::before {
+  content: ""; position: absolute; inset: 40% 0 0; z-index: -1; pointer-events: none;
+  background: linear-gradient(var(--bg), transparent 24%), var(--lantern-picture) 60% bottom / cover no-repeat;
+}
+:root[data-lantern] #lantern-river, :root[data-lantern] #lantern-fx {
+  position: absolute; inset: 0; overflow: hidden; pointer-events: none;
+}
+:root[data-lantern] #lantern-fx { position: fixed; z-index: 10000; }
+:root[data-lantern] .lantern-light { position: absolute; margin-left: -8px; }
+:root[data-lantern] .lantern-light, .lantern-ember {
+  aspect-ratio: .86; border-radius: 36% 36% 25% 25%;
+  background: radial-gradient(ellipse at 50% 83%, #fffad5 10%, #ffbe46 34%, #fd5525 78%, #ae2d22);
+  box-shadow: inset 0 0 0 1px #ff6b2b, 0 0 16px #ffa03778;
+}
+:root[data-lantern] .lantern-light::after {
+  content: ""; position: absolute; inset: 86% 15% -2%;
+  background: #ffebb0; border-radius: 50%; border: 1px solid #dc5425;
+}
+
+/* The run transcript sits on an unbroken sheet. Only its margins show the banks. */
+@media (min-width: 901px) {
+  :root[data-lantern] .chat {
+    --chat-pane: min(100cqw, clamp(740px, 84cqw, 982px));
+    background: var(--lantern-banks) center bottom / 100% 100% no-repeat var(--bg);
+  }
+  :root[data-lantern] .chat > :is(.chat-body, .chat-reviews, .chat-composer) {
+    border-inline: 1px solid var(--lantern-line);
+    background: var(--panel);
+  }
+}
+:root[data-lantern] .factory-roster { background: var(--panel); }
+:root[data-lantern] .factory-label {
+  border-radius: 6px;
+  border-color: var(--lantern-line);
+  background: var(--panel);
+}
+:root[data-lantern] .factory-label.is-selected { border-color: var(--accent); background: var(--accent-soft); }
+:root[data-lantern] .factory-ticket { background: var(--panel); border-color: var(--lantern-line); }
+
+/* The miniature window in Settings has no live river layer. */
+:root[data-lantern] body:has(#new-view.newconv) {
+  background: linear-gradient(var(--bg) 37%, transparent 75%), var(--lantern-picture) bottom right / 70% auto no-repeat var(--bg);
+}
+:root[data-lantern] #new-view.newconv .nc-tray { background: var(--panel); border-radius: 6px; }
+
+:root[data-lantern] .lantern-ring {
+  position: absolute; width: 48px; height: 22px; margin: -11px 0 0 -24px;
+  border-radius: 50%; border: 2px solid var(--accent);
+  animation: lantern-ripple .72s ease-out both;
+}
+:root[data-lantern] .lantern-trail { width: 18px; height: 10px; margin: -5px 0 0 -9px; border-width: 1px; }
+.lantern-eddy {
+  width: 15px; height: 7px; border-radius: 50%; border: 1px solid var(--accent);
+  animation: lantern-ripple .56s ease-out both;
+}
+.lantern-ember {
+  width: var(--lantern-size);
+  animation: lantern-float 1.1s ease-out both;
+}
+.lantern-petal {
+  width: 6px; height: 9px;
+  border-radius: 85% 10% 85% 35%; background: #ef816f;
+  animation: lantern-petal .88s ease-out both;
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-lantern] .lantern-light { animation: lantern-rise 8s ease-in-out alternate infinite; }
+  :root[data-lantern] #logo:hover #logo-icon { animation: lantern-bow .6s ease-in-out; }
+}
+@keyframes lantern-rise { from { transform: translate(-4px, 12px) rotate(-6deg); } to { transform: translate(9px, -32px) rotate(6deg); } }
+@keyframes lantern-bow { 45% { transform: translateY(2px) rotate(-10deg); } 75% { transform: rotate(5deg); } }
+@keyframes lantern-ripple { from { transform: scale(.18); opacity: .8; } to { transform: scale(1.4); opacity: 0; } }
+@keyframes lantern-float { to { transform: translate(8px, -54px) rotate(8deg); opacity: 0; } }
+@keyframes lantern-petal { from { transform: rotate(15deg); } to { transform: translate(var(--lantern-drift), -32px) rotate(165deg); opacity: 0; } }
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
+  :root[data-lantern] #new-view:not(.newconv) { background-size: min(31%, 14vh) auto; }
+  :root[data-lantern] #new-view:not(.newconv)::before { top: 56%; background-position: center, 69% bottom; }
+  :root[data-lantern] .lantern-light { max-width: 14px; margin-bottom: -12vh; }
+  :root[data-lantern] .lantern-light:nth-child(odd) { display: none; }
+}
+@media (min-aspect-ratio: 2/1) {
+  :root[data-lantern] #new-view:not(.newconv)::before { top: 16%; }
+}
+@media (forced-colors: active) {
+  :root[data-lantern] :is(#lantern-river, #lantern-fx),
+  :root[data-lantern] #new-view:not(.newconv)::before { display: none; }
+  :root[data-lantern] :is(#new-view, .chat) { background: Canvas; }
+}

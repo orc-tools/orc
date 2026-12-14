@@ -28,12 +28,15 @@ def main():
     parser.add_argument("--repo", required=True, type=Path, help="a Git checkout or one of its worktrees")
     parser.add_argument("--private-path", action="store_true",
                         help="print where the private guide for this project is saved")
+    parser.add_argument("--deployment-path", action="store_true",
+                        help="print where to save the private deployment recipe")
     args = parser.parse_args()
-    if args.private_path:
+    if args.private_path or args.deployment_path:
         main_repo = project_verification.main_checkout(args.repo)
         if main_repo is None:
             parser.exit(1, "orc-verification-guides: %s is not a Git checkout\n" % args.repo)
-        print(project_verification.private_guide_path(main_repo))
+        path = project_verification.private_guide_path(main_repo)
+        print(path.with_suffix(".deployment.json") if args.deployment_path else path)
         return
     print(json.dumps(project_verification.guides(args.repo, Registry(Path.home()).verification_guides), indent=2))
 

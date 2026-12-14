@@ -2,15 +2,14 @@
 // preset the board is showing, and adding, renaming, reordering and deleting
 // them. The first preset is the one a launch gets when it picks none.
 import { agentMarkHtml } from './agent-marks.js';
+import { bindContextMenu, hideContextMenu, placeContextMenu } from './context-menu.js';
 import { esc } from './core.js';
 import { knownAgentLabel, ncAgentOptions } from './launch-options.js';
 import { reducedMotion } from './motion.js';
 import { trackUsage } from './usage-tracking.js';
-import { LEAD, MAX_ICON, NAME_LENGTH, presetAvailability, presetIcon, savedIcon, sharedPreset, shareText, unusedName } from './orchestrate-routes.js';
+import { MAX_ICON, NAME_LENGTH, presetAvailability, presetDefaultAgent, presetIcon, savedIcon, sharedPreset, shareText, unusedName } from './orchestrate-routes.js';
 
 const PLUS = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9"/></svg>';
-// Drawn on Export for a moment once the preset is on the clipboard.
-const TICK = '<svg class="orch-presets-tick" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>';
 const PASTE = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 3H4.5a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1V4a1 1 0 0 0-1-1h-1M6 2.5h4v1.5H6zM8 6.5v5M5.8 9.3 8 11.5l2.2-2.2"/></svg>';
 
 const GLIDE = { duration: 180, easing: 'cubic-bezier(.2, .8, .2, 1)' };
@@ -22,7 +21,7 @@ const newId = () => crypto.randomUUID().replaceAll('-', '').slice(0, 8);
 // An uploaded icon is drawn to this square and saved as a PNG.
 const ICON_SIZE = 64;
 const ICON_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
-// The Presets glyph, for a preset with no lead yet.
+// The Presets glyph, for a preset with neither Planner nor Implementer routed.
 const TREE = '<svg class="orch-preset-tree" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v6M5 16v-6h14v6"/><circle cx="12" cy="3" r="2"/><circle cx="5" cy="19" r="3"/><circle cx="19" cy="19" r="3"/></svg>';
 // Crescent moon for a sleeping preset whose required model/agent is unavailable here.
 const MOON = '<svg class="orch-sleep-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>';
@@ -68,11 +67,9 @@ const html = () => `
       <div class="orch-presets-side">
         <p class="settings-note" data-orch-presets-status role="status" aria-live="polite"></p>
         <button type="button" class="orch-presets-act" data-orch-presets-undo hidden>Undo</button>
-        <button type="button" class="orch-presets-act" data-orch-presets-export data-track="Export preset" title="Copy this preset to the clipboard to share it"><span>Export</span>${TICK}</button>
-        <button type="button" class="orch-presets-act" data-orch-presets-rename>Rename</button>
-        <button type="button" class="orch-presets-act" data-orch-presets-delete aria-label="Delete preset">Delete</button>
       </div>
     </div>
+    <div id="orch-preset-menu" class="orc-menu" role="menu" popover="manual" hidden></div>
     <div class="orch-presets-share" data-orch-presets-share hidden>
       <label class="orch-presets-share-label" for="orch-presets-share-text" data-orch-presets-share-label></label>
       <textarea id="orch-presets-share-text" rows="3" autocomplete="off" spellcheck="false" data-orch-presets-share-text></textarea>
@@ -120,27 +117,11 @@ export function mountPresets(slot, { signal, saved, saveRules, changed, shown, s
   const listed = () => draft ? [...saved.presets, draft] : saved.presets;
   const current = () => saved.presets.find(preset => preset.id === shown()) || saved.presets[0];
 
-  // A quiet status is read out but not shown, where the control that was
-  // pressed already shows what happened.
-  function setStatus(text, { undo = false, error = false, quiet = false } = {}) {
+  function setStatus(text, { undo = false, error = false } = {}) {
     part('status').textContent = text;
     part('status').classList.toggle('error', error);
-    part('status').classList.toggle('is-quiet', quiet);
     part('undo').hidden = !undo;
-    if (!quiet) part('export').classList.remove('is-copied');
   }
-
-  // Export swaps its word for a tick for a moment, so the row does not move.
-  let copiedTimer = 0;
-  function showCopied() {
-    const button = part('export');
-    clearTimeout(copiedTimer);
-    button.classList.remove('is-copied');
-    void button.offsetWidth;
-    button.classList.add('is-copied');
-    copiedTimer = setTimeout(() => button.classList.remove('is-copied'), 1600);
-  }
-  signal?.addEventListener('abort', () => clearTimeout(copiedTimer));
 
   // A tab's badge: the preset's icon, or its place when it has none.
   const badgeHtml = (entry, index) => {
@@ -149,14 +130,15 @@ export function mountPresets(slot, { signal, saved, saveRules, changed, shown, s
       : `<span class="orch-preset-number" aria-hidden="true">${index + 1}</span>`;
   };
 
-  // The Icon choices for the preset shown: its lead's agent, every agent the
-  // composer offers, and an uploaded image once there is one.
+  // The Icon choices for the preset shown: its planner's agent (falling back
+  // to the implementer's when Planner is unplugged), every agent the composer
+  // offers, and an uploaded image once there is one.
   let iconKey = null;
   function paintIcons(preset) {
-    const chosen = savedIcon(preset.icon), leadAgent = preset.routes?.[LEAD]?.provider;
+    const chosen = savedIcon(preset.icon), defaultAgent = presetDefaultAgent(preset);
     const choices = [
-      { value: '', label: leadAgent ? `Lead's agent (${agentName(leadAgent)})` : "Lead's agent", text: "Lead's agent",
-        picture: leadAgent ? iconHtml({ agent: leadAgent }) : TREE },
+      { value: '', label: defaultAgent ? `Planner's agent (${agentName(defaultAgent)})` : "Planner's agent", text: "Planner's agent",
+        picture: defaultAgent ? iconHtml({ agent: defaultAgent }) : TREE },
       ...ncAgentOptions().map(([agent, label]) => ({ value: `agent:${agent}`, label, picture: iconHtml({ agent }) })),
       ...chosen?.image ? [{ value: 'image', label: 'Uploaded image', picture: iconHtml(chosen) }] : [],
     ];
@@ -173,14 +155,14 @@ export function mountPresets(slot, { signal, saved, saveRules, changed, shown, s
     if (focused) group.querySelector('input:checked')?.focus();
   }
 
-  // Saves the shown preset with icon, or without one for the lead's agent.
+  // Saves the shown preset with icon, or without one for the planner's agent.
   // Replacing an uploaded image can be undone.
   function saveIcon(icon) {
     const preset = current();
     const rest = { ...preset };
     delete rest.icon;
     const replaced = Boolean(savedIcon(preset.icon)?.image) && icon?.image !== preset.icon.image;
-    trackUsage('orchestrate.preset', 'Orchestrate presets › Icon', { kind: icon?.image ? 'image' : icon?.agent ? 'agent' : 'lead' });
+    trackUsage('orchestrate.preset', 'Orchestrate presets › Icon', { kind: icon?.image ? 'image' : icon?.agent ? 'agent' : 'planner' });
     return save(saved.presets.map(entry => entry === preset ? { ...rest, ...icon && { icon } } : entry), { undo: replaced });
   }
 
@@ -190,11 +172,12 @@ export function mountPresets(slot, { signal, saved, saveRules, changed, shown, s
     const sleeping = Boolean(status?.sleeping);
     const title = [
       sleeping && `${status.reason}. Hidden from the model picker.`,
+      'Right-click for preset actions.',
       entry === preset && 'Double-click to rename.',
       reorder && REORDER_HINT,
     ].filter(Boolean).join(' ');
     const pill = sleeping ? `<span class="orch-preset-sleep">${MOON}<span>Sleeping</span></span>` : '';
-    return `<button type="button" class="orch-preset${sleeping ? ' is-sleeping' : ''}"${sleeping ? ' data-sleeping' : ''} data-track="Show preset" data-preset="${esc(entry.id)}" aria-pressed="${entry === preset}"${reorder ? ' data-reorder aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight"' : ''}${title ? ` title="${esc(title)}"` : ''}>${badgeHtml(entry, index)}<span class="orch-preset-name">${esc(entry.name)}</span>${pill}</button>`;
+    return `<button type="button" class="orch-preset${sleeping ? ' is-sleeping' : ''}"${sleeping ? ' data-sleeping' : ''} data-track="Show preset" data-preset="${esc(entry.id)}" aria-pressed="${entry === preset}" aria-haspopup="menu" aria-keyshortcuts="Shift+F10${reorder ? ' Alt+ArrowLeft Alt+ArrowRight' : ''}"${reorder ? ' data-reorder' : ''}${title ? ` title="${esc(title)}"` : ''}>${badgeHtml(entry, index)}<span class="orch-preset-name">${esc(entry.name)}</span>${pill}</button>`;
   }
 
   function sleepDetailText(status, several) {
@@ -229,7 +212,7 @@ export function mountPresets(slot, { signal, saved, saveRules, changed, shown, s
     }
     paintIcons(preset);
     const several = saved.presets.length > 1;
-    part('delete').hidden = !several;
+    if (menuId && (!tab(menuId) || several !== !!menu.querySelector('.is-danger'))) closeMenu();
     const activeStatus = statuses.get(preset.id);
     const sleepBanner = part('sleep');
     sleepBanner.hidden = !activeStatus?.sleeping;
@@ -312,7 +295,7 @@ export function mountPresets(slot, { signal, saved, saveRules, changed, shown, s
     }
     if (!keep || !name || name === preset.name) {
       paint();
-      if (refocus) list.querySelector('[aria-pressed="true"]')?.focus();
+      if (refocus) tab(preset.id)?.focus();
       return;
     }
     const prev = saved.presets;
@@ -320,7 +303,7 @@ export function mountPresets(slot, { signal, saved, saveRules, changed, shown, s
     trackUsage('orchestrate.preset', 'Orchestrate presets › Rename');
     saved.presets = next;
     paint();
-    if (refocus) list.querySelector('[aria-pressed="true"]')?.focus();
+    if (refocus) tab(preset.id)?.focus();
     save(next, { rollback: prev });
   }
 
@@ -350,16 +333,66 @@ export function mountPresets(slot, { signal, saved, saveRules, changed, shown, s
     }
   }
 
+  const menu = slot.querySelector('#orch-preset-menu');
+  let menuId = null;
+
+  function closeMenu({ refocus = false } = {}) {
+    if (!menuId) return;
+    hideContextMenu(menu);
+    if (refocus) tab(menuId)?.focus();
+    menuId = null;
+  }
+
+  function openMenu(id, x, y) {
+    if (dragging) return;
+    settle();
+    const anchor = tab(id);
+    if (!anchor) return;
+    menuId = id;
+    menu.setAttribute('aria-label', 'Actions for ' + anchor.querySelector('.orch-preset-name').textContent);
+    menu.innerHTML = `
+      <button type="button" role="menuitem" tabindex="-1" data-action="rename">Rename</button>
+      <button type="button" role="menuitem" tabindex="-1" data-action="export">Export</button>
+      ${saved.presets.length > 1 ? `<div role="separator"></div>
+        <button type="button" role="menuitem" tabindex="-1" data-action="delete" class="is-danger">Delete</button>` : ''}`;
+    placeContextMenu(menu, anchor, x, y);
+  }
+
+  bindContextMenu(menu, closeMenu, { signal });
+  list.addEventListener('contextmenu', event => {
+    const anchor = event.target.closest('[data-preset]');
+    if (!anchor) return;
+    event.preventDefault();
+    if (event.pointerType === 'touch') dropClick = true;
+    if (menu.hidden) openMenu(anchor.dataset.preset, event.clientX, event.clientY);
+  }, { signal });
+  menu.addEventListener('click', event => {
+    const action = event.target.closest('[data-action]')?.dataset.action;
+    if (!action) return;
+    const preset = saved.presets.find(entry => entry.id === menuId);
+    closeMenu({ refocus: true });
+    if (!preset) return;
+    if (action === 'rename') rename(preset.id);
+    if (action === 'export') exportPreset(preset);
+    if (action === 'delete') deletePreset(preset);
+  }, { signal });
+
   // Drag to reorder. The tab follows the pointer and takes the place of the
   // tab under it, so it works however the tabs wrap.
   list.addEventListener('pointerdown', event => {
     dropClick = false;
-    const held = event.target.closest('[data-preset][data-reorder]');
+    const held = event.target.closest('[data-preset]');
     if (!held || event.button !== 0 || !event.isPrimary || dragging) return;
     const start = held.getBoundingClientRect();
     const drag = { tab: held, id: held.dataset.preset, pointer: event.pointerId, x: event.clientX, y: event.clientY,
       grabX: event.clientX - start.left, grabY: event.clientY - start.top, moved: false, dx: 0, dy: 0 };
 
+    const hold = event.pointerType === 'touch' ? setTimeout(() => {
+      dropClick = true;
+      if (menu.hidden) openMenu(drag.id);
+    }, 500) : null;
+    const cancelHold = () => clearTimeout(hold);
+    if (hold) signal?.addEventListener('abort', cancelHold, { once: true });
     const place = () => {
       held.style.transform = '';
       const at = held.getBoundingClientRect();
@@ -368,6 +401,8 @@ export function mountPresets(slot, { signal, saved, saveRules, changed, shown, s
     const move = e => {
       if (e.pointerId !== drag.pointer) return;
       if (!drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 5) return;
+      cancelHold();
+      if (!held.hasAttribute('data-reorder') || dropClick || !menu.hidden) return;
       if (!drag.moved) {
         drag.moved = true;
         dragging = drag;
@@ -398,6 +433,8 @@ export function mountPresets(slot, { signal, saved, saveRules, changed, shown, s
     };
     const finish = e => {
       if (e.pointerId !== drag.pointer) return;
+      cancelHold();
+      signal?.removeEventListener('abort', cancelHold);
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', finish);
       window.removeEventListener('pointercancel', finish);
@@ -443,15 +480,20 @@ export function mountPresets(slot, { signal, saved, saveRules, changed, shown, s
     if (event.target === nameInput()) settle();
   }, { signal });
   list.addEventListener('keydown', async event => {
-    const held = event.target.closest?.('[data-preset][data-reorder]');
-    if (held && event.altKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+    const anchor = event.target.closest('[data-preset]');
+    if (anchor && (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) {
       event.preventDefault();
-      const ids = saved.presets.map(entry => entry.id), from = ids.indexOf(held.dataset.preset);
+      openMenu(anchor.dataset.preset);
+      return;
+    }
+    if (anchor?.hasAttribute('data-reorder') && event.altKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+      event.preventDefault();
+      const ids = saved.presets.map(entry => entry.id), from = ids.indexOf(anchor.dataset.preset);
       const to = from + (event.key === 'ArrowLeft' ? -1 : 1);
       if (from < 0 || to < 0 || to >= ids.length) return;
       ids.splice(to, 0, ...ids.splice(from, 1));
       await reorder(ids);
-      tab(held.dataset.preset)?.focus();
+      tab(anchor.dataset.preset)?.focus();
       return;
     }
     if (event.target !== nameInput()) return;
@@ -463,8 +505,6 @@ export function mountPresets(slot, { signal, saved, saveRules, changed, shown, s
   list.addEventListener('input', event => {
     if (event.target === nameInput()) event.target.size = Math.max(event.target.value.length, 8);
   }, { signal });
-
-  part('rename').addEventListener('click', () => rename(current().id), { signal });
 
   part('icon-list').addEventListener('change', event => {
     const value = event.target.value;
@@ -505,10 +545,12 @@ export function mountPresets(slot, { signal, saved, saveRules, changed, shown, s
   // cannot use the clipboard, such as plain http from another computer, a
   // text box below the tabs holds the text to copy or takes a paste.
   const shareBox = part('share'), shareField = part('share-text');
-  function openShare(mode, text = '') {
-    const importing = mode === 'import';
+  let sharedId = null;
+  function openShare(preset = null, text = '') {
+    sharedId = preset?.id;
+    const importing = !preset;
     part('share-label').textContent = importing ? 'Paste a preset someone shared with you'
-      : `Copy this text to share ${current().name}`;
+      : `Copy this text to share ${preset.name}`;
     shareField.value = text;
     shareField.readOnly = !importing;
     part('share-add').hidden = !importing;
@@ -547,32 +589,31 @@ export function mountPresets(slot, { signal, saved, saveRules, changed, shown, s
     let text = null;
     try { text = await navigator.clipboard.readText(); } catch {}
     if (typeof text !== 'string') {
-      openShare('import');
+      openShare();
       return;
     }
     if (addShared(text)) closeShare();
   }, { signal });
 
-  part('export').addEventListener('click', async () => {
-    const preset = current();
+  async function exportPreset(preset) {
     const text = shareText(preset);
     trackUsage('orchestrate.preset', 'Orchestrate presets › Export', { routes: Object.keys(preset.routes || {}).length });
     try {
       await navigator.clipboard.writeText(text);
     } catch {
       setStatus('');
-      openShare('export', text);
+      openShare(preset, text);
       return;
     }
     closeShare();
-    setStatus(`Copied ${preset.name}.`, { quiet: true });
-    showCopied();
-  }, { signal });
+    setStatus(`Copied ${preset.name}.`);
+  }
 
   part('share-add').addEventListener('click', () => {
     if (addShared(shareField.value)) closeShare();
   }, { signal });
-  part('share-close').addEventListener('click', () => closeShare({ refocus: part('import') }), { signal });
+  const shareOrigin = () => sharedId ? tab(sharedId) || tab(current().id) : part('import');
+  part('share-close').addEventListener('click', () => closeShare({ refocus: shareOrigin() }), { signal });
   // A paste into the empty box adds the preset straight away.
   shareField.addEventListener('paste', () => {
     if (shareField.readOnly) return;
@@ -583,19 +624,18 @@ export function mountPresets(slot, { signal, saved, saveRules, changed, shown, s
   shareBox.addEventListener('keydown', event => {
     if (event.key === 'Escape') {
       event.preventDefault();
-      closeShare({ refocus: part(shareField.readOnly ? 'export' : 'import') });
+      closeShare({ refocus: shareOrigin() });
     } else if (event.key === 'Enter' && !event.shiftKey && event.target === shareField && !shareField.readOnly) {
       event.preventDefault();
       if (addShared(shareField.value)) closeShare();
     }
   }, { signal });
 
-  function deleteCurrent() {
-    const preset = current();
+  function deletePreset(preset) {
     if (saved.presets.length < 2) return;
     trackUsage('orchestrate.preset', 'Orchestrate presets › Delete');
     const rest = saved.presets.filter(entry => entry !== preset);
-    const next = rest[Math.min(saved.presets.indexOf(preset), rest.length - 1)];
+    const next = preset === current() ? rest[Math.min(saved.presets.indexOf(preset), rest.length - 1)] : current();
     save(rest, {
       undo: true,
       then: () => {
@@ -605,8 +645,7 @@ export function mountPresets(slot, { signal, saved, saveRules, changed, shown, s
     });
   }
 
-  part('delete').addEventListener('click', deleteCurrent, { signal });
-  part('sleep-delete').addEventListener('click', deleteCurrent, { signal });
+  part('sleep-delete').addEventListener('click', () => deletePreset(current()), { signal });
 
   part('undo').addEventListener('click', () => {
     if (undoTo) save(undoTo);

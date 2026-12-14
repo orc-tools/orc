@@ -101,6 +101,9 @@ def open_pr_for_branch(repo, branch):
 
 
 def query_open_pr(repo, branch, slug=None):
+    from github_provider import enabled
+    if not enabled():
+        return None
     command = ["gh", "pr", "list", "--head", branch, "--state", "open",
                "--json", "url,headRefName,isCrossRepository"]
     if slug:

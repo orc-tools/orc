@@ -695,6 +695,34 @@ def open_work(config_dir, parent_id):
     return None
 
 
+# A wait belongs to the blocking request, not the lifetime of the task.
+_wait_lock = threading.Lock()
+_waits = {}
+
+
+@contextlib.contextmanager
+def waiting_on(config_dir, caller, row):
+    key = (str(config_dir), caller)
+    token = object()
+    with _wait_lock:
+        _waits.setdefault(key, {})[token] = {
+            "runId": row.get("childRunId"), "title": row["request"].get("title") or "worker",
+            "since": _now(),
+        }
+    try:
+        yield
+    finally:
+        with _wait_lock:
+            del _waits[key][token]
+            if not _waits[key]:
+                del _waits[key]
+
+
+def current_wait(config_dir, caller):
+    with _wait_lock:
+        return next(iter(_waits.get((str(config_dir), caller), {}).values()), None)
+
+
 def pending_count(config_dir, parent_id):
     """Tasks whose notification the parent is still owed: working, or finished
     with the result not yet sent."""
@@ -756,6 +784,17 @@ def reconcile(config_dir, runs_dir, valid_question, child_lookup, turn_lookup=No
         return copy.deepcopy(store["tasks"])
 
 
+def _missing_report(store, row, meta, turn):
+    if (meta.get("status") != "running" or meta.get("phase") == "ship"
+            or meta.get("pendingQuestion") or meta.get("orchestrationQueueHeld")
+            or turn.get("outcome") not in ("completed", "unknown") or not turn.get("idleAt")):
+        return False
+    # Allow a queued follow-up or a new turn to take over before failing the task.
+    ended = datetime.fromisoformat(turn["idleAt"].replace("Z", "+00:00"))
+    return ((datetime.now(timezone.utc) - ended).total_seconds() >= 30
+            and not _has_live_descendants(store, row["childRunId"]))
+
+
 def _observe_child(store, row, meta, run_dir, valid_question, turn_lookup):
     if meta.get("status") == "cancelled":
         _cancel_tree(store, row, "reconcile")
@@ -768,8 +807,10 @@ def _observe_child(store, row, meta, run_dir, valid_question, turn_lookup):
     elif (turn_lookup and meta.get("sessionBackend") == "headless"
           and meta.get("status") != "complete"
           and (turn := turn_lookup(str(run_dir)) or {}).get("state") == "idle"
-          and turn.get("outcome") == "failed"):
-        event, error, notification = "observe_failure", turn.get("error") or "turn failed", True
+          and (turn.get("outcome") == "failed" or _missing_report(store, row, meta, turn))):
+        event, notification = "observe_failure", True
+        error = (turn.get("error") or "turn failed") if turn.get("outcome") == "failed" else (
+            "Worker stopped without reporting a result. Check its Chat for a reply.")
     elif meta.get("status") == "awaiting-gate" or meta.get("phase") == "ship":
         event = "observe_waiting"
     else:

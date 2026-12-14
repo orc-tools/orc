@@ -12,24 +12,23 @@ import { animationsOff, factoryVisualsEnabled } from './motion.js';
 import { sendOffsEnabled } from './send-offs-state.js';
 import { automuteDuringMeetings, quietNow } from './quiet.js';
 import {
-  SETTINGS_TABS,
+  PERMISSION_OPTIONS, SETTINGS_TABS, STARTED_RUN_KEY, STARTED_RUN_OPTIONS, startedRunOption,
   branchExample,
   defaultShipAction,
   mergedRepoEntry,
-  offerOtherShipActions,
   offerShipWhenDone,
   prPushActionOf,
   projectGeneratedFiles,
   projectName,
   projectRunsAtOnce,
-  projectShipChoice,
+  projectShipSummary,
   requestSettingsSpotlight,
   revealSettingsAnchor,
   settingsData,
   settingsViewActive,
   shipActionLabel,
 } from './settings.js';
-import { SHORTCUT_COMMANDS, shortcutIsCustom, shortcutKeys, shortcutKeyLabel } from './shortcuts.js';
+import { SHORTCUT_GROUPS, shortcutIsCustom, shortcutKeys, shortcutKeyLabel } from './shortcuts.js';
 import { NO_SOUND, SOUND_EVENTS, allSounds, eventSound, soundVolume } from './sound.js';
 
 const SETTINGS_SEARCH_ICON_MAP = {
@@ -452,16 +451,6 @@ function settingsSearchModeLabel(mode) {
   return mode === 'dark' ? 'Dark' : mode === 'light' ? 'Light' : 'System';
 }
 
-function settingsSearchPermissionLabel(value) {
-  return value === 'auto' ? 'Auto' : 'Skip checks';
-}
-
-function settingsSearchShortcutText(id) {
-  const keys = shortcutKeys(id);
-  if (!keys.length) return 'None';
-  return keys.map(shortcutKeyLabel).join(' / ');
-}
-
 function settingsSearchReadDomText(selector) {
   if (typeof document === 'undefined') return '';
   return document.querySelector(selector)?.textContent?.trim() || '';
@@ -490,8 +479,9 @@ export function buildSettingsIndex(overrides = {}) {
   const automute = overrides.automute ?? automuteDuringMeetings();
   const offerFast = ui.offerFastMode !== false;
   const permDefault = permissionPreference(ui.permissionDefault);
+  const permission = PERMISSION_OPTIONS.find(option => option.value === permDefault);
   const offerPerm = offersPermissionSwitch(ui);
-  const startedRun = ui.startedRun === 'background' ? 'background' : 'open';
+  const startedRun = startedRunOption(ui);
   const costIn = validCostCurrency(ui.costCurrency) || defaultCostCurrency();
   const runMode = powerModeOf(ui);
   const runModeLabel = POWER_MODES.find(mode => mode.value === runMode)?.label || 'Standard';
@@ -503,7 +493,6 @@ export function buildSettingsIndex(overrides = {}) {
   const qaChatEffortLabel = QA_CHAT_EFFORTS.find(([value]) => value === qaChatEffort)[1];
   const shipDefault = defaultShipAction(config);
   const shipDefaultLabel = shipActionLabel(shipDefault);
-  const offerOtherShip = offerOtherShipActions(config);
   const offerShipDone = offerShipWhenDone(config);
   const prPushLabel = prPushActionLabel(prPushActionOf(config));
   const showUsage = ui.showUsage !== false;
@@ -515,7 +504,16 @@ export function buildSettingsIndex(overrides = {}) {
   const activeThemePlugin = themePlugins.find(p => p.contributes.theme.id === activeThemeId);
   const activeThemeName = activeThemePlugin?.contributes?.theme?.label || activeThemePlugin?.name || activeThemeId;
 
-  const customShortcutCount = SHORTCUT_COMMANDS.filter(cmd => shortcutIsCustom(cmd.id)).length;
+  const shortcutGroups = Object.entries(SHORTCUT_GROUPS).map(([group, commands]) => ({
+    kind: 'shortcuts',
+    legend: 'Keyboard shortcuts',
+    group,
+    rows: commands.map(({ id, label, note }) => ({
+      id, label, note, keys: shortcutKeys(id).map(shortcutKeyLabel), custom: shortcutIsCustom(id),
+    })),
+  }));
+  const shortcutRows = shortcutGroups.flatMap(group => group.rows);
+  const customShortcutCount = shortcutRows.filter(row => row.custom).length;
   const soundRows = SOUND_EVENTS.map(ev => {
     const chosenId = eventSound(ev.id, ui.eventSounds);
     const chosenObj = allSounds().find(s => s.id === chosenId);
@@ -525,7 +523,7 @@ export function buildSettingsIndex(overrides = {}) {
   const customSoundCount = allSounds().filter(s => s.custom).length;
 
   const shipOverrides = projects
-    .map(p => ({ name: projectName(p.path), key: p.key || p.path, action: projectShipChoice(mergedRepoEntry(repos, p.key || p.path)) }))
+    .map(p => ({ name: projectName(p.path), key: p.key || p.path, action: projectShipSummary(mergedRepoEntry(repos, p.key || p.path), shipDefault) }))
     .filter(row => row.action);
 
   const items = [
@@ -561,7 +559,7 @@ export function buildSettingsIndex(overrides = {}) {
       sectionLabel: 'General',
       title: 'Permissions',
       snippet: 'Default permission mode (Skip checks or Auto) and composer switch',
-      pill: settingsSearchPermissionLabel(permDefault),
+      pill: permission.label,
       pillTone: 'accent',
       keywords: ['permissions', 'bypass', 'skip checks', 'auto', 'approve', 'safety', 'confirm', 'yolo', 'trust', 'sandbox'],
       controlsText: 'Default Skip checks Auto Offer the permissions switch',
@@ -574,7 +572,8 @@ export function buildSettingsIndex(overrides = {}) {
       preview: {
         kind: 'permissions',
         legend: 'Permissions',
-        value: permDefault,
+        value: permission.value,
+        hint: permission.hint,
         offerSwitch: offerPerm,
       },
     },
@@ -584,7 +583,7 @@ export function buildSettingsIndex(overrides = {}) {
       sectionLabel: 'General',
       title: 'New runs',
       snippet: 'Choose whether starting a run opens its Chat or keeps the composer open',
-      pill: startedRun === 'background' ? 'Background' : 'Open it',
+      pill: startedRun.value === 'background' ? 'Background' : startedRun.label,
       pillTone: 'accent',
       keywords: ['new runs', 'background', 'open', 'start', 'launch', 'composer', 'focus', 'chat', 'started run'],
       controlsText: 'When a run starts Open it Open in background',
@@ -598,14 +597,9 @@ export function buildSettingsIndex(overrides = {}) {
         kind: 'segmented-card',
         legend: 'New runs',
         fieldLabel: 'When a run starts',
-        options: [
-          { value: 'open', label: 'Open it' },
-          { value: 'background', label: 'Open in background' },
-        ],
-        value: startedRun,
-        hint: startedRun === 'background'
-          ? 'Start keeps the composer open for your next prompt while the run carries on in the sidebar.'
-          : 'Start takes you to the new run’s Chat. ⌘Enter starts it in the background instead.',
+        options: STARTED_RUN_OPTIONS,
+        value: startedRun.value,
+        hint: `${startedRun.hint} ${STARTED_RUN_KEY} uses the other option once.`,
       },
     },
     {
@@ -667,7 +661,7 @@ export function buildSettingsIndex(overrides = {}) {
       snippet: 'The model and effort Greg answers on when you chat in a QA window',
       pill: qaChatEffortLabel,
       pillTone: 'accent',
-      keywords: ['qa window', 'qa', 'greg', 'chat model', 'chat', 'model', 'effort', 'claude', 'sonnet', 'test', 'pull request'],
+      keywords: ['qa window', 'auto-qa', 'qa director', 'walkthrough', 'recording', 'break-it', 'qa', 'greg', 'chat model', 'chat', 'model', 'effort', 'claude', 'sonnet', 'test', 'pull request'],
       controlsText: `Chat model ${qaChatModelText} ${QA_CHAT_EFFORTS.map(([, label]) => label).join(' ')}`,
       icon: SETTINGS_SEARCH_ICON_MAP.general,
       href: '#settings/general/qa-window',
@@ -687,28 +681,18 @@ export function buildSettingsIndex(overrides = {}) {
       section: 'general',
       sectionLabel: 'General',
       title: 'Keyboard shortcuts',
-      snippet: 'Click any shortcut to rebind keys across the browser and Orc.app',
-      pill: customShortcutCount ? `${customShortcutCount} custom` : `${SHORTCUT_COMMANDS.length} keys`,
+      snippet: 'Change shortcuts in the browser and Orc.app',
+      pill: customShortcutCount ? `${customShortcutCount} custom` : `${shortcutRows.length} commands`,
       pillTone: customShortcutCount ? 'accent' : 'muted',
       keywords: ['keyboard', 'shortcuts', 'keybind', 'keybinding', 'keybinds', 'hotkey', 'hotkeys', 'binding', 'keys', 'remap', 'rebind', 'reset', 'cmd', 'ctrl'],
-      controlsText: SHORTCUT_COMMANDS.map(cmd => `${cmd.label} ${settingsSearchShortcutText(cmd.id)}`).join(' '),
+      controlsText: shortcutRows.map(row => `${row.label} ${row.keys.join(' / ') || 'None'}`).join(' '),
       icon: SETTINGS_SEARCH_ICON_MAP.keyboard,
       href: '#settings/general/shortcuts',
       anchor: 'shortcuts',
       tab: 'general',
       jumpNote: 'Jumps straight to General and highlights the Keyboard shortcuts card.',
       openLabel: 'Open in General →',
-      preview: {
-        kind: 'shortcuts',
-        legend: 'Keyboard shortcuts',
-        rows: SHORTCUT_COMMANDS.slice(0, 6).map(cmd => ({
-          id: cmd.id,
-          label: cmd.label,
-          keys: shortcutKeys(cmd.id).map(shortcutKeyLabel),
-          custom: shortcutIsCustom(cmd.id),
-        })),
-        highlightId: null,
-      },
+      preview: shortcutGroups[0],
     },
     {
       id: 'general-file-actions',
@@ -770,9 +754,9 @@ export function buildSettingsIndex(overrides = {}) {
       snippet: 'Default delivery button and PR push behaviour across your projects',
       pill: shipDefaultLabel,
       pillTone: 'accent',
-      keywords: ['ship', 'ship action', 'ship when done', 'offer ship when done', 'auto merge', 'merge', 'push', 'pr', 'pull request', 'yeet', 'main', 'delivery', 'default', 'other ship actions',
+      keywords: ['ship', 'ship action', 'ship when done', 'offer ship when done', 'auto merge', 'merge', 'push', 'pr', 'pull request', 'yeet', 'main', 'delivery', 'default', 'merge into', 'branch',
         'push comments', 'push commits', 're-review', 'review comments', 'replies', 'git'],
-      controlsText: `Ship action ${shipDefaultLabel} Open PR Merge and push Yeet it (merge, push and settle) Merge to main Offer the other Ship actions Offer Ship when done Have their own Push to a PR ${prPushLabel} Push everything & re-review Push comments & commits Push commits Branch prefix`,
+      controlsText: `Ship action ${shipDefaultLabel} Open PR Merge and push Yeet it (merge, push and settle) Merge to main Offer Ship when done Have their own Push to a PR ${prPushLabel} Push everything & re-review Push comments & commits Push commits Branch prefix`,
       icon: SETTINGS_SEARCH_ICON_MAP.projects,
       href: '#settings/projects/ship-action',
       anchor: 'ship-action',
@@ -783,7 +767,6 @@ export function buildSettingsIndex(overrides = {}) {
         kind: 'ship-action',
         legend: 'Git & delivery defaults',
         defaultLabel: shipDefaultLabel,
-        offerOther: offerOtherShip,
         offerShipWhenDone: offerShipDone,
         prPush: prPushActionOf(config),
         branchPrefix,
@@ -960,6 +943,20 @@ export function buildSettingsIndex(overrides = {}) {
       },
     },
 
+    {
+      id: 'sounds-notifications',
+      section: 'sounds', sectionLabel: 'Sounds', title: 'Notifications',
+      snippet: 'Choose which run events show a pop-up in Orc or reach signed-in iPhones',
+      pill: '', pillTone: 'green', icon: SETTINGS_SEARCH_ICON_MAP.sounds,
+      keywords: ['notification', 'pop-up', 'alerts', 'push', 'vaults', 'iphone'],
+      controlsText: 'Input is needed Plan is ready Question answered Ready to merge Run finished Merged',
+      href: '#settings/sounds/notifications', anchor: 'notifications', tab: 'sounds',
+      jumpNote: 'Jumps to Notifications in Sounds.', openLabel: 'Open in Sounds →',
+      preview: { kind: 'switch-card', legend: 'Notifications', switchLabel: 'Also send run and vault alerts to signed-in iPhones',
+        checked: ui.eventAlerts?.phone === true, lit: ui.eventAlerts?.phone === true,
+        hint: 'Choose which vault alerts to receive in each vault’s Automations settings.' },
+    },
+
     // ---- Skills ----
     // Search finds the tab; the skills in it are its own list's to filter.
     {
@@ -996,8 +993,8 @@ export function buildSettingsIndex(overrides = {}) {
       snippet: 'Presets for the model picker, and which model does each job when a run delegates',
       pill: '',
       pillTone: 'muted',
-      keywords: ['orchestrate', 'orchestration', 'routes', 'route board', 'presets', 'preset', 'multi-agent', 'workers', 'delegate', 'delegation', 'lead', 'implementation', 'research', 'review', 'design', 'test', 'effort', 'orc-routes'],
-      controlsText: 'New preset Export Import Lead Implementation Research Review Design Test General Effort',
+      keywords: ['orchestrate', 'orchestration', 'routes', 'route board', 'presets', 'preset', 'multi-agent', 'workers', 'delegate', 'delegation', 'lead', 'implementer', 'implementation', 'helpers', 'research', 'review', 'design', 'images', 'pictures', 'nano banana', 'image generation', 'test', 'effort', 'orc-routes'],
+      controlsText: 'New preset Export Import Planner Implementer Helpers Research Review Design Images Test General Effort',
       icon: SETTINGS_SEARCH_ICON_MAP.orchestrate,
       href: '#settings/orchestrate',
       anchor: null,
@@ -1135,11 +1132,11 @@ export function buildSettingsIndex(overrides = {}) {
       section: 'account',
       sectionLabel: 'Account & devices',
       title: 'Agents',
-      snippet: 'Sign in to Claude Code and Codex, see Gemini’s agy sign-in and what each login has left, or add a second subscription',
+      snippet: 'Sign in to Claude Code, Codex and Gemini, see what each login has left, or add a second subscription',
       pill: '',
       pillTone: 'accent',
       keywords: ['agents', 'claude', 'claude code', 'codex', 'openai', 'anthropic', 'gemini', 'antigravity', 'agy', 'google', 'login', 'sign in', 'subscription', 'account', 'auth', 'reconnect'],
-      controlsText: 'Add a Claude subscription Check everything again Sign in Rename Reconnect Disconnect Claude Code Codex Gemini',
+      controlsText: 'Add a Claude subscription Check everything again Sign in Rename Reconnect Disconnect Sign out How to install agy Claude Code Codex Gemini',
       icon: SETTINGS_SEARCH_ICON_MAP.account,
       href: '#settings/account/agents',
       anchor: 'agents',
@@ -1333,43 +1330,28 @@ export function buildSettingsIndex(overrides = {}) {
   ];
 
   // ---- Individual Keyboard Shortcuts (searchable directly, hidden in empty state) ----
-  for (const cmd of SHORTCUT_COMMANDS) {
-    const keyLabels = shortcutKeys(cmd.id).map(shortcutKeyLabel);
-    const keyPill = keyLabels[0] || 'None';
-    items.push({
-      id: `shortcut-${cmd.id}`,
-      section: 'general',
-      sectionLabel: 'General',
-      title: cmd.label,
-      snippet: cmd.note || `Keyboard shortcut (${keyLabels.join(' or ') || 'unbound'})`,
-      pill: keyPill,
-      pillTone: shortcutIsCustom(cmd.id) ? 'accent' : 'muted',
-      keywords: ['shortcut', 'shortcuts', 'keybind', 'keybinding', 'hotkey', 'keyboard', cmd.id.replace(/-/g, ' '), ...keyLabels],
-      controlsText: `${cmd.label} ${keyLabels.join(' ')}`,
-      icon: SETTINGS_SEARCH_ICON_MAP.keyboard,
-      href: `#settings/general/shortcut-${encodeURIComponent(cmd.id)}`,
-      anchor: `shortcut-${cmd.id}`,
-      tab: 'general',
-      hiddenWhenEmpty: true,
-      jumpNote: `Jumps straight to General → Keyboard shortcuts and highlights “${cmd.label}”.`,
-      openLabel: 'Open shortcut →',
-      preview: {
-        kind: 'shortcuts',
-        legend: 'Keyboard shortcuts',
-        rows: (() => {
-          const all = SHORTCUT_COMMANDS.map(item => ({
-            id: item.id,
-            label: item.label,
-            keys: shortcutKeys(item.id).map(shortcutKeyLabel),
-            custom: shortcutIsCustom(item.id),
-          }));
-          const idx = all.findIndex(r => r.id === cmd.id);
-          const start = Math.max(0, Math.min(all.length - 5, idx - 2));
-          return all.slice(start, start + 5);
-        })(),
-        highlightId: cmd.id,
-      },
-    });
+  for (const preview of shortcutGroups) {
+    for (const { id, label, note, keys, custom } of preview.rows) {
+      items.push({
+        id: `shortcut-${id}`,
+        section: 'general',
+        sectionLabel: 'General',
+        title: label,
+        snippet: note || `${preview.group} shortcut`,
+        pill: keys.join(' or ') || 'None',
+        pillTone: custom ? 'accent' : 'muted',
+        keywords: ['shortcut', 'shortcuts', 'keybind', 'keybinding', 'hotkey', 'keyboard', preview.group, id.replace(/-/g, ' '), ...keys],
+        controlsText: `${label} ${keys.join(' ') || 'unbound'}`,
+        icon: SETTINGS_SEARCH_ICON_MAP.keyboard,
+        href: `#settings/general/shortcut-${encodeURIComponent(id)}`,
+        anchor: `shortcut-${id}`,
+        tab: 'general',
+        hiddenWhenEmpty: true,
+        jumpNote: `Jumps straight to General → Keyboard shortcuts and highlights “${label}”.`,
+        openLabel: 'Open shortcut →',
+        preview: { ...preview, highlightId: id },
+      });
+    }
   }
 
   // ---- Individual Projects ----
@@ -1377,7 +1359,7 @@ export function buildSettingsIndex(overrides = {}) {
     const key = project.key || project.path;
     const name = projectName(project.path);
     const entry = mergedRepoEntry(repos, key);
-    const shipOverride = projectShipChoice(entry);
+    const shipOverride = projectShipSummary(entry, shipDefault);
     const worktree = entry.worktree === false ? 'Off' : entry.worktree === true ? 'On' : 'Default (on)';
     const attribution = entry.attribution !== false;
     const runsAtOnce = projectRunsAtOnce(entry);
@@ -1388,11 +1370,11 @@ export function buildSettingsIndex(overrides = {}) {
       section: 'projects',
       sectionLabel: 'Projects',
       title: name,
-      snippet: `${project.path} · ${shipOverride ? shipActionLabel(shipOverride) : `Default (${shipDefaultLabel})`}`,
+      snippet: `${project.path} · ${shipOverride || `Default (${shipDefaultLabel})`}`,
       pill: runCount ? `${runCount} run${runCount === 1 ? '' : 's'}` : '',
       pillTone: 'muted',
       keywords: [name, project.path, 'project', 'repo', 'worktree', 'generated files', 'deploy after merge', 'deploy command', 'attribution', 'pr body', 'delete project', 'run queue', 'ship action'],
-      controlsText: `${name} ${project.path} Delivery Worktree Agent files Run queue Generated files Deploy after merge Verification Set up verification Update steps Set up again Delete project`,
+      controlsText: `${name} ${project.path} ${shipOverride} Delivery Worktree Agent files Run queue Generated files Deploy after merge Live deployment Live URL GitHub environment Verification Set up verification Update steps Set up again Delete project`,
       icon: SETTINGS_SEARCH_ICON_MAP.projects,
       href: `#settings/project/${encodeURIComponent(key)}`,
       anchor: null,
@@ -1405,7 +1387,7 @@ export function buildSettingsIndex(overrides = {}) {
         legend: name,
         path: project.path,
         runCount,
-        shipAction: shipOverride ? shipActionLabel(shipOverride) : `Default (${shipDefaultLabel})`,
+        shipAction: shipOverride || `Default (${shipDefaultLabel})`,
         worktree,
         attribution,
         runsAtOnce: runsAtOnce ? `${runsAtOnce} at a time` : 'No limit',
@@ -1516,6 +1498,9 @@ export function renderSettingPreviewHtml(item, query = '') {
       ${body}
     </div>`;
 
+  const segments = (options, value) => `<div class="ss-fake-segmented">${options.map(opt =>
+    `<span class="ss-fake-seg${opt.value === value ? ' active' : ''}">${esc(opt.label)}</span>`).join('')}</div>`;
+
   if (p.kind === 'event-sounds') {
     const spotlightId = p.rows.find(r => query && settingsSearchRowMatchesQuery(`${r.label} ${r.chosenLabel} ${r.hint}`, query))?.id
       || p.rows.find(r => r.active)?.id
@@ -1601,35 +1586,25 @@ export function renderSettingPreviewHtml(item, query = '') {
   if (p.kind === 'segmented-card') {
     return card(p.legend, `
       <div class="ss-mini-field-label">${esc(p.fieldLabel)}</div>
-      <div class="ss-fake-segmented">${p.options.map(opt =>
-        `<span class="ss-fake-seg${opt.value === p.value ? ' active' : ''}">${esc(opt.label)}</span>`).join('')}
-      </div>
+      ${segments(p.options, p.value)}
       <p class="ss-mini-hint">${esc(p.hint)}</p>`);
   }
 
   if (p.kind === 'permissions') {
     return card(p.legend, `
       <div class="ss-mini-field-label">Default</div>
-      <div class="ss-fake-segmented">
-        <span class="ss-fake-seg${p.value === 'bypass' ? ' active' : ''}">Skip checks</span>
-        <span class="ss-fake-seg${p.value === 'auto' ? ' active' : ''}">Auto</span>
-      </div>
+      ${segments(PERMISSION_OPTIONS, p.value)}
       <div class="ss-fake-switch${p.offerSwitch ? ' on' : ''}">
         <span>Offer the permissions switch</span>
         <span class="ss-switch-track"><span class="ss-switch-thumb"></span></span>
       </div>
-      <p class="ss-mini-hint">${p.value === 'auto'
-        ? 'The agent’s own checks approve or refuse each action.'
-        : 'The agent runs every action without asking.'}</p>`);
+      <p class="ss-mini-hint">${esc(p.hint)}</p>`);
   }
 
   if (p.kind === 'performance') {
     return card(p.legend, `
       <div class="ss-mini-field-label">${esc(RUN_MODE_LABEL)}</div>
-      <div class="ss-fake-segmented">
-        <span class="ss-fake-seg${p.runMode === 'standard' ? ' active' : ''}">Standard</span>
-        <span class="ss-fake-seg${p.runMode === 'low' ? ' active' : ''}">Queue mode</span>
-      </div>
+      ${segments(POWER_MODES, p.runMode)}
       <div class="ss-mini-field-label">Settled runs’ files</div>
       <span class="ss-fake-select set"><span>${esc(p.archiveLabel)}</span><span aria-hidden="true">▾</span></span>
       <p class="ss-mini-hint">Controls parallel runs and when large run assets move to the Bin.</p>`);
@@ -1661,9 +1636,10 @@ export function renderSettingPreviewHtml(item, query = '') {
           : '<span class="ss-shortcut-or">None</span>'}</span>
       </div>`).join('');
     return card(p.legend, `
+      <div class="settings-subblock-title">${esc(p.group)}</div>
       <div class="ss-shortcut-list">${rowsHtml}</div>
       <div class="ss-mini-custom">
-        <span>Click any shortcut in Settings to rebind</span>
+        <span>Select a shortcut to change its keys.</span>
         <span class="ss-fake-btn">Reset all</span>
       </div>`);
   }
@@ -1676,10 +1652,6 @@ export function renderSettingPreviewHtml(item, query = '') {
       <div class="ss-mini-field-label">Ship action</div>
       <span class="ss-fake-select set"><span>${esc(p.defaultLabel)}</span><span aria-hidden="true">▾</span></span>
       <p class="ss-mini-hint">${esc(overrideNote)}</p>
-      <div class="ss-fake-switch${p.offerOther ? ' on' : ''}">
-        <span>Offer the other Ship actions</span>
-        <span class="ss-switch-track"><span class="ss-switch-thumb"></span></span>
-      </div>
       <div class="ss-fake-switch${p.offerShipWhenDone ? ' on' : ''}">
         <span>Offer Ship when done</span>
         <span class="ss-switch-track"><span class="ss-switch-thumb"></span></span>

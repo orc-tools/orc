@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Send notes to the other runs of your group, and answer the ones sent to you.
+"""Send notes within your group or by full run ID in the same local project.
 
 A plan can open one run per repository; those runs (and a run with the
 siblings it opened) are a group.
@@ -43,6 +43,8 @@ def config_dir():
 def caller(args):
     run_dir, _status = run_dir_args.resolve(args, TOOL)
     run_id = Path(run_dir).name
+    if os.environ.get("ORC_RUN_ID") and os.environ["ORC_RUN_ID"] != run_id:
+        fail("use your own run ID to read, send or answer notes")
 
     def meta(other):
         return run_notes._meta_reader(config_dir())(other) or \
@@ -61,9 +63,10 @@ def show(args):
     config = config_dir()
     run_id, meta = caller(args)
     group = run_notes.group_members(config, run_id, meta)
-    if group["root"] is None:
-        fail("this run is not in a group of runs, so it has nobody to send notes to")
-    print("Group:")
+    if group["root"] is not None:
+        print("Group:")
+    else:
+        print("Outside a group, use --to with the full run ID in this local project.")
     for member in group["members"]:
         step = "step %s" % member["step"] if member["step"] is not None else "root  "
         state = member["state"] if not member["runId"] or member["state"] != "launched" else "running"
@@ -143,11 +146,11 @@ def reply(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("list", help="the group's runs and this run's notes").set_defaults(handler=show)
+    commands.add_parser("list", help="this run's notes and any group members").set_defaults(handler=show)
     for name, helptext in (("ask", "ask another run and wait for the answer"),
                            ("tell", "send a note that needs no answer")):
         sub = commands.add_parser(name, help=helptext)
-        sub.add_argument("--to", required=True, help="run id, repository name or 'step N'")
+        sub.add_argument("--to", required=True, help="full run ID, or within a group, repository name or 'step N'")
         sub.add_argument("text")
         if name == "ask":
             sub.add_argument("--wait", type=int, default=90,

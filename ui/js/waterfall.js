@@ -50,7 +50,7 @@ export function waterfallSectionHtml(run) {
 
 function statusText(entry) {
   const data = entry.data;
-  if (!data) return entry.state === 'failed' ? 'The waterfall could not be read. It tries again when you reopen Run Control.' : 'Reading the run’s steps…';
+  if (!data) return entry.state === 'failed' ? 'The waterfall could not be read. It tries again when you reopen Run settings.' : 'Reading the run’s steps…';
   if (data.unavailable) return data.unavailable;
   if (!data.turns.length) return data.more ? 'Reading the run’s steps…' : 'Nothing to chart yet. The waterfall fills in once the agent’s first turn starts.';
   return '';

@@ -44,6 +44,7 @@ body.answer-mode-open #run-terminal.terminal-staged #run-terminal-maximise { dis
   border: 1px solid var(--border); border-radius: 999px; background: transparent; color: var(--text);
   font: inherit; font-size: 14px; cursor: var(--orc-cursor-pointer, pointer);
 }
+.am-back-text { white-space: nowrap; }
 .am-back:hover { background: var(--accent-soft); }
 .am-back svg { width: 16px; height: 16px; flex: none; }
 .am-title { min-width: 0; text-align: center; }
@@ -93,6 +94,17 @@ body.answer-mode-open #run-terminal.terminal-staged #run-terminal-maximise { dis
 /* impeccable-disable-next-line side-tab: an allowed edge marker, listed in DESIGN.md */
 .am-card::before {
   content: ""; position: absolute; inset: 0 0 auto; height: var(--answer-mode-trim-height); background: var(--answer-mode-trim);
+}
+.am-design-head, .am-design-picker {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.am-design-head { flex-wrap: wrap; margin-bottom: 10px; }
+.am-design-head .am-eyebrow { margin: 0; }
+.am-design-picker { color: var(--muted-strong); font-size: 13px; }
+.am-design-picker orc-model-picker { min-width: 0; max-width: 220px; }
+@media (max-width: 540px) {
+  .am-design-picker { width: 100%; font-size: 12px; }
+  .am-design-picker orc-model-picker { max-width: 60%; }
 }
 .am-eyebrow {
   margin: 0 0 10px; font-size: 12px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase;

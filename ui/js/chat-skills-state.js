@@ -58,6 +58,10 @@ export function bindSkillRefs(root, lookup) {
 export function bindChatSkills(area, source, options = {}) {
   if (chatSkillsMod) return chatSkillsMod.bindChatSkills(area, source, options);
 
+  area.setAttribute('role', 'combobox');
+  area.setAttribute('aria-autocomplete', 'list');
+  area.setAttribute('aria-expanded', 'false');
+
   const findsSkills = options.skills !== false;
   let real = null;
   let realKeydown = null;

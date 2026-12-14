@@ -255,6 +255,9 @@ def fetch(url: str, cwd: str | None = None, now: float | None = None) -> dict[st
             return hit[1]
     env = dict(os.environ, GH_PROMPT_DISABLED="1", GIT_TERMINAL_PROMPT="0")
     integrations.note("run-pr-panel")
+    from github_provider import enabled
+    if not enabled():
+        raise PullRequestError(409, "Enable the GitHub plugin to read pull requests.")
     gh = settings_backup.gh_path() or "gh"
     try:
         result = subprocess.run(
@@ -295,6 +298,9 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 def _gh_token() -> str:
     env = dict(os.environ, GH_PROMPT_DISABLED="1")
     integrations.note("run-pr-panel")
+    from github_provider import enabled
+    if not enabled():
+        raise PullRequestError(409, "Enable the GitHub plugin to read pull requests.")
     gh = settings_backup.gh_path() or "gh"
     try:
         result = subprocess.run([gh, "auth", "token", "--hostname", "github.com"],
@@ -366,12 +372,26 @@ def key_for_url(url: str | None) -> str | None:
     return pr_key(match[1] + "/" + match[2], match[3]) if match else None
 
 
+LINEAR_SETTINGS = "linearConflictChecks"
+LINEAR_WORKSPACE_RE = re.compile(r"[\w-]{1,64}")
+
+
+def configured_linear_workspace(config: Any) -> str | None:
+    """The workspace saved on the Linear conflict checks plugin's settings
+    page, else the one Pull requests kept before that page existed."""
+    for section, key in ((LINEAR_SETTINGS, "workspace"), ("prManager", "linearWorkspace")):
+        raw = config.get(section) if isinstance(config, dict) else None
+        value = raw.get(key) if isinstance(raw, dict) else None
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
 def runs_linear_workspace(config: Any, metas: Any) -> str | None:
     """The configured workspace, else the one a Linear-launched run recorded."""
-    raw = config.get("prManager") if isinstance(config, dict) else None
-    configured = raw.get("linearWorkspace") if isinstance(raw, dict) else None
-    if isinstance(configured, str) and configured.strip():
-        return configured.strip()
+    configured = configured_linear_workspace(config)
+    if configured:
+        return configured
     for meta in metas:
         url = meta.get("sourceUrl") if isinstance(meta, dict) else None
         match = LINEAR_LINK_RE.match(url) if isinstance(url, str) else None

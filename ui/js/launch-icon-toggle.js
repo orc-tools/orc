@@ -23,7 +23,7 @@ export const launchToggleNameCss = (on, host = '') => {
 };
 
 // A round icon button in the composer startbar that a press turns on and off,
-// such as Evals or a package's own launch choice. Its tooltip reads
+// such as Ship when done. Its tooltip reads
 // "label — about". On, it grows into a pill that names itself beside the icon,
 // so colour is not the only sign it is on (DESIGN.md); the name is hidden from
 // screen readers, which already hear it from aria-label with aria-pressed.

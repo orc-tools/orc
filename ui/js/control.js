@@ -4,7 +4,9 @@ import { prefillNewConversation, refresh, openRun } from './panel-navigation.js'
 import { readScroll } from './artifact-load.js';
 import { $, DECISION_FILES, LINK_TYPE_INVERSE_LABELS, LINK_TYPE_LABELS, announce, applyStatusPatch, esc, externalAppHref, externalizeLinks, fileUrl, isDone, isLocalReviewClosed, isMergedToParent, isQuestionRun, isReadOnlyRun, keepRecent, runState, runs, stateWantHtml, statusSetLocked, strandedQuestionKeys, CONTROL_KEY } from './core.js';
 import { changeRunPause, deleteRun, openCancel, patchRun, postLinkAction, postProjectScript, resumeId } from './dialogs.js';
-import { focusControl, renderList } from './filters.js';
+import { focusControl, renderList, runProjectPath } from './filters.js';
+import { cachedConfigData } from './config-data.js';
+import { projectName, projectSettingsHref, settingsData } from './settings-state.js';
 import { markdownHtml } from './markdown-render.js';
 import { waitForPaneClosed } from './session-close.js';
 import { bindControlTasks } from './control-tasks.js';
@@ -13,7 +15,6 @@ import { MENTION_PAD, runMentionsIn } from './run-refs.js';
 import { modelLabel, runPauseActions, tasksRunning } from './run-presentation.js';
 import { canRescueRun } from './run-rescue-state.js';
 import { loadStyles } from './lazy-css.js';
-import { costTokens, costUsd } from './waterfall-model.js';
 let controlRenderGen = 0;
 function waterfallSectionHtml(run) {
   return `<section class="control-group" id="control-group-waterfall" aria-labelledby="control-waterfall-title">
@@ -30,10 +31,8 @@ function waterfallSectionHtml(run) {
 }
 export const STATUS_VALUES = ['running', 'escalated', 'complete', 'merged', 'cancelled'];
 const CONTROL_DECISIONS_MAX = 40;
-const CONTROL_COST_MAX = 64;
 const controlSessionWarnings = new Map();
 const controlDecisionsCache = new Map();
-const controlCostCache = new Map();
 let controlScrollWatch = null;
 // The section a menu key was clicked for, kept across the page's redraws.
 let controlJump = null;
@@ -138,7 +137,7 @@ function controlCopyRow(label, value) {
     + '</div>';
 }
 
-// TESTABLE: provenance tables
+// TESTABLE: provenance models
 // An unrecorded model is an empty string, so the header can leave it out
 // and the Models table can say Unrecorded.
 function parentModel(meta) {
@@ -149,9 +148,7 @@ function parentModel(meta) {
   return { model, source: meta.modelSource || recorded?.source || (model ? 'run metadata' : 'not recorded') };
 }
 
-// Models and Cost are tables with real headings. A model id has a line of its
-// own and never breaks: one wider than the line ends in an ellipsis, and the
-// tooltip holds it whole. What it came from, or what it spent, sits beneath.
+// Keep the full model id in the tooltip when the cell truncates it.
 const controlIdHtml = id => `<span class="control-table-id" title="${esc(id)}" translate="no">${esc(id)}</span>`;
 const controlModelRowHtml = (role, model, source) => `<tr><th scope="row" class="control-table-role">${esc(role)}</th>`
   + `<td class="control-table-cell">${model ? controlIdHtml(model) : '<span class="control-table-id">Unrecorded</span>'}`
@@ -169,47 +166,11 @@ export function controlModelsHtml(meta) {
     groups.push(controlModelGroupHtml(phase, list.map(entry =>
       controlModelRowHtml(entry.role || 'subagent', entry.model, entry.source || 'unknown source')).join('')));
   });
-  return '<table class="control-table control-table-models"><thead><tr><th scope="col">Role</th><th scope="col">Model</th></tr></thead>'
+  return '<table class="control-table"><thead><tr><th scope="col">Role</th><th scope="col">Model</th></tr></thead>'
     + `${groups.join('')}</table>`
     + (phases.length ? '' : '<p class="control-help">No subagent models were recorded for this run.</p>');
 }
-
-// Tokens wrap only between in, out and cache, never inside a count.
-function controlTokensHtml(row) {
-  const parts = [['in', row.input], ['out', row.output], ['cache', (row.cacheRead || 0) + (row.cache5m || 0) + (row.cache1h || 0)]];
-  return `<span class="control-table-sub">${parts.map(([label, n]) => `<span>${label} ${esc(costTokens(n))}</span>`).join(' · ')}</span>`;
-}
-const controlCostRowHtml = (label, row) => `<tr><th scope="row" class="control-table-cell">${label}${controlTokensHtml(row)}</th>`
-  + `<td class="control-table-num">${esc(costUsd(row.cost, true))}</td></tr>`;
-
-export function controlCostTableHtml(data) {
-  const models = data.models || [];
-  const rows = models.map(row => controlCostRowHtml(controlIdHtml(row.model || 'Unknown model'), row)).join('');
-  const total = models.length > 1
-    ? `<tfoot>${controlCostRowHtml(`<span class="control-table-id">${data.unpriced?.length ? 'Priced subtotal' : 'Total'}</span>`, data.total || {})}</tfoot>`
-    : '';
-  const notes = [];
-  if (data.subagents) notes.push(`includes ${data.subagents} subagent transcript${data.subagents === 1 ? '' : 's'}`);
-  if ((data.unpriced || []).length) notes.push(`no verified price for ${data.unpriced.join(', ')}`);
-  if (data.pricingBasis) notes.push(data.pricingBasis);
-  return '<table class="control-table"><thead><tr><th scope="col">Model</th><th scope="col" class="control-table-num">Cost</th></tr></thead>'
-    + `<tbody>${rows}</tbody>${total}</table>`
-    + (notes.length ? `<p class="control-help">${esc(notes.join(' · '))}</p>` : '');
-}
-// END TESTABLE: provenance tables
-
-function controlCostStatus(run) {
-  const entry = controlCostCache.get(run.id);
-  if (!entry || entry.state === 'loading') return 'Loading cost…';
-  if (entry.state === 'unavailable') return 'Cost unavailable for this run.';
-  return entry.data?.unavailable || '';
-}
-
-function controlCostHtml(run) {
-  const entry = controlCostCache.get(run.id);
-  const data = entry?.state === 'loaded' ? entry.data : null;
-  return !data || data.unavailable ? '' : controlCostTableHtml(data);
-}
+// END TESTABLE: provenance models
 
 function controlOperationText(operation, noun) {
   if (!operation || !operation.state) return '';
@@ -334,8 +295,6 @@ export function renderControlCenter(run, scrollTop = readScroll(run.id + '/' + C
   const statusValues = STATUS_VALUES;
   const decisionsStatus = controlDecisionsStatus(run);
   const decisionsHtml = controlDecisionsHtml(run);
-  const costStatus = controlCostStatus(run);
-  const costHtml = controlCostHtml(run);
 
   // The page is redrawn on every poll that changes the run, and a waterfall
   // already on screen should not draw itself in again.
@@ -347,16 +306,21 @@ export function renderControlCenter(run, scrollTop = readScroll(run.id + '/' + C
   const worktreeApp = worktreeAppState(wt, worktreeHealth);
   const sessionFailed = !!(sessionWarning || sessionOperation?.error);
   const link = `#${encodeURIComponent(run.id)}/${CONTROL_KEY}`;
+  const projectPath = runProjectPath(run);
+  const projectHref = projectSettingsHref(projectPath, (settingsData || cachedConfigData())?.projects);
   const menuOpen = controlMenuOpen === run.id;
   const renderGen = ++controlRenderGen;
   const rescueSlotHtml = canRescueRun(meta) ? '<div data-run-rescue-slot></div>' : '';
   c.innerHTML = `<article class="control-center" aria-labelledby="control-title" data-run-state="${esc(state.key)}" style="--cp-state: ${esc(state.color)}"${waterfallShown ? '' : ' data-fresh'}>
     <div class="cc-frame">
-    <nav class="cc-menu" aria-label="Run Control sections">
+    <nav class="cc-menu" aria-label="Run settings sections">
       <div class="cc-menu-left">
-        <div class="cc-menu-head"><span class="cp-beacon" aria-hidden="true"></span><h3 id="control-title" class="cc-menu-title" tabindex="-1">Run Control</h3></div>
+        <div class="cc-menu-head"><span class="cp-beacon" aria-hidden="true"></span><h3 id="control-title" class="cc-menu-title" tabindex="-1">Run settings</h3></div>
         <p class="cc-menu-facts"><span class="cc-menu-state state-${esc(state.key)}"${state.detail ? ` title="${esc(state.detail)}"` : ''}>${esc(state.label)}${stateWantHtml(state)}${state.detail ? `<span class="sr-only">: ${esc(state.detail)}</span>` : ''}</span><span class="cc-menu-agent"><span>${esc(agentLabel(parent))}</span>${model ? `<span class="cc-menu-dot" aria-hidden="true"> · </span><span>${esc(model)}</span>` : ''}</span></p>
       </div>
+      ${projectHref === '#settings/projects'
+        ? '<a class="cc-project" href="#settings/projects">Browse projects</a>'
+        : `<a class="cc-project" href="${esc(projectHref)}" aria-label="Project settings for ${esc(projectName(projectPath))}">Project settings</a>`}
       <div class="cc-jump"${menuOpen ? ' data-open' : ''}>
         <button type="button" class="cc-jump-button" aria-expanded="${menuOpen}" aria-controls="control-section-list"><span class="cc-jump-current">${controlSectionKey(CONTROL_SECTIONS[0])}</span><svg class="cc-jump-caret" ${CONTROL_ICON_ATTRS}><path d="m6 9 6 6 6-6"/></svg></button>
         <ul class="cc-list" id="control-section-list">${CONTROL_SECTIONS.map((entry, index) =>
@@ -470,12 +434,6 @@ export function renderControlCenter(run, scrollTop = readScroll(run.id + '/' + C
     <fieldset class="settings-fieldset control-section">
       <legend class="settings-label"><h5 id="control-models-title">Models</h5></legend>
       ${controlModelsHtml(meta)}
-    </fieldset>
-    <fieldset class="settings-fieldset control-section">
-      <legend class="settings-label"><h5 id="control-cost-title">Cost</h5></legend>
-      <p class="control-help">Estimated API-equivalent spend — subscription plans don't bill per token.</p>
-      <p id="control-cost-status" class="control-status-line" aria-live="polite">${costStatus}</p>
-      <div id="control-cost-result">${costHtml}</div>
     </fieldset>
       </div>
     </section>
@@ -671,22 +629,6 @@ async function loadControlDecisions(run) {
   }
 }
 
-async function loadControlCost(run) {
-  keepRecent(controlCostCache, run.id, { state: 'loading' }, CONTROL_COST_MAX);
-  let res = null;
-  try { res = await fetch(`/api/runs/${encodeURIComponent(run.id)}/cost`, { cache: 'no-store' }); } catch {}
-  let entry = { state: 'unavailable' };
-  if (res?.ok) {
-    try { entry = { state: 'loaded', data: await res.json() }; } catch {}
-  }
-  keepRecent(controlCostCache, run.id, entry, CONTROL_COST_MAX);
-  if (decodeURIComponent(location.hash.slice(1).split('/')[0] || '') !== run.id || !location.hash.endsWith('/' + CONTROL_KEY)) return;
-  const status = $('control-cost-status');
-  if (status) status.textContent = controlCostStatus(run);
-  const current = $('control-cost-result');
-  if (current) current.innerHTML = controlCostHtml(run);
-}
-
 async function postSessionAction(id, action, button) {
   const status = button.dataset.sessionStatus || 'control-session-status';
   button.disabled = true;
@@ -834,10 +776,6 @@ function bindControlCenter(run, renderGen) {
   // decisions.md keeps appending while the run works, so a loaded entry is
   // refreshed on every visit — only an in-flight load is left alone.
   if (cachedDecisions !== 'loading') loadControlDecisions(run);
-  // Same reasoning for cost: the transcript grows while the run works, so a
-  // loaded figure is refreshed on every visit.
-  const cachedCost = controlCostCache.get(run.id)?.state;
-  if (cachedCost !== 'loading') loadControlCost(run);
   c.querySelectorAll('[data-session-action]').forEach(button => button.onclick = () => {
     postSessionAction(id, button.dataset.sessionAction, button);
   });

@@ -1005,19 +1005,13 @@ function openConflictDraft(link) {
   location.hash = 'new';
 }
 
-// On Do next, the row's way forward is a pair of buttons beside the links:
-// one named after the step, and Open run. The step's button opens the
-// assistant's plan, or for a conflict the composer ready to resolve it. Each
-// shows only where its small link does, and the links stay.
 function nextButtons(row, status) {
   const ref = esc(prRef(row));
   const conflict = conflictButton(row, status, ref);
-  const plan = conflict || !row.garyProposal?.href ? conflict
-    : `<a class="prs-start" data-lead="true" href="${esc(row.garyProposal.href)}" aria-label="${esc(status.text)} for ${ref}" title="${esc(row.garyProposal.label || 'See the suggested plan')}" data-focus-key="next:${esc(row.url)}">${esc(status.text)}</a>`;
   const run = row.orcRun?.runId
     ? `<a class="prs-start" href="#${esc(encodeURIComponent(row.orcRun.runId))}" aria-label="Open run ${esc(row.orcRun.title || row.orcRun.runId)}" data-focus-key="open-run:${esc(row.url)}">Open run</a>`
     : '';
-  return plan + run;
+  return conflict + run;
 }
 
 function ownRow(row, near, doNext = false) {
@@ -1026,33 +1020,40 @@ function ownRow(row, near, doNext = false) {
   const run = row.orcRun?.runId
     ? `<a class="prs-run" href="#${esc(encodeURIComponent(row.orcRun.runId))}" aria-label="Orc run: ${esc(row.orcRun.title || row.orcRun.runId)}" data-focus-key="run:${esc(row.url)}">Orc run</a>`
     : '';
-  const signals = [row.isDraft && status.id !== 'draft' ? signal('neutral', 'Draft') : '', ...boardFields(row, ['checks']), row.isDraft ? '' : reviewSignal(row),
-    row.mergeable === 'CONFLICTING' ? signal('fail', 'Conflict', icon('conflict')) : '', row.isDraft ? '' : slackSignal(row)].join('');
-  return `<li class="prs-row prs-row-own" data-status="${status.id}">${statusHtml(status)}
+  const signals = ownSignals(row, status);
+  // The conflict signal names the base branch, so the tag above it does not.
+  const shown = status.id === 'conflict' ? { ...status, detail: '' } : status;
+  return `<li class="prs-row prs-row-own" data-status="${status.id}">${statusHtml(shown)}
     <div class="prs-row-body">${rowTitle(row)}
       ${meta([...boardFields(row, ['repo', 'author', 'size', 'ticket']), ...relations(row, near), updated ? `updated ${updated} ago` : '', run])}
-      ${signals ? `<p class="prs-signals">${signals}</p>` : ''}${reasonsHtml(row)}</div>
+      ${signals}</div>
     ${rowLinks(row, doNext ? nextButtons(row, status) : '')}</li>`;
 }
 
 const nextRow = (row, near) => ownRow(row, near, true);
 
-const REASON_TEXT = {
-  feedback: reason => `${reason.bot ? '' : 'Comments from '}${reason.label}${reason.bot ? ' reviewed' : ''}`,
-  changes: reason => `Changes requested by ${reason.label}`,
-  conflict: reason => reason.label,
-  checks: reason => reason.label,
-};
-const REASON_MARKS = { feedback: 'reply', changes: 'fail', conflict: 'conflict', checks: 'fail' };
-
-function reasonsHtml(row) {
+// One line says each fact about your PR once: a reason the server gives
+// (row.actionReasons) lends its fuller wording to the signal for the same
+// fact, and a reason with no signal of its own, such as a bot's review, joins
+// the line after them.
+function ownSignals(row, status) {
   const reasons = row.actionReasons || [];
-  if (!reasons.length) return '';
-  const items = reasons.map(reason => `<li data-kind="${esc(reason.kind)}">${icon(REASON_MARKS[reason.kind] || 'warn')}<span>${esc((REASON_TEXT[reason.kind] || (r => r.label))(reason))}</span></li>`).join('');
-  const proposal = row.garyProposal?.href
-    ? `<a class="prs-proposal" href="${esc(row.garyProposal.href)}" data-focus-key="proposal:${esc(row.url)}">${esc(row.garyProposal.label || 'See the suggested plan')}</a>`
-    : '';
-  return `<div class="prs-reasons"><span class="sr-only">Why it needs you: </span><ul>${items}</ul>${proposal}</div>`;
+  // GitHub's own list of who asked for changes; an empty one means nobody is named.
+  const requesters = Array.isArray(row.changesRequestedBy) ? row.changesRequestedBy.map(reviewerName)
+    : reasons.filter(reason => reason.kind === 'changes').map(reason => reason.label);
+  const changes = row.reviewStatus === 'changes_requested';
+  const review = changes
+    ? signal('fail', esc(requesters.length ? `Changes requested by ${requesters.join(', ')}` : 'Changes requested'))
+    : row.isDraft ? '' : reviewSignal(row);
+  const conflict = reasons.find(reason => reason.kind === 'conflict')?.label || `Conflicts with ${row.baseRef || 'its base branch'}`;
+  const named = new Set(changes ? requesters : []);
+  const feedback = reasons.filter(reason => reason.kind === 'feedback' && (reason.bot || !named.has(reason.label)))
+    .map(reason => signal('active', esc(reason.bot ? `${reason.label} reviewed` : `Comments from ${reason.label}`), icon('reply')));
+  const signals = [row.isDraft && status.id !== 'draft' ? signal('neutral', 'Draft') : '', ...boardFields(row, ['checks']), review,
+    row.mergeable === 'CONFLICTING' ? signal('fail', esc(conflict), icon('conflict')) : '', ...feedback,
+    row.isDraft ? '' : slackSignal(row)].join('');
+  if (!signals) return '';
+  return `<p class="prs-signals">${reasons.length ? '<span class="sr-only">Why it needs you: </span>' : ''}${signals}</p>`;
 }
 
 // Runs cancelled from Ready to open, by run id: `cancelling` while Orc

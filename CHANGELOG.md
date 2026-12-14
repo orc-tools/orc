@@ -7,6 +7,26 @@ Each release is a `## v<version>` section, newest first, written and reviewed
 by the publisher before it goes out. A release bundles every change since the
 one before.
 
+## v3.401.0 (2026-12-14)
+
+- New Silent Night theme: frosted composers, a candlelit fir with twinkling lights, drifting snow beside working chats, and snowy woods in light mode on project home.
+- The QA browser got much bigger: open it from a picker, type any web address, inspect, measure and annotate elements with notes that go to the agent, and run QA from phones, remote browsers and linked laptops.
+- QA can now reproduce a bug in an isolated session, compare recorded reproductions, share the recipe in a PR, and check access using local SAML sign-in.
+- Design mode now lets you choose how many variants to make and how different they are, and can mix models. Design runs say Designing and carry a Design tag in the sidebar.
+- Evals now live in the start menu, and the composer remembers your Design and Evals choices between launches.
+- Run chat now follows cloud deployments, and the Deployed card links to the script, branch and commit on GitHub. Deploy settings show the provider in plain words.
+- Choose where a project merges separately from how it ships.
+- Unread marks now appear on finished runs and follow-up replies, with a new Finished sound. A new notifications inbox gathers run alerts, Vaults and drafts in one place.
+- Orchestrate now has one Implementer in place of separate Lead and Implementation routes, and picture jobs can be sent to an Images helper, shown as hand-offs in chat.
+- You can connect Gemini from its Account card in Settings, and Antigravity tool steps now read properly in Chat.
+- Tailscale users can open localhost links from another device through a new forwarding option in Settings. You can also manage the host's GitHub sign-in from a phone or another computer.
+- Plan pages now take inline notes with section badges and a docked review bar. An agent's own plan shows as a Planned step in chat.
+- Linear conflict checks are now an opt-in plugin. Radio has been removed, and your saved music is kept.
+- Pull request alerts are shared between the PR board and the sidebar and update faster.
+- Codex's Persistent effort now offers a time limit, and the Factory shows Persistent runs with an hourglass, the time limit and compactions. Factory halls in every theme now draw the work and finished piles.
+- Panels and the sidebar now slide smoothly. The Pull request tab stays hidden until there is a PR, and Run settings link straight to the current project. Detach from parent is now in the run menu and palette.
+- Plus many smaller fixes to cancelled runs, merge recovery, worktree handoffs, the sidebar, phone layouts, split buttons and theme cursors.
+
 ## v3.314.0 (2026-12-09)
 
 - Merge to branch: send a run to any branch, not only the default. Pick from recent branches or choose Ask every time, and pin a merge branch per project.

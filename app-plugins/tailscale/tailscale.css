@@ -29,6 +29,9 @@
 .ts-use.tailscale-channel { padding: 14px 0; }
 .ts-group > .ts-use.tailscale-channel:first-of-type { border-top: 0; }
 .ts-use.tailscale-channel[hidden] { display: none; }
+.ts-forward-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.ts-forward-bar[hidden] { display: none; }
+.ts-forward-bar .settings-note { margin: 0; }
 .ts-setup [data-ts-status]:empty { display: none; }
 
 /* The QR sits beside the three steps that use it, and above them once the page is too narrow for both. */

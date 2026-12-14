@@ -5,6 +5,7 @@ stdlib-only, like the rest of ui/.
 """
 import json
 import os
+from urllib.parse import urlsplit
 
 SHIP_ACTIONS = ("merge-and-push", "yeet", "merge", "pr")
 # The Ship actions that merge to main, in the order the Ship menu lists them.
@@ -92,6 +93,8 @@ def generated_files(project):
 
 
 MAX_DEPLOY_COMMAND = 1000
+MAX_LIVE_URL = 1000
+MAX_DEPLOY_ENVIRONMENT = 200
 
 
 def deploy_command(project):
@@ -102,6 +105,36 @@ def deploy_command(project):
         return ""
     command = raw.strip()
     return command if len(command) <= MAX_DEPLOY_COMMAND and "\0" not in command else ""
+
+
+def live_url(project):
+    """The project's custom production URL, or '' for none. When set, the live
+    badge and Deployed card link here instead of a per-deployment host URL."""
+    raw = project.get("liveUrl") if isinstance(project, dict) else None
+    if not isinstance(raw, str):
+        return ""
+    value = raw.strip()
+    if not value or len(value) > MAX_LIVE_URL or any(ord(c) < 32 for c in value):
+        return ""
+    try:
+        parsed = urlsplit(value)
+    except ValueError:
+        return ""
+    if parsed.scheme in ("https", "http") and parsed.hostname and not parsed.username and not parsed.password:
+        return value
+    return ""
+
+
+def deploy_environment(project):
+    """The GitHub deployment environment name that represents this project's
+    primary production deployment, or '' to follow Orc's default selection."""
+    raw = project.get("deployEnvironment") if isinstance(project, dict) else None
+    if not isinstance(raw, str):
+        return ""
+    value = raw.strip()
+    if not value or len(value) > MAX_DEPLOY_ENVIRONMENT or any(c in value for c in ("\n", "\r", "\0")):
+        return ""
+    return value
 
 
 def read_config(config_dir=None):
@@ -245,13 +278,6 @@ def pr_push_hook_context(meta, config_dir=None):
     if reviewer:
         hint = hint.format(reviewer=reviewer, comment=zerohands_review.request_comment())
     return hint + PR_ROUND_HINT
-
-
-def offer_other_ship_actions(config):
-    """Whether the Ship button's menu offers the other Ship actions for one
-    run. The config's top-level `offerOtherShipActions`; on unless it is
-    `false`, so the button always does the project's own action."""
-    return not (isinstance(config, dict) and config.get("offerOtherShipActions") is False)
 
 
 def offer_ship_when_done(config):

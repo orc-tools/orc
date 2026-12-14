@@ -1,6 +1,5 @@
 // Claude Code and Codex accounts, one per config folder, as each CLI reports
-// its own sign-in, and Gemini's while agy is signed in
-// (ui/agent_accounts.py). The first-run #welcome view lists them as rows
+// its own sign-in, and Gemini's one agy login (ui/agent_accounts.py). The first-run #welcome view lists them as rows
 // here; Settings → Account draws each as a login card (account-logins.js)
 // from the same parts and the same click handling.
 import { $, announce, esc, focusTemporarily } from './core.js';
@@ -22,6 +21,7 @@ const STATE_TEXT = {
 };
 
 let accountsSnapshot = null;
+let accountRevision = 0;
 let pollTimer = null;
 const hosts = new Set();
 let renaming = null;
@@ -44,6 +44,15 @@ const accountNameHtml = row => `<span class="agent-account-name"><span class="ag
 // Claude names a personal plan's organization after its email, which the row already shows.
 const accountOrg = row => row.org && row.email && row.org.toLowerCase().startsWith(row.email.toLowerCase()) ? '' : row.org;
 
+// The default Claude login has no Remove: runs that name no login fall back
+// to it. Its card says so rather than leaving the button quietly missing.
+const isDefaultClaude = row => row.provider === 'claude' && row.account === '.claude';
+function defaultLoginNoteHtml(row) {
+  if (!isDefaultClaude(row)) return '';
+  const signOut = !window.ORC_INSTANCE?.remote && ['ready', 'error'].includes(row.state) ? ' Use Disconnect to sign out.' : '';
+  return `<p class="settings-hint agent-account-note">Claude Code’s default login. Runs that don’t pick another login use it, so it can’t be removed.${signOut}</p>`;
+}
+
 function accountFactsHtml(row) {
   const facts = [
     ['Organization', accountOrg(row) ? `<span translate="no">${esc(row.org)}</span>` : ''],
@@ -64,14 +73,13 @@ function accountHeadHtml(row, tone, text, pulse) {
     </div>`;
 }
 
-// Gemini signs in through agy in a terminal, so its row says so and offers
-// nothing to rename, reconnect or sign out.
+// The welcome screen only reports Gemini's existing CLI login.
 function builtinAccountHtml(row) {
   const key = `${row.provider}:${row.account}`;
   return `<li class="agent-account" data-provider="${esc(row.provider)}" data-account="${esc(row.account)}" data-settings-anchor="${esc(key)}" data-account-row aria-labelledby="agent-account-${esc(row.provider)}-${esc(row.account)}">
     ${accountHeadHtml(row, 'green', 'Signed in', false)}
     ${accountFactsHtml(row)}
-    <p class="settings-hint agent-account-note">Signed in through Antigravity CLI (agy). Shows only while agy is signed in.</p>
+    <p class="settings-hint agent-account-note">Signed in through Antigravity CLI (agy).</p>
   </li>`;
 }
 
@@ -85,6 +93,14 @@ function accountParts(row) {
   const key = `${row.provider}:${row.account}`;
   const disabled = row.signingIn || row.state === 'checking' || changing.has(key);
   const attrs = `data-provider="${esc(row.provider)}" data-account="${esc(row.account)}"${disabled ? ' disabled' : ''}`;
+  // Gemini signs in and out through agy; it has no folder to name or remove.
+  if (row.builtin) {
+    return {
+      tone, text, pulse: Boolean(row.signingIn || row.state === 'checking'), reconnect: '', rename: '', remove: '',
+      signIn: canSignIn && (row.state === 'signin' || row.state === 'error') ? signInButton('Sign in', 'Sign in to') : '',
+      disconnect: remote || row.state !== 'ready' ? '' : `<button type="button" class="settings-btn-inline" data-account-action="disconnect" ${attrs} aria-label="Sign out of Antigravity CLI (agy)">Sign out</button>`,
+    };
+  }
   const editing = !remote && renaming === key;
   const inputId = `agent-account-name-${esc(row.provider)}-${esc(row.account)}`;
   const fallback = row.defaultLabel || row.label;
@@ -96,7 +112,7 @@ function accountParts(row) {
     reconnect: canSignIn && row.state === 'ready' ? signInButton('Reconnect', 'Reconnect', 'Reconnect account') : '',
     disconnect: !remote && ['ready', 'error'].includes(row.state)
       ? `<button type="button" class="settings-btn-inline" data-account-action="disconnect" ${attrs} aria-label="Disconnect ${esc(row.label)}">Disconnect</button>` : '',
-    remove: !remote && row.provider === 'claude' && row.account !== '.claude'
+    remove: !remote && row.provider === 'claude' && !isDefaultClaude(row)
       ? `<button type="button" class="settings-btn-inline" data-account-action="remove" ${attrs} aria-label="Remove ${esc(row.label)}">Remove</button>` : '',
     rename: remote || editing ? ''
       : `<button type="button" class="settings-btn-inline" data-account-rename data-provider="${esc(row.provider)}" data-account="${esc(row.account)}"${changing.has(key) ? ' disabled' : ''} aria-label="Rename ${esc(row.label)}">Rename</button>`,
@@ -112,18 +128,22 @@ function accountParts(row) {
   };
 }
 
-// A missing CLI's install command, with Copy and the vendor's guide. Only the
-// host can install, so a paired browser shows the sentence alone.
-const accountInstall = row => (row.state === 'missing' && !window.ORC_INSTANCE?.remote && row.install?.command ? row.install : null);
+// A missing CLI's install command, with Copy and the vendor's guide, or the
+// guide alone for a CLI with no one-line installer (agy). Only the host can
+// install, so a paired browser shows the sentence alone.
+const accountInstall = row => (row.state === 'missing' && !window.ORC_INSTANCE?.remote && (row.install?.command || row.install?.guide) ? row.install : null);
 // What a row says about itself, with the step its install command asks for.
 function accountDetailText(row) {
-  return accountInstall(row) ? `${row.detail || ''} Run this in a terminal, then check again.`.trim() : row.detail;
+  return accountInstall(row)?.command ? `${row.detail || ''} Run this in a terminal, then check again.`.trim() : row.detail;
 }
 function accountInstallHtml(row) {
   const install = accountInstall(row);
   if (!install) return '';
-  const guide = /^https:\/\//.test(install.guide || '')
-    ? `<a href="${esc(install.guide)}" target="_blank" rel="noopener">Install guide</a>` : '';
+  const link = /^https:\/\//.test(install.guide || '') ? install.guide : '';
+  if (!install.command) {
+    return link ? `<div class="agent-account-install"><a href="${esc(link)}" target="_blank" rel="noopener">How to install agy</a><button type="button" class="settings-btn-inline" data-accounts-refresh data-track="Check agy again">Check again</button></div>` : '';
+  }
+  const guide = link ? `<a href="${esc(link)}" target="_blank" rel="noopener">Install guide</a>` : '';
   return `<div class="agent-account-install"><code translate="no">${esc(install.command)}</code><orc-copy-button variant="ghost" size="compact" value="${esc(install.command)}" aria-label="${esc(`Copy the ${row.provider === 'codex' ? 'Codex' : 'Claude Code'} install command`)}">Copy</orc-copy-button>${guide}</div>`;
 }
 
@@ -142,6 +162,7 @@ function accountHtml(row) {
     ${detail}
     ${accountInstallHtml(row)}
     ${row.state === 'missing' ? '' : accountFactsHtml(row)}
+    ${defaultLoginNoteHtml(row)}
     ${parts.renameForm}
     ${keep || leave ? `<div class="agent-account-actions">
       ${keep ? `<div class="lan-actions">${keep}</div>` : ''}
@@ -187,7 +208,7 @@ export const agentAccounts = () => accountsSnapshot;
 export function cancelAccountRename(key) {
   if (renaming === key) renaming = null;
 }
-export { accountDetailText, accountFactsHtml, accountFolderHtml, accountInstallHtml, accountParts, accountStateHtml, addClaudeButtonHtml, removedAccountsHtml };
+export { accountDetailText, accountFactsHtml, defaultLoginNoteHtml, accountFolderHtml, accountInstallHtml, accountParts, accountStateHtml, addClaudeButtonHtml, removedAccountsHtml };
 
 const FOCUS_ATTRS = ['data-account-rename-input', 'data-account-rename-save',
   'data-account-rename-cancel', 'data-account-rename', 'data-account-restore', 'data-account-sign-in', 'data-account-row'];
@@ -215,7 +236,8 @@ function paintAccounts() {
     // A poll repaints the list, so a half-typed name is carried across it.
     const draft = list.querySelector('[data-account-rename-input]');
     const typed = draft && { value: draft.value, start: draft.selectionStart, end: draft.selectionEnd };
-    list.innerHTML = accountsSnapshot.accounts.map(accountHtml).join('');
+    // The welcome screen offers Claude and Codex; it shows Gemini only once agy is signed in.
+    list.innerHTML = accountsSnapshot.accounts.filter(row => !row.builtin || row.state === 'ready').map(accountHtml).join('');
     list.setAttribute('aria-busy', String(!!accountsSnapshot.refreshing));
     const input = list.querySelector('[data-account-rename-input]');
     if (typed && input) {
@@ -255,13 +277,17 @@ function paintAccounts() {
 function scheduleAccountsPoll() {
   clearTimeout(pollTimer);
   const busy = accountsSnapshot && (accountsSnapshot.refreshing || accountsSnapshot.accounts.some(row => row.signingIn || row.state === 'checking'));
-  if (busy && [...hosts].some(host => host.isConnected)) pollTimer = setTimeout(() => loadAgentAccounts(), POLL_MS);
+  if (busy && [...hosts].some(host => host.isConnected)) pollTimer = setTimeout(() => loadAgentAccounts().catch(scheduleAccountsPoll), POLL_MS);
 }
 
 export async function loadAgentAccounts(refresh = false) {
+  // A poll started before a successful account change cannot undo it.
+  const revision = accountRevision;
   const response = await fetch(`/api/agent-accounts${refresh ? '?refresh=1' : ''}`, { cache: 'no-store' });
   if (!response.ok) throw new Error('Could not read agent accounts.');
-  accountsSnapshot = await response.json();
+  const snapshot = await response.json();
+  if (revision !== accountRevision) return accountsSnapshot;
+  accountsSnapshot = snapshot;
   paintAccounts();
   scheduleAccountsPoll();
   return accountsSnapshot;
@@ -273,6 +299,7 @@ async function postAccountAction(action, body) {
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data.error || 'Could not update the agent account.');
+  accountRevision++;
   accountsSnapshot = data;
   paintAccounts();
   scheduleAccountsPoll();
@@ -281,6 +308,8 @@ async function postAccountAction(action, body) {
 
 // Resolves true only for the confirm button; Cancel, Escape and any other close resolve false.
 const ACCOUNT_CHANGES = {
+  agy: { verb: 'Sign out of', ok: 'Sign out', done: 'Signed out of agy.',
+    text: 'This clears the saved Antigravity CLI (agy) sign-in on this computer, including in Terminal. To use Gemini again, select Sign in on its card.' },
   disconnect: { verb: 'Disconnect', ok: 'Disconnect login', done: 'Login disconnected. You can sign in with another account.',
     text: 'This signs this login out of the CLI on this computer. You can sign in with another account afterward.' },
   remove: { verb: 'Remove', ok: 'Remove from Orc', done: 'Account removed from Orc. Its files and login are preserved, and you can restore it below.',
@@ -289,9 +318,8 @@ const ACCOUNT_CHANGES = {
     text: 'This signs the account out of Claude Code and takes it off this list, so it can no longer be restored. Its folder and transcripts stay on this computer.' },
 };
 
-function confirmAccountChange(action, label) {
+function confirmAccountChange(change, label) {
   const dialog = $('account-confirm-dialog');
-  const change = ACCOUNT_CHANGES[action];
   dialog.setAttribute('heading', `${change.verb} ${label}?`);
   $('account-confirm-desc').textContent = change.text;
   $('account-confirm-ok').textContent = change.ok;
@@ -387,7 +415,9 @@ export function mountAgentAccounts(host) {
       if (changing.has(key)) return;
       const label = [...accountsSnapshot?.accounts || [], ...accountsSnapshot?.removed || []]
         .find(row => row.provider === provider && row.account === account)?.label || account;
-      const confirmed = await confirmAccountChange(action, label);
+      const agy = provider === 'gemini' && action === 'disconnect';
+      const change = agy ? ACCOUNT_CHANGES.agy : ACCOUNT_CHANGES[action];
+      const confirmed = await confirmAccountChange(change, agy ? 'Antigravity CLI (agy)' : label);
       // The list repaints on every poll, so the button that opened the dialog may be gone.
       const refocus = () => (host.querySelector(`[data-account-action="${action}"][data-provider="${CSS.escape(provider)}"][data-account="${CSS.escape(account)}"]:not([disabled])`)
         || host.querySelector(`[data-account-sign-in][data-provider="${CSS.escape(provider)}"][data-account="${CSS.escape(account)}"]`)
@@ -397,7 +427,7 @@ export function mountAgentAccounts(host) {
       paintAccounts();
       try {
         await postAccountAction(action, { provider, account });
-        say(ACCOUNT_CHANGES[action].done);
+        say(change.done);
         // What usage read for this login no longer holds, as after a sign-in.
         window.dispatchEvent(new Event('orc:account-sign-in'));
       } catch (error) {

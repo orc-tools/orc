@@ -28,8 +28,8 @@ export function githubAccountHtml(idPrefix) {
     <p class="agent-account-state" role="status" data-github-state><orc-status-dot tone="muted" pulse></orc-status-dot><span>Checking GitHub sign-in…</span></p>
     <div class="github-url" data-github-url-row hidden>
       <label for="${idPrefix}-url">Your Worker’s address</label>
-      <input id="${idPrefix}-url" type="url" inputmode="url" placeholder="https://orc-project-memory.you.workers.dev" autocomplete="off" spellcheck="false" aria-describedby="${idPrefix}-url-hint">
-      <p class="settings-hint" id="${idPrefix}-url-hint">The Cloudflare Worker from <code>cloud/project-memory</code>. Orc keeps your settings there, never on GitHub.</p>
+      <input id="${idPrefix}-url" type="url" inputmode="url" placeholder="https://orc-worker.you.workers.dev" autocomplete="off" spellcheck="false" aria-describedby="${idPrefix}-url-hint">
+      <p class="settings-hint" id="${idPrefix}-url-hint">Use your Orc Cloudflare Worker URL. Orc keeps your settings there, never on GitHub.</p>
     </div>
     <div class="lan-actions">
       <button type="button" class="settings-btn-inline" data-github-sign-in hidden>Sign in with GitHub</button>
@@ -43,7 +43,7 @@ export function githubAccountHtml(idPrefix) {
         <li>Run <code>wrangler secret put GITHUB_CLIENT_ID</code> and <code>wrangler secret put GITHUB_CLIENT_SECRET</code>.</li>
         <li>Set <code>ALLOWED_GITHUB_LOGINS</code> to your GitHub login, run the schema again and redeploy.</li>
       </ol>
-      <p>Full steps are in <code>cloud/project-memory/README.md</code>. Until then, phones pair with a code.</p>
+      <p>You can pair phones with a code before you set up the Worker.</p>
     </orc-accordion>
     <p class="settings-note" data-github-status role="status" aria-live="polite"></p>
   </div>`;
@@ -64,17 +64,25 @@ function paintCloud() {
     if (!host.isConnected) { hosts.delete(host); continue; }
     const status = cloudStatus;
     const state = host.querySelector('[data-github-state]');
+    // A phone or another computer sees the host's sign-in (hostName names
+    // it) and may sync or sign it out, but only the host can sign itself in.
+    // A host too old to answer it at all says 403 and leaves only hostOnly.
+    const hostName = status?.hostName;
     const [tone, text] = !status ? ['red', 'Couldn’t check GitHub sign-in.']
-      : status.remote ? ['muted', 'Manage GitHub sign-in in Orc on the host machine.']
-        : status.signedIn ? ['green', `Signed in as @${status.login}`]
-          : ['yellow', 'Not signed in'];
+      : status.hostOnly ? ['muted', 'Manage GitHub sign-in in Orc on the host machine.']
+        : status.signedIn ? ['green', `Signed in as @${status.login}${hostName ? ` on ${hostName}` : ''}`]
+          : status.remote ? ['yellow', 'Not signed in. Sign in once on the host machine.']
+            : ['yellow', 'Not signed in'];
     state.innerHTML = `<orc-status-dot tone="${tone}"></orc-status-dot><span>${esc(text)}</span>`;
     const local = status && !status.remote;
+    const signedIn = !!status?.signedIn && !status.hostOnly;
     const notConfigured = /not configured/i.test(status?.error || '');
     host.querySelector('[data-github-url-row]').hidden = !local || status.signedIn || (status.configured && !notConfigured);
     host.querySelector('[data-github-sign-in]').hidden = !local || status.signedIn;
-    host.querySelector('[data-github-sync]').hidden = !local || !status.signedIn;
-    host.querySelector('[data-github-sign-out]').hidden = !local || !status.signedIn;
+    host.querySelector('[data-github-sync]').hidden = !signedIn;
+    const signOut = host.querySelector('[data-github-sign-out]');
+    signOut.hidden = !signedIn;
+    signOut.textContent = hostName ? `Sign out ${hostName}` : 'Sign out of this computer';
     host.querySelector('[data-github-last-sync]').textContent = syncText(status);
     const setup = host.querySelector('[data-github-setup]');
     setup.hidden = !local || status.signedIn;
@@ -91,7 +99,7 @@ function paintCloud() {
 export async function loadCloud() {
   try {
     const response = await fetch('/api/cloud', { cache: 'no-store' });
-    cloudStatus = response.status === 403 ? { remote: true } : response.ok ? await response.json() : null;
+    cloudStatus = response.status === 403 ? { remote: true, hostOnly: true } : response.ok ? await response.json() : null;
   } catch {
     cloudStatus = null;
   }
@@ -154,7 +162,7 @@ export function mountGithubAccount(host) {
         announce(syncText(cloudStatus));
       } else {
         cloudStatus = await postCloudAction('sign-out');
-        say(cloudStatus.warning || 'This computer is signed out of GitHub.', cloudStatus.warning ? 'error' : '');
+        say(cloudStatus.warning || (cloudStatus.hostName ? `${cloudStatus.hostName} is signed out of GitHub.` : 'This computer is signed out of GitHub.'), cloudStatus.warning ? 'error' : '');
         announce(note.textContent);
       }
       paintCloud();

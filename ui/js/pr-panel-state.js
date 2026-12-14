@@ -1,6 +1,12 @@
 import { PR_BODY_RE } from './core.js';
+import { chatTabAvailable } from './chat-timeline.js';
+import { SHEET_MEDIA } from './layout-media.js';
 import { resolvePrUrls } from './pr-badge.js';
-import { isLocalReviewRun } from './run-presentation.js';
+import { isLocalReviewRun, isQuestionRun, isShipReady, shipMergingLabel } from './run-presentation.js';
+
+export function isSidePanelSheet() {
+  return typeof matchMedia === 'function' && matchMedia(SHEET_MEDIA).matches;
+}
 
 export function prBodyPaths(run) {
   return (run?.files || []).map(file => file.path)
@@ -13,4 +19,16 @@ export function prPanelAvailable(run) {
   if (isLocalReviewRun(run?.meta) && run.meta.review?.resultDigest) return true;
   return prBodyPaths(run).length > 0 || resolvePrUrls(run?.meta).urls.length > 0
     || (Array.isArray(run?.meta?.deliveryHistory) && run.meta.deliveryHistory.length > 0);
+}
+
+export function isPrDeliveryReady(meta) {
+  return Boolean(meta && !isQuestionRun(meta) && meta.lifecycleVersion === 4
+    && (isShipReady(meta) || (meta.status === 'escalated' && ['ship', 'ship-review'].includes(meta.phase)
+      && meta.mergeConflict?.target === 'main')));
+}
+
+export function prFooterEligible(run, { sheet = isSidePanelSheet() } = {}) {
+  if (!run || isLocalReviewRun(run.meta) || prBodyPaths(run).length === 0) return false;
+  if (!isPrDeliveryReady(run.meta) && !shipMergingLabel(run.meta)) return false;
+  return sheet || !chatTabAvailable(run);
 }

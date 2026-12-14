@@ -1673,14 +1673,15 @@ def sync(run_dir, final=False, strict=False):
             return str(target)
         conv_id = _conversation_id(records)
         previous = {}
-        if target.exists():
-            for line in target.read_text().splitlines():
+        existing_text = target.read_text() if target.exists() else None
+        if existing_text is not None:
+            for line in existing_text.splitlines():
                 record = json.loads(line)
                 if record.get('uuid', '').startswith('gemini-user-'):
                     previous[record['uuid']] = {'text': record['message']['content'][0]['text'],
                                                 'timestamp': record.get('timestamp')}
         data = ''.join(json.dumps(record) + '\n' for record in _normalise(records, run_dir, previous))
-        if target.exists() and target.read_text() == data:
+        if existing_text == data:
             if not final and not strict:
                 sig = _sync_signature(run_dir, conv_id)
                 if sig is not None:
@@ -1689,16 +1690,23 @@ def sync(run_dir, final=False, strict=False):
                             _SYNC_CACHE.pop(next(iter(_SYNC_CACHE)), None)
                         _SYNC_CACHE[cache_key] = (sig, conv_id)
             return str(target)
-        fd, temporary = tempfile.mkstemp(dir=target.parent, prefix='.gemini-')
-        try:
-            with os.fdopen(fd, 'w') as handle:
-                handle.write(data)
+        if existing_text and data.startswith(existing_text):
+            with open(target, 'a') as handle:
+                handle.write(data[len(existing_text):])
                 handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(temporary, target)
-        finally:
-            if os.path.exists(temporary):
-                os.unlink(temporary)
+                if final:
+                    os.fsync(handle.fileno())
+        else:
+            fd, temporary = tempfile.mkstemp(dir=target.parent, prefix='.gemini-')
+            try:
+                with os.fdopen(fd, 'w') as handle:
+                    handle.write(data)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(temporary, target)
+            finally:
+                if os.path.exists(temporary):
+                    os.unlink(temporary)
     if not final and not strict and target.is_file():
         sig = _sync_signature(run_dir, conv_id)
         if sig is not None:

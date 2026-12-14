@@ -13,11 +13,14 @@ counts as the checkout registered under that id.
 you run by hand, such as a flow in the running app, with a spinner.
 `orc-check pass live-flow --detail "Stops at the security-key step"` ticks it.
 `orc-check fail tests --label "Targeted tests" --detail "2 of 18 failed"` and
-`orc-check skip blast-radius --label "Blast-radius check" --detail "No shared boundary"`
-record a failure, or a check you left out and why. Add --on-main to a failure
-you saw fail on the base commit too, so the user knows this run did not break it.
-`orc-check skip --batch '[{"id": "rubocop", "label": "RuboCop", "detail": "No Ruby changed"}, ...]'`
-records several skipped checks in one call (`--batch -` reads the list from stdin).
+`orc-check skip webkit --label "WebKit check" --detail "No system WebKit on Linux"`
+record a failure, or a check that applies but could not run and why (a lane
+that does not apply gets one line in pr-body.md, not a row). Add --on-main to
+a failure you saw fail on the base commit too, so the user knows this run did
+not break it. `orc-check skip --batch '[{"id": ..., "label": ..., "detail": ...}, ...]'`
+records several in one call (`--batch -` reads the list from stdin). Label the
+parts of a split suite "Targeted tests 2/5" and give WebKit captures `webkit-`
+ids: Chat shows each set as one row.
 `orc-check list` prints the run's checks, and `orc-check remove ID` drops one.
 
 Give a check its --label the first time you report it. A hand-reported pass
@@ -35,6 +38,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
 
+import deployment
+import linear_review  # noqa: E402
 import run_checks  # noqa: E402
 import run_dir_args  # noqa: E402
 
@@ -92,7 +97,13 @@ def report(args):
         return
     if not args.id:
         raise run_checks.CheckError("Name the check, such as tests, or pass --batch.")
+    head = None
+    if args.command == "start":
+        meta = run_checks.read_object(run_dir)
+        if meta.get("phase") == "build" and isinstance(meta.get("repoPath"), str):
+            head = run_checks.commit(meta["repoPath"])
     item = run_checks.report(str(run_dir), args.id, STATUS_FOR[args.command], label=args.label,
+                             verification_head=head,
                              detail=args.detail, artifact=args.artifact,
                              on_main=getattr(args, "on_main", False))
     print(summary_line(run_dir, item))
@@ -242,10 +253,10 @@ def run(args, argv):
     # The folder as an absolute path, so a later rerun (Ship review's re-verify)
     # runs it in the same place whatever folder it starts from.
     command = run_checks.command_line(argv, cwd if args.cwd else None)
-    run_checks.report(str(run_dir), args.id, "running", label=args.label,
-                      detail=clip("`%s`" % command))
     checkout = run_checks.checkout(str(run_dir), cwd, argv)
     before = run_checks.commit(checkout[1]) if checkout else None
+    run_checks.report(str(run_dir), args.id, "running", label=args.label, verification_head=before,
+                      detail=clip("`%s`" % command))
 
     def stopped(signum, _frame):
         raise KeyboardInterrupt(signum)
@@ -286,7 +297,57 @@ def run(args, argv):
         nudge = ("%s Fix and rerun `orc-check run %s`, or if it fails on the base commit too "
                  "mark it with `orc-check fail %s --on-main --detail \"...\"`." % (log_note, args.id, args.id))
     print("orc-check: %s%s%s" % (summary_line(run_dir, item), note, nudge), file=sys.stderr)
+    if "head" in proof:
+        deployment.ensure(run_dir, participant=checkout[0], expected=before)
     raise SystemExit(code)
+
+
+def simulate(args):
+    run_dir, _ = run_dir_args.resolve(args, "orc-check")
+    if args.replay:
+        print(json.dumps(deployment.replay(run_dir, args.replay, args.compare), indent=2))
+        return
+    if args.compare:
+        raise run_checks.CheckError("Supply --replay REPORT with --compare COMMIT.")
+    deployment.ensure(run_dir, force=True, participant=args.participant)
+    show(args)
+
+
+def database(args):
+    import database_review
+    run_dir, _ = run_dir_args.resolve(args, "orc-check")
+    try:
+        if args.apply:
+            result = database_review.apply(run_dir, args.apply)
+        else:
+            report = None
+            if args.report:
+                payload = Path(args.report)
+                if payload.stat().st_size > 1000000:
+                    raise run_checks.CheckError("The database review exceeds 1 MB.")
+                report = json.loads(payload.read_bytes())
+                if not isinstance(report, dict):
+                    raise run_checks.CheckError("Expected a database review object.")
+            result = database_review.record(run_dir, args.participant, report)
+        print(json.dumps(result))
+    except run_checks.CheckError:
+        raise
+    except database_review.ERRORS:
+        raise run_checks.CheckError("Check the database report, paths and commit.") from None
+
+
+def linear(args):
+    run_dir, _status = run_dir_args.resolve(args, "orc-check")
+    report = None
+    if args.report:
+        try:
+            with open(args.report, encoding="utf-8") as handle:
+                report = json.load(handle)
+            if not isinstance(report, dict):
+                raise ValueError()
+        except (OSError, ValueError):
+            raise run_checks.CheckError("Give a valid Linear comparison JSON object.") from None
+    print(json.dumps(run_checks.linear_check(str(run_dir), report=report, skip=args.skip)))
 
 
 def show(args):
@@ -337,6 +398,22 @@ def main():
             reported.add_argument("--on-main", action="store_true",
                                   help="it fails on the base commit too, so this run did not break it")
         reported.set_defaults(handler=report)
+    db = commands.add_parser("database", help="inspect, record or apply a reviewed database proposal")
+    db.add_argument("--participant")
+    choice = db.add_mutually_exclusive_group()
+    choice.add_argument("--report", help="Build agent's database review JSON")
+    choice.add_argument("--apply", help="apply the selected preview during held Ship feedback")
+    db.set_defaults(handler=database)
+    simulation = commands.add_parser("deployment", help="rerun the deployment comparison on a fresh fixture")
+    simulation.add_argument("--participant")
+    simulation.add_argument("--replay", help="completed artifact name from orc-check list")
+    simulation.add_argument("--compare", help="try a proposed fix at a full local commit on the pinned journey")
+    simulation.set_defaults(handler=simulate)
+    review = commands.add_parser("linear", help="show the active Linear review window or record its result")
+    mode = review.add_mutually_exclusive_group()
+    mode.add_argument("--report", help="file with the checked head and comparisons from the agent's Linear MCP")
+    mode.add_argument("--skip", choices=linear_review.SKIPS)
+    review.set_defaults(handler=linear)
     commands.add_parser("list", help="print the run's checks as JSON").set_defaults(handler=show)
     dropped = commands.add_parser("remove", help="drop a check that no longer applies")
     dropped.add_argument("id")

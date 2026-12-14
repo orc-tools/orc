@@ -1,4 +1,5 @@
 import { CHAT_KEY, esc } from './core.js';
+import { outsideMarkdownHtml } from './user-markdown.js';
 import { runRefsHtml } from './run-refs.js';
 
 export const NOTES_ARTIFACT = 'planning/planning.html';
@@ -56,6 +57,7 @@ const batchReplies = state => new Map((state?.events || [])
 function mapBatchItem(item, replies, extra = {}) {
   const reply = replies.get(item.id) || replies.get(item.threadId);
   return { id: item.id, anchor: item.anchor || {}, page: item.artifact?.label || '', body: item.body || '',
+    wholePlan: onPlan(item) && !item.anchor?.exact && !item.anchor?.spot,
     images: noteImages(item), reply: reply?.body || reply?.reply || '', status: reply?.status || '', ...extra };
 }
 
@@ -173,13 +175,22 @@ export function feedbackBatchPreview(batch) {
 }
 
 export const planNotesCount = count => `${count} note${count === 1 ? '' : 's'}`;
+export const planQueuedSummary = count => `${planNotesCount(count)} queued`;
+export const planReviseLabel = count => `Revise plan (${count})`;
+
+function answerLabel(item) {
+  if (item.status === 'stale-anchor' && item.wholePlan) {
+    return item.reply?.trim() ? 'Answered on an earlier version · Plan unchanged' : 'Earlier version · Plan unchanged';
+  }
+  return ANSWER_LABELS[item.status] || 'Answered';
+}
 
 // The outcomes a batch of answers came to, once each, in the order first met:
 // what the folded answers line shows after the count.
 export function planNotesOutcomes(items) {
   const seen = new Map();
   for (const item of items || []) {
-    const label = ANSWER_LABELS[item.status] || 'Answered';
+    const label = answerLabel(item);
     if (!seen.has(label)) seen.set(label, { status: item.status || '', label });
   }
   return [...seen.values()];
@@ -250,6 +261,12 @@ export const planNoteBodyHtml = (runId, note) => `${note.body ? `<p class="plan-
 export const planStateHtml = (status, label) =>
   `<span class="plan-notes-state" data-state="${esc(status)}">${esc(label)}</span>`;
 
+function planReplyHtml(reply) {
+  const text = String(reply ?? '');
+  const html = outsideMarkdownHtml(text, { planReply: true, breaks: true, tableClass: 'plan-reply-table' });
+  return html?.trim() || runRefsHtml(esc(text)).replace(/\r?\n/g, '<br>');
+}
+
 // The notes of a sent batch, each under the part it was left on, with Orc's
 // answer once it has one. Chat names the page each note was on, since a batch
 // there can come from any page; a note on no part names just the page.
@@ -262,7 +279,7 @@ export function sentNotesHtml(runId, items, { pages = false } = {}) {
     return `<li>
       <p class="plan-notes-asked">${esc(page + asked)}</p>
       ${planNoteBodyHtml(runId, item)}
-      ${answered ? `<p class="plan-notes-reply">${planStateHtml(item.status, ANSWER_LABELS[item.status] || 'Answered')} ${runRefsHtml(esc(item.reply))}</p>` : ''}
+      ${answered ? `<div class="plan-notes-reply">${planStateHtml(item.status, answerLabel(item))} ${planReplyHtml(item.reply)}</div>` : ''}
     </li>`;
   }).join('')}</ol>`;
 }

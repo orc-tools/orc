@@ -10,7 +10,11 @@ its own ``compat_probe`` in its harness module.
 
 The scheduled check (``tick``, started by the server's watch loop) probes each
 installed CLI and the newest release npm publishes, installed into a cache, so
-Orc can say a release breaks it before the CLI updates itself. ``status`` is
+Orc can say a release breaks it before the CLI updates itself. A probe that
+fails runs once more before its release counts as broken, and a failure on a
+Mac that slept part way through is not kept: the probe's timings mean nothing
+then. The last failing report of each release is kept in ``lastFailures``,
+which ``orc-harness-compat --last`` prints. ``status`` is
 what the main UI and the assistant read: the results, the releases that could
 not be checked and why, and the warnings that need the user. Probe results
 are evidence only: nothing here changes a run, a setting or an installed CLI.
@@ -446,11 +450,41 @@ def installed(cli):
     return shutil.which(headless_session.agent_binary(cli))
 
 
-def check(cli, binary):
+# Wall-clock time a probe may run ahead of the awake clock before the probe
+# counts as having slept.
+SLEEP_SLACK_SECONDS = 5.0
+
+
+def _awake():
+    """Seconds on a clock that stops while the machine sleeps: macOS's
+    CLOCK_UPTIME_RAW, else the monotonic clock, which Linux also stops."""
+    if hasattr(time, "CLOCK_UPTIME_RAW"):
+        return time.clock_gettime(time.CLOCK_UPTIME_RAW)
+    return time.monotonic()
+
+
+def _attempt(probe, binary):
+    """(failures, slept) for one run of ``probe``."""
+    wall, clock = time.time(), _awake()
+    try:
+        failures = probe(binary)
+    except NotStarted:
+        raise
+    except Exception as error:  # noqa: BLE001 - any crash is the finding
+        failures = ["The probe stopped with %s: %s" % (type(error).__name__, error)]
+    slept = (time.time() - wall) - (_awake() - clock) > SLEEP_SLACK_SECONDS
+    return failures, slept
+
+
+def check(cli, binary, attempts=2):
     """{"cli", "binary", "version", "ok", "failures"} for one executable. A
     probe that crashes is a failure too: it means the CLI changed somewhere
-    the probe did not expect. A CLI that did not start in the probe's sandbox
-    is not checked: ``ok`` is None, with ``why`` and ``reason``."""
+    the probe did not expect. A failing probe runs again, up to ``attempts``
+    times: a release that then passes is ``ok`` with the first failures in
+    ``flaky``. A failure on a machine that slept during the probe is not
+    kept, so a release whose last run slept is not checked (``why`` is
+    SLEPT). A CLI that did not start in the probe's sandbox is not checked
+    either: ``ok`` is None, with ``why`` and ``reason``."""
     known = clis()
     if cli not in known:
         raise ValueError("no compatibility probe for %s" % cli)
@@ -458,13 +492,20 @@ def check(cli, binary):
     result = {"cli": cli, "label": known[cli][0], "binary": binary, "version": version_number(text) or text}
     if text is None:
         return {**result, "ok": False, "failures": ["`%s --version` did not run" % binary]}
-    try:
-        failures = known[cli][2](binary)
-    except NotStarted as error:
-        return {**result, "ok": None, "why": NOT_STARTED, "reason": str(error)}
-    except Exception as error:  # noqa: BLE001 - any crash is the finding
-        failures = ["The probe stopped with %s: %s" % (type(error).__name__, error)]
-    return {**result, "ok": not failures, "failures": failures}
+    earlier = []
+    for _ in range(max(1, attempts)):
+        try:
+            failures, slept = _attempt(known[cli][2], binary)
+        except NotStarted as error:
+            return {**result, "ok": None, "why": NOT_STARTED, "reason": str(error)}
+        if not failures:
+            return {**result, "ok": True, "failures": [], **({"flaky": earlier} if earlier else {})}
+        if not slept:
+            earlier = failures
+    if slept:
+        return {**result, "ok": None, "why": SLEPT,
+                "reason": "The machine slept during the check, so its result was not kept."}
+    return {**result, "ok": False, "failures": failures}
 
 
 def latest_version(package):
@@ -510,8 +551,8 @@ def install_release(cache, cli, package, release):
 # warning after STALE_AFTER.
 NOT_INSTALLED, NO_PACKAGE = "not-installed", "no-package"
 NO_NPM, LOOKUP_FAILED, INSTALL_FAILED = "no-npm", "lookup-failed", "install-failed"
-NOT_STARTED = "not-started"
-SHOULD_HAVE_RUN = (NO_NPM, LOOKUP_FAILED, INSTALL_FAILED, NOT_STARTED)
+NOT_STARTED, SLEPT = "not-started", "slept"
+SHOULD_HAVE_RUN = (NO_NPM, LOOKUP_FAILED, INSTALL_FAILED, NOT_STARTED, SLEPT)
 
 
 def unchecked(cli, label, release, why, reason):
@@ -630,10 +671,10 @@ def warning(result, results):
         mine = next((item for item in results if item["cli"] == result["cli"] and item["release"] == "installed"), None)
         held = (" Your %s still passes, so hold off updating it." % mine["version"]) if mine and mine["ok"] else ""
         return ("%s, the newest release, breaks something Orc relies on: %s.%s "
-                "Run `orc-harness-compat %s --latest` for the full report."
+                "Run `orc-harness-compat %s --last` for the full report."
                 % (_named(result), detail, held, result["cli"]))
     return ("The %s installed here breaks something Orc relies on: %s. Runs on it may fail or show an "
-            "empty chat. Run `orc-harness-compat %s` for the full report." % (_named(result), detail, result["cli"]))
+            "empty chat. Run `orc-harness-compat %s --last` for the full report." % (_named(result), detail, result["cli"]))
 
 
 def _days(since, now):
@@ -670,6 +711,19 @@ def warnings(state, now=None):
                       "text": "The check that agent CLIs still work with Orc has not finished for %s: %s. "
                               "Run `orc-harness-compat --latest` to see why." % (_days(since, now), state["error"])})
     return found
+
+
+def last_failures(state, results):
+    """``{"<cli>:<release>": result}``: the last failing result of each
+    release slot, or one that passed only on its second try (``flaky``),
+    kept across later checks that pass, so the full report a warning names
+    can still be read."""
+    kept = state.get("lastFailures") if isinstance(state.get("lastFailures"), dict) else {}
+    kept = {slot: result for slot, result in kept.items() if isinstance(result, dict)}
+    for result in results:
+        if result.get("ok") is False or result.get("flaky"):
+            kept["%s:%s" % (result["cli"], result["release"])] = result
+    return kept
 
 
 _RUNNING = threading.Lock()
@@ -718,9 +772,11 @@ def tick(config_dir, *, now=None, background=True, check=check_all, force=False)
         earlier = state.get("waiting") if isinstance(state.get("waiting"), dict) else {}
         try:
             results = [{**result, "checkedAt": stamp} for result in check(cache=home(config_dir) / "cli", latest=True)]
-            record = {"checkedAt": stamp, "results": results, "waiting": _waiting(earlier, results, stamp)}
+            record = {"checkedAt": stamp, "results": results, "waiting": _waiting(earlier, results, stamp),
+                      "lastFailures": last_failures(state, results)}
         except Exception as error:  # noqa: BLE001 - recorded; the next check tries again
             record = {"checkedAt": stamp, "results": _results(state), "waiting": earlier,
+                      "lastFailures": last_failures(state, ()),
                       "error": "%s: %s" % (type(error).__name__, error),
                       "stoppedSince": state.get("stoppedSince") or stamp}
         try:

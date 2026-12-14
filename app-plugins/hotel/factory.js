@@ -4,7 +4,11 @@
 // with a neon sign on the roof and a canopy over the red carpet. Every worker
 // is a guest room with two of its walls cut away and a guest in it, every
 // subagent a concierge's desk in its alcove, the paths are red carpet with a
-// brass edge, and a finished job waits as a suitcase.
+// brass edge, and a finished job waits as a suitcase. While the main agent
+// works, the hotel shows it: the front desk's bell rings for commands, a
+// telescope sweeps the roof for reading, a feather duster works the windows
+// for edits and the clock's hand goes round for thought. Folded towels of
+// finished work pile up on a stand of their own.
 // app-plugins/README.md documents the parts.
 
 const poly = (kit, points, fill, extra = '') => `<polygon points="${points.map(([x, y]) => `${kit.n(x)},${kit.n(y)}`).join(' ')}" fill="${fill}"${extra}/>`;
@@ -147,6 +151,8 @@ export default {
       board: '#151a2c', neon: '#e0489e', carpet: '#7a1f38', carpetEdge: '#b9902e', leaf: '#3c8c5a', pot: '#b3643e',
       orc: '#83c851', livery: '#8a2440', uniform: '#1f3b5c',
       post: '#8a6a1c', crate: '#9a5a30', blip: '#b9902e', ruin: '#e3e8ea', ruinSide: '#cdd5d9', ruinEdge: '#9fb0bb', off: '#dfe5e8',
+
+      towel: '#ffffff', towelShade: '#b4c3ce', towelStripe: '#2e83b5', towelFail: '#d43b3b',
     },
     dark: {
       ground: '#0e1a27', check: '#13263a', litA: '#2a2147', litB: '#143a52', litC: '#3a2046', shadow: 'rgba(0, 0, 0, 0.42)', ink: '#0a1420',
@@ -157,6 +163,8 @@ export default {
       board: '#0d1220', neon: '#ff5fa8', carpet: '#7d2140', carpetEdge: '#c9a04a', leaf: '#3f8a5a', pot: '#8a4a2c',
       orc: '#83c851', livery: '#a02c4c', uniform: '#3f6fa3',
       post: '#c9a04a', crate: '#b8703c', blip: '#e0b74a', ruin: '#132231', ruinSide: '#0c1722', ruinEdge: '#2f4d63', off: '#132231',
+
+      towel: '#f3ece0', towelShade: '#c4baa8', towelStripe: '#4f9bd2', towelFail: '#ff5a5a',
     },
   },
 
@@ -251,6 +259,78 @@ export default {
       front: kit.openBook(),
       creature: [-6, -8], creatureScale: 1.35, lamp: [-30, -2], page: [44, 6], label: 52, rim: { rx: 44, ry: 22 },
     };
+  },
+
+  // The main agent's work at the hotel. Its left face runs from -36,-3 to
+  // 10,20 (a spot `v` up it at `u` along is [-36 + 46u, -3 + 23u - v]), the
+  // door stands under the canopy at u .38..62 and the flat roof centres on
+  // 10,-37.
+  work(kit, kind) {
+    const p = kit.palette;
+    const n = kit.n;
+    const at = (x, y, markup) => `<g transform="translate(${x} ${y})">${markup}</g>`;
+    const style = (delay, duration) => `style="animation-delay: ${delay}s${duration ? `; animation-duration: ${duration}s` : ''}"`;
+    const face = (u, v) => [n(-36 + 46 * u), n(-3 + 23 * u - v)];
+    if (kind === 'run') {
+      // The front desk's bell, rung again and again by the red carpet.
+      const bell = `<ellipse cy="-.6" rx="6.4" ry="2" fill="${p.woodDark}"/><path d="M-6.4 -.6v-1.4h12.8v1.4" fill="${p.wood}"/>`
+        + `<path d="M-5.2 -2A5.2 5.4 0 0 1 5.2 -2Z" fill="${p.brass}"/>`
+        + `<path d="M-3 -4.4a3.4 3.4 0 0 1 2.4 -2" stroke="#fff" stroke-opacity=".6" stroke-width="1" fill="none" stroke-linecap="round"/>`
+        + `<rect x="-.9" y="-9.4" width="1.8" height="2.4" rx=".6" fill="${p.brass}"/>`;
+      const ray = (d, delay) => `<path class="ff-flick" d="${d}" stroke="${p.brass}" stroke-width="1.4" stroke-linecap="round" ${style(delay, 0.8)}/>`;
+      return `<g transform="translate(-32 26) scale(1.3)">${bell}`
+        + ray('M-8 -8l-3 -2.4', 0) + ray('M0 -12v-3.4', -0.15) + ray('M8 -8l3 -2.4', -0.3)
+        + ray('M-9.4 -3.4h-3.2', -0.4) + ray('M9.4 -3.4h3.2', -0.55) + '</g>';
+    }
+    if (kind === 'read') {
+      // A brass telescope on the roof, sweeping the skyline.
+      const scope = `<path d="M-4 0l9 -6.4" stroke="${p.brass}" stroke-width="3.6" stroke-linecap="round"/>`
+        + `<path d="M5 -6.4l2.6 -1.8" stroke="${p.frame}" stroke-width="4.4" stroke-linecap="round"/>`
+        + `<path d="M-3 -1.4l6.4 -4.6" stroke="#fff" stroke-opacity=".45" stroke-width=".9" stroke-linecap="round"/>`
+        + `<path d="M-4 0l-1.6 1.1" stroke="${p.ink}" stroke-width="2" stroke-linecap="round"/>`;
+      return `<g transform="translate(10 -33) scale(1.5)"><ellipse cy="5.2" rx="5" ry="1.5" fill="${p.shadow}"/>`
+        + `<path d="M0 0l-3.4 5M0 0v5.4M0 0l3.4 5" stroke="${p.ink}" stroke-width="1" stroke-linecap="round"/>`
+        + `<g class="ff-sway" ${style(0, 2.6)}>${scope}</g></g>`;
+    }
+    if (kind === 'edit') {
+      // Housekeeping: a feather duster working along the top windows.
+      const duster = `<path d="M0 0L-7 -11" stroke="${p.wood}" stroke-width="1.8" stroke-linecap="round"/>`
+        + `<path d="M-7 -11C-13 -12 -15 -17 -12 -20C-11 -16 -9 -15 -7 -14.6C-9 -17 -9 -21 -6 -22.6C-6 -19 -5 -16 -4.6 -14C-3 -17 0 -18.6 2 -17.6C-1 -15 -3 -13 -7 -11Z" fill="${p.art}"/>`
+        + `<path d="M-7 -11C-9 -14 -9.6 -17 -9 -19M-7 -11C-6 -14 -5.6 -17 -4.8 -19" stroke="${p.blanketB}" stroke-width=".8" fill="none"/>`;
+      const sparkle = ([x, y], r, delay) => at(x, y, `<path class="ff-flick" d="M0 ${-r}L${n(r * 0.28)} ${n(-r * 0.28)}L${r} 0L${n(r * 0.28)} ${n(r * 0.28)}L0 ${r}L${n(-r * 0.28)} ${n(r * 0.28)}L${-r} 0L${n(-r * 0.28)} ${n(-r * 0.28)}Z" fill="#fff" stroke="${p.brass}" stroke-width=".6" ${style(delay)}/>`);
+      const [hx, hy] = face(0.5, 18);
+      return at(hx, hy, `<g class="ff-drift" ${style(0, 1.4)}><g class="ff-sway" ${style(-0.3, 0.9)}>${duster}</g></g>`)
+        + sparkle(face(0.15, 31), 3.4, 0) + sparkle(face(0.38, 33), 2.6, -0.35) + sparkle(face(0.6, 30), 3, -0.7);
+    }
+    // Thinking: the clock over the canopy, its long hand going round.
+    const [cx, cy] = face(0.5, 22);
+    const ticks = [[0, -4.6], [4.6, 0], [0, 4.6], [-4.6, 0]].map(([x, y]) => `<circle cx="${x}" cy="${y}" r=".7" fill="${p.ink}"/>`).join('');
+    return at(cx, cy, `<circle r="7.6" fill="${p.brass}"/><circle r="6.2" fill="${p.linen}"/>${ticks}`
+      + `<path d="M0 0l2.4 -2" stroke="${p.ink}" stroke-width="1.4" stroke-linecap="round"/>`
+      + `<g class="ff-spin" ${style(0, 4)}><circle r="5" fill="none"/><path d="M0 1V-4.6" stroke="${p.neon}" stroke-width="1.1" stroke-linecap="round"/></g>`
+      + `<circle r="1" fill="${p.ink}"/>`);
+  },
+
+  // A small stand on its own, rug-topped, where folded towels of finished
+  // work pile up.
+  pile(kit) {
+    const p = kit.palette;
+    return {
+      svg: kit.shadow(51, 8, 10)
+        + kit.slab({ rx: 50, ry: 12, side: 5, top: 'rug', left: 'floorSide', right: 'floorSideDark', rim: 'brass', rimWidth: 1.5, shadow: null })
+        + `<path d="M-30 2L0 9 30 2M-22 2L0 7 22 2" fill="none" stroke="${p.brass}" stroke-width="1.1"/>`
+        + `<path d="M-3 3L0 1 3 3 0 5Z" fill="${p.brass}"/>`,
+      from: [-13, -4], step: [11.5, 7.5],
+    };
+  },
+
+  piece(kit, failed) {
+    const p = kit.palette;
+    return `<rect x="-5.3" y="-7.1" width="10.6" height="6.9" rx="2.3" fill="${p.towel}" stroke="${p.floorSideDark}" stroke-width=".8"/>`
+      + `<path d="M-4.5-2.4q0-1.5 2-1.5h6.9M-4-1h8" stroke="${p.towelShade}" stroke-width="1.15" fill="none"/>`
+      + `<path d="M-3-6h6" stroke="white" stroke-width=".9"/>`
+      + (failed ? kit.failureMark({ y: -3.7, fill: 'towelFail' })
+        : `<path d="M1-6.7v5.9M3-6.5v5.4" stroke="${p.towelStripe}" stroke-width="1.15"/>`);
   },
 
   // A suitcase, strapped and with its handle up.

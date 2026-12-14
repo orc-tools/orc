@@ -721,17 +721,10 @@ class MergeQueue:
             if (resolution and not entry.get("resolutionRetryApprovedAt")
                     and checks.session_working(run_id, meta)):
                 return Dispatch("pinned")
-            # Its session stopped mid-resolution. Nobody else will finish or
-            # clear it, so recovery runs without waiting for a person: the
-            # helper finishes a committed resolution or clears a partial one.
-            entry.pop("resolutionRetryApprovedAt", None)
             if entry.get("recoveryDispatchedAt"):
                 _set_error(entry, "Merge recovery paused after one retry; retry explicitly")
                 self._save(data)
                 return Dispatch("pinned")
-            _clear_error(entry)
-            entry["recoveryDispatchedAt"] = now()
-            self._save(data)
         if checks.blocker(run_id):
             return Dispatch("pinned")
         digest = entry.get("authorityDigest" if meta.get("lifecycleVersion") == 4
@@ -741,6 +734,16 @@ class MergeQueue:
             _set_error(entry, error)
             self._save(data)
             return Dispatch("pinned")
+        if token:
+            # Its session stopped mid-resolution, or its helper died. Nobody
+            # else will finish or clear it, so recovery runs without waiting
+            # for a person: the helper finishes a committed resolution or
+            # clears a partial one. The one automatic try is spent only here,
+            # where recovery starts, never on a pass that waited above.
+            entry.pop("resolutionRetryApprovedAt", None)
+            _clear_error(entry)
+            entry["recoveryDispatchedAt"] = now()
+            self._save(data)
         if not token:
             if not ready:
                 return Dispatch("pinned")
@@ -811,6 +814,12 @@ class MergeQueue:
             if not _main_conflict(meta):
                 meta["mergeConflict"] = {
                     "target": "main", "detail": tx.get("failure") or "merge conflicted"}
+                if released is None and tx.get("claimToken") is not None:
+                    # The fix is owed from the moment the conflict is recorded,
+                    # not once orc-ui has read the helper's exit code: an
+                    # orc-ui that restarts in between still finds it pending.
+                    # A merge outside the queue has no claim and nobody to send it.
+                    meta["mergeConflict"]["resolutionPending"] = True
             if released is not None:
                 meta["mergeConflict"][RESOLUTION_RELEASED] = released
             meta.pop("mergeMainTransaction", None)

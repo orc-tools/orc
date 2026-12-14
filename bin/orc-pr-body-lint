@@ -21,7 +21,7 @@ import project_settings
 from project_settings import CODE_REVIEW_ONLY, MAX_BODY_LINES, MAX_CONTEXT_WORDS, MAX_QA_STEPS, MIN_QA_STEPS
 from project_setup import canonical_repo
 from pr_body_edits import user_authored
-from pr_body_images import (MARKDOWN_ANGLE_DEST, RAW_HTML_SCREENSHOT_TAG, image_identity,
+from pr_body_images import (MARKDOWN_ANGLE_DEST, MARKDOWN_IMAGE, RAW_HTML_SCREENSHOT_TAG, image_identity,
                             image_sources, strip_code_and_comments, strip_fenced_code)
 
 
@@ -410,6 +410,18 @@ def check_ship_images(body: Path, ship: Path) -> list[str]:
     return [f"PR image missing from Ship: {source}" for source in missing]
 
 
+# Bare images on their own lines stack full width with no Before/After label,
+# in Orc's PR tab and on GitHub alike; only a table row pairs them.
+def images_outside_tables(text: str, body: Path) -> set[str]:
+    outside = set()
+    for line in strip_code_and_comments(text).splitlines():
+        if "|" in MARKDOWN_IMAGE.sub("", line):
+            continue
+        outside.update(image_identity(match.group(1) or match.group(2), body)
+                       for match in MARKDOWN_IMAGE.finditer(line))
+    return outside
+
+
 def check_shot_images(body: Path, manifest: Path) -> list[str]:
     try:
         entries = json.loads(manifest.read_text(encoding="utf-8"))
@@ -417,16 +429,23 @@ def check_shot_images(body: Path, manifest: Path) -> list[str]:
             entries = entries.get("shots")
         if not isinstance(entries, list) or not all(isinstance(entry, dict) for entry in entries):
             return ["screenshot manifest must contain an array of captures"]
-        images = {image_identity(source, body)
-                  for source in image_sources(body.read_text(encoding="utf-8"), allow_html=False)}
+        text = body.read_text(encoding="utf-8")
+        images = {image_identity(source, body) for source in image_sources(text, allow_html=False)}
     except (OSError, UnicodeError, ValueError) as error:
         return [f"cannot check screenshot coverage: {error}"]
+    untabled = images_outside_tables(text, body)
     problems = []
     for entry in entries:
         for side in ("before", "after"):
             source = entry.get(side)
-            if isinstance(source, str) and image_identity(source, manifest) not in images:
+            if not isinstance(source, str):
+                continue
+            identity = image_identity(source, manifest)
+            if identity not in images:
                 problems.append(f"Screenshot missing from PR body: {source}")
+            elif identity in untabled:
+                problems.append(f"Screenshot outside the screenshots table: {source}; put each flow on one "
+                                "row of | flow | before | after | so its before and after sit side by side")
         # A plan's mockup shows in the run's Assets tab, never in the PR.
         source = entry.get("mockup")
         if isinstance(source, str) and image_identity(source, manifest) in images:

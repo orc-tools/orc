@@ -1,8 +1,11 @@
 import { esc } from './dom-text.js';
+import { markdownHtml, stripFrontMatter } from './markdown-render.js';
 import { canChangeScreen, changeScreen } from './screen-change.js';
 
 // Full-screen modal text stage (used to maximise verification steps and to
 // view check logs and other plain-text run files over a blurred backdrop).
+// A Markdown run file shows rendered; the raw text stays in a hidden <pre>
+// so Copy still copies the file as written.
 // Copy in the main shell uses ui/md-callouts.js's code-copy handler via
 // [data-code-box]; standalone windows without md-callouts wire Copy locally.
 
@@ -12,6 +15,9 @@ export const RESTORE_ICON = ICON('M150,104V72a6,6,0,0,1,12,0V89.52l45.76-45.76a6
 export const COPY_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>';
 export const CLOSE_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>';
 const COPIED_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5L20 7"/></svg>';
+
+const MARKDOWN_EXT = /\.(md|markdown|mdx)$/i;
+const PICTURE_EXT = /\.(png|jpe?g|gif|webp|avif|svg|bmp)$/i;
 
 const NON_TEXT_RUN_EXT = /\.(html?|png|jpe?g|gif|webp|avif|svg|ico|bmp|tiff?|mp4|webm|mov|m4v|ogv|mp3|wav|ogg|oga|opus|m4a|flac|aac|orcclip|pdf|zip|gz|tar|tgz|bz2|xz|7z|dmg|pkg|exe|bin|wasm|woff2?|ttf|otf|sqlite3?|db)$/i;
 
@@ -150,16 +156,78 @@ export function openTextStage({
     if (event.target === dialog && !startedInside) close();
   });
   dialog.querySelector('[data-stage-close]').addEventListener('click', close);
+  dialog._orcClose = close;
 
   document.body.append(dialog);
   change(from, () => {
     dialog.showModal();
     pre.scrollTop = 0;
     pre.scrollLeft = 0;
-    pre.focus({ preventScroll: true });
+    // A file that loaded before the stage finished opening may already show
+    // rendered, with its raw text hidden.
+    (dialog.querySelector('.text-stage-md') || pre).focus({ preventScroll: true });
     onOpen?.();
   });
   return dialog;
+}
+
+// Whether the page can turn Markdown into safe HTML: the main shell loads
+// marked and the cleaner; a standalone window without them keeps plain text.
+function canRenderMarkdown() {
+  return typeof marked !== 'undefined' && typeof window.orcSafeHtml === 'function';
+}
+
+// A relative link or picture in the file points beside the file itself.
+function resolveBeside(root, fileHref) {
+  for (const el of root.querySelectorAll('a[href], img[src]')) {
+    const attr = el.tagName === 'IMG' ? 'src' : 'href';
+    const raw = el.getAttribute(attr) || '';
+    if (!raw || raw.startsWith('#') || /^[a-z][a-z0-9+.-]*:/i.test(raw) || raw.startsWith('//')) continue;
+    try { el.setAttribute(attr, new URL(raw, fileHref).href); } catch { /* leave it as written */ }
+  }
+  for (const a of root.querySelectorAll('a[href]')) {
+    if ((a.getAttribute('href') || '').startsWith('#')) continue;
+    a.target = '_blank';
+    a.rel = 'noopener';
+  }
+}
+
+// Inside a rendered file, a link to another text file in the run opens it
+// here, and a link to a picture opens it in Orc's picture viewer. Any other
+// link opens in a new tab, as its target says.
+function wireMarkdownLinks(article, dialog, { from, onOpen, onClose }) {
+  article.addEventListener('click', event => {
+    const link = event.target?.closest?.('a[href]');
+    if (!link || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const href = link.getAttribute('href') || '';
+    if (href.startsWith('#')) return;
+    const rel = runFilePath(href);
+    if (!rel) return;
+    if (PICTURE_EXT.test(rel)) {
+      event.preventDefault();
+      const name = rel.split('/').pop();
+      dialog._orcClose?.();
+      window.postMessage({ type: 'orc-lightbox', items: [{ src: link.href, alt: link.textContent.trim() || name, label: name, set: -1 }], i: 0 }, location.origin);
+      return;
+    }
+    if (!isTextRunFile(href)) return;
+    event.preventDefault();
+    openTextFileStage({ url: link.href, path: rel, from, onOpen, onClose });
+  });
+}
+
+function showMarkdown(dialog, pre, text, fileHref, wiring) {
+  const article = document.createElement('article');
+  article.className = 'text-stage-md md';
+  article.tabIndex = 0;
+  article.innerHTML = markdownHtml(stripFrontMatter(text));
+  resolveBeside(article, fileHref);
+  wireMarkdownLinks(article, dialog, wiring);
+  pre.hidden = true;
+  pre.after(article);
+  dialog.dataset.format = 'markdown';
+  article.scrollTop = 0;
+  article.focus({ preventScroll: true });
 }
 
 function setCopyEnabled(button, enabled) {
@@ -228,6 +296,9 @@ export function openTextFileStage({
       pre.textContent = text;
       pre.scrollTop = 0;
       pre.scrollLeft = 0;
+      if (MARKDOWN_EXT.test(relPath) && canRenderMarkdown()) {
+        showMarkdown(dialog, pre, text, new URL(url, location.href).href, { from, onOpen, onClose });
+      }
     })
     .catch(error => {
       if (controller.signal.aborted || error?.name === 'AbortError' || !dialog.isConnected) return;

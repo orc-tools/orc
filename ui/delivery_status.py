@@ -14,6 +14,7 @@ from urllib.request import Request, urlopen
 
 import integrations
 from linked_pr import can_link, github_repo, linked_pr_url, query_open_pr, record_branch_pr
+import project_settings
 
 SHA = re.compile(r"[0-9a-fA-F]{7,64}")
 REFRESH_SECONDS = 60
@@ -54,6 +55,9 @@ RUNTIME_COMMIT = (RUNTIME_ROOT.name if RUNTIME_ROOT.parent.name == "releases"
 
 
 def run(args, cwd, timeout=8):
+    from github_provider import enabled
+    if args[0] == "gh" and not enabled():
+        return None
     env = dict(os.environ, GH_PROMPT_DISABLED="1", GIT_TERMINAL_PROMPT="0")
     for key in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
                 "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"):
@@ -75,17 +79,8 @@ def git(repo, *args):
 
 
 def api(repo, endpoint):
-    integrations.note("run-prs")
-    result = run(["gh", "api", endpoint], repo)
-    if result is None:
-        return None
-    if result.returncode != 0:
-        integrations.github_refused(result.stderr or result.stdout)
-        return None
-    try:
-        return json.loads(result.stdout)
-    except ValueError:
-        return None
+    from github_provider import component
+    return component("deployments").read(repo, endpoint, run)
 
 
 def web_url(value):
@@ -154,10 +149,46 @@ def deployment_status(repo, slug, deployment_id, now):
     return statuses[0]
 
 
-def deployments(repo, slug, now=None):
+_PROD_ENV_RE = re.compile(r"^production(?:$|\s*[-–—:])", re.I)
+
+
+def _production_priority(environment, repo_name=None, deploy_environment=None, *, production_flag=False):
+    """Rank a GitHub deployment environment for primary production selection.
+
+    0 = explicit project setting match (exclusive when configured)
+    1 = exact "Production"
+    2 = "Production – <repo>" (matches the repository's own name)
+    3 = any other production deployment
+    None = not a production deployment (e.g. a branch preview)
+    """
+    env = environment.strip()
+    if deploy_environment:
+        return 0 if env.casefold() == deploy_environment.strip().casefold() else None
+    if env.casefold() == "production":
+        return 1
+    if repo_name and re.fullmatch(r"production\s*(?:[-–—:]\s*|\s+)" + re.escape(repo_name), env, re.I):
+        return 2
+    if production_flag or _PROD_ENV_RE.match(env):
+        return 3
+    return None
+
+
+def deployments(repo, slug, now=None, *, deploy_environment=None):
     """Newest successful deployment per environment; failed builds keep the last live one."""
     now = time.monotonic() if now is None else now
     rows = deployment_rows(repo, slug, now)
+    repo_name = slug.rsplit("/", 1)[-1] if isinstance(slug, str) and "/" in slug else None
+    pinned_env = deploy_environment.strip() if isinstance(deploy_environment, str) and deploy_environment.strip() else None
+    if pinned_env:
+        accepted = frozenset({0})
+    else:
+        has_preferred = any(
+            isinstance(row, dict) and isinstance(row.get("environment"), str)
+            and _production_priority(row["environment"], repo_name, None,
+                                     production_flag=row.get("production_environment") is True) in (1, 2)
+            for row in rows
+        )
+        accepted = frozenset({1, 2}) if has_preferred else frozenset({3})
     live, seen = [], set()
     for row in rows:
         if not isinstance(row, dict) or not isinstance(row.get("id"), int):
@@ -165,7 +196,12 @@ def deployments(repo, slug, now=None):
         environment = row.get("environment")
         if not isinstance(environment, str):
             continue
-        production = row.get("production_environment") is True or bool(re.match(r"^production(?:$|\s*[-–:])", environment, re.I))
+        raw_flag = row.get("production_environment") is True
+        prio = _production_priority(environment, repo_name, pinned_env, production_flag=raw_flag)
+        raw_prod = prio is not None or raw_flag or bool(_PROD_ENV_RE.match(environment.strip()))
+        if raw_prod and prio not in accepted:
+            continue
+        production = prio in accepted
         key = (environment, None if production else row.get("ref"))
         if key in seen:
             continue
@@ -183,8 +219,12 @@ def deployments(repo, slug, now=None):
             continue
         seen.add(key)
         live.append({"commit": sha, "url": web_url(status.get("environment_url")),
-                     "label": environment, "production": production, "ref": row.get("ref")})
-    return sorted(live, key=lambda row: not row["production"])
+                     "label": environment, "production": production, "ref": row.get("ref"),
+                     "_priority": prio if production else 99})
+    live.sort(key=lambda row: (not row["production"], row["_priority"]))
+    for row in live:
+        row.pop("_priority", None)
+    return live
 
 
 def ancestors(repo, *refs):
@@ -239,7 +279,64 @@ def branch_pr(repo, meta, slug):
         return None
 
 
-def observe(repo, entries, runtime_commit=None, github=True):
+def _normalize_extra_deployments(raw):
+    """Validate optional plugin-contributed deployment observations."""
+    if not raw:
+        return [], None
+    items = raw if isinstance(raw, list) else [raw]
+    rows = []
+    extra_live_url = None
+    for item in items:
+        if isinstance(item, dict):
+            if extra_live_url is None:
+                extra_live_url = web_url(item.get("liveUrl"))
+            entries = item.get("deployments")
+        elif isinstance(item, list):
+            entries = item
+        else:
+            continue
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            commit = entry.get("commit")
+            url = web_url(entry.get("url"))
+            label = entry.get("label")
+            if (not isinstance(commit, str) or not SHA.fullmatch(commit) or not url
+                    or not isinstance(label, str)):
+                continue
+            label = label.strip()
+            if not label or len(label) > 80 or any(ord(c) < 32 for c in label):
+                continue
+            ref = entry.get("ref")
+            ref_clean = ref.strip() if isinstance(ref, str) and ref.strip() else None
+            rows.append({
+                "commit": commit,
+                "url": url,
+                "label": label,
+                "production": bool(entry.get("production")),
+                "ref": ref_clean,
+                "verified": entry.get("verified") is True,
+            })
+    return rows, extra_live_url
+
+
+def _merge_deployments(extra_rows, gh_rows):
+    merged = []
+    seen = set()
+    for row in (*extra_rows, *gh_rows):
+        key = (bool(row.get("production")), str(row.get("commit", "")).lower(),
+               None if row.get("production") else row.get("ref"))
+        if key in seen:
+            continue
+        seen.add(key)
+        merged.append(row)
+    merged.sort(key=lambda row: not row["production"])
+    return merged
+
+
+def observe(repo, entries, runtime_commit=None, github=True, *, live_url=None, deploy_environment=None, extra_deployments=None):
     """Each run's delivery state from git, and from GitHub (its deployments
     and the open PR on its branch) unless `github` is False: the GitHub switch
     on Settings' Integrations page. Pushed and the commit link are git's."""
@@ -250,8 +347,29 @@ def observe(repo, entries, runtime_commit=None, github=True):
     upstream = ancestors(repo, "--remotes")
     running = ancestors(repo, runtime_commit) if runtime_commit else set()
     slug = github_repo(git(repo, "remote", "get-url", "origin"))
-    deployed = deployments(repo, slug) if github and slug and not runtime_commit else []
+    extra_rows, extra_live_url = ([], None)
+    if extra_deployments is not None and not runtime_commit:
+        try:
+            extra_rows, extra_live_url = _normalize_extra_deployments(extra_deployments(repo, slug))
+        except Exception:
+            extra_rows, extra_live_url = ([], None)
+    configured_live_url = web_url(live_url) or extra_live_url
+    gh_deployed = (deployments(repo, slug, deploy_environment=deploy_environment)
+                   if github and slug and not runtime_commit else [])
+    deployed = _merge_deployments(extra_rows, gh_deployed)
+    has_prod_deployments = any(row["production"] for row in deployed)
     deployment_heads = [(row, ancestors(repo, row["commit"])) for row in deployed]
+    deployed_ancestors = set()
+    if configured_live_url and not has_prod_deployments and not runtime_commit:
+        deployed_shas = []
+        for _rid, meta, _rdir in entries:
+            rec = meta.get("deploy") if isinstance(meta.get("deploy"), dict) else None
+            if rec and rec.get("state") == "deployed":
+                sha = full_sha(repo, meta.get("mergeCommit") or rec.get("commit"))
+                if sha:
+                    deployed_shas.append(sha)
+        if deployed_shas:
+            deployed_ancestors = ancestors(repo, *deployed_shas)
     online = {}
     result = {}
     for run_id, meta, run_dir in entries:
@@ -259,21 +377,32 @@ def observe(repo, entries, runtime_commit=None, github=True):
         if not head:
             continue
         state = {"pushed": head in upstream}
+        deploy_rec = meta.get("deploy") if isinstance(meta.get("deploy"), dict) else None
+        deploy_state = deploy_rec.get("state") if deploy_rec else None
+        deploy_blocks_live = deploy_state in ("queued", "running", "failed")
         if head in running:
             state["live"] = {"commit": runtime_commit, "label": "Running Orc app", "url": None}
-        else:
+        elif not deploy_blocks_live:
             merged = meta.get("status") in ("merged", "merged-to-parent")
             for row, contains in deployment_heads:
                 if head in contains and (row["production"] or not merged and
                                          (row["ref"] == meta.get("branch") or row["ref"] == row["commit"])):
-                    url = row["url"]
-                    if url not in online:
-                        online[url] = deployment_online(url)
-                    if not online[url]:
-                        continue
-                    state["live"] = {key: row[key] for key in ("commit", "url", "label")}
+                    url = configured_live_url if (row["production"] and configured_live_url) else row["url"]
+                    if not row.get("verified"):
+                        if url not in online:
+                            online[url] = deployment_online(url)
+                        if not online[url]:
+                            continue
+                    state["live"] = {"commit": row["commit"], "url": url, "label": row["label"]}
                     state["pushed"] = True
                     break
+            if ("live" not in state and merged and configured_live_url
+                    and not has_prod_deployments and head in deployed_ancestors):
+                if configured_live_url not in online:
+                    online[configured_live_url] = deployment_online(configured_live_url)
+                if online[configured_live_url]:
+                    state["live"] = {"commit": head, "url": configured_live_url, "label": "Production"}
+                    state["pushed"] = True
         # An unpushed head would be a 404 on GitHub.
         if state["pushed"] and slug:
             state["commitUrl"] = f"https://github.com/{slug}/commit/{head}"
@@ -293,7 +422,7 @@ def observe(repo, entries, runtime_commit=None, github=True):
     return result
 
 
-def attach(runs, runs_dir, orc_repo, owns_native_app, row_versions=None, github=True, partial=False):
+def attach(runs, runs_dir, orc_repo, owns_native_app, row_versions=None, github=True, partial=False, config_dir=None, extra_deployments=None):
     """Write each run's last known delivery state into its row, and start a
     background recheck of any repository whose answer is stale. With `github`
     False (the GitHub switch on Settings' Integrations page) the recheck reads
@@ -324,11 +453,12 @@ def attach(runs, runs_dir, orc_repo, owns_native_app, row_versions=None, github=
                 if ver is not None:
                     sig_updates[rid] = (ver, None, None)
                 continue
+            deploy_rec = meta.get("deploy") if isinstance(meta.get("deploy"), dict) else None
             sig_entry = (
                 rid, str(meta.get("branch", "")), str(meta.get("mergeCommit", "")),
                 str(meta.get("status", "")), str(build_base(meta) or ""),
                 str(meta.get("sessionIdleAt", "")) if meta.get("sessionIdleAt") and linked_pr_url(meta) else "",
-            )
+            ) + ((str(deploy_rec.get("state", "")), str(deploy_rec.get("commit", ""))) if deploy_rec else ())
             if ver is not None:
                 sig_updates[rid] = (ver, repo_raw, sig_entry)
         if repo_raw not in resolved:
@@ -362,6 +492,8 @@ def attach(runs, runs_dir, orc_repo, owns_native_app, row_versions=None, github=
     for repo in sorted(groups, key=lambda item: latest[item], reverse=True):
         entries = groups[repo]
         runtime = RUNTIME_COMMIT if orc_root is not None and repo == orc_root else None
+        proj = project_settings.entry(repo, config_dir)
+        settings_key = (project_settings.live_url(proj), project_settings.deploy_environment(proj))
         key = (repo, runtime)
         sig_by_rid = {rid: sig_entry for rid, _, _, sig_entry in entries}
         if partial:
@@ -371,15 +503,17 @@ def attach(runs, runs_dir, orc_repo, owns_native_app, row_versions=None, github=
                 cached_by_rid = cached.get("sig_by_rid")
                 if cached_by_rid is None:
                     cached_by_rid = {entry[0]: entry for entry in (cached.get("signature") or ())}
-                exact = all(cached_by_rid.get(rid) == sig_entry for rid, sig_entry in sig_by_rid.items())
+                settings_match = cached.get("settings", ("", "")) == settings_key
+                exact = settings_match and all(cached_by_rid.get(rid) == sig_entry for rid, sig_entry in sig_by_rid.items())
                 fresh = exact and now - cached["at"] < REFRESH_SECONDS
                 result = cached["result"] if now - cached["at"] < 2 * REFRESH_SECONDS else {}
                 if not fresh and not cached["pending"]:
                     cached["pending"] = True
+                    cached["pendingSettings"] = settings_key
                     submit_args = (
                         refresh, key,
                         [(rid, dict(meta), run_dir) for rid, meta, run_dir, _ in entries],
-                        tuple(sorted(sig_by_rid.values())), github, True, sig_by_rid,
+                        tuple(sorted(sig_by_rid.values())), github, True, sig_by_rid, extra_deployments,
                     )
             if submit_args is not None:
                 POOL.submit(*submit_args)
@@ -408,19 +542,21 @@ def attach(runs, runs_dir, orc_repo, owns_native_app, row_versions=None, github=
         submit_args = None
         with LOCK:
             cached = CACHE.setdefault(key, {"at": 0, "signature": None, "sig_by_rid": {}, "result": {}, "pending": False})
-            exact = cached["signature"] == signature
+            settings_match = cached.get("settings", ("", "")) == settings_key
+            exact = settings_match and cached["signature"] == signature
             fresh = exact and now - cached["at"] < REFRESH_SECONDS
             # A repository refresh must not blink every badge or hide unrelated runs.
             same_runs = None if exact else (set(cached["signature"] or ()) & set(signature))
             result = cached["result"] if now - cached["at"] < 2 * REFRESH_SECONDS else {}
             if not fresh and not cached["pending"]:
                 cached["pending"] = True
+                cached["pendingSettings"] = settings_key
                 # The refresh outlives this scan, whose rows the caller goes
                 # on to write into, so it reads copies taken here.
                 submit_args = (
                     refresh, key,
                     [(rid, dict(meta), run_dir) for rid, meta, run_dir, _ in entries],
-                    signature, github,
+                    signature, github, False, None, extra_deployments,
                 )
         if submit_args is not None:
             POOL.submit(*submit_args)
@@ -445,10 +581,14 @@ def attach(runs, runs_dir, orc_repo, owns_native_app, row_versions=None, github=
                 by_id[entry[0]]["meta"]["deliveryStatus"] = {**result[entry[0]], "checking": True}
 
 
-def refresh(key, entries, signature, github=True, partial=False, sig_by_rid=None):
+def refresh(key, entries, signature, github=True, partial=False, sig_by_rid=None, extra_deployments=None):
     global _CACHE_GEN
+    with LOCK:
+        pending_entry = CACHE.get(key)
+        settings_key = pending_entry.get("pendingSettings", ("", "")) if isinstance(pending_entry, dict) else ("", "")
+    live_url, deploy_env = settings_key if isinstance(settings_key, tuple) and len(settings_key) == 2 else ("", "")
     try:
-        result = observe(key[0], entries, key[1], github)
+        result = observe(key[0], entries, key[1], github, live_url=live_url, deploy_environment=deploy_env, extra_deployments=extra_deployments)
     except Exception:
         result = {}
     with LOCK:
@@ -477,6 +617,7 @@ def refresh(key, entries, signature, github=True, partial=False, sig_by_rid=None
                 at=time.monotonic(),
                 signature=tuple(sorted(merged_sig_by_rid.values())),
                 sig_by_rid=merged_sig_by_rid,
+                settings=settings_key,
                 result=merged_result,
                 pending=False,
             )
@@ -486,7 +627,51 @@ def refresh(key, entries, signature, github=True, partial=False, sig_by_rid=None
                 at=time.monotonic(),
                 signature=signature,
                 sig_by_rid=next_by_rid,
+                settings=settings_key,
                 result=result,
                 pending=False,
             )
             _CACHE_GEN += 1
+
+
+def archived_description(run_dir, number):
+    archive = run_dir / ".deliveries"
+    folder = archive / f"round-{number}"
+    body = folder / "pr-body.md"
+    try:
+        if any(path.is_symlink() for path in (run_dir, archive, folder, body)) or not body.is_file():
+            return ""
+        return body.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):
+        return ""
+
+
+def earlier_deliveries(run_dir, meta, slug, lookup=None):
+    """Only an explicit round lookup contacts GitHub. The client supplies no repo or SHA."""
+    repo = meta.get("mainRepoPath") or meta.get("repoPath")
+    rows = {}
+    history = meta.get("deliveryHistory")
+    for index, entry in enumerate(history if isinstance(history, list) else [], 1):
+        if not isinstance(entry, dict):
+            continue
+        number = entry.get("round")
+        if type(number) is not int or number < 1:
+            number = index
+        if lookup is not None and number != lookup:
+            continue
+        sha = full_sha(repo, entry.get("mergeCommit")) if slug and not web_url(entry.get("prUrl")) else None
+        if lookup is None:
+            rows[number] = {"description": archived_description(run_dir, number), "canFind": bool(sha)}
+            continue
+        if not sha:
+            return {"error": "This round has no commit to look up on GitHub."}
+        pulls = api(repo, f"repos/{slug}/commits/{sha}/pulls?per_page=100")
+        if not isinstance(pulls, list):
+            return {"error": "GitHub lookup failed. Try again."}
+        matches = {pr["number"] for pr in pulls if isinstance(pr, dict)
+                   and pr.get("merged_at") and pr.get("merge_commit_sha") == sha
+                   and type(pr.get("number")) is int and pr["number"] > 0}
+        if len(matches) == 1 and len(pulls) < 100:
+            return {"url": f"https://github.com/{slug}/pull/{matches.pop()}"}
+        return {"error": "No unique merged PR found for this commit."}
+    return rows if lookup is None else {"error": "This round is unavailable."}

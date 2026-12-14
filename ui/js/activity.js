@@ -11,10 +11,11 @@ import { appPluginsSettled, beforePluginRoute, hidePluginViews, isPluginOverlayR
 import './fast-toggle.js';
 import { fitLaunchBar } from './launch-bar-fit.js';
 import './permission-toggle.js';
-import './evals-toggle.js';
 import { EVALS_REPORT, evalsPanelHtml } from './evals-state.js';
+import { designPanelHtml, designSummaryLine } from './design-state.js';
 import './cloud-toggle.js';
 import { launchModels, mountLaunchSelection, projectCloudAvailability } from './launch-selection.js';
+import { bindReproduce, stageReportFiles } from './reproduce.js';
 import { bindPromptComposer, composerText, promptComposerHtml } from './prompt-composer.js';
 import { iconButtonTooltip } from './control-tooltip.js';
 import { bindChatSkills } from './chat-skills-state.js';
@@ -29,7 +30,7 @@ import { parentAgent } from './control.js';
 import { $, CHAT_KEY, afterFirstPaint, announce, esc, focusRunDestination, gateNoun, isOrcApp, isQuestionRun, markFirstPaintReady, mergeWrappingUpUntil, queueBuildsOnlyOf, runningLabel, reviewsForRun, runById, runs, sessionActivity, setFocusRunDestination, setPowerMode, setQueueBuildsOnly, setRuns, showsMergedTerminalLabel, carrySoundState, soundKindForStates, soundStateOf, statusActivity, toast, CONTROL_KEY } from './core.js';
 import { activateSidebarRun, focusControl, releaseOpenRunRow, renderList, syncPriorityRuns, syncSettledRuns } from './filters.js';
 import { noteSidebarEvent, pruneSidebarEvents } from './sidebar-edge-cue.js';
-import { ncAgents, ncLaunchBackend, ncLaunchUnavailableReason, offersPermissionSwitch, permissionPreference } from './launch-options.js';
+import { ncAgents, ncLaunchBackend, ncLaunchUnavailableReason, offersPermissionSwitch, PERSISTENT_TIME_LIMITS, permissionPreference, timeLimitName } from './launch-options.js';
 import { quietNow } from './quiet.js';
 import { playSound, setEventSounds } from './sound.js';
 import { holdSentAnswers } from './answer-mode-state.js';
@@ -37,7 +38,7 @@ import { holdPostedReviews } from './pr-review-state.js';
 import { planOf } from './run-presentation.js';
 import { modelIsHidden } from './model-catalog.js';
 import { holdManualSteps, noteFollowUpStarted } from './manual-steps-state.js';
-import { holdPlanStarts } from './plan-starts.js';
+import { holdPlanRevisions, holdPlanStarts } from './plan-starts.js';
 import { launchAttempts } from './launch-attempts.js';
 import { mountPlanBuilds } from './plan-builds.js';
 import { composeTicketPrompt } from './tickets.js';
@@ -166,7 +167,10 @@ let ncRepeat = null;
 let ncHandedBack = null;
 // What this window changed and the host has not listed yet stays shown over
 // each run list it sends: answers sent, manual steps ticked, Start work.
-const holdLocalChanges = list => holdPostedReviews(holdPlanStarts(holdManualSteps(holdSentAnswers(list))));
+function holdLocalChanges(list) {
+  const plans = holdPlanRevisions(holdManualSteps(holdSentAnswers(list)));
+  return holdPostedReviews(holdPlanStarts(plans));
+}
 launchAttempts.subscribe((attempt, kind) => {
   if (kind === 'accepted' || kind === 'settled') {
     setRuns(launchAttempts.withPendingRuns(runs));
@@ -310,37 +314,42 @@ function ncActiveTypedStartMode() {
   return ncTypedStartMode($('nc-prompt')?.value || '');
 }
 
-// The Plan button's menu: Plan first, or Build now, which skips the plan and
-// stops at Ship like a typed /orc:run. Each browser remembers the choice, as it
-// does Ship when done's. The page keeps its own copy, so a browser that will not
-// store it still honours the pick, and a pick in another tab arrives through
-// the storage event that relabels the button (buildNewConversation).
+// A browser without storage still keeps its selection for this page.
 const NC_START_CHOICE_KEY = 'orcComposerStart';
-let ncBuildNow = null;
-function ncBuildNowChosen() {
-  if (ncBuildNow === null) {
-    try { ncBuildNow = localStorage.getItem(NC_START_CHOICE_KEY) === 'build'; } catch (_) { ncBuildNow = false; }
+let ncChoice = null;
+function ncStartChoice() {
+  // Evals belongs to the draft. Leaving it restores the saved start choice.
+  if (ncSelection?.evals) return 'evals';
+  if (ncChoice === null) {
+    try { ncChoice = localStorage.getItem(NC_START_CHOICE_KEY); } catch (_) {}
+    ncChoice = ncValidChoice(ncChoice);
   }
-  return ncBuildNow;
+  return ncChoice;
 }
-function ncSaveStartChoice(build) {
-  ncBuildNow = build;
-  try { localStorage.setItem(NC_START_CHOICE_KEY, build ? 'build' : 'plan'); } catch (_) {}
+function ncValidChoice(key) {
+  return key !== 'evals' && NC_START_CHOICES.some(choice => choice.key === key) ? key : 'plan';
 }
-function ncApplyStartChoice(build, { focusPrompt = false } = {}) {
-  ncSaveStartChoice(build);
-  ncSyncIntent();
-  const message = !build ? 'Plan first: Enter writes a plan.'
+function ncSaveStartChoice(key) {
+  ncChoice = ncValidChoice(key);
+  try { localStorage.setItem(NC_START_CHOICE_KEY, ncChoice); } catch (_) {}
+}
+function ncApplyStartChoice(key, { focusPrompt = false } = {}) {
+  if (key === 'evals') {
+    ncSelection.setEvals(true);
+    return;
+  }
+  ncSaveStartChoice(key);
+  if (ncSelection.evals) ncSelection.setEvals(false);
+  else ncSyncIntent();
+  const message = key === 'design' ? 'Design: Enter starts a visual plan.'
+    : key === 'plan' ? 'Plan first: Enter writes a plan.'
     : ncAutoMergeOn() ? 'Build & ship: Enter skips the plan and ships when done.'
     : 'Build now: Enter skips the plan and stops at Ship.';
   announce(message);
   if (focusPrompt) requestAnimationFrame(() => $('nc-prompt')?.focus());
 }
 
-// What the draft and the composer's other controls make Start launch, or null
-// when the Plan button's menu decides. A meeting makes its flashcard straight
-// away and never writes a plan, and an Evals fan-out builds its candidates. A fork or a follow-up's Start run is a request like any other,
-// so the menu decides it.
+// A meeting, linked plan or typed command can override the start menu.
 function ncForcedStartMode() {
   // Linked feedback is a report like a ticket: it plans first, as usual.
   if (promptMeeting() || (promptPlanContext() && promptPlanContext().kind !== 'feedback')) return 'orc';
@@ -349,19 +358,18 @@ function ncForcedStartMode() {
   // Typed /orc:plan, /orc:plan-session, and /orc:review send 'orc-plan' so
   // newConvInput drops build-only flags while typed_review_entry() promotes
   // the exact server mode.
-  if (typed) return 'orc-plan';
-  return ncSelection?.evals ? 'orc' : null;
+  return typed ? 'orc-plan' : null;
 }
-// Ship when done, beside Build now, says what Enter does too: its room goes
-// back to the start bar, where its name needs it. Turning it off brings the
-// menu back, so Plan first is a click away.
-const ncStartChoiceDecides = () => !ncForcedStartMode() && !ncAutoMergeOn();
+// Ship when done only changes what Build now does once it reaches Ship, so the
+// menu stays while it is on: Plan first and Design are still a click away, and
+// picking one hides Ship when done until Build now is picked again.
+const ncStartChoiceDecides = () => !ncForcedStartMode();
 
 // What Start and Enter launch. A new request gets a plan run
 // (skills/orc-plan/SKILL.md), which writes a short plan and stops, unless the
-// menu says Build now.
+// menu says Build now or Evals.
 function ncStartMode() {
-  return ncForcedStartMode() || (ncBuildNowChosen() ? 'orc' : 'orc-plan');
+  return ncForcedStartMode() || (['build', 'evals'].includes(ncStartChoice()) ? 'orc' : 'orc-plan');
 }
 
 // What the primary button is called and what pressing it does. The label is
@@ -369,6 +377,7 @@ function ncStartMode() {
 // states the concrete outcome on both desktop and touch screens.
 const NC_START_INTENTS = {
   plan: { label: 'Plan', verb: 'plan', line: 'nothing builds until you start it' },
+  design: { label: 'Design', verb: 'design', line: 'compare mockups, then plan' },
   planSession: { label: 'Plan', verb: 'plan', line: 'asks questions first' },
   build: { label: 'Build', verb: 'build', line: 'skips the plan, stops at Ship for you' },
   autoMerge: { label: 'Build & ship', verb: 'build and ship', line: 'skips the plan and ships when done' },
@@ -381,6 +390,8 @@ const NC_START_INTENTS = {
 const NC_START_CHOICES = [
   { key: 'plan', name: 'Plan first', line: 'Nothing builds until you start it' },
   { key: 'build', name: 'Build now', line: 'Skips the plan, stops at Ship' },
+  { key: 'design', name: 'Design', line: 'Compare mockups, then plan' },
+  { key: 'evals', name: 'Evals', line: 'Build and compare candidates' },
 ];
 // Names what ncStartMode() launches. Evals wins over Auto merge, as it does
 // when the run starts.
@@ -391,7 +402,7 @@ function ncStartIntent() {
   if (typed === 'orc-plan-session') return NC_START_INTENTS.planSession;
   if (typed === 'orc-plan') return NC_START_INTENTS.plan;
   if (typed === 'orc-review') return NC_START_INTENTS.review;
-  if (ncStartMode() === 'orc-plan') return NC_START_INTENTS.plan;
+  if (ncStartMode() === 'orc-plan') return NC_START_INTENTS[ncStartChoice()];
   if (ncSelection?.evals) return NC_START_INTENTS.evals;
   return ncAutoMergeOn() ? NC_START_INTENTS.autoMerge : NC_START_INTENTS.build;
 }
@@ -577,7 +588,7 @@ function ncAgentSetupHref() {
 }
 function ncOpenAgentSetup() {
   const promptEl = $('nc-prompt');
-  if (promptEl) ncSaveDraft(promptEl.value, window.orcTextareaAttachments?.(promptEl) || []);
+  if (promptEl && !promptEl.hasAttribute('data-private-report')) ncSaveDraft(promptEl.value, window.orcTextareaAttachments?.(promptEl) || []);
   location.hash = ncAgentSetupHref();
 }
 // Renders the header from whatever /api/runs + /api/config last returned —
@@ -604,12 +615,36 @@ document.addEventListener('orc:project-added', async event => {
 // later from elsewhere does not launch it. The dialog's close event comes
 // after orc:project-added, which has already taken the hold.
 $('add-project-dialog')?.addEventListener('close', () => { ncHeldForProject = null; });
+const projectComposerExtensions = new Map();
+
+function mountProjectComposer(extension, root) {
+  extension.mount?.dispose?.();
+  extension.mount = extension.render({
+    tray: root.querySelector('.nc-tray'),
+    panels: root.querySelector('.nc-plugin-panels'),
+    currentProject: ncCurrentProject,
+    projectName: ncProjectName,
+  });
+  extension.mount?.update?.(ncCurrentProject());
+}
+
+export function extendProjectComposer(render) {
+  const extension = { render, mount: null };
+  projectComposerExtensions.set(render, extension);
+  const root = $('new-view');
+  if (root?.querySelector('.nc-tray')) mountProjectComposer(extension, root);
+  return () => {
+    extension.mount?.dispose?.();
+    projectComposerExtensions.delete(render);
+  };
+}
 function ncRenderHeader(project = $('nc-project')?.value || '', { settled = ncAvailabilityKnown } = {}) {
   const name = $('nc-project-name');
   if (!name) return;
   // Before /api/config answers, no project only means the list hasn't loaded;
   // the heading stays hidden until it has a name to ask about.
   if (!project && !settled) return;
+  for (const { mount } of projectComposerExtensions.values()) mount?.update?.(project);
   const adding = !project && ncNoProjects();
   name.textContent = project ? ncProjectName(project) : adding ? 'Add a project' : 'No project';
   $('nc-switch-project').title = adding ? 'Add project' : 'Switch project';
@@ -618,6 +653,8 @@ function ncRenderHeader(project = $('nc-project')?.value || '', { settled = ncAv
   $('nc-title').classList.toggle('unplaced', !project);
   // Evals and Ship when done need a repository, so No project hides them.
   $('new-view')?.toggleAttribute('data-no-project', !project);
+  $('nc-start').querySelector('[data-start-choice="evals"]').hidden = !project;
+  if (!project && ncSelection?.evals) ncSelection.setEvals(false);
 }
 
 function buildNewConversation(view, presetAgent) {
@@ -636,6 +673,9 @@ function buildNewConversation(view, presetAgent) {
               <div class="newconv-field nc-startbar-effort">
                 <orc-effort-slider id="nc-effort"></orc-effort-slider>
               </div>
+              <div class="newconv-field nc-startbar-time-limit" hidden>
+                <orc-menu id="nc-time-limit" class="nc-time-limit" label="Time limit" size="compact" no-chevron><svg slot="trigger" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="9" r="5.5"/><path d="M8 6v3l2 1.5M6 1.5h4"/></svg><span slot="trigger" class="nc-time-limit-label"></span>${PERSISTENT_TIME_LIMITS.map(hours => `<button type="button" role="menuitemradio" aria-checked="false" data-time-limit="${hours}">${timeLimitName(hours)}</button>`).join('')}</orc-menu>
+              </div>
               <div class="newconv-field nc-startbar-fast">
                 <orc-fast-toggle id="nc-fast" named></orc-fast-toggle>
               </div>
@@ -643,9 +683,6 @@ function buildNewConversation(view, presetAgent) {
                 <orc-permission-toggle id="nc-permission"></orc-permission-toggle>
               </div>
               <div class="newconv-field nc-startbar-auto-merge" hidden></div>
-              <div class="newconv-field nc-startbar-evals">
-                <orc-evals-toggle id="nc-evals"></orc-evals-toggle>
-              </div>
               <div class="newconv-field nc-startbar-cloud">
                 <orc-cloud-toggle id="nc-cloud"></orc-cloud-toggle>
               </div>
@@ -670,13 +707,16 @@ function buildNewConversation(view, presetAgent) {
           <span id="nc-newline-hint" class="nc-newline-hint">Shift+Enter for a new line</span>
         </div>
       </div>
+      <div class="nc-plugin-panels"></div>
       <section id="nc-verify" class="nc-verify-card" aria-labelledby="nc-verify-title" hidden></section>
       ${evalsPanelHtml}
+      ${designPanelHtml}
     </div>
     </div>
     <div class="nc-project-state" hidden>
       <orc-select id="nc-project" label="Project" searchable></orc-select>
     </div>`;
+  for (const extension of projectComposerExtensions.values()) mountProjectComposer(extension, view);
   // The palette owns the switch: it already has the search field, the query
   // ranking, arrow navigation and Enter-to-activate this needs. The select
   // stays as the value every other reader here (composer,
@@ -779,11 +819,11 @@ function buildNewConversation(view, presetAgent) {
   // A pick in another tab changes what Enter starts here too.
   window.addEventListener('storage', event => {
     if (event.key !== NC_START_CHOICE_KEY) return;
-    ncBuildNow = event.newValue === 'build';
+    ncChoice = ncValidChoice(event.newValue);
     ncSyncIntent();
   });
   start.querySelectorAll('[data-start-choice]').forEach(item => item.addEventListener('click', () => {
-    ncApplyStartChoice(item.dataset.startChoice === 'build', { focusPrompt: true });
+    ncApplyStartChoice(item.dataset.startChoice, { focusPrompt: true });
   }));
   const attachInput = $('nc-attach-input');
   $('nc-attach').addEventListener('click', () => attachInput.click());
@@ -805,6 +845,7 @@ function buildNewConversation(view, presetAgent) {
   });
   $('nc-model').addEventListener('change', () => ncSkillInvocation.refresh());
   bindPromptComposer(prompt);
+  bindReproduce(prompt, start, ncCurrentProject);
   bindDictation(prompt, { owner: ncCurrentProject, changed: () => ncSyncComposer?.() });
   mountPromptTickets(prompt, {
     changed: () => ncSyncComposer?.(),
@@ -846,7 +887,8 @@ function buildNewConversation(view, presetAgent) {
     // Connect an agent and Add a project both work with or without a prompt.
     if (!launchable || ncNeedsProject()) send.disabled = ncBusy;
     // Every change to the prompt, typed or programmatic, passes through here.
-    ncSaveDraft(prompt.value, window.orcTextareaAttachments?.(prompt) || []);
+    if (prompt.hasAttribute('data-private-report')) ncSaveDraft('');
+    else ncSaveDraft(prompt.value, window.orcTextareaAttachments?.(prompt) || []);
     // What Enter does follows the draft: a typed /orc:run builds.
     ncSyncIntent();
   };
@@ -1000,7 +1042,7 @@ function ncApplyProjects(projects, { provisional = false } = {}) {
   // repository, not as the resting state.
   sel.innerHTML = projects.map(p => {
     const selected = p.path === target ? ' selected' : '';
-    return `<option value="${p.path}"${selected}>${ncProjectName(p.path)}</option>`;
+    return `<option value="${esc(p.path)}"${selected}>${esc(ncProjectName(p.path))}</option>`;
   }).join('') + `<option value=""${target ? '' : ' selected'}>No project</option>`;
   sel.syncCustomSelect?.();
   sel.setCustomSelectStatus?.(projects.length ? '' : 'No projects available');
@@ -1208,16 +1250,21 @@ function ncSyncIntent() {
   // so ncAutoMergeOn() sees the current mode.
   document.querySelector('.nc-startbar-auto-merge')?.toggleAttribute('data-plans', ncStartMode() !== 'orc');
   const intent = ncStartIntent();
-  // While Start writes a plan, the model picker names the preset's planner.
+  ncSelection?.setDesign?.(intent === NC_START_INTENTS.design);
+  // While Start plans or designs, the model picker names the preset route that runs first.
   const picker = $('nc-model');
-  if (picker) picker.plans = intent === NC_START_INTENTS.plan;
+  if (picker) {
+    picker.planMode = intent === NC_START_INTENTS.design ? 'design'
+      : intent === NC_START_INTENTS.plan ? 'plan'
+      : '';
+  }
   set(send, 'variant', 'primary');
   const launchable = ncLaunchable();
   const needsProject = ncNeedsProject();
   const label = !launchable ? 'Connect an agent' : needsProject ? 'Add a project' : intent.label;
   if (send.textContent !== label) send.textContent = label;
   // The menu arrow shows only while the choice decides what Enter does: a
-  // typed /orc:run, Evals or Ship when done already say. With no agent to
+  // typed command or a meeting already says. With no agent to
   // launch, the button connects one and the arrow has nothing to offer.
   const start = $('nc-start');
   if (start) {
@@ -1225,9 +1272,9 @@ function ncSyncIntent() {
     if (start.hasAttribute('data-no-choice') === decides) start.toggleAttribute('data-no-choice', !decides);
     const arrowDisabled = !decides || ncBusy;
     if (start.disabled !== arrowDisabled) start.disabled = arrowDisabled;
-    const build = ncBuildNowChosen();
+    const choice = ncStartChoice();
     start.querySelectorAll('[data-start-choice]').forEach(item => {
-      set(item, 'aria-checked', String((item.dataset.startChoice === 'build') === build));
+      set(item, 'aria-checked', String(item.dataset.startChoice === choice));
     });
   }
   if (status && !status.classList.contains('launching') && !status.classList.contains('error')) {
@@ -1238,6 +1285,9 @@ function ncSyncIntent() {
     const touch = ncOnTouch();
     // The hint leads with what the button does, in the button's own word.
     let lead = '', hint, setupLink = null;
+    const intentLine = intent === NC_START_INTENTS.design && ncSelection?.designConfig
+      ? designSummaryLine(ncSelection.designConfig)
+      : intent.line;
     if (!launchable) {
       lead = 'Connect an agent to start';
       const missingCli = ncAvailabilityKnown && !ncLaunchCache.available;
@@ -1254,10 +1304,10 @@ function ncSyncIntent() {
     else if (loadingProject) hint = 'Loading projects…';
     else if (touch) {
       lead = intent.label;
-      hint = intent.line ? `${lead} — ${intent.line}` : lead;
+      hint = intentLine ? `${lead} — ${intentLine}` : lead;
     } else {
       lead = `Enter to ${verb}${background ? ' in the background' : ''}`;
-      hint = intent.line ? `${lead} — ${intent.line}` : lead;
+      hint = intentLine ? `${lead} — ${intentLine}` : lead;
     }
     // Why the button is disabled stays readable on a touch screen, and so does
     // the mode line; only hints about keys are hidden there.
@@ -1323,6 +1373,10 @@ async function newConvSubmit(launchMode = 'orc', launchAction = 'start', { backg
     finally { ncSetBusy(false); }
     if (!completed) return;
   }
+  if (promptEl.hasAttribute('data-private-report')) {
+    if (window.orcTextareaUploading?.(promptEl)) return;
+    await stageReportFiles(promptEl);
+  }
   const meeting = promptMeeting();
   if (meeting) launchMode = 'orc';
   const { agent, model, effort, fast, orchestration, orchestrationPreset, autoMerge: chosenAutoMerge, evals: chosenEvals, mode, prompt, transport, tickets } = newConvInput(launchMode);
@@ -1332,8 +1386,10 @@ async function newConvSubmit(launchMode = 'orc', launchAction = 'start', { backg
   const autoMerge = Boolean(repo) && chosenAutoMerge;
   const hasTicketImages = tickets.some(ticket => (ticket.images || []).length > 0);
   if (!prompt && !hasTicketImages && !meeting) return;
-  if (ncSelection.blocker) {
-    status.textContent = ncSelection.blocker;
+  const designBlocker = !repo && mode === 'orc-plan' && ncSelection.designMixedModels
+    ? 'Choose a project to use multiple Design models.' : '';
+  if (ncSelection.blocker || designBlocker) {
+    status.textContent = ncSelection.blocker || designBlocker;
     status.classList.remove('launching');
     status.classList.add('error');
     return;
@@ -1347,10 +1403,12 @@ async function newConvSubmit(launchMode = 'orc', launchAction = 'start', { backg
   if (meeting) launchAction = 'start';
   cancelDictation(promptEl);
   const permissionMode = ncSelection.permissionMode;
+  const timeLimitHours = evals ? 0 : ncSelection.timeLimitHours;
   const request = { repo, agent, model, effort, fast, orchestration, claudeAccount: ncSelection.claudeAccount,
     repeatPolicy: 'ask', requestId: newRequestId(),
+    ...mode === 'orc-plan' && ncStartIntent() === NC_START_INTENTS.design && { design: ncSelection.designConfig || true },
     mode, prompt, transport, launchAction, tickets: tickets.map(ticket => ticket.id), ...evals && { evals }, ...autoMerge && { autoMerge },
-    ...permissionMode && { permissionMode }, ...meeting && { meetingPrep: meeting }, ...orchestrationPreset && { orchestrationPreset } };
+    ...permissionMode && { permissionMode }, ...timeLimitHours && { timeLimitHours }, ...meeting && { meetingPrep: meeting }, ...orchestrationPreset && { orchestrationPreset } };
   const copies = tickets.filter(ticket => ticket.sourceRun);
   if (copies.length) request.ticketCopies = Object.fromEntries(copies.map(ticket => [
     ticket.id, { runId: ticket.sourceRun, images: ticket.images || [] },
@@ -1804,10 +1862,12 @@ export function route(event) {
   const [id, ...rest] = hash.split('/');
   if (id) {
     const runId = decodeURIComponent(id);
+    const lookupRun = id => typeof runById === 'function' ? runById(id) : runs.find(r => r.id === id);
+    const destination = lookupRun(runId);
     // Plugin hashes like #bots/... look like missing runs until startAppPlugins finishes;
     // the orc-plugins-changed listener above re-routes once the plugin registers its view.
     if (typeof appPluginsSettled === 'function' && !appPluginsSettled()
-      && !(typeof runById === 'function' ? runById(runId) : runs.find(r => r.id === runId))) {
+      && !destination) {
       routeWaitsForPlugins = true;
       return;
     }
@@ -1816,10 +1876,11 @@ export function route(event) {
     let sidebarActivated = false;
     if (!sameRun) {
       const previousRunId = hashRunId(cameFrom);
-      const prevLookup = id => (typeof runById === 'function' ? runById(id) : runs.find(r => r.id === id));
-      const crossRun = previousRunId !== runId && Boolean(prevLookup(previousRunId));
-      sidebarActivated = crossRun && activateSidebarRun(runId);
-      if (!sidebarActivated) renderList();
+      const previous = previousRunId !== runId && lookupRun(previousRunId);
+      // Selection hides Unread on arrival and restores it on departure if the content never loaded.
+      const redrawUnread = previous?.meta?.unread || destination?.meta?.unread;
+      sidebarActivated = previous && !redrawUnread && activateSidebarRun(runId);
+      if (!sidebarActivated) renderList({ trustRunRefs: Boolean(redrawUnread) });
     }
     openRun(runId, tab, {
       focusTitle: cameFrom === 'changelog' || focusRunDestination,
@@ -2148,6 +2209,18 @@ window.orcMergeQueueChanged = (id, queue) => {
   if (typeof queue?.queued === 'boolean') applyMergeQueueChanges(new Map([[id, queue]]));
 };
 let missedPolls = 0;
+// Two missed run-list polls mean this Mac cannot be reached. Besides the
+// banner, the root carries data-viewer-disconnected and an
+// orc-viewer-connection event fires, so a plugin can follow the same state
+// (the sticky notes board offers the offline ticket page only then).
+function showViewerDisconnected(disconnected) {
+  $('conn').hidden = !disconnected;
+  const root = document.documentElement;
+  if (disconnected === ('viewerDisconnected' in root.dataset)) return;
+  if (disconnected) root.dataset.viewerDisconnected = '';
+  else delete root.dataset.viewerDisconnected;
+  document.dispatchEvent(new CustomEvent('orc-viewer-connection', { detail: { disconnected } }));
+}
 let refreshWaiters = [];
 let runsPushedByServer = false;
 let lastRunsPollAt = 0;
@@ -2167,11 +2240,11 @@ function hiddenPollDue() {
   return true;
 }
 
-export async function refresh({ force = false, openingHash } = {}) {
+export async function refresh({ force = false, openingHash, reapply = false } = {}) {
   if (refreshing) {
     if (!force) return;
     await new Promise(resolve => refreshWaiters.push(resolve));
-    return refresh({ force: true, openingHash });
+    return refresh({ force: true, openingHash, reapply });
   }
   if (document.hidden && !force && !hiddenPollDue()) return;
   refreshing = true;
@@ -2194,7 +2267,7 @@ export async function refresh({ force = false, openingHash } = {}) {
     } catch (e) {
       // serve.py gone or unreachable — say so instead of pulsing stale state
       missedPolls++;
-      if (missedPolls === 2) { $('conn').hidden = false; announce('Viewer disconnected — retrying'); }
+      if (missedPolls === 2) { showViewerDisconnected(true); announce('Viewer disconnected — retrying'); }
       return;
     }
     const reconnected = missedPolls > 0;
@@ -2203,7 +2276,7 @@ export async function refresh({ force = false, openingHash } = {}) {
     }
     if (missedPolls >= 2) announce('Viewer reconnected');
     missedPolls = 0;
-    $('conn').hidden = true;
+    showViewerDisconnected(false);
     if (reconnected && newConvInited) {
       if (ncProjectsLoadFailed || !ncAvailabilityKnown) loadNewConvProjects();
       if (!$('new-view').hidden) showPluginNotes();
@@ -2238,7 +2311,8 @@ export async function refresh({ force = false, openingHash } = {}) {
     // a multi-megabyte payload back into a string purely to compare it against
     // the last one is a main-thread stall for an answer we were just handed.
     const str = parts.renderKey;
-    if (str === lastRunsStr) return;
+    // A local override may have expired while the host's bytes stayed the same.
+    if (!reapply && str === lastRunsStr) return;
     const firstLoad = lastRunsStr === null;
     const prevRuns = runs;
     const prevById = !firstLoad && prevRuns.length ? new Map(prevRuns.map(p => [p.id, p])) : null;
@@ -2425,7 +2499,7 @@ function ncCanToggleBuildMode() {
     .some(el => (el.dialogEl ? el.dialogEl.open : true));
   return composerActive()
     && !overlayOpen
-    && ncLaunchable() && !ncNeedsProject() && !ncBusy && !ncForcedStartMode();
+    && ncLaunchable() && !ncNeedsProject() && !ncBusy && !ncSelection?.evals && !ncForcedStartMode();
 }
 
 function orcToggleBuildMode() {
@@ -2433,7 +2507,7 @@ function orcToggleBuildMode() {
   const start = $('nc-start');
   const wasOpen = Boolean(start?.open);
   if (wasOpen) start.close?.('programmatic', false);
-  ncApplyStartChoice(!ncBuildNowChosen(), { focusPrompt: wasOpen });
+  ncApplyStartChoice(ncStartChoice() === 'build' ? 'plan' : 'build', { focusPrompt: wasOpen });
   return true;
 }
 window.orcToggleBuildMode = orcToggleBuildMode;

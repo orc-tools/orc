@@ -5,8 +5,11 @@
 // workstation with a program on its screen (a paint program, a mine game, a
 // defragmenter), subagents a desk thing (a printer, a notepad, a disk drive,
 // a recycle bin), kept by a paperclip, a mouse or a pencil. The paths are
-// progress bars and a finished job waits as a floppy disk.
-// app-plugins/README.md documents the parts.
+// progress bars and a finished job waits as a floppy disk. While the main
+// agent works, its monitor shows a DOS box scrolling for commands, the Find
+// magnifier over a document for reading, Notepad with the keys flashing for
+// editing and the hourglass rocking for thinking; finished work fills a
+// stepped CD stand beside the desk. app-plugins/README.md documents the parts.
 
 // A raised 90s panel: a face with a light edge above and to the left and a
 // dark one below and to the right.
@@ -121,6 +124,8 @@ export default {
       track: '#ffffff', trackEdge: '#606060', bar: '#000080',
       post: '#404040', crate: '#2a3f9a', blip: '#ffffff', page: '#ffffff', pageEdge: '#404040',
       ruin: '#b7d4d1', ruinSide: '#9fc3bf', ruinEdge: '#5f8f8b', off: '#c9dedc',
+      dos: '#000000', dosText: '#c0c0c0', hdd: '#ffb000', sand: '#e0b84a', glass: '#ffffff',
+      cdCase: '#dfe3ea', disc: '#f2f4f8', sheen: '#7fc4e8', mark: '#a80000',
     },
     dark: {
       ground: '#0f3a3b', name: 'rgba(255, 255, 255, 0.2)', folder: '#a8924f', folderShade: '#7d6c38', doc: '#aab4c0', shadow: 'rgba(0, 0, 0, 0.45)',
@@ -130,6 +135,8 @@ export default {
       track: '#16181b', trackEdge: '#6d727d', bar: '#8ab4f8',
       post: '#aab0bc', crate: '#5f7fe0', blip: '#ffffff', page: '#e8eaee', pageEdge: '#0a0b0d',
       ruin: '#133436', ruinSide: '#0d2a2b', ruinEdge: '#3a6a6c', off: '#133436',
+      dos: '#000000', dosText: '#b8b8b8', hdd: '#ffb000', sand: '#e8c552', glass: '#dfe6ee',
+      cdCase: '#8e97a5', disc: '#d4dae3', sheen: '#8ab4f8', mark: '#ff7b7b',
     },
   },
 
@@ -209,6 +216,86 @@ export default {
       front: kit.openBook(),
       creature: [-6, -7], creatureScale: 1.35, lamp: [-32, 0], page: [46, 6], label: 52, rim: { rx: 45, ry: 24 },
     };
+  },
+
+  // The main agent's work on the PC's monitor, whose screen spans x -22.5
+  // to 22.5 and y -50.5 to -21.5 above the taskbar.
+  work(kit, kind) {
+    const p = kit.palette;
+    const at = (x, y, markup) => `<g transform="translate(${x} ${y})">${markup}</g>`;
+    const time = (duration, delay) => `style="animation-duration: ${duration}s; animation-delay: ${delay}s"`;
+    // A window on the screen: its frame, title bar and body.
+    const pane = (x, y, width, height, body) => bevel(p, x, y, width, height, { line: 1 })
+      + `<rect x="${x + 1}" y="${y + 1}" width="${width - 2}" height="3.4" fill="${p.title}"/>`
+      + `<rect x="${x + 1.5}" y="${y + 5}" width="${width - 3}" height="${height - 6.5}" fill="${body}"/>`;
+    if (kind === 'run') {
+      // A DOS box scrolling its output, a blinking cursor at the prompt, the
+      // drive light flickering on the case.
+      const lines = [[16, 0, -32.6], [11, -0.8, -29.6], [19, -1.6, -26.6]].map(([length, delay, y]) => at(-18, y,
+        `<path class="ff-rise" ${time(2.4, delay)} d="M0 0h${length}" stroke="${p.dosText}" stroke-width="1.6"/>`)).join('');
+      return pane(-21, -49.5, 34, 26, p.dos) + lines
+        + `<path d="M-18 -26.4h3l-1.2 -1.4" stroke="${p.dosText}" stroke-width="1" fill="none"/>`
+        + `<rect class="ff-blink" x="-13.4" y="-27.4" width="3.4" height="1.8" fill="${p.dosText}"/>`
+        + `<circle class="ff-blink" ${time(0.35, 0)} cx="-30" cy="3.5" r="1.9" fill="${p.hdd}"/>`;
+    }
+    if (kind === 'read') {
+      // The Find magnifier wandering over a document.
+      const text = [-42, -39, -36, -33, -30].map((y, index) => `M-12 ${y}h${[13, 15, 10, 14, 8][index]}`).join('');
+      const glass = `<path d="M3 3l5 5" stroke="${p.ink}" stroke-width="2.6" stroke-linecap="round"/>`
+        + `<circle r="5.4" fill="${p.glass}" fill-opacity=".45" stroke="${p.beigeDark}" stroke-width="1.8"/>`
+        + `<path d="M-3 -1.6a3.4 3.4 0 0 1 2.6 -2" stroke="#ffffff" stroke-width="1.1" fill="none" stroke-linecap="round"/>`;
+      return `<path d="M-15 -48h14l4 4v22h-18Z" fill="${p.doc}"/><path d="M-1 -48v4h4Z" fill="${p.faceShade}"/>`
+        + `<path d="${text}" stroke="${p.faceShade}" stroke-width="1.3"/>`
+        + at(-5, -37, `<g class="ff-drift" ${time(1.6, 0)}><g class="ff-bob" ${time(1.1, -0.3)}>${glass}</g></g>`);
+    }
+    if (kind === 'edit') {
+      // Notepad on the screen with the caret at the end of the newest line,
+      // and keys flashing on the keyboard as they are typed.
+      const text = [[-45, 20], [-41.6, 14], [-38.2, 22], [-34.8, 9]].map(([y, length]) => `M-17.5 ${y}h${length}`).join('');
+      const keys = [[-26, 20.6, 0], [-8, 23.4, -0.28], [4, 20.6, -0.55], [-18, 26.2, -0.82], [9, 26.2, -0.4]]
+        .map(([x, y, delay]) => at(x, y, `<rect class="ff-flick" ${time(1.1, delay)} x="-1.6" y="-1.2" width="3.2" height="2.4" fill="${p.faceLight}"/>`)).join('');
+      return pane(-20, -50, 38, 25, '#ffffff') + `<path d="${text}" stroke="${p.ink}" stroke-width="1.3"/>`
+        + `<rect class="ff-blink" ${time(1.1, 0)} x="-8" y="-36.4" width="1.1" height="3.4" fill="${p.ink}"/>` + keys;
+    }
+    // The hourglass rocking over the desktop while the clip thinks, its
+    // sand running through.
+    const hourglass = `<path d="M-4.6 -6.2h9.2L0 0ZM0 0L4.6 6.2h-9.2Z" fill="${p.glass}" stroke="${p.ink}" stroke-width="1"/>`
+      + `<path d="M-2.4 -3.4h4.8L0 0ZM0 2.2L3.2 6h-6.4Z" fill="${p.sand}"/>`
+      + `<path class="ff-blink" ${time(0.5, 0)} d="M0 0v5" stroke="${p.sand}" stroke-width="1"/>`
+      + `<rect x="-6" y="-8.6" width="12" height="2.4" fill="${p.ink}"/><rect x="-6" y="6.2" width="12" height="2.4" fill="${p.ink}"/>`;
+    return at(-3, -36, `<g class="ff-sway" ${time(2.6, 0)}>${hourglass}</g>`);
+  },
+
+  // A stepped beige CD stand on the desktop, each shelf narrower than the
+  // one below, where jewel cases of finished work fill it from the bottom.
+  pile(kit) {
+    const p = kit.palette;
+    const halves = [8, 7, 6, 5, 4].map(count => (count - 1) * 5.5 + 6.5);
+    const beige = { face: p.beige, light: p.beigeLight, shade: p.beigeDark, line: 1 };
+    const backs = halves.map((half, row) => `<rect x="${-half}" y="${-10 * row - 10}" width="${half * 2}" height="10" fill="${p.beigeShade}"/>`).join('');
+    const posts = halves.map((half, row) => bevel(p, -half, -10 * row - 10, 2, 11.6, beige) + bevel(p, half - 2, -10 * row - 10, 2, 11.6, beige)).join('');
+    // Each board is the floor of its tier and the roof of the wider one
+    // below it.
+    const boards = [0, 1, 2, 3, 4, 5].map(row => {
+      const half = row ? Math.min(halves[row - 1], 49.5 - 22 * (10 * row + 1.6) / 52) : halves[0];
+      return bevel(p, kit.n(-half), -10 * row, kit.n(half * 2), 1.6, beige);
+    }).join('');
+    return {
+      svg: `<rect x="-42" y="4" width="92" height="6" fill="${p.shadow}"/>` + backs + posts + boards
+        + bevel(p, -45, 1.6, 90, 5.5, beige)
+        + `<path d="M-40 4h14m52 0h14" stroke="${p.beigeDark}" stroke-width="2" stroke-dasharray="1 2"/>`
+        + `<rect x="-10" y="3" width="20" height="2" fill="${p.title}"/><rect x="-8" y="3.5" width="7" height="1" fill="${p.sheen}"/>`,
+      from: [18, -2], step: [11, 10],
+    };
+  },
+
+  piece(kit, failed) {
+    const p = kit.palette;
+    return `<rect x="-4.9" y="-8.1" width="9.8" height="7.8" fill="${p.cdCase}" stroke="${p.ink}" stroke-width=".65"/>`
+      + `<path d="M-3.7-7.8v7.4" stroke="${p.ink}" stroke-width="1.5"/>`
+      + (failed ? kit.failureMark({ x: .85, y: -4.2 })
+        : `<circle cx=".85" cy="-4.2" r="3.25" fill="${p.disc}" stroke="${p.faceShade}" stroke-width=".7"/>`
+          + `<path d="M-2-5.3l1.6-1.8L3.5-3.2 2-1.5Z" fill="${p.sheen}"/><circle cx=".85" cy="-4.2" r="1.15" fill="${p.title}"/>`);
   },
 
   // A floppy disk.

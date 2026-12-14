@@ -34,7 +34,7 @@ QUESTION_META_KEYS = frozenset({
     "launchedBy", "machineId",
     "sessionId", "sessionBackend", "sessionRescue", "sessionHistory",
     "codexThreadId", "cursorSessionId", "model",
-    "launchModel", "launchEffort", "launchFast", "launchPermissionMode",
+    "launchModel", "launchEffort", "launchFast", "launchPermissionMode", "launchTimeLimit",
     "orchestration", "orchestrationPreset", "orchestrationProfile", "powerMode",
     "subagentModels", "runtimeCommit",
     # A No project run's answer stays No project, so a follow-up that asks
@@ -140,7 +140,7 @@ def context_dir(config_dir):
 
 def empty_store():
     return {"schemaVersion": SCHEMA_VERSION, "links": [], "children": [],
-            "removedLinks": [], "questionProjects": []}
+            "removedLinks": [], "detachedChildren": [], "questionProjects": []}
 
 
 def _normalize(store):
@@ -152,11 +152,15 @@ def _normalize(store):
     links = store["links"]
     children = store["children"]
     removed = store["removedLinks"]
+    detached_children = store.get("detachedChildren", [])
+    if not isinstance(detached_children, list):
+        detached_children = []
     question_projects = store.get("questionProjects", [])
     if not isinstance(question_projects, list):
         question_projects = []
     return {"schemaVersion": SCHEMA_VERSION, "links": links, "children": children,
-            "removedLinks": removed, "questionProjects": question_projects}
+            "removedLinks": removed, "detachedChildren": detached_children,
+            "questionProjects": question_projects}
 
 
 def read_store(config_dir):
@@ -244,6 +248,44 @@ def remove_link(config_dir, source_id, target_id, link_type, legacy_exists=False
                                           "targetRunId": target_id,
                                           "type": link_type,
                                           "removedAt": utc_now()})
+
+
+def detached_child_ids(store):
+    """Return run IDs explicitly detached from their parent."""
+    if not isinstance(store, dict):
+        return set()
+    return {
+        row["childRunId"]
+        for row in store.get("detachedChildren", [])
+        if isinstance(row, dict) and valid_run_id(row.get("childRunId"))
+    }
+
+
+def detach_child(config_dir, child_id, parent_id=None):
+    """Detach ``child_id`` from its parent so it stands at the top level."""
+    if not valid_run_id(child_id):
+        raise ValueError("invalid run id")
+    if parent_id is not None and not valid_run_id(parent_id):
+        raise ValueError("invalid parent run id")
+    with locked_store(config_dir) as store:
+        existing = [row for row in store["children"]
+                    if isinstance(row, dict) and row.get("childRunId") == child_id]
+        if parent_id is None and existing:
+            source = existing[0].get("sourceRunId")
+            if valid_run_id(source):
+                parent_id = source
+        store["children"] = [row for row in store["children"]
+                             if not (isinstance(row, dict) and row.get("childRunId") == child_id)]
+        already = child_id in detached_child_ids(store)
+        if not existing and parent_id is None and not already:
+            raise KeyError("run has no parent")
+        if not already:
+            store["detachedChildren"].append({
+                "childRunId": child_id,
+                "detachedAt": utc_now(),
+                **({"sourceRunId": parent_id} if parent_id is not None else {}),
+            })
+        return {"childRunId": child_id, "parentRunId": parent_id, "alreadyDetached": already}
 
 
 def upsert_child(config_dir, record):
@@ -1127,7 +1169,8 @@ def plan_handoff(runs, row):
     source = runs.get(row.get("sourceRunId"))
     child = runs.get(row.get("childRunId"))
     return (isinstance(source, dict) and source.get("route") == PLANNING_ROUTE
-            and isinstance(child, dict) and child.get("route") != PLANNING_ROUTE
+            and isinstance(child, dict)
+            and child.get("route") not in (PLANNING_ROUTE, "orchestration-worker")
             and row.get("mode") != "orc-plan-session"
             and row.get("planNested") is not True)
 
@@ -1169,6 +1212,7 @@ def compatibility_view(runs, store):
     children = []
     link_keys = set()
     child_keys = {}
+    detached = detached_child_ids(store)
     removed_keys = {
         (row.get("sourceRunId"), row.get("targetRunId"), row.get("type"))
         for row in store.get("removedLinks", []) if isinstance(row, dict)
@@ -1189,6 +1233,8 @@ def compatibility_view(runs, store):
             return
         source_id, child_id = row.get("sourceRunId"), row.get("childRunId")
         if not valid_run_id(source_id) or (child_id is not None and not valid_run_id(child_id)):
+            return
+        if child_id is not None and child_id in detached:
             return
         key = (source_id, child_id or row.get("launchToken") or row.get("contextPath"))
         taken = child_keys.get(key)
@@ -1236,6 +1282,7 @@ def compatibility_view(runs, store):
     children.sort(key=lambda row: (row["sourceRunId"], row.get("childRunId") or "",
                                    row.get("launchToken") or ""))
     return {"links": links, "children": children,
+            "detachedChildren": sorted(detached),
             "questionProjects": list(store.get("questionProjects", []))}
 
 

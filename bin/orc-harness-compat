@@ -5,7 +5,10 @@ the way Orc reads them, and with --latest the newest release of each too.
 Each check runs the CLI against a scripted model on localhost, so it needs no
 sign-in and spends nothing. --latest installs the newest npm release into
 ~/.orc/harness-compat/cli (one release per CLI). A release that could not be
-checked is listed as "skip" with the reason. Exits 1 when any check fails.
+checked is listed as "skip" with the reason. A failing check runs once more
+before it counts. --last prints the last failing report of each release that
+Orc's scheduled check kept, without checking anything. Exits 1 when any check
+fails.
 """
 
 import argparse
@@ -25,17 +28,26 @@ def main(argv=None):
     parser.add_argument("--latest", action="store_true", help="also check the newest published release")
     parser.add_argument("--binary", help="check this executable instead (needs exactly one CLI)")
     parser.add_argument("--json", action="store_true", help="print the results as JSON")
+    parser.add_argument("--last", action="store_true",
+                        help="print the last failing report Orc's scheduled check kept, without checking")
     args = parser.parse_args(argv)
     known = harness_compat.clis()
     unknown = [cli for cli in args.cli if cli not in known]
     if unknown:
         parser.error("no compatibility check for %s (known: %s)" % (", ".join(unknown), ", ".join(known)))
-    if args.binary:
+    config = os.environ.get("ORC_HOME") or Path.home() / ".orc"
+    if args.last:
+        kept = harness_compat.read_state(config).get("lastFailures") or {}
+        results = [result for slot, result in sorted(kept.items())
+                   if not args.cli or slot.partition(":")[0] in args.cli]
+        if not results and not args.json:
+            print("No failing report is kept for %s." % (", ".join(args.cli) or "any CLI"))
+    elif args.binary:
         if len(args.cli) != 1:
             parser.error("--binary needs exactly one CLI")
         results = [{**harness_compat.check(args.cli[0], args.binary), "release": "given"}]
     else:
-        cache = harness_compat.home(os.environ.get("ORC_HOME") or Path.home() / ".orc") / "cli"
+        cache = harness_compat.home(config) / "cli"
         results = harness_compat.check_all(cache=cache, latest=args.latest, only=set(args.cli) or None)
     if args.json:
         print(json.dumps(results, indent=2))
@@ -45,8 +57,16 @@ def main(argv=None):
             continue
         print("%s %s %s (%s, %s)" % ("ok  " if result["ok"] else "FAIL", result["label"], result["version"],
                                      result["release"], result["binary"]))
+        if result.get("checkedAt"):
+            print("     checked %s" % result["checkedAt"])
         for failure in result["failures"]:
             print("     - " + failure)
+        if result.get("flaky"):
+            print("     passed on the second try; the first said:")
+            for failure in result["flaky"]:
+                print("     - " + failure)
+    if args.last:
+        return 0
     return 1 if any(result["ok"] is False for result in results) else 0
 
 

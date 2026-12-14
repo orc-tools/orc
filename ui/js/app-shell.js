@@ -14,6 +14,7 @@ import { hasUnsavedInstructions, projectOrderFromConfigPayload, settingsDirty, s
 import { planPictureNotes } from './plan-notes-model.js';
 import { setCustomSounds, setEventSounds } from './sound.js';
 import { setShortcutOverrides } from './shortcuts.js';
+import { receiveNotification } from './workspace-notifications.js';
 import { startShortcutTips } from './shortcut-tips.js';
 
 // The query flag on a URL Orc.app hands to the browser: that tab keeps the
@@ -490,6 +491,7 @@ startShortcutTips();
 const LIVE_FALLBACK_POLL_MS = 30000;
 let sseRunsTimer = 0;
 startLiveEvents();
+onLiveEvent('notification', receiveNotification);
 onLiveEvent('runs', () => {
   if (sseRunsTimer) return;
   sseRunsTimer = setTimeout(() => {
@@ -667,7 +669,8 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) refr
     noteBox.hidden = !spot;
     stage.classList.toggle('annotating', annotating);
     lb.querySelector('.lb-tip-keys').innerHTML = annotating ? '<b>Click a spot</b> on the picture to leave a note'
-      : `<b>Click</b> to zoom in or out · <b>${MOD}]</b> <b>${MOD}[</b> or <b>+</b> <b>−</b> to zoom further`;
+      : `<span class="lb-wide"><b>Click</b> to zoom · <b>${MOD}]</b> <b>${MOD}[</b> or <b>+</b> <b>−</b> to zoom further</span>
+         <span class="lb-compact">Click or + − to zoom</span>`;
     lb.querySelector('.lb-tip-touch').innerHTML = annotating ? '<b>Tap a spot</b> on the picture to leave a note' : '<b>Double-tap</b> to zoom';
   }
   // Puts the note being written away, with its words and any failure it showed.
@@ -911,7 +914,9 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) refr
     if (handleDocumentMediaClick(e)) return;
     if (e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
       const link = e.target.closest('a[href]');
-      const artifact = link && artifactRoute(link.href);
+      // A link marked for the text viewer (a check's Open) opens there, even
+      // when the run's file list already names that file as a tab.
+      const artifact = link && !link.hasAttribute('data-text-stage') && artifactRoute(link.href);
       if (artifact && selectArtifact(artifact)) {
         e.preventDefault();
         return;

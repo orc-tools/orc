@@ -23,9 +23,11 @@ before they were renamed; that key is still read when `presets` is absent.
 
 `planner` is the agent a plan run starts on when a launch on the preset
 writes a plan; with none, the plan runs on the lead. `lead` is the run's own
-agent, which builds the plan and integrates. The other jobs are
-the task roles a coordinator delegates. A job with no route stays the
-coordinator's call. `provider` is an agent core launches (`claude`, `codex`)
+agent, which Settings calls the Implementer: it writes the code from the
+plan. When it has no route, the Planner also builds. The other jobs are the helper roles a coordinator may delegate to. A job
+with no route stays the coordinator's call. `implementation` is a task role
+but never routed: its work is the lead's, so it runs on the lead's model, and
+a route saved for it before is dropped on read. `provider` is an agent core launches (`claude`, `codex`)
 or a harness package's id, and `model` is that agent's own id for it. `fast` is
 saved only when on: true requests Fast and "ultrafast" requests Ultrafast
 for Codex Sol 6.2. The computer must offer the speed control. A preset's
@@ -42,9 +44,12 @@ import re
 CONFIG_KEY = "orchestrate"
 PLANNER = "planner"
 LEAD = "lead"
-TASK_ROLES = ("implementation", "research", "review", "design", "test", "general")
+TASK_ROLES = ("implementation", "research", "review", "design", "images", "test", "general")
+# The task roles a route may send to another model. Implementation is the
+# lead's own work, so it stays on the lead's model.
+ROUTED_ROLES = tuple(role for role in TASK_ROLES if role != "implementation")
 # The planner and the lead run a run themselves; only TASK_ROLES are delegated.
-JOBS = (PLANNER, LEAD, *TASK_ROLES)
+JOBS = (PLANNER, LEAD, *ROUTED_ROLES)
 EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra")
 PROVIDER = re.compile(r"[a-z][a-z0-9-]{0,31}")
 MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]{0,127}")
@@ -249,10 +254,14 @@ def lines(rules):
     return out
 
 
+def implementer_route(routes):
+    return routes.get(LEAD) or routes.get(PLANNER)
+
+
 def has_task_routes(rules):
     """Whether rules routes at least one delegated task role beyond lead."""
     routes = (rules or {}).get("routes") or {}
-    return any(role in routes for role in TASK_ROLES)
+    return any(role in routes for role in ROUTED_ROLES)
 
 
 def policy(rules):
@@ -276,6 +285,7 @@ def policy(rules):
         text += ("The other roles (" + ", ".join(unrouted) + ") run on the coordinator's own agent "
                  "and account and share its usage limit: choose their model from "
                  "orchestrator_capabilities, a cheaper one at low effort for mechanical work; "
-                 "another provider is refused for them. ")
+                 "another provider is refused for them, except gemini for an images task when "
+                 "the user asks for Nano Banana. ")
     return text + ("orchestrator_capabilities lists the routes as they stand, and names any that "
                    "cannot run on this computer.")

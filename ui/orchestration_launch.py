@@ -69,7 +69,8 @@ UNROUTED_POLICY = '''Workers share one usage limit, so start with one or two tas
 cheaper model at low effort. Keep implementation inline unless the plan has separate
 pieces with no shared files. For a trivial single operation, do it directly.
 The chosen parent agent, model and account remain the coordinator. Workers run on
-the coordinator's own agent and account; another provider is refused.'''
+the coordinator's own agent and account; another provider is refused, except gemini
+for an images task when the user asks for Nano Banana.'''
 
 
 def launch_configuration(config_dir, run_id, port, root, agent, worker=None, policy=None):

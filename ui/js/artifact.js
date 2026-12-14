@@ -148,8 +148,10 @@ function lifecycleTabs(meta, tabs, chat) {
     // Once the rounds are over the page is the plan, and is named for it.
     // Keep the Plan tab present even when a cached file list has not picked up
     // planning/planning.html yet.
-    if (isPlanningComplete(meta)) return [{ key: PLANNING_TAB, label: 'Plan' }];
-    return tabs.filter(tab => tab.key === PLANNING_TAB);
+    // A design run names its page for the work from the first moment.
+    if (meta.designMode && meta.planning?.designStage) return [{ key: PLANNING_TAB, label: 'Design' }];
+    if (isPlanningComplete(meta)) return [{ key: PLANNING_TAB, label: meta.designMode ? 'Design' : 'Plan' }];
+    return tabs.filter(tab => tab.key === PLANNING_TAB).map(tab => (meta.designMode ? { ...tab, label: 'Design' } : tab));
   }
   if (meta.lifecycleVersion === 4) {
     // The Pull request panel replaced the Ship page, whatever the run's status.
@@ -673,7 +675,7 @@ export function openRun(id, file, opts) {
   if (meta.worktree?.path || meta.repoPath || meta.mainRepoPath) {
     links.push(`<button type="button" class="terminal-chip" aria-label="Terminal" title="Terminal" aria-controls="run-terminal" aria-expanded="${isTerminalOpen()}">${TERMINAL_ICON}</button>`);
   }
-  links.push(`<a class="control-chip" href="#${encodeURIComponent(id)}/${CONTROL_KEY}" data-key="${CONTROL_KEY}" aria-label="Run Control" title="Run Control"${file === CONTROL_KEY ? ' aria-current="page"' : ''}>${GEAR_ICON}</a>`);
+  links.push(`<a class="control-chip" href="#${encodeURIComponent(id)}/${CONTROL_KEY}" data-key="${CONTROL_KEY}" aria-label="Run settings" title="Run settings"${file === CONTROL_KEY ? ' aria-current="page"' : ''}>${GEAR_ICON}</a>`);
   links.push('</div>');
   const linksHtml = links.join('');
   const linksChanged = $('links').innerHTML !== linksHtml;

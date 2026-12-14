@@ -21,6 +21,7 @@ a read of the servers name their tab, and closing a tab ends its connections.
 Closing an environment deletes all of it, and so do 7 days without use.
 """
 import json
+import os
 import re
 import threading
 import time
@@ -268,6 +269,37 @@ class Service:
                          chatAgents=self.chats.agents())
         return reply
 
+    def setup_options(self, handler):
+        """Find configured endpoints locally without connecting, touching an
+        environment, or consuming sign-in notices for unrelated servers."""
+        data = handler.read_json_object(16 * 1024)
+        urls = data.get('urls') if data else None
+        project = data.get('project') if data else None
+        if not isinstance(urls, list) or not 1 <= len(urls) <= 16 or not isinstance(project, str) or not (
+                project.startswith('~/') or os.path.isabs(project)):
+            raise store_module.StoreError('Choose a project and at least one server address.')
+        project = self.projects.require(agents_module.normal_path(project, self.reader.home))
+        try:
+            wanted = {store_module.address(store_module.clean_url(url)): url for url in urls}
+        except ValueError as exc:
+            raise store_module.StoreError('Check the server address.') from exc
+        matches = {}
+        taken = []
+        for key in (project, projects_module.GLOBAL):
+            for target in self.targets(key):
+                if key == project:
+                    taken.append(target['name'])
+                if target['transport'] != 'http':
+                    continue
+                url = wanted.get(store_module.address(target['url']))
+                if not url or url in matches:
+                    continue
+                row = self.public(target)
+                matches[url] = {'url': url, 'project': key, 'server': row['id'],
+                                'signIn': row['signIn'], 'notice': row['notice']}
+        return {'matches': list(matches.values()), 'taken': taken, 'project': self.describe(project),
+                'agents': self.agents(), 'canManage': handler._secret_entry_local()}
+
     def change_projects(self, handler):
         data = handler.read_json_object(64 * 1024)
         if data is None:
@@ -486,6 +518,8 @@ class Service:
             if method != 'POST':
                 handler.json_error(404, 'Orc has no such MCP client route.', False)
                 return True
+            if path == ROOT + '/setup':
+                return self.respond(handler, self.setup_options(handler))
             if path == ROOT + '/act':
                 return self.act(handler)
             if path == ROOT + '/projects':

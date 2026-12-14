@@ -7,8 +7,7 @@
 // `agents` on the modules and `cli-compat` on Claude Code's module.
 import { $, esc, focusTemporarily } from './core.js';
 import { harnessMark } from './agent-marks.js';
-import { harnessFor } from './harnesses.js';
-import { accountDetailText, accountFactsHtml, accountFolderHtml, accountInstallHtml, accountParts, accountStateHtml, addClaudeButtonHtml, agentAccounts, cancelAccountRename, mountAgentAccounts, removedAccountsHtml } from './agent-accounts.js';
+import { accountDetailText, accountFactsHtml, defaultLoginNoteHtml, accountFolderHtml, accountInstallHtml, accountParts, accountStateHtml, addClaudeButtonHtml, agentAccounts, cancelAccountRename, mountAgentAccounts, removedAccountsHtml } from './agent-accounts.js';
 import { checkCliCompatNow, cliCompatCheckError, cliCompatCheckedText, cliCompatHeadingHtml, cliCompatLines, cliCompatStatus, cliCompatTextHtml, refreshCliCompat } from './cli-compat.js';
 import { allowanceHtml, isPluginUsage, mountUsageSettings, refreshProviderUsage, showSidebarUsage, usageExhausted, usageLoginKey, usageMeterHtml, usageName, usageSnapshot, usageStripHtml, usageWindowsHtml } from './provider-usage.js';
 import { settingsAnchorFromHash } from './settings.js';
@@ -17,16 +16,13 @@ import { settingsViewActive } from './settings-state.js';
 // Where each agent's three checks meet: `accounts` is its provider in
 // /api/agent-accounts, `usage` its provider in /api/provider-usage and `cli`
 // its name in /api/harness-compat. Gemini is built in but signs in through
-// Antigravity CLI (agy), whose name its usage row keeps: its module shows only
-// while agy is signed in, when the sign-in check lists its row. An agent a
-// package adds draws its own card in the slot beside Gemini
-// (app-plugins.js).
+// Antigravity CLI (agy), whose name its usage row keeps. It has one login, so
+// its module shares a row with the cards packages add (app-plugins.js).
 const AGENTS = [
   { id: 'claude', label: 'Claude Code', accounts: 'claude', usage: 'claude', cli: 'claude' },
   { id: 'codex', label: 'Codex', accounts: 'codex', usage: 'codex', cli: 'codex' },
-  { id: 'gemini', label: 'Gemini', accounts: 'gemini', usage: 'agy', cli: 'gemini', whileSignedIn: true },
+  { id: 'gemini', label: 'Gemini', accounts: 'gemini', usage: 'agy', cli: 'gemini', single: true },
 ];
-const SIGNED_OUT_HINT = { gemini: 'Gemini shows once Antigravity CLI (agy) is signed in.' };
 
 const STATE_HINT = {
   signin: () => 'Sign in to see what this login has left and to run on it.',
@@ -59,9 +55,9 @@ function setHtml(element, html) {
 
 // An agent with several logins (Claude, Codex) takes two masonry columns, so
 // its login rows keep their room; Gemini has one login and takes one.
-function moduleShellHtml(agent, hidden = false) {
+function moduleShellHtml(agent) {
   const first = agent.id === 'claude';
-  return `<div class="settings-card login-module" data-login-agent="${agent.id}"${agent.whileSignedIn ? '' : ' data-masonry-span="2"'}${first ? ' data-settings-anchor="cli-compat"' : ''}${hidden ? ' hidden' : ''}>
+  return `<div class="settings-card login-module" data-login-agent="${agent.id}"${agent.single ? '' : ' data-masonry-span="2"'}${first ? ' data-settings-anchor="cli-compat"' : ''}>
     <fieldset class="settings-fieldset"${first ? ' data-settings-anchor="agents"' : ''}>
       <legend class="settings-label">${esc(agent.label)}</legend>
       <p class="login-module-cli" data-login-cli data-cli-compat-cli="${agent.cli}"></p>
@@ -71,7 +67,7 @@ function moduleShellHtml(agent, hidden = false) {
 }
 
 export function accountLoginsHtml(inSidebar) {
-  const [gemini] = AGENTS.filter(agent => agent.whileSignedIn);
+  const [gemini] = AGENTS.filter(agent => agent.single);
   return `<div class="account-logins" id="account-logins">
     <div class="account-bar" data-logins-bar data-settings-anchor="usage">
       <p class="account-bar-needs" data-logins-needs role="status"><orc-status-dot tone="muted" pulse></orc-status-dot><span>Checking your logins…</span></p>
@@ -84,12 +80,11 @@ export function accountLoginsHtml(inSidebar) {
     </div>
     <p class="settings-note" data-accounts-status role="status" aria-live="polite"></p>
     <p class="settings-note" data-cli-compat-status role="status"></p>
-    <p class="settings-hint" data-login-signed-out-hint hidden></p>
     <ul class="login-other-clis" data-login-other-clis aria-label="Other agent CLIs"></ul>
     <div class="account-agents">
-      ${AGENTS.filter(agent => !agent.whileSignedIn).map(agent => moduleShellHtml(agent)).join('')}
+      ${AGENTS.filter(agent => !agent.single).map(agent => moduleShellHtml(agent)).join('')}
       <div class="login-pair">
-        ${moduleShellHtml(gemini, true)}
+        ${moduleShellHtml(gemini)}
         <div class="login-pair-side">
           <div class="settings-plugin-accounts" data-plugin-accounts="agents"></div>
           ${otherAllowancesHtml()}
@@ -111,16 +106,19 @@ function otherAllowancesHtml() {
 }
 
 // What needs the user before this login can run: a sign-in, a check that
-// failed, or an allowance with nothing left.
+// failed, or an allowance with nothing left. Gemini is optional, so a
+// signed-out or missing agy is offered on its card but never needs the user.
 function loginNeed({ row, usage, name }) {
+  if (row?.builtin && signedOut(row)) return '';
   if (row && !row.signingIn && row.state === 'signin') return `${name} is not signed in.`;
   if (row && !row.signingIn && row.state === 'error') return `Orc could not check ${name}.`;
   return usageExhausted(usage) ? `${name} has nothing left.` : '';
 }
 
 // Usage read for a login before it signed out, or before its CLI went, says
-// nothing about what signing in again would find.
-const signedOut = row => !row.signingIn && (row.state === 'signin' || row.state === 'missing');
+// nothing about what signing in again would find, even while that sign-in is
+// open. A reconnect keeps its state ready, so its usage stays.
+const signedOut = row => row.state === 'signin' || row.state === 'missing';
 
 // An agent's logins, the ones that need the user first. A usage row with no
 // sign-in row gets a card only until the sign-in check answers. Once it has,
@@ -154,19 +152,9 @@ function loginMiddleHtml({ row, usage }, agent, usageState) {
   return `<p class="login-note">${esc(text)}</p>${row?.state === 'missing' ? accountInstallHtml(row) : ''}`;
 }
 
-// A built-in agent's login is its CLI's own: Orc can neither rename it nor
-// sign it in or out, so its card says where it signed in and offers nothing.
-const BUILTIN_NOTE = 'Signed in through Antigravity CLI (agy). Shows only while agy is signed in.';
-
-function loginStateHtml(row, parts) {
-  if (parts) return accountStateHtml(parts.tone, parts.text, parts.pulse);
-  // No sign-in row yet: a usage row whose sign-in check has still to answer.
-  return row ? accountStateHtml('green', 'Signed in through its own CLI', false) : accountStateHtml('muted', 'Checking…', true);
-}
-
 function loginHtml(login, agent, usageState) {
   const { key, row, usage, name, need } = login;
-  const parts = row && !row.builtin ? accountParts(row) : null;
+  const parts = row ? accountParts(row) : null;
   const id = domId(key);
   const windows = usage ? usageWindowsHtml(usage) : '';
   const hasMore = Boolean(row || windows);
@@ -177,7 +165,7 @@ function loginHtml(login, agent, usageState) {
   const sub = email ? `<span translate="no">${esc(email)}</span>` : row ? accountFolderHtml(row) : '';
   // A login that is not ready shows its way back without being opened.
   const inline = parts && row.state !== 'ready';
-  const keep = parts ? `${parts.rename}${parts.reconnect}` : '';
+  const keep = row?.builtin ? 'Antigravity CLI (agy)' : parts ? `${parts.rename}${parts.reconnect}` : '';
   const leave = parts ? `${parts.disconnect}${inline ? '' : parts.remove}` : '';
   const toggle = hasMore ? `<button type="button" class="login-toggle" data-login-toggle="${esc(key)}" data-track="Show login details" aria-expanded="${open}"${open ? ` aria-controls="${id}-more"` : ''} aria-label="${esc(`${name} details`)}">${CHEVRON}</button>` : '';
   const attrs = row ? ` data-provider="${esc(row.provider)}" data-account="${esc(row.account)}" data-account-row` : '';
@@ -189,17 +177,17 @@ function loginHtml(login, agent, usageState) {
       </div>
       <div class="login-middle">${loginMiddleHtml(login, agent, usageState)}</div>
       <div class="login-side">
-        ${loginStateHtml(row, parts)}
+        ${parts ? accountStateHtml(parts.tone, parts.text, parts.pulse) : accountStateHtml('muted', 'Checking…', true)}
         ${inline && (parts.signIn || parts.remove) ? `<div class="login-inline lan-actions">${parts.signIn}${parts.remove}</div>` : ''}
         ${toggle}
       </div>
     </div>
     ${usage ? usageStripHtml(usage) : ''}
     ${open ? `<div class="login-more" id="${id}-more">
-      ${row ? accountFactsHtml(row) : ''}
+      ${row && (!row.builtin || email) ? accountFactsHtml(row) : ''}
+      ${row ? defaultLoginNoteHtml(row) : ''}
       ${windows}
       ${parts?.renameForm || ''}
-      ${row?.builtin ? `<p class="settings-hint">${BUILTIN_NOTE}</p>` : ''}
       ${keep || leave ? `<div class="agent-account-actions">
         ${keep ? `<div class="lan-actions">${keep}</div>` : ''}
         ${leave ? `<div class="lan-actions agent-account-leave">${leave}</div>` : ''}
@@ -344,13 +332,6 @@ function render() {
   for (const agent of AGENTS) {
     const module = root.querySelector(`[data-login-agent="${agent.id}"]`);
     const logins = agentLogins(agent, accounts?.accounts, usageState.providers);
-    // Until the sign-in check answers, what the page was served with says whether agy is signed in.
-    module.hidden = agent.whileSignedIn && !logins.length && (Boolean(accounts) || !harnessFor(agent.id));
-    if (module.hidden) {
-      // A hidden module keeps no card of a login that has gone.
-      setHtml(module.querySelector('[data-login-body]'), '');
-      continue;
-    }
     needs.push(...logins.map(login => login.need).filter(Boolean));
     module.dataset.lamp = logins.some(loginReady) ? 'on' : 'idle';
     const line = lines.find(item => item.cli === agent.cli);
@@ -359,10 +340,6 @@ function render() {
   }
   paintPluginHeadings(lines, checked);
   for (const card of root.querySelectorAll('[data-plugin-account][data-login-need]')) needs.push(card.dataset.loginNeed);
-  const hint = root.querySelector('[data-login-signed-out-hint]');
-  hint.textContent = AGENTS.filter(agent => SIGNED_OUT_HINT[agent.id] && root.querySelector(`[data-login-agent="${agent.id}"]`).hidden)
-    .map(agent => SIGNED_OUT_HINT[agent.id]).join(' ');
-  hint.hidden = !accounts || !hint.textContent;
   // A CLI Orc checks whose agent has no heading here, such as a package's
   // that is switched off, still says whether it works.
   const headed = new Set([...root.querySelectorAll('.login-module:not([hidden]) [data-login-cli]')].map(node => node.dataset.cliCompatCli));

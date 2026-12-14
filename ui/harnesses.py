@@ -97,11 +97,11 @@ def signed_in(agent, refresh=False):
         return _sign_ins[agent]["value"]
 
 
-def last_sign_in(agent):
-    """The last sign-in answer for a built-in agent, checking nothing; False
-    before the first check."""
+def last_sign_in(agent, unknown=False):
+    """The last sign-in answer for a built-in agent, checking nothing;
+    ``unknown`` before the first check."""
     with _lock:
-        return _sign_ins.get(agent, {}).get("value", False)
+        return _sign_ins.get(agent, {}).get("value", unknown)
 
 
 def builtin_state():
@@ -149,6 +149,15 @@ def _refresh():
 def enabled():
     """{agent: harness module} for every signed-in built-in agent and enabled harness package."""
     return dict(_refresh()["enabled"])
+
+
+def chat_modules():
+    """Harness modules that format saved transcripts: enabled packages plus
+    every built-in agent, even while its CLI is signed out."""
+    modules = dict(_refresh()["enabled"])
+    for agent in BUILTIN_AGENTS:
+        modules.setdefault(agent, builtin(agent))
+    return tuple(modules.values())
 
 
 def get(agent):

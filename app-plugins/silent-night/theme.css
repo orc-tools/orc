@@ -1,0 +1,404 @@
+:root[data-silent-night] {
+  color-scheme: light;
+  --bg: #d6e8fa; --panel: #f7fbff; --border: #99b5d0;
+  --text: #283f57; --heading: #12293d; --muted: #4c6379; --accent: #1f639b;
+  --accent-soft: #c3dcf3; --chip: #e6f1fb; --code: #dcebf9;
+  --green: #306f59; --yellow: #805e24; --red: #ae394c;
+  --purple: #744b89; --cyan: #23656f; --orange: #944e1d;
+  --control-border: #557693; --focus: #1b5d92; --composer-bg: #f3f9ff;
+  --silent-night-rest: #a9c8e3; --silent-night-ink: #1f4160;
+  --silent-night-paper: var(--panel);
+  /* By day the sidebar is frosted, halfway from the bright panel to the page,
+     so it no longer glares beside the pale sky. */
+  --sidebar-surface: #e3effa;
+  --silent-night-rime: url("./rime-day.webp");
+  --silent-night-fern: url("./fern-day.webp");
+  --silent-night-powder: url("./powder-day.webp");
+  --silent-night-flake-far: rgb(255 255 255 / .8); --silent-night-flake-near: #fff;
+  /* By day the woods are painted in clear winter light, and only their sky's
+     top edge fades into the page. The lights and star move to the day fir. */
+  --silent-night-woods: url("./day-woods.webp");
+  --silent-night-sky: linear-gradient(var(--bg), transparent 18%);
+  --silent-night-daylight: 1; --silent-night-glare: normal;
+  --muted-strong: color-mix(in srgb, var(--muted) 56%, var(--heading));
+  --composer-border-color: color-mix(in srgb, var(--control-border) 86%, var(--accent));
+  --composer-radius: 18px;
+  --ready-text: var(--green-text);
+  --blue-text: var(--accent);
+  --nc-firefly-gold: transparent; --nc-firefly-lime: transparent;
+  --nc-firefly-alpha: 0;
+  --nc-mist-alpha-high: 0;
+  --nc-mist-alpha-low: 0;
+}
+:root[data-silent-night][data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0c0f16; --panel: #171c27; --border: #313e4f;
+  --text: #d2deeb; --heading: #eaf2fb; --muted: #8898ab; --accent: #a0cef3;
+  --accent-soft: #25364a; --chip: #212a37; --code: #182331;
+  --green: #95d1b4; --yellow: #d5b05c; --red: #e87878;
+  --purple: #b497d6; --cyan: #77b8b1; --orange: #e69257;
+  --control-border: #576b83; --focus: #8ec1e1; --composer-bg: #151a24;
+  --silent-night-rest: #4b6680; --silent-night-ink: #e3eef9;
+  --silent-night-paper: #1a2433; --sidebar-surface: var(--panel);
+  --silent-night-rime: url("./rime-night.webp");
+  --silent-night-fern: url("./fern-night.webp");
+  --silent-night-powder: url("./powder-night.webp");
+  --silent-night-flake-far: rgb(190 210 232 / .55); --silent-night-flake-near: rgb(226 238 250 / .82);
+  --silent-night-woods: url("./dusk.webp"); --silent-night-sky: none;
+  --silent-night-daylight: 0; --silent-night-glare: screen;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-silent-night]:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0c0f16; --panel: #171c27; --border: #313e4f;
+    --text: #d2deeb; --heading: #eaf2fb; --muted: #8898ab; --accent: #a0cef3;
+    --accent-soft: #25364a; --chip: #212a37; --code: #182331;
+    --green: #95d1b4; --yellow: #d5b05c; --red: #e87878;
+    --purple: #b497d6; --cyan: #77b8b1; --orange: #e69257;
+    --control-border: #576b83; --focus: #8ec1e1; --composer-bg: #151a24;
+    --silent-night-rest: #4b6680; --silent-night-ink: #e3eef9;
+    --silent-night-paper: #1a2433; --sidebar-surface: var(--panel);
+    --silent-night-rime: url("./rime-night.webp");
+    --silent-night-fern: url("./fern-night.webp");
+    --silent-night-powder: url("./powder-night.webp");
+    --silent-night-flake-far: rgb(190 210 232 / .55); --silent-night-flake-near: rgb(226 238 250 / .82);
+    --silent-night-woods: url("./dusk.webp"); --silent-night-sky: none;
+    --silent-night-daylight: 0; --silent-night-glare: screen;
+  }
+}
+
+:root[data-silent-night] ::selection { background: var(--accent); color: var(--panel); }
+:root[data-silent-night] :is(input, textarea) { caret-color: var(--accent); }
+:root[data-silent-night] :is(orc-button:not([variant]), orc-button[variant="primary"], orc-split-button) {
+  --orc-green: var(--accent);
+  --orc-button-text: var(--panel);
+}
+:root[data-silent-night] orc-effort-slider { --green: var(--accent); }
+:root[data-silent-night] orc-effort-slider::part(face) { --green: var(--cyan); }
+:root[data-silent-night] :is(#chat-send, #nc-send)[disabled]::part(button),
+:root[data-silent-night] #nc-start:has(#nc-send[disabled])::part(trigger) {
+  background: var(--silent-night-rest);
+  color: var(--silent-night-ink);
+  opacity: 1;
+  border-color: transparent;
+}
+
+/* The snow rests outside the focus ring. Only the glass behind the draft thaws. */
+@media (forced-colors: none) {
+  :root[data-silent-night] .nc-beam::before,
+  :root[data-silent-night] .nc-beam::after { content: none; animation: none; }
+  :root[data-silent-night] .newconv-prompt {
+    isolation: isolate;
+    --silent-night-snow-height: 16px;
+    --silent-night-ring: 0px;
+    --typing-glow: none;
+    border-color: var(--composer-border-color);
+  }
+  :root[data-silent-night] .newconv-prompt:has(textarea:focus) { border-color: var(--focus); }
+  :root[data-silent-night] .newconv-prompt:has(textarea:focus-visible):not([data-suppress-focus-ring]) {
+    --silent-night-ring: 4px;
+  }
+  :root[data-silent-night] .newconv-prompt::before {
+    content: "";
+    position: absolute; inset: 0; z-index: -1; pointer-events: none;
+    border: 0; border-radius: inherit;
+    opacity: .67;
+    background: var(--silent-night-rime) right top / 201px 94px no-repeat,
+                var(--silent-night-fern) left bottom / 105px 64px no-repeat;
+  }
+  :root[data-silent-night] .newconv-prompt:has(textarea:not(:placeholder-shown))::before { opacity: .32; }
+  /* Sticky Notes owns the prompt's ::after for drops. Only the gallery preview lacks a beam. */
+  :root[data-silent-night] .newconv-prompt .nc-beam,
+  :root[data-silent-night] .newconv-prompt:not(:has(textarea))::after {
+    content: ""; display: block; border-radius: 0;
+    position: absolute; z-index: -1; pointer-events: none;
+    inset: calc(2px - var(--silent-night-snow-height) - var(--silent-night-ring)) 5px auto;
+    height: var(--silent-night-snow-height);
+    background: var(--silent-night-powder) center bottom / 100% 100% no-repeat;
+  }
+  :root[data-silent-night] .plan-chat-lane:has(.plan-notes:not([hidden])) .nc-beam { display: none; }
+  :root[data-silent-night] .newconv-prompt footer {
+    border-color: color-mix(in srgb, var(--border) 60%, var(--composer-bg));
+  }
+  :root[data-silent-night] #new-view {
+    background: url("./dust.webp") center top / 860px 500px repeat-x, var(--bg);
+  }
+  /* The lit fir is laid over the picture's own tree, so it shares the picture's box. */
+  :root[data-silent-night] #new-view:has(textarea)::before,
+  :root[data-silent-night] #silent-night-woods > .silent-night-fir {
+    content: "";
+    /* Beyond the width of the board, pan the fir into the margin beside the notes. */
+    --silent-night-pan: clamp(0px, 100% - 860px, 12%);
+    position: absolute; right: calc(-1 * var(--silent-night-pan)); bottom: 0; z-index: -1; pointer-events: none;
+    width: max(700px, 100% + var(--silent-night-pan)); aspect-ratio: 860 / 300; max-height: 58%;
+  }
+  :root[data-silent-night] #new-view:has(textarea)::before {
+    background: var(--silent-night-sky), var(--silent-night-woods) center / 100% 100% no-repeat;
+  }
+}
+
+/* Project home's woods (frontend.js). Red, green, blue and gold glass hangs
+   over the lights painted on the fir, under a steady star whose warmth lifts
+   the lower branches and pools on the snow. Held still, every bulb glows; in
+   motion each one brightens over about a second and fades on its own clock.
+   The woods add no stacking context, so the warm light blends with the
+   picture beneath it. */
+:root[data-silent-night] #silent-night-woods {
+  --silent-night-ruby: 255 43 52; --silent-night-pine: 29 244 120;
+  --silent-night-blue: 55 142 255; --silent-night-gold: 255 183 45;
+  --silent-night-candle: 255 181 89; --silent-night-wick: 255 243 217;
+  position: absolute; inset: 0; pointer-events: none;
+}
+:root[data-silent-night] #silent-night-woods :is(.silent-night-air, .silent-night-sheet, .silent-night-flake, .silent-night-bulb, .silent-night-star) {
+  position: absolute;
+}
+:root[data-silent-night] .silent-night-fir::before,
+:root[data-silent-night] .silent-night-fir::after,
+:root[data-silent-night] :is(.silent-night-bulb, .silent-night-star)::after,
+:root[data-silent-night] .silent-night-bulb::before,
+:root[data-silent-night] .silent-night-flake::before { content: ""; position: absolute; inset: 0; }
+/* The star's warmth on the lower branches, then its pool on the snow. By day
+   the picture paints its own pool, and the night fir's warmth would land
+   beside the day fir's branches, so both show only over dusk.webp. */
+:root[data-silent-night] .silent-night-fir::before {
+  background:
+    radial-gradient(ellipse 1.92% 7.74% at 81.79% 42.99%, rgb(var(--silent-night-candle) / .36), transparent),
+    radial-gradient(ellipse 3.39% 10.32% at 81.79% 52.84%, rgb(var(--silent-night-candle) / .39), transparent),
+    radial-gradient(ellipse 4.38% 7.98% at 81.88% 61.29%, rgb(var(--silent-night-candle) / .46), transparent),
+    radial-gradient(ellipse 5.45% 8.56% at 81.88% 69.5%, rgb(var(--silent-night-candle) / .37), transparent);
+  mix-blend-mode: color-dodge;
+  opacity: calc(.44 * (1 - var(--silent-night-daylight)));
+}
+:root[data-silent-night] .silent-night-fir::after {
+  background:
+    radial-gradient(ellipse 3.93% 2.82% at 80.36% 79.59%, rgb(var(--silent-night-candle) / .095), transparent),
+    radial-gradient(ellipse 3.13% 1.88% at 83.93% 80.41%, rgb(var(--silent-night-candle) / .08), transparent),
+    radial-gradient(ellipse 8.04% 5.87% at 81.88% 80.76%, rgb(var(--silent-night-candle) / .095), transparent);
+  mix-blend-mode: screen;
+  opacity: calc(1 - var(--silent-night-daylight));
+}
+/* Each light hangs on the fir of the picture showing: the night fir in
+   dusk.webp, or the taller day fir in day-woods.webp. */
+:root[data-silent-night] :is(.silent-night-bulb, .silent-night-star) {
+  left: calc(var(--silent-night-dusk-x) + (var(--silent-night-day-x) - var(--silent-night-dusk-x)) * var(--silent-night-daylight));
+  top: calc(var(--silent-night-dusk-y) + (var(--silent-night-day-y) - var(--silent-night-dusk-y)) * var(--silent-night-daylight));
+  width: var(--silent-night-diameter); aspect-ratio: 1;
+  transform: translate(-50%, -50%);
+}
+/* By night the star lightens the dark around it; by day it glows gold
+   against the pale sky. */
+:root[data-silent-night] .silent-night-star {
+  --silent-night-diameter: 3.79%;
+  --silent-night-dusk-x: 81.88%; --silent-night-dusk-y: 34.24%; --silent-night-day-x: 81.82%; --silent-night-day-y: 26.56%;
+  mix-blend-mode: var(--silent-night-glare);
+  background: radial-gradient(closest-side,
+    rgb(var(--silent-night-wick) / .85) 0 4%, rgb(var(--silent-night-candle) / .61) 8%,
+    rgb(var(--silent-night-candle) / .24) 17%, rgb(var(--silent-night-candle) / .08) 35%,
+    rgb(var(--silent-night-candle) / .04) 60%, transparent);
+}
+:root[data-silent-night] .silent-night-star::after {
+  opacity: .6;
+  background:
+    radial-gradient(ellipse 2.1% 41%, rgb(var(--silent-night-wick) / .91), rgb(var(--silent-night-wick) / .36) 46%, transparent),
+    radial-gradient(ellipse 32% 2.4%, rgb(var(--silent-night-wick) / .91), rgb(var(--silent-night-wick) / .24) 56%, transparent);
+}
+:root[data-silent-night] .silent-night-bulb {
+  background: radial-gradient(closest-side,
+    rgb(var(--glass) / .98) 0 8%, rgb(var(--glass) / .74) 13%,
+    rgb(var(--glass) / .21) 26%, rgb(var(--glass) / .07) 44%, transparent 80%);
+}
+/* The glow each bulb throws on its branch, then its filament. */
+:root[data-silent-night] .silent-night-bulb::before {
+  inset: -17%;
+  opacity: .58;
+  background: radial-gradient(closest-side,
+    rgb(var(--glass)) 0 7%, rgb(var(--glass) / .86) 14%,
+    rgb(var(--glass) / .5) 23%, rgb(var(--glass) / .22) 39%,
+    rgb(var(--glass) / .07) 64%, transparent);
+}
+:root[data-silent-night] .silent-night-bulb::after {
+  opacity: .85;
+  background: radial-gradient(closest-side, rgb(var(--silent-night-wick)) 0 5%,
+    color-mix(in srgb, rgb(var(--glass)), white 64%) 8%,
+    rgb(var(--glass) / .68) 15%, transparent 24%);
+}
+/* Snow falls only while things move: far flakes are fine and faint, near ones
+   larger, softer and quicker. */
+:root[data-silent-night] .silent-night-air { inset: 0; z-index: -1; display: none; }
+:root[data-silent-night] .silent-night-distant { --silent-night-ice: var(--silent-night-flake-far); --silent-night-wind: .69%; }
+:root[data-silent-night] .silent-night-treetops { --silent-night-ice: var(--silent-night-flake-near); --silent-night-wind: 1.28%; }
+/* The fine snow appears under the prompt and is gone among the treetops. Its
+   sheets overhang their band by one tile, and the band overhangs the view
+   so the breeze never bares an edge. */
+:root[data-silent-night] .silent-night-band {
+  inset: 34% -4% 0; overflow: hidden;
+  -webkit-mask-image: linear-gradient(transparent, #000 15%, #000 48%, transparent 85%);
+  mask-image: linear-gradient(transparent, #000 15%, #000 48%, transparent 85%);
+}
+:root[data-silent-night] .silent-night-sheet {
+  left: 0; right: 0; top: calc(-1 * var(--silent-night-tile)); height: calc(100% + var(--silent-night-tile));
+  background-size: max(100%, 900px) var(--silent-night-tile);
+}
+:root[data-silent-night] .silent-night-clearing { --silent-night-ice: var(--silent-night-flake-near); --silent-night-core: 28%; --silent-night-wind: 2.24%; }
+:root[data-silent-night] .silent-night-close { --silent-night-ice: var(--silent-night-flake-near); --silent-night-core: 13%; --silent-night-wind: 3.45%; }
+/* A near flake's box spans its drift and its fall, and the box it is drawn in
+   spans its flutter, so each moves by its own size and one set of keyframes
+   serves them all. Chromium restyles every animated piece on each frame it
+   draws, so the near flakes are few and the fine snow comes in sheets. */
+:root[data-silent-night] .silent-night-flake {
+  --silent-night-glint: color-mix(in srgb, var(--silent-night-ice) var(--alpha), transparent);
+  width: var(--push); height: var(--fall); opacity: 0;
+}
+:root[data-silent-night] .silent-night-flake::before {
+  inset: 0 auto auto 0; width: var(--sway); height: 12px; transform-origin: 6px 6px;
+  background: radial-gradient(ellipse var(--size) var(--height) at 50% 50%,
+    var(--silent-night-glint) 0%, color-mix(in srgb, var(--silent-night-glint) 78%, transparent) var(--silent-night-core),
+    color-mix(in srgb, var(--silent-night-glint) 27%, transparent) 63%, transparent) 0 0 / 12px 12px no-repeat;
+}
+/* A breeze sways each depth while the sheets fall and the near flakes fall
+   and flutter, all on clocks of their own; a near flake fades out among the
+   treetops. */
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  :root[data-silent-night]:not([data-animations-off]) #silent-night-woods .silent-night-air {
+    display: block; animation: silent-night-breeze 16.7s ease-in-out var(--lag) infinite;
+  }
+  :root[data-silent-night]:not([data-animations-off]) #silent-night-woods .silent-night-flake {
+    animation: silent-night-settle var(--time) linear var(--start) infinite;
+  }
+  :root[data-silent-night]:not([data-animations-off]) #silent-night-woods .silent-night-sheet {
+    animation: silent-night-fall var(--time) linear infinite, silent-night-sway 17s ease-in-out var(--lag) infinite alternate;
+  }
+  :root[data-silent-night]:not([data-animations-off]) #silent-night-woods .silent-night-flake::before {
+    animation: silent-night-flutter var(--period) ease-in-out var(--start) infinite;
+  }
+  :root[data-silent-night]:not([data-animations-off]) #silent-night-woods .silent-night-bulb::before {
+    animation: silent-night-gleam var(--time) ease-in-out var(--start) infinite;
+  }
+  :root[data-silent-night]:not([data-animations-off]) #silent-night-woods .silent-night-bulb::after {
+    animation: silent-night-filament var(--time) ease-in-out var(--start) infinite;
+  }
+  /* A draft stills the woods where they are, and clearing it lets them go on. */
+  :root[data-silent-night] #new-view:has(.newconv-prompt textarea:not(:placeholder-shown)) #silent-night-woods *,
+  :root[data-silent-night] #new-view:has(.newconv-prompt textarea:not(:placeholder-shown)) #silent-night-woods *::before,
+  :root[data-silent-night] #new-view:has(.newconv-prompt textarea:not(:placeholder-shown)) #silent-night-woods *::after {
+    animation-play-state: paused;
+  }
+}
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
+  :root[data-silent-night] .silent-night-flake:nth-child(2n) { display: none; }
+}
+@media (forced-colors: active) {
+  :root[data-silent-night] #silent-night-woods { display: none; }
+}
+@keyframes silent-night-gleam {
+  0%, 100% { opacity: .06; transform: scale(.66); }
+  27% { opacity: 1; transform: scale(1.13); }
+  39% { opacity: .91; transform: scale(1.04); }
+  70% { opacity: .13; transform: scale(.72); }
+  83% { opacity: .28; transform: scale(.82); }
+}
+@keyframes silent-night-filament {
+  0%, 100% { opacity: .07; transform: scale(.65); }
+  25%, 38% { opacity: 1; transform: scale(1.22); }
+  66% { opacity: .29; transform: scale(.77); }
+  82% { opacity: .58; transform: scale(.9); }
+}
+@keyframes silent-night-fall { to { transform: translateY(var(--silent-night-tile)); } }
+@keyframes silent-night-sway { from { translate: -6px 0; } to { translate: 6px 0; } }
+@keyframes silent-night-breeze {
+  0%, 100% { transform: translateX(0); }
+  24% { transform: translateX(var(--silent-night-wind)); }
+  43% { transform: translateX(calc(-.38 * var(--silent-night-wind))); }
+  55% { transform: translateX(calc(-.11 * var(--silent-night-wind))); }
+  76% { transform: translateX(calc(-1 * var(--silent-night-wind))); }
+}
+@keyframes silent-night-settle {
+  0% { transform: translate(0, 0); opacity: 0; }
+  14%, 83% { opacity: 1; }
+  100% { transform: translate(100%, 100%); opacity: 0; }
+}
+@keyframes silent-night-flutter {
+  0%, 100% { transform: translateX(0) rotate(-23deg) scaleY(.87); opacity: .76; }
+  28% { transform: translateX(100%) rotate(28deg) scaleY(1); opacity: 1; }
+  51% { transform: translateX(30%) rotate(-6deg) scaleY(.78); opacity: .8; }
+  77% { transform: translateX(-69%) rotate(-46deg) scaleY(1); opacity: .96; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-silent-night] .newconv-prompt::before { transition: opacity .18s ease-out; }
+}
+@media (max-width: 500px) {
+  :root[data-silent-night] .newconv-prompt { --silent-night-snow-height: 14px; }
+  :root[data-silent-night] .newconv-prompt::before { background-size: 124px 61px, 89px 58px; }
+}
+
+/* While the agent works, the running step gathers a cap of snow under a
+   turning snowflake and more frost creeps across the composer. When the agent
+   stops, the frost draws back. Waiting for you, the screen holds still. */
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  /* The running step's dot is a snowflake that turns once every nine seconds,
+     and a cap of the composer's powder gathers on the step over eight. */
+  :root[data-silent-night]:not([data-animations-off]) .chat-work-line:has(> * > .chat-live) {
+    position: relative;
+  }
+  :root[data-silent-night]:not([data-animations-off]) .chat-work-line:has(> * > .chat-live)::before {
+    width: 13px; height: 13px; margin-right: 0; border-radius: 0;
+    -webkit-mask: var(--silent-night-flake-mark) center / contain no-repeat;
+    mask: var(--silent-night-flake-mark) center / contain no-repeat;
+    animation: silent-night-turn 9s linear infinite;
+  }
+  :root[data-silent-night]:not([data-animations-off]) .chat-work-line:has(> * > .chat-live)::after {
+    content: ""; position: absolute; left: 9px; right: 9px; top: -6px; height: 8px; pointer-events: none;
+    background: var(--silent-night-powder) center bottom / 100% 100% no-repeat;
+    transform-origin: center bottom;
+    animation: silent-night-gather 8s ease-out both;
+  }
+
+  /* More frost creeps in from the composer's corners and eases back, fifteen
+     seconds each way. When the agent stops or a draft thaws the glass, the
+     creep holds where it is and the frost fades: the fade is a filter, because
+     taking the creep away would snap its opacity straight to nothing. */
+  :root[data-silent-night]:not([data-animations-off]) .chat .chat-composer .newconv-prompt footer::before {
+    content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none;
+    border-radius: var(--composer-radius);
+    background: var(--silent-night-rime) right top / 281px 131px no-repeat,
+                var(--silent-night-fern) left bottom / 147px 90px no-repeat;
+    animation: silent-night-creep 15s ease-in-out infinite alternate paused;
+    filter: opacity(0); transition: filter 2s ease-out;
+  }
+  :root[data-silent-night]:not([data-animations-off]) .chat:is([data-mode="working"], [data-mode="busy"]) .chat-composer .newconv-prompt:has(textarea:placeholder-shown) footer::before {
+    animation-play-state: running;
+    filter: opacity(1); transition: filter 1s ease-in;
+  }
+}
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) and (max-width: 500px) {
+  :root[data-silent-night]:not([data-animations-off]) .chat .chat-composer .newconv-prompt footer::before {
+    background-size: 174px 81px, 125px 81px;
+  }
+}
+:root[data-silent-night] {
+  --silent-night-flake-mark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 2.5v19M3.8 7.25l16.4 9.5M3.8 16.75l16.4-9.5M9.4 4.2 12 6.6l2.6-2.4M9.4 19.8 12 17.4l2.6 2.4M3.9 10.6l3.4-1.1-.8-3.4M20.1 13.4l-3.4 1.1.8 3.4M3.9 13.4l3.4 1.1-.8 3.4M20.1 10.6l-3.4-1.1.8-3.4'/%3E%3C/svg%3E");
+}
+@keyframes silent-night-turn { to { transform: rotate(360deg); } }
+@keyframes silent-night-gather {
+  from { opacity: 0; transform: scaleY(.15); }
+  20% { opacity: 1; }
+  to { opacity: 1; transform: scaleY(1); }
+}
+@keyframes silent-night-creep { from { opacity: 0; } to { opacity: 1; } }
+
+:root[data-silent-night] .nc-note {
+  --note-surface: var(--silent-night-paper);
+  --silent-night-tint: color-mix(in srgb, var(--note-tint) 10%, var(--note-surface));
+  --note-paper: linear-gradient(160deg, color-mix(in srgb, var(--note-tint) 9%, var(--silent-night-tint)), var(--silent-night-tint) 56%);
+  --note-edge: color-mix(in srgb, var(--note-tint) 18%, var(--border));
+  --note-rule: color-mix(in srgb, var(--note-tint) 10%, transparent);
+  --note-tape: color-mix(in srgb, var(--note-tint) 23%, transparent);
+}
+:root[data-silent-night] .nc-note-tape { clip-path: none; }
+
+/* Turn the grain without turning the bark, which all faces the same light. */
+:root[data-silent-night] .silent-night-grain { transform-origin: -1.54px -4px; }
+:root[data-silent-night] g:nth-child(3n) > .silent-night-grain { transform: rotate(110deg); }
+:root[data-silent-night] g:nth-child(4n + 2) > .silent-night-grain { transform: rotate(-84deg); }
+:root[data-silent-night] g:nth-child(5n) > .silent-night-grain { transform: rotate(173deg); }
+:root[data-silent-night] g:nth-child(3n + 1) > .silent-night-heart { fill: #ffdc9c; }

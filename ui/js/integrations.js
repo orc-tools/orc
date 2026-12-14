@@ -148,6 +148,7 @@ export function slackBodyHtml(slack, github) {
 }
 
 export function githubBodyHtml(github, now = Date.now()) {
+  if (github.pluginOn === false) return stateHtml('warn', 'GitHub is off.', 'Enable the GitHub plugin in <a href="#settings/plugins">Plugins</a>.');
   const remote = typeof window !== 'undefined' && Boolean(window.ORC_INSTANCE?.remote);
   let state;
   let setup = '';

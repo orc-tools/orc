@@ -6,12 +6,14 @@
 // core never imports a package.
 //
 // A source is:
-//   list()        -> [{ id, name, caption, icon, lead, orchestrates?, planner?, sleeping? }]
+//   list()        -> [{ id, name, caption, icon, lead, orchestrates?, planner?, design?, sleeping? }]
 //                    icon: { image: '<data URL>' } | { agent: '<agent id>' } | null
 //                    lead: { agent, model, effort?, fast? } | null
 //                    orchestrates: boolean (defaults to true when omitted)
 //                    planner: { agent, model, name }: the model a plan started
 //                    on the preset is written on, when its planner is on offer
+//                    design: { agent, model, name, effort? }: the model a
+//                    Design run started on the preset uses first, when on offer
 //                    sleeping: boolean (true when hidden from the model picker
 //                    because its required model/agent is unavailable here)
 //   current()     -> the id of the preset the composer launches on

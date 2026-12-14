@@ -641,15 +641,13 @@ def close_all():
 
 def shutdown_host(timeout: float = 5.0) -> None:
     """Explicit teardown helper for tests; never called by `atexit`."""
-    if not _HOST_DIR:
+    path = host_socket_path()
+    if not path or _rpc({"op": "close_all"}, start=False) is None:
         return
-    _rpc({"op": "close_all"}, start=False)
+    # The host checks for idle shutdown only when accept() times out.
+    # Connecting to check liveness keeps it busy until our own deadline.
     deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        sock = _connect_host(start=False)
-        if sock is None:
-            return
-        sock.close()
+    while os.path.exists(path) and time.monotonic() < deadline:
         time.sleep(0.05)
 
 

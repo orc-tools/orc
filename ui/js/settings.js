@@ -1,6 +1,7 @@
 // orc-ui: Settings screen state and persistence.
 
 import { normPath } from './config-data.js';
+import { SHORTCUT_IS_MAC } from './shortcuts.js';
 import { defaultCostCurrency, exchangeRate, validCostCurrency } from './currency.js';
 import { $, absoluteStamp, announce, esc, focusTemporarily, revealRailKey } from './core.js';
 import { compactAge, focusControl, projectIconHtml } from './filters.js';
@@ -14,17 +15,17 @@ import { ORCHESTRATE_MARK_PATHS } from './agent-marks.js';
 import { activateIntegrations, deactivateIntegrations } from './integrations.js';
 import { hideSkills, showSkills } from './secondary-screens.js';
 import {
-  MERGE_TO_BRANCH, SHIP_ACTIONS, defaultShipAction, knownShipAction,
-  mergedRepoEntry, offerShipWhenDone, pendingSpotlightKey, prPushActionOf, projectName,
-  projectSettingsHash, projectShipChoice,
+  MERGE_BRANCH_MODES, PROJECT_SHIP_ACTIONS, SHIP_ACTIONS, defaultShipAction, knownShipAction,
+  mergedRepoEntry, offerShipWhenDone, pendingSpotlightKey, prPushActionOf, projectMergeBranchMode, projectName,
+  projectSettingsHash, projectShipOverride,
   registerProjectSpotlightHandler,
   setPendingSpotlightKey, setSettingsDirty,
   setSettingsRenderedHash, setSettingsViewActive, settingsData, settingsDeferredData,
   settingsDirty, settingsRenderedHash, settingsViewActive, shipActionLabel,
 } from './settings-state.js';
 export {
-  DEFAULT_SHIP_ACTION, MERGE_TO_BRANCH, PROJECT_SHIP_ACTIONS, SHIP_ACTIONS, SHIP_ACTION_SETTINGS_HASH,
-  defaultShipAction, mergedRepoEntry, projectMergeBranchMode, projectShipChoice,
+  DEFAULT_SHIP_ACTION, MERGE_INTO_CHOICES, PROJECT_SHIP_ACTIONS, SHIP_ACTIONS, SHIP_ACTION_SETTINGS_HASH,
+  defaultShipAction, mergedRepoEntry, projectMergeBranchMode,
   offerShipWhenDone, prPushActionOf, projectName, projectOrderFromConfigPayload,
   projectSettingsTargetHash, projectShipAction, projectShipOverride, requestDeployCommandEdit,
   requestDevServerSetup, requestSettingsSpotlight, setSettingsData, setSettingsDeferredData,
@@ -58,15 +59,15 @@ export function pluginIdFromSettingsHash(hash = location.hash.slice(1)) {
 // `icon` is the inside of a 24px stroked SVG.
 export const SETTINGS_TABS = [
   { id: 'general', label: 'General', icon: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>' },
+  { id: 'plugins', label: 'Plugins', icon: '<path d="M9 3v4M15 3v4M6 7h12v4a6 6 0 0 1-12 0Z"/><path d="M12 17v4"/>' },
+  { id: 'orchestrate', label: 'Orchestrate', icon: ORCHESTRATE_MARK_PATHS },
   { id: 'projects', label: 'Projects', icon: '<path d="M3.5 7.5a2 2 0 0 1 2-2h3.6l2 2.2h7.4a2 2 0 0 1 2 2v7.8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2Z"/>' },
   { id: 'appearance', label: 'Appearance', icon: '<path d="M12 3a9 9 0 1 0 0 18h1.5a2.5 2.5 0 0 0 0-5H12a2 2 0 0 1 0-4h4a5 5 0 0 0 5-5c0-2.2-4-4-9-4Z"/><circle cx="7.5" cy="10.5" r="1"/><circle cx="10.5" cy="7.5" r="1"/><circle cx="15" cy="7.5" r="1"/>' },
   { id: 'sounds', label: 'Sounds', icon: '<path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5Z"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11"/>' },
   { id: 'skills', label: 'Skills', icon: '<path d="M12 3 4 7.5v9L12 21l8-4.5v-9Z"/><path d="m4 7.5 8 4.5 8-4.5M12 12v9"/>' },
-  { id: 'orchestrate', label: 'Orchestrate', icon: ORCHESTRATE_MARK_PATHS },
   { id: 'integrations', label: 'Integrations', icon: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>' },
   { id: 'account', label: 'Account & devices', icon: '<circle cx="12" cy="8.5" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/>' },
   { id: 'instructions', label: 'Instructions', icon: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M9 13h6M9 17h4"/>' },
-  { id: 'plugins', label: 'Plugins', icon: '<path d="M9 3v4M15 3v4M6 7h12v4a6 6 0 0 1-12 0Z"/><path d="M12 17v4"/>' },
 ];
 // Tabs whose whole panel is a screen of its own (Skills) rather than cards of
 // config: Orc's skills module registers a view for `settings/<tab>`, with
@@ -156,7 +157,10 @@ export function keepDevServerSetupInView() {
 function ringProjectSpotlight() {
   if (!projectSpotlight) return null;
   const isDevServer = projectSpotlight.section === 'dev-server';
-  const block = $('settings-view').querySelector(isDevServer ? '[data-proj-dev-server]' : '[data-proj-deploy]');
+  const selector = isDevServer
+    ? '[data-proj-dev-server]'
+    : (projectSpotlight.section === 'live-deployment' ? '[data-proj-live-deployment]' : '[data-proj-deploy]');
+  const block = $('settings-view').querySelector(selector);
   if (!block) return null;
   const target = isDevServer && block.hidden ? $('proj-wt').closest('.settings-field') : block;
   if (isDevServer && block.hidden) projectSpotlight.fromWorktree = true;
@@ -192,6 +196,8 @@ function revealProjectSpotlight() {
   }
   if (projectSpotlight.section === 'deploy-command') {
     $('proj-deploy-command')?.focus();
+  } else if (projectSpotlight.section === 'live-deployment') {
+    $('proj-live-url')?.focus();
   } else {
     focusControl(target.querySelector('orc-switch, orc-select'));
   }
@@ -496,26 +502,33 @@ export const projBoolFields = () => [...CORE_PROJ_BOOL_FIELDS, ...enabledHarness
 // top-level `shipAction` is the default; a project's own key overrides it,
 // and a project saved before this setting with `offerMergeToMain: false`
 // keeps delivering through a PR.
-// Merge to branch saves as Merge to main with `mergeBranchMode`: "ask" when
-// `ask`, else "fixed". Any other choice drops the mode.
-export function writeProjectShipAction(base, value, ask = false) {
+// The Ship action, and Merge into's `mergeInto` ("fixed", "ask", or '' for
+// the default branch) as `mergeBranchMode`.
+export function writeProjectShipAction(base, value, mergeInto = '') {
   delete base.shipAction;
   delete base.offerMergeToMain;
   delete base.mergeBranchMode;
-  if (value === MERGE_TO_BRANCH) {
-    base.shipAction = 'merge';
-    base.mergeBranchMode = ask ? 'ask' : 'fixed';
-  } else if (knownShipAction(value)) base.shipAction = knownShipAction(value);
+  if (knownShipAction(value)) base.shipAction = knownShipAction(value);
+  if (value !== 'pr' && MERGE_BRANCH_MODES.includes(mergeInto)) base.mergeBranchMode = mergeInto;
+}
+// Merge into as the project's switch shows it: its mode, or A set branch for
+// a branch pinned before Merge into existed, else the default branch.
+export const projectMergeInto = entry => projectMergeBranchMode(entry) || (projectMergeBranch(entry) ? 'fixed' : '');
+// What a project's own Ship action says in a list: where it merges too.
+export function projectShipSummary(entry, fallback) {
+  const action = projectShipOverride(entry) || (fallback !== 'pr' && projectMergeInto(entry) && fallback);
+  if (!action) return '';
+  const label = PROJECT_SHIP_ACTIONS.find(known => known.value === action)?.label || shipActionLabel(action);
+  if (action === 'pr') return label;
+  const into = projectMergeInto(entry);
+  const short = label.replace(/ \(.*\)$/, '');
+  if (into === 'ask') return `${short} to branch…`;
+  if (into === 'fixed' && projectMergeBranch(entry)) return `${short} to ${projectMergeBranch(entry)}`;
+  return action === 'merge' ? shipActionLabel(action) : label;
 }
 export function writeDefaultShipAction(config, key, value) {
   const action = knownShipAction(value);
   if (action) config[key] = action;
-}
-// Mirrors offer_other_ship_actions in project_settings.py: on unless saved off.
-export const offerOtherShipActions = config => config?.offerOtherShipActions !== false;
-export function writeOfferOtherShipActions(config, checked) {
-  if (checked) delete config.offerOtherShipActions;
-  else config.offerOtherShipActions = false;
 }
 export function writeOfferShipWhenDone(config, checked) {
   if (checked) delete config.offerShipWhenDone;
@@ -536,10 +549,10 @@ export function shipDefaultCardHtml(config, projects) {
   const fallback = defaultShipAction(config);
   const repos = config?.repos || {};
   const overrides = projects
-    .map(project => ({ project, action: projectShipChoice(mergedRepoEntry(repos, project.key || project.path)) }))
+    .map(project => ({ project, action: projectShipSummary(mergedRepoEntry(repos, project.key || project.path), fallback) }))
     .filter(({ action }) => action);
   const chip = ({ project, action }, index) =>
-    `<a class="ship-override" href="${projectSettingsHash(project.key || project.path)}"${index >= SHIP_OVERRIDES_SHOWN ? ' hidden' : ''}>${esc(projectName(project.path))} <span>${esc(shipActionLabel(action))}</span></a>`;
+    `<a class="ship-override" href="${projectSettingsHash(project.key || project.path)}"${index >= SHIP_OVERRIDES_SHOWN ? ' hidden' : ''}>${esc(projectName(project.path))} <span>${esc(action)}</span></a>`;
   const more = overrides.length - SHIP_OVERRIDES_SHOWN;
   const overridesHtml = overrides.length
     ? `<div class="ship-overrides" id="ship-overrides"><span id="ship-overrides-title">Have their own:</span>${overrides.map(chip).join('')}${more > 0
@@ -554,8 +567,6 @@ export function shipDefaultCardHtml(config, projects) {
         </orc-select>
         <p class="settings-hint" id="hint-ship-action">Every project uses this, new ones too, unless it has its own.</p>
         ${overridesHtml}
-        <orc-switch class="settings-check" id="set-offer-other-ship-actions" name="set-offer-other-ship-actions" label="Offer the other Ship actions" aria-describedby="hint-offer-other-ship-actions" ${offerOtherShipActions(config) ? 'checked' : ''}></orc-switch>
-        <p class="settings-hint" id="hint-offer-other-ship-actions">Adds a menu beside the Ship button, to ship one run another way.</p>
         <orc-switch class="settings-check" id="set-offer-ship-when-done" name="set-offer-ship-when-done" label="Offer Ship when done" aria-describedby="hint-offer-ship-when-done" ${offerShipWhenDone(config) ? 'checked' : ''}></orc-switch>
         <p class="settings-hint" id="hint-offer-ship-when-done">Adds a Ship when done button to the composer and Chat, to skip planning and ship as soon as a build finishes.</p>
       </section>
@@ -644,6 +655,37 @@ export function writeProjectDeployCommand(base, value) {
   delete base.deployCommand;
   const command = projectDeployCommand({ deployCommand: value });
   if (command) base.deployCommand = command;
+}
+
+// Mirrors live_url in project_settings.py: optional custom production URL that
+// the live badge and Deployed card link to instead of a per-deployment host.
+export function projectLiveUrl(entry) {
+  const raw = typeof entry?.liveUrl === 'string' ? entry.liveUrl.trim() : '';
+  if (!raw || raw.length > 1000 || /[\x00-\x1f]/.test(raw)) return '';
+  try {
+    const parsed = new URL(raw);
+    if (['https:', 'http:'].includes(parsed.protocol) && parsed.hostname && !parsed.username && !parsed.password) return raw;
+  } catch (_) { /* invalid URL */ }
+  return '';
+}
+
+export function writeProjectLiveUrl(base, value) {
+  delete base.liveUrl;
+  const url = projectLiveUrl({ liveUrl: value });
+  if (url) base.liveUrl = url;
+}
+
+// Mirrors deploy_environment in project_settings.py: optional GitHub
+// deployment environment name to pin as this project's primary production deploy.
+export function projectDeployEnvironment(entry) {
+  const env = typeof entry?.deployEnvironment === 'string' ? entry.deployEnvironment.trim() : '';
+  return env.length <= 200 && !/[\r\n\0]/.test(env) ? env : '';
+}
+
+export function writeProjectDeployEnvironment(base, value) {
+  delete base.deployEnvironment;
+  const env = projectDeployEnvironment({ deployEnvironment: value });
+  if (env) base.deployEnvironment = env;
 }
 
 // Mirrors clean_branch in merge_target.py: the branch every run in the
@@ -799,8 +841,7 @@ export function settingsHeaderHtml({ version = settingsData?.version || '', brea
   // <orc-theme-toggle> draws its own monitor, sun and moon icons and writes its
   // own "Theme: <mode> — switch to <next>" name from the document's controller.
   const themeButton = breadcrumb ? '' : '<orc-theme-toggle id="theme-btn"></orc-theme-toggle>';
-  const isMac = typeof navigator === 'undefined'
-    || /mac|iphone|ipad/i.test(navigator?.userAgentData?.platform || navigator?.platform || '');
+  const isMac = typeof navigator === 'undefined' || SHORTCUT_IS_MAC;
   const searchKey = isMac ? '⌘F' : 'Ctrl+F';
   const searchButton = breadcrumb ? '' : `<button type="button" id="settings-search-btn" class="settings-search-trigger" aria-label="Search settings (${searchKey})" aria-haspopup="dialog" aria-keyshortcuts="${isMac ? 'Meta+F' : 'Control+F'}">${SETTINGS_SEARCH_ICON}<span class="settings-search-trigger-label">Search settings…</span><kbd class="settings-search-trigger-kbd" aria-hidden="true">${searchKey}</kbd></button>`;
   const id = headerId || (breadcrumb ? 'changelog-head' : 'settings-head');
@@ -860,6 +901,7 @@ $('settings-view').addEventListener('click', event => {
 // reveal waits a tick for the click's other listeners: on a phone the link's
 // own sidebar is still open and keeps focus out of Settings until one closes it.
 document.addEventListener('click', event => {
+  if (event.defaultPrevented) return;
   const link = event.target.closest?.('a[href^="#settings/"]');
   if (link && settingsViewActive && link.hash === location.hash) setTimeout(revealSettingsAnchor);
 });
@@ -1022,6 +1064,18 @@ export function showChangelog() {
 }
 
 export function hideChangelog() { $('changelog-view').hidden = true; }
+
+export const STARTED_RUN_OPTIONS = [
+  { value: 'open', label: 'Open it', hint: 'Go straight to the new run’s Chat.' },
+  { value: 'background', label: 'Open in background', hint: 'Stay in the composer while the run continues in the sidebar.' },
+];
+export const startedRunOption = ui => STARTED_RUN_OPTIONS.find(option => option.value === ui.startedRun) || STARTED_RUN_OPTIONS[0];
+export const STARTED_RUN_KEY = SHORTCUT_IS_MAC ? '⌘Enter' : 'Ctrl+Enter';
+
+export const PERMISSION_OPTIONS = [
+  { value: 'bypass', label: 'Skip checks', hint: 'The agent runs every action without asking.' },
+  { value: 'auto', label: 'Auto', hint: 'The agent’s own checks approve or refuse each action.' },
+];
 
 // General's Costs card: "Show costs in" dollars or pounds (ui.costCurrency).
 // Unchosen, it shows what this device starts on: pounds in the UK.

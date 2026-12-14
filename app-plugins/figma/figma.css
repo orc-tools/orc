@@ -1,0 +1,67 @@
+/* The Figma plugin: the design and sign-in cards above the chat box, and a
+   Figma check's details under Self-verification. Cards reuse Chat's own
+   .chat-card parts; these rules add only what a frame needs. */
+.figma-banner[hidden] { display: none; }
+.figma-card[data-tone="design"] { --chat-card-tone: var(--green); border-color: var(--border); }
+.figma-card[data-tone="design"] .chat-card-dot { box-shadow: none; }
+.figma-card[data-tone="sign-in"] { --chat-card-tone: var(--orange); }
+.figma-card[data-tone="sign-in"] .chat-card-head { cursor: default; }
+.figma-frames { overflow-y: auto; }
+.figma-frames[hidden] { display: none; }
+.figma-why { margin: 0; padding: 10px 16px 12px; color: var(--text); }
+.figma-why a, .figma-name a { color: var(--accent-text); text-decoration: underline; text-underline-offset: 2px; }
+.figma-name a { color: inherit; }
+.figma-error { flex-basis: 100%; margin: 0; color: var(--red-text); }
+.figma-error[hidden] { display: none; }
+
+.figma-body { display: grid; grid-template-columns: 216px minmax(0, 1fr); gap: 16px; padding: 12px 16px; }
+.figma-body.is-text { grid-template-columns: minmax(0, 1fr); }
+.figma-body + .figma-body { border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
+.figma-info { min-width: 0; }
+.figma-name { margin: 0; font-size: 14px; font-weight: 600; color: var(--heading); overflow-wrap: anywhere; }
+.figma-meta { margin: 2px 0 0; color: var(--muted-strong); font-variant-numeric: tabular-nums; }
+.figma-reread { padding: 0; font-size: inherit; cursor: var(--orc-cursor-pointer, pointer); }
+.figma-comments { display: grid; gap: 8px; margin: 12px 0 0; padding: 0; list-style: none; }
+.figma-comments li { display: grid; grid-template-columns: 18px minmax(0, 1fr); column-gap: 10px; align-items: start; overflow-wrap: anywhere; }
+.figma-comments b { color: var(--heading); font-weight: 600; }
+.figma-pin {
+  display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%;
+  background: var(--accent); color: var(--bg); font-size: 11px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums;
+}
+/* The frame's picture, as Figma drew it: its colours are the design's own. */
+.figma-frame { position: relative; align-self: start; overflow: hidden; border: 1px solid var(--border); border-radius: 8px; }
+.figma-frame img { display: block; width: 100%; height: auto; }
+.figma-frame .figma-pin { position: absolute; transform: translate(-50%, -50%); }
+.figma-foot { margin-top: 0; }
+
+/* Self-verification: one Figma check's differences and answers. */
+.figma-diff { display: grid; gap: 12px; margin: 8px 0 10px; font-size: 12.5px; line-height: 1.4; }
+.figma-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.figma-table th { padding: 0 0 4px 12px; color: var(--muted-strong); font-weight: 600; text-align: right; }
+.figma-table td { padding: 5px 0 5px 12px; border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent); color: var(--text); text-align: right; }
+.figma-table :is(th, td):first-child { padding-left: 0; text-align: left; overflow-wrap: anywhere; }
+.figma-table td.is-off { color: var(--red-text); font-weight: 600; }
+.figma-note { margin: 0; color: var(--muted-strong); }
+.figma-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.figma-pair figure { min-width: 0; margin: 0; }
+.figma-pair figcaption { margin-bottom: 4px; color: var(--muted-strong); }
+.figma-shot { display: block; overflow: hidden; border: 1px solid var(--border); border-radius: 6px; }
+.figma-shot img { display: block; width: 100%; height: auto; }
+.figma-shot.is-empty { margin: 0; padding: 16px 8px; color: var(--muted-strong); text-align: center; }
+.figma-answers { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.figma-answers li { display: grid; grid-template-columns: 16px minmax(0, 1fr); column-gap: 8px; align-items: start; overflow-wrap: anywhere; }
+.figma-answers svg { margin-top: 1px; color: var(--muted-strong); }
+.figma-answers [data-state="done"] svg { color: var(--green-text); }
+.figma-answers [data-state="not-met"] svg { color: var(--red-text); }
+.figma-answers [data-state="needs-you"] svg { color: var(--yellow-text); }
+.figma-answers b { color: var(--heading); font-weight: 600; }
+.figma-answers q { color: var(--muted-strong); }
+.figma-answers span { display: block; color: var(--text); }
+
+@media (max-width: 560px) {
+  .figma-body { grid-template-columns: minmax(0, 1fr); }
+  .figma-frame { max-width: 280px; }
+}
+@media (forced-colors: active) {
+  .figma-pin { border: 1px solid CanvasText; }
+}

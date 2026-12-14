@@ -6,6 +6,7 @@ import threading
 from urllib.parse import parse_qs, urlsplit
 
 from . import pr_manager
+import github_provider
 
 GET_ROUTES = ("/api/prs", "/api/prs/pr", "/api/prs/repos")
 POST_ROUTES = ("/api/prs/refresh", "/api/prs/review", "/api/prs/merge", "/api/prs/onboarding", "/api/prs/lists",
@@ -41,7 +42,11 @@ class Service:
             if self._manager is None or (self._manager.config_dir, self._manager.runs_dir) != (config_dir, runs_dir):
                 # The Slack plugin's sign-in, None while it is off.
                 slack = self.context.get("slack_link") or (lambda: None)
-                self._manager = pr_manager.Manager(config_dir, runs_dir, read_config, slack=slack)
+                def authored():
+                    service = self.context.get("github_alerts_source", lambda: None)()
+                    return service.alerts.authored() if service else None
+
+                self._manager = pr_manager.Manager(config_dir, runs_dir, read_config, slack=slack, authored=authored)
             return self._manager
 
     def _active_manager(self):
@@ -51,18 +56,10 @@ class Service:
                 return override
         return self.manager()
 
-    def _attach_proposals(self, snapshot):
-        links = self.context["proposal_links"]() if "proposal_links" in self.context else {}
-        for section in snapshot.get("sections") or ():
-            for row in section.get("items") or ():
-                if row.get("url") in links:
-                    row["garyProposal"] = links[row["url"]]
-        return snapshot
-
     def handle(self, handler, method, path):
         if not ((method == "GET" and path in GET_ROUTES) or (method == "POST" and path in POST_ROUTES)):
             return False
-        if not self.context["is_enabled"]():
+        if not self.context["is_enabled"]() or not github_provider.enabled():
             handler.json_error(404, "Pull requests is disabled.", False)
             return True
         try:
@@ -70,7 +67,7 @@ class Service:
                 manager = self._active_manager()
                 query = parse_qs(urlsplit(handler.path).query)
                 if path == "/api/prs":
-                    snapshot = self._attach_proposals(manager.snapshot(query.get("refresh") == ["1"]))
+                    snapshot = manager.snapshot(query.get("refresh") == ["1"])
                     handler.send_body(json.dumps(snapshot).encode(), "application/json")
                 elif path == "/api/prs/pr":
                     detail = manager.detail((query.get("url") or [""])[0])
@@ -92,8 +89,7 @@ class Service:
                 if data is None:
                     handler.json_error(400, "expected a JSON object")
                     return True
-                snapshot = self._attach_proposals(
-                    self._active_manager().save_repo_scope(data, self.context["update_config"]))
+                snapshot = self._active_manager().save_repo_scope(data, self.context["update_config"])
                 handler.send_body(json.dumps(snapshot).encode(), "application/json")
                 return True
 
@@ -102,8 +98,7 @@ class Service:
                 if data is None:
                     handler.json_error(400, "expected a JSON object")
                     return True
-                snapshot = self._attach_proposals(
-                    self._active_manager().save_board_lists(data, self.context["update_config"]))
+                snapshot = self._active_manager().save_board_lists(data, self.context["update_config"])
                 handler.send_body(json.dumps(snapshot).encode(), "application/json")
                 return True
 

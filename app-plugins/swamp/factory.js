@@ -1,6 +1,10 @@
 // Swamp's Factory floor (ui/yeet/factory.js): a still pool at dusk. The main
 // agent's frog stirs a cauldron on a round boardwalk, every station is a lily
 // pad with a frog or a snail on it, and the paths are dotted with fireflies.
+// The cauldron shows the main agent's own work: steam while it runs
+// commands, pages fluttering in while it reads, a swaying ladle and sparks
+// while it edits, and one slow bubble while it thinks. Barrels of finished
+// work stack up on a raft afloat beside the boardwalk.
 // app-plugins/README.md documents the parts.
 
 const FROG = p => `<ellipse cy="1" rx="10" ry="8" fill="${p.frog}"/><ellipse cy="4" rx="6" ry="4" fill="${p.belly}"/>`
@@ -22,6 +26,8 @@ export default {
       lily: '#3f8a3c', lilySide: '#1f4722', lilyRim: '#2a5f2c', lilyInner: '#4c9e45', flower: '#f2a7c3', flowerHeart: '#f6e27a',
       frog: '#7fc24f', belly: '#c9e89a', pupil: '#16281c', snail: '#b7a27a', shell: '#9a5a3c', shellLine: '#5e3523',
       post: '#16181b', crate: '#efe6bf', blip: '#e9dc7a', ruin: '#27382d', ruinEdge: '#3d5145', off: '#27382d',
+      steam: '#dfe9e3', parchment: '#efe6bf', ink: '#8a7a55', ladle: '#8a6a48', spark: '#e9dc7a',
+      rope: '#b98a3e', barrel: '#77b8b1', barrelShade: '#4f8a84', barrelTop: '#a9d6d0', hoop: '#2f5753', mark: '#e87878',
     },
     light: {
       ground: '#cfdcc4', pad: '#bdd0b0', firefly: '#c9a42f',
@@ -31,6 +37,8 @@ export default {
       lily: '#5fa653', lilySide: '#3a6e35', lilyRim: '#3e7a37', lilyInner: '#6cb35f', flower: '#e889ad', flowerHeart: '#f2d55e',
       frog: '#6fb43f', belly: '#d4edae', pupil: '#16281c', snail: '#a8936a', shell: '#a45f3d', shellLine: '#6a3b26',
       post: '#2b2f33', crate: '#b98a3e', blip: '#8a6a2f', ruin: '#b7c4ae', ruinEdge: '#8e9c88', off: '#c8d3c1',
+      steam: '#f4f7f2', parchment: '#fbf5dc', ink: '#8a7a55', ladle: '#73583b', spark: '#c9a42f',
+      rope: '#b98a3e', barrel: '#4f9a92', barrelShade: '#357069', barrelTop: '#7fc0b8', hoop: '#1f4440', mark: '#b83f50',
     },
   },
 
@@ -106,6 +114,74 @@ export default {
       front: kit.openBook(),
       creature: [-6, -8], creatureScale: 1.35, lamp: [-30, -2], page: [44, 6], label: 50, rim: { rx: 42, ry: 22 },
     };
+  },
+
+  // The main agent's work at the cauldron, whose brew is at 10,-29.
+  work(kit, kind) {
+    const p = kit.palette;
+    const at = (x, y, markup) => `<g transform="translate(${x} ${y})">${markup}</g>`;
+    const delay = seconds => `style="animation-delay: ${seconds}s"`;
+    if (kind === 'run') {
+      // Steam rolling off the brew.
+      return [[-2, -32, 4.5, 0], [12, -35, 5.5, -0.9], [24, -32, 4.5, -1.7], [5, -37, 3.5, -2.2]]
+        .map(([x, y, r, d]) => at(x, y, `<circle class="ff-puff" r="${r}" fill="${p.steam}" opacity=".8" ${delay(d)}/>`)).join('');
+    }
+    if (kind === 'read') {
+      // Pages fluttering down into the brew from over the frog's shoulder.
+      const page = `<polygon points="-6,-4 5,-6 7,3 -4,5" fill="${p.parchment}"/><path d="M-3.5 -2.2L3.5 -3.4M-3 0.6L4 -0.6" stroke="${p.ink}" stroke-width=".9"/>`;
+      return [[-2, -36, 0], [12, -40, -0.6], [24, -35, -1.2]]
+        .map(([x, y, d]) => at(x, y, `<g class="ff-fall" ${delay(d)}>${page}</g>`)).join('');
+    }
+    if (kind === 'edit') {
+      // A ladle stirring the pot, throwing sparks.
+      const ladle = at(24, -30, `<g class="ff-sway"><path d="M0 0L9 -26" stroke="${p.ladle}" stroke-width="3" stroke-linecap="round"/>`
+        + `<circle cx="9.6" cy="-27.5" r="2.4" fill="${p.ladle}"/></g>`);
+      const spark = '<path d="M0 -4L1 -1L4 0L1 1L0 4L-1 1L-4 0L-1 -1Z"';
+      return ladle + [[-6, -40, 0], [8, -46, -0.3], [20, -42, -0.6], [32, -50, -0.85]]
+        .map(([x, y, d]) => at(x, y, `${spark} class="ff-flick" fill="${p.spark}" ${delay(d)}/>`)).join('');
+    }
+    // One slow bubble swelling up out of the brew.
+    return at(8, -36, `<circle class="ff-rise" r="6.5" fill="${p.bubble}" opacity=".85" style="animation-duration: 4.2s"/>`)
+      + at(8, -36, `<circle class="ff-rise" cx="-2" cy="-2" r="1.8" fill="#ffffff" opacity=".7" style="animation-duration: 4.2s"/>`);
+  },
+
+  // A raft afloat beside the boardwalk, where barrels of finished work stack up.
+  pile(kit) {
+    const p = kit.palette;
+    const ends = [-1, 1].map(side => `<g transform="scale(${side} 1)">`
+      + `<path d="M31 2l2 9M34 2l2 9" stroke="${p.woodSide}" stroke-width="3.6"/>`
+      + `<path d="M31 2l2 9M34 2l2 9" stroke="${p.rope}" stroke-width="2.2"/>`
+      + `<path d="M30.8 2.6l1 4.5M33.8 2.5l1 4.5M30 5l4-3" stroke="${p.parchment}" stroke-width=".96"/>`
+      + `<ellipse cx="45" cy="7" rx="3.2" ry="3.4" fill="${p.rope}" stroke="${p.woodSide}" stroke-width="1.25"/>`
+      + `<circle cx="45" cy="7" r="1.2" fill="${p.plank}"/>` + '</g>').join('');
+    return {
+      svg: `<ellipse cy="8" rx="52" ry="10" fill="${p.shadow}"/>`
+        + `<path d="M-47 6Q-25 15 1 13T49 7M-38 14q7 2 14 2M30 15l12-3" stroke="${p.steam}" stroke-width="1.3" fill="none" opacity=".8"/>`
+        + `<path d="M-45-8H45L49 5 43 10H-43L-49 5Z" fill="${p.woodSide}"/>`
+        + `<path d="M-44-7H44L48 2H-48Z" fill="${p.plank}"/>`
+        + `<path d="M-46-6L-50 3Q-50 6-47 7H47Q50 6 50 3L46-6Z" fill="${p.wood}"/>`
+        + `<path d="M-47-1H47M-47 3H47" stroke="${p.plank}" stroke-width="1.1"/>`
+        + `<path d="M-46 1H46" stroke="${p.woodSide}" stroke-width="1.6" opacity=".6"/>`
+        + `<path d="M-47 3H47Q51 3 50 6L45 11H-45L-50 6Q-51 3-47 3Z" fill="${p.woodSide}"/>`
+        + `<path d="M-47 3H47Q50.5 3 49.6 5L47 7H-47L-49.6 5Q-50.5 3-47 3Z" fill="${p.wood}"/>`
+        + `<path d="M-46 3.6h92M-40 7.4h80" stroke="${p.rope}" stroke-width="1.05" fill="none"/>`
+        + `<path d="M-28 5.8h5m2 0h8m14 0h4m10 0h11M-15 9.4H10" stroke="${p.woodSide}" stroke-width=".8" opacity=".85"/>`
+        + ends
+        + `<path d="M-48 10q8 3 15 2.5M-21 14l8 .8M15 14.5l9-1M33 12.5q9 0 14-2.5" stroke="${p.steam}" stroke-width="1" fill="none" opacity=".93"/>`,
+      from: [10, -34], step: [11.35, 9.95],
+    };
+  },
+
+  piece(kit, failed) {
+    const p = kit.palette;
+    return `<path d="M-4.1-10.3Q0-12 4.1-10.3Q5.85-5.6 4.05-1.3Q0 1.5-4.05-1.3Q-5.85-5.6-4.1-10.3Z" fill="${p.barrelShade}" stroke="${p.hoop}" stroke-width=".95"/>`
+      + `<path d="M-3.9-10Q-.9-11 1.3-10Q3.2-5 1-0.6L-3.6-1.4Q-5.3-5-3.9-10Z" fill="${p.barrel}"/>`
+      + `<path d="M-2.1-9Q-3.2-5-2.2-1.6" stroke="${p.barrelTop}" stroke-width="1.25" fill="none"/>`
+      + `<path d="M-4.2-8.5Q0-6.4 4.2-8.5M-4.35-3.4Q0-1.3 4.35-3.4" stroke="${p.hoop}" stroke-width="1.26" fill="none"/>`
+      + `<ellipse cy="-10.1" rx="4.2" ry="1.6" fill="${p.barrelTop}" stroke="${p.hoop}" stroke-width=".82"/>`
+      + `<path d="M-2.7-10Q-1.5-11 .15-10.9" stroke="${p.parchment}" stroke-width=".69" fill="none"/><ellipse cx="1.4" cy="-10" rx=".95" ry=".6" fill="${p.barrelShade}"/>`
+      + (failed ? `<path d="M-4.55-8.55Q0-7.1 4.55-8.55L4.55-3Q0-.85-4.55-3Z" fill="${p.mark}"/>`
+        + kit.failureMark({ y: -5.2, fill: null }) : '');
   },
 
   crate(kit) {

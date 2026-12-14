@@ -1,35 +1,42 @@
 aside {
   width: 300px; flex-shrink: 0;
   border-right: var(--sidebar-border-width, 1px) solid var(--sidebar-border-color, var(--border));
-  background: var(--sidebar-bg, var(--panel)); box-shadow: var(--sidebar-shadow, none);
+  background: var(--sidebar-bg, var(--sidebar-surface, var(--panel))); box-shadow: var(--sidebar-shadow, none);
   display: flex; flex-direction: column;
 }
 #shell-nav, #sidebar-toggle, #sidebar-backdrop, #sidebar-close { display: none; }
 /* Focus mode (ui/js/focus-mode.js) swaps Hide sidebar for Leave Focus mode. */
-:is(#sidebar-collapse, #focus-mode-exit) {
+:is(#qa-browser-btn, #sidebar-collapse, #focus-mode-exit) {
   display: grid; place-items: center; flex: none; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px;
   background: none; color: var(--muted-strong); cursor: var(--orc-cursor-pointer, pointer);
 }
-#sidebar-collapse:hover, #focus-mode-exit:hover { background: color-mix(in srgb, var(--heading) 8%, transparent); color: var(--heading); }
-#sidebar-collapse:focus-visible, #focus-mode-exit:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-:root:not([data-focus-mode]) #focus-mode-exit, [data-focus-mode] #sidebar-collapse { display: none; }
+:is(#qa-browser-btn, #sidebar-collapse, #focus-mode-exit):hover { background: color-mix(in srgb, var(--heading) 8%, transparent); color: var(--heading); }
+:is(#qa-browser-btn, #sidebar-collapse, #focus-mode-exit):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+:root:not([data-focus-mode]) #focus-mode-exit, [data-focus-mode] #sidebar-collapse, #qa-browser-btn[hidden] { display: none; }
 /* The phone drawer has its own toggle, so a saved collapse only narrows the
    desktop sidebar. Two ids out-rank each theme's own box for the head, the
    search row and the footer. The strip keeps Show sidebar and New
-   conversation at the top and Settings at the bottom, all one size. */
+   conversation at the top and Settings at the bottom, all one size.
+   While Hide or Show sidebar moves the divider (data-sidebar-motion, from
+   core.js), the sidebar keeps its open layout, its rows held at their open
+   width by the script and clipped by its moving edge, so the run names fade
+   in place instead of squeezing; the strip's layout lands when the motion
+   ends. */
 @media (min-width: 701px) and (min-height: 501px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {
   [data-sidebar-collapsed] #run-sidebar { width: 44px; }
-  [data-sidebar-collapsed] #run-sidebar > :not(#sidebar-head, #search-wrap, #sidebar-footer),
-  [data-sidebar-collapsed] #run-sidebar #sidebar-head > :not(#sidebar-collapse, #focus-mode-exit),
-  [data-sidebar-collapsed] #run-sidebar #search-wrap > :not(#new-btn),
-  [data-sidebar-collapsed] #run-sidebar #sidebar-footer > :not(#settings-btn) { display: none; }
-  [data-sidebar-collapsed] #run-sidebar :is(#sidebar-head, #search-wrap, #sidebar-footer) {
+  [data-sidebar-collapsed]:not([data-sidebar-motion]) #run-sidebar > :not(#sidebar-head, #search-wrap, #sidebar-footer),
+  [data-sidebar-collapsed]:not([data-sidebar-motion]) #run-sidebar #sidebar-head > :not(#qa-browser-btn, #sidebar-collapse, #focus-mode-exit),
+  [data-sidebar-collapsed]:not([data-sidebar-motion]) #run-sidebar #search-wrap > :not(#new-btn),
+  [data-sidebar-collapsed]:not([data-sidebar-motion]) #run-sidebar #sidebar-footer > :not(#settings-btn) { display: none; }
+  [data-sidebar-collapsed]:not([data-sidebar-motion]) #run-sidebar :is(#sidebar-head, #search-wrap, #sidebar-footer) {
     flex-direction: column; justify-content: center; margin: 0; padding: 0;
     border: 0; border-radius: 0; background: none; box-shadow: none;
   }
-  [data-sidebar-collapsed] #run-sidebar #sidebar-head { padding: 12px 0 4px; }
-  [data-sidebar-collapsed] #run-sidebar #sidebar-footer { margin-top: auto; padding: 6px 0; }
-  [data-sidebar-collapsed] #run-sidebar :is(#sidebar-collapse, #focus-mode-exit, #new-btn) { width: 32px; height: 32px; border-radius: 8px; }
+  [data-sidebar-collapsed]:not([data-sidebar-motion]) #run-sidebar #sidebar-head { padding: 12px 0 4px; gap: 8px; }
+  [data-sidebar-collapsed]:not([data-sidebar-motion]) #run-sidebar #sidebar-footer { margin-top: auto; padding: 6px 0; }
+  [data-sidebar-collapsed]:not([data-sidebar-motion]) #run-sidebar :is(#qa-browser-btn, #sidebar-collapse, #focus-mode-exit, #new-btn) { width: 32px; height: 32px; border-radius: 8px; }
+  [data-sidebar-collapsed]:not([data-sidebar-motion]) #run-sidebar #sidebar-head :is(#qa-browser-btn, #sidebar-collapse, #focus-mode-exit) { color: var(--heading); }
+  [data-sidebar-motion] #run-sidebar { overflow: hidden; }
 }
 /* <orc-navbar> stacks below 20rem, taking three rows from this narrow
    drawer. Keep the header on one row and let the preview badge shrink. */
@@ -197,7 +204,7 @@ orc-chip[hidden] { display: none; }
 #filter-menu.active::part(trigger) { color: var(--heading); }
 #filter-menu .filter-dot {
   position: absolute; top: 5px; right: 5px; width: 6px; height: 6px; border-radius: 50%;
-  background: var(--accent); box-shadow: 0 0 0 2px var(--panel); pointer-events: none;
+  background: var(--accent); box-shadow: 0 0 0 2px var(--sidebar-surface, var(--panel)); pointer-events: none;
 }
 #filter-menu .filter-dot[hidden] { display: none; }
 #search { flex: 1; min-width: 60px; }
@@ -225,7 +232,7 @@ orc-chip[hidden] { display: none; }
 @supports selector(::-webkit-scrollbar) { #list { scrollbar-width: auto; scrollbar-color: auto; } }
 #list > * { flex-shrink: 0; }
 /* T3 Code's Settled shelf: finished runs, collapsed at the foot of the list */
-.settled-heading { margin: 0; padding: 8px 0 2px; font: inherit; background: var(--panel); }
+.settled-heading { margin: 0; padding: 8px 0 2px; font: inherit; background: var(--sidebar-surface, var(--panel)); }
 /* Closed, the heading is the drawer's tab: the same raised edge the open
    drawer has, so the shelf reads as a sheet before it opens. Like the
    drawer, its containing block is #list-frame: it spans the sidebar at the
@@ -237,7 +244,7 @@ orc-chip[hidden] { display: none; }
   padding-top: 6px; border: solid var(--settled-shelf-border-color, var(--border));
   border-width: var(--settled-shelf-border-width, 1px 1px 0);
   border-radius: var(--settled-shelf-radius, 14px 14px 0 0);
-  background: var(--settled-shelf-bg, var(--panel));
+  background: var(--settled-shelf-bg, var(--sidebar-surface, var(--panel)));
   box-shadow: var(--settled-shelf-shadow, var(--float-shadow));
   position: absolute; left: 0; right: 0; bottom: 0; z-index: var(--z-sticky);
 }
@@ -270,7 +277,7 @@ orc-chip[hidden] { display: none; }
    list keeps its scroll position underneath. */
 .settled-scrim {
   position: absolute; inset: 0; z-index: calc(var(--z-sticky) + 1);
-  background: color-mix(in srgb, var(--panel) 55%, transparent);
+  background: color-mix(in srgb, var(--sidebar-surface, var(--panel)) 55%, transparent);
   cursor: var(--orc-cursor-pointer, pointer);
 }
 .settled-drawer {
@@ -280,7 +287,7 @@ orc-chip[hidden] { display: none; }
   border: solid var(--settled-shelf-border-color, var(--border));
   border-width: var(--settled-shelf-border-width, 1px 1px 0);
   border-radius: var(--settled-shelf-radius, 14px 14px 0 0);
-  background: var(--settled-shelf-bg, var(--panel));
+  background: var(--settled-shelf-bg, var(--sidebar-surface, var(--panel)));
   box-shadow: var(--settled-shelf-shadow, var(--float-shadow));
 }
 .settled-drawer .settled-heading {
@@ -327,11 +334,11 @@ orc-chip[hidden] { display: none; }
 }
 .edge-cue[data-edge="bottom"] {
   align-items: flex-end; padding-bottom: 10px;
-  background: linear-gradient(to top, color-mix(in srgb, var(--edge-cue-color) 26%, var(--panel)), color-mix(in srgb, var(--edge-cue-color) 10%, transparent) 45%, transparent);
+  background: linear-gradient(to top, color-mix(in srgb, var(--edge-cue-color) 26%, var(--sidebar-surface, var(--panel))), color-mix(in srgb, var(--edge-cue-color) 10%, transparent) 45%, transparent);
 }
 .edge-cue[data-edge="top"] {
   align-items: flex-start; padding-top: 10px;
-  background: linear-gradient(to bottom, color-mix(in srgb, var(--edge-cue-color) 26%, var(--panel)), color-mix(in srgb, var(--edge-cue-color) 10%, transparent) 45%, transparent);
+  background: linear-gradient(to bottom, color-mix(in srgb, var(--edge-cue-color) 26%, var(--sidebar-surface, var(--panel))), color-mix(in srgb, var(--edge-cue-color) 10%, transparent) 45%, transparent);
 }
 .edge-cue-chip {
   position: relative; display: inline-flex; align-items: center; gap: 6px; max-width: calc(100% - 32px);
@@ -386,7 +393,7 @@ orc-chip[hidden] { display: none; }
 .run-group-head {
   display: flex; align-items: center; gap: 8px; width: 100%; min-height: 32px; padding: 6px 12px 6px 14px;
   position: sticky; top: -1px; z-index: var(--z-sticky);
-  border: none; background: var(--panel); color: var(--heading); cursor: var(--orc-cursor-pointer, pointer);
+  border: none; background: var(--sidebar-surface, var(--panel)); color: var(--heading); cursor: var(--orc-cursor-pointer, pointer);
   font: 600 13px/1.2 "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   text-align: left;
 }
@@ -394,7 +401,7 @@ orc-chip[hidden] { display: none; }
 .repo-unpushed { display: flex; flex: none; margin-left: auto; color: var(--yellow-text); }
 .repo-unpushed svg { width: 14px; height: 14px; }
 .run-group-head:focus-visible { outline-offset: -2px; }
-.run-group-head:hover { background: color-mix(in srgb, var(--heading) 6%, var(--panel)); }
+.run-group-head:hover { background: color-mix(in srgb, var(--heading) 6%, var(--sidebar-surface, var(--panel))); }
 .run-group-head .chevron { display: flex; flex: 0 0 14px; align-items: center; justify-content: center; color: var(--muted-strong); }
 .run-group-head .chevron svg {
   width: 14px; height: 14px; fill: none; stroke: currentColor;
@@ -455,6 +462,13 @@ orc-chip[hidden] { display: none; }
 .review-icon { color: var(--accent); background: color-mix(in srgb, currentColor 14%, transparent); }
 .review-icon svg { width: 12px; height: 12px; }
 .external-review-icon { color: var(--purple); }
+.design-run-tag {
+  flex: none; display: inline-flex; align-items: center; gap: 3px; padding: 0 7px 0 5px; border-radius: 999px;
+  line-height: 16px; white-space: nowrap; color: var(--heading); font-size: 11px; font-weight: 600;
+  background: color-mix(in srgb, var(--accent) 16%, var(--panel));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 40%, transparent);
+}
+.design-run-tag svg { color: var(--accent); }
 .external-review-tag {
   flex: none; padding: 0 7px; border-radius: 999px; line-height: 16px; white-space: nowrap;
   color: var(--heading); font-size: 11px; font-weight: 600;

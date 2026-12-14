@@ -1,6 +1,6 @@
 @media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   html, body { overscroll-behavior-x: none; }
-  main { position: relative; padding-top: 52px; }
+  main { position: relative; padding-top: calc(var(--orc-shell-row-top, 7px) + 45px); }
   /* Painted from main's content box, the glow would start in a hard edge
      under the Runs toggle. This layer runs it up past main's top padding
      and the Home Screen app's status bar inset to the top of the screen;
@@ -9,13 +9,20 @@
   main:has(#head:not([hidden]))::before {
     content: ""; position: absolute; left: 0; right: 0; z-index: -1; pointer-events: none;
     top: calc(-1 * var(--orc-safe-top, 0px));
-    height: calc(var(--orc-safe-top, 0px) + 52px + 84px);
+    height: calc(var(--orc-safe-top, 0px) + var(--orc-shell-row-top, 7px) + 45px + 84px);
     background: var(--head-glow, none) no-repeat;
   }
   #head { padding: 4px 16px 0; --run-tool: 44px; --run-tool-gap: 2px; }
   #head h2 { margin-bottom: 6px; font-size: 16px; line-height: 1.35; }
   #head h2::before { content: none; }
   #links { gap: 12px 6px; margin-bottom: 10px; }
+  /* The run tools leave the links row for the top bar, so a run with no
+     tags has an empty row whose margin would sit under the title. The
+     title takes that space evenly above and below instead. :where keeps
+     these at the plain rules' weight, so the sideways header below wins. */
+  #head:where(:not(:has(#links > :not(.run-tools, [hidden])))) { padding-top: 10px; }
+  #head:where(:not(:has(#links > :not(.run-tools, [hidden])))) h2 { margin-bottom: 10px; }
+  #links:where(:not(:has(> :not(.run-tools, [hidden])))) { margin-bottom: 0; }
   /* The header's links stay chip-sized but take a 44px fingertip: each hit
      area reaches 10px above and below, within the row gap and the margin
      under the row, and halfway into the gap beside it. */
@@ -25,7 +32,7 @@
   /* A run whose only tab is the one open has nothing to switch to; the bar
      keeps its border as the header's edge. */
   #tabs:has(> button.active:only-of-type) { display: none; }
-  #links .run-tools { position: fixed; top: calc(7px + var(--orc-safe-top)); right: max(14px, env(safe-area-inset-right)); z-index: var(--z-sticky); }
+  #links .run-tools { position: fixed; top: calc(var(--orc-shell-row-top, 7px) + var(--orc-safe-top)); right: max(14px, env(safe-area-inset-right)); z-index: var(--z-sticky); }
   #head #links .side-panel-chip.labelled { position: relative; width: var(--run-tool); padding: 0; }
   #head #links .side-panel-chip :is(span.side-panel-chip-label, span.side-panel-chip-stat) { display: none; }
   #head #links .side-panel-chip span.side-panel-chip-count {
@@ -43,6 +50,19 @@
   /* A phone has no room for a frame. Each theme's frame rule also names
      the theme, which out-ranks this one but for !important. */
   #run-terminal.terminal-staged, .text-stage[open] { inset: 0 !important; border: 0 !important; border-radius: 0 !important; box-shadow: none !important; }
+  /* The text viewer fills the screen, so its bar starts below the status
+     bar and notch, where Close can be tapped, and its text clears the home
+     indicator. */
+  .text-stage-bar {
+    padding: calc(8px + var(--orc-safe-top, env(safe-area-inset-top))) max(8px, env(safe-area-inset-right)) 8px max(16px, env(safe-area-inset-left));
+  }
+  .text-stage-heading { flex-direction: column; align-items: stretch; gap: 0; }
+  .text-stage-text, .text-stage-md.md {
+    padding-right: max(16px, env(safe-area-inset-right)); padding-left: max(16px, env(safe-area-inset-left));
+    padding-bottom: calc(24px + env(safe-area-inset-bottom));
+  }
+  .text-stage-md.md { padding-top: 18px; }
+  .text-stage-md.md h1 { font-size: 20px; line-height: 1.35; }
   /* A phone's terminal keeps its full width; each page still opens its own workspace. */
   #run-terminal-tree { display: none; }
   #run-sidebar {
@@ -59,7 +79,7 @@
   }
   #run-sidebar::before { background: var(--bg); }
   #run-sidebar::after { background: inherit; box-shadow: inherit; }
-  #sidebar-collapse { display: none; }
+  #sidebar-collapse, #qa-browser-btn { display: none; }
   #sidebar-close { display: grid; place-items: center; flex: none; margin-left: auto; width: 44px; height: 44px; border: 0; border-radius: 8px; background: transparent; color: var(--heading); font: inherit; font-size: 20px; cursor: var(--orc-cursor-pointer, pointer); }
   #sidebar-close:hover { background: var(--button-hover); }
   #search-wrap { gap: 4px; padding-inline: 16px; }
@@ -68,7 +88,7 @@
   :is(#filter-menu, #sidebar-more)::part(trigger) { min-width: 44px; min-height: 44px; }
   :is(#filter-menu, #sidebar-more) :is(button, a) { min-height: 44px; }
   #list { overscroll-behavior: contain; }
-  #shell-nav { position: absolute; top: 7px; left: 14px; z-index: var(--z-sticky); display: flex; gap: 2px; }
+  #shell-nav { position: absolute; top: var(--orc-shell-row-top, 7px); left: 14px; z-index: var(--z-sticky); display: flex; gap: 2px; }
   #sidebar-toggle, #new-shortcut {
     display: inline-flex; align-items: center; justify-content: center;
     width: 44px; height: 44px; padding: 0; border: 0; border-radius: 8px;
@@ -91,7 +111,7 @@
   main { --short-head-left: max(14px, env(safe-area-inset-left)); --short-head-right: max(14px, env(safe-area-inset-right)); }
   #shell-nav { left: var(--short-head-left); }
   #head:not([hidden]) {
-    position: absolute; top: calc(7px + var(--orc-safe-top, 0px)); height: 44px; box-sizing: border-box;
+    position: absolute; top: calc(var(--orc-shell-row-top, 7px) + var(--orc-safe-top, 0px)); height: 44px; box-sizing: border-box;
     left: calc(var(--short-head-left) + 98px);
     right: calc(var(--short-head-right) + var(--run-tools-width, 136px) + var(--run-tabs-width, 0px) + 16px);
     display: flex; align-items: center; gap: 8px; padding: 0;
@@ -102,7 +122,7 @@
   #links { flex: 0 1 auto; flex-wrap: nowrap; min-width: 0; max-width: 40%; overflow: hidden; margin: 0; }
   #links > * { flex: none; white-space: nowrap; }
   #tabbar {
-    position: absolute; top: calc(7px + var(--orc-safe-top, 0px)); height: 44px;
+    position: absolute; top: calc(var(--orc-shell-row-top, 7px) + var(--orc-safe-top, 0px)); height: 44px;
     right: calc(var(--short-head-right) + var(--run-tools-width, 136px) + 8px);
     padding: 0; border: 0; background: none;
   }

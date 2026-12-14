@@ -2,8 +2,8 @@
 
 import { refresh, chatComposerReady, focusChatComposer, updateChatRun, orcRegisterOverlayCloser, prefetchChat, prefetchPlan } from './panel-navigation.js';
 import { chatTabAvailable } from './chat-timeline.js';
-import { landingTab } from './plan-reveal.js';
-import { prBadgeHtml } from './pr-badge.js';
+import { landingTab, openSameRunPlan } from './plan-reveal.js';
+import { matchingPrUrl, prBadgeHtml, prQuery, resolvePrUrls } from './pr-badge.js';
 import { $, CHAT_KEY, EDIT_ICON, GEAR_ICON, focusControl, PLANNING_PAGE, absoluteStamp, deliveryTagHtml, focusTagHtml, serversTaskTagHtml, announce, canonicalPhase, captureFocus, collapsedGroups, esc, focusRunDestination, highlightSearchMatch, isOpenConversation, isSidebarDone, isMergeQueued, mergeWrappingUpUntil, needsAttention, isQuestionRun, labelMenuTrigger, lastActiveRunId, lastSearchSignature, nativeInput, powerMode, restoreFocus, reviewParent, reviewsForRun, runById, runCreated, runStarted, runs, runsLoaded, runStateTagHtml, setFocusRunDestination, setLastActiveRunId, setLastSearchSignature, setSidebarGroupByState, setSidebarOpen, showToast, sidebarGroupBy, sidebarProjectOrder, sessionStatus, sessionStatusHtml, CONTROL_KEY } from './core.js';
 import { harnessMark } from './agent-marks.js';
 import { cachedConfigData, normPath } from './config-data.js';
@@ -11,7 +11,7 @@ import { effortLabel } from './launch-options.js';
 import { reducedMotion } from './motion.js';
 import { knownHarnesses } from './harnesses.js';
 import { unpushedMainHtml, watchRepoSync } from './repo-sync.js';
-import { externalReviewAuthor, groupCountsLabel, groupWaitLabel, groupStepOf, isExternalReview, isLocalReviewRun, isOrchestrationWorker, isPlanGroupRoot, isPlanningRun, isPlanRevealPending, isPlanTabHidden, openManualSteps, pairedBuildOf, shownManualSteps, planStartingSince, presentRun, runNoteLabel, stateText } from './run-presentation.js';
+import { isDesignRun, externalReviewAuthor, groupCountsLabel, groupWaitLabel, groupStepOf, isExternalReview, isLocalReviewRun, isOrchestrationWorker, isPlanGroupRoot, isPlanningRun, isPlanRevealPending, isPlanTabHidden, openManualSteps, pairedBuildOf, shownManualSteps, planStartingSince, presentRun, runNoteLabel, stateText } from './run-presentation.js';
 import { waitForPaneClosed } from './session-close.js';
 import { shortcutMatches } from './shortcuts.js';
 import { flushManualSteps } from './manual-steps-state.js';
@@ -987,6 +987,8 @@ if (typeof document !== 'undefined' && typeof document.addEventListener === 'fun
 const REVIEW_ICON = '<span class="project-icon review-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7.5"/><path d="m21 21-4.6-4.6"/><path d="m7.8 11 2.2 2.2 4.2-4.4"/></svg></span>';
 // Someone else's PR: the arrow points in, at work that came from outside.
 const EXTERNAL_REVIEW_ICON = '<span class="project-icon review-icon external-review-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M22 6l-5 5"/><path d="M17 7v4h4"/></svg></span>';
+// A design run is told from a plan run at a glance: a pen and the word Design.
+const DESIGN_TAG = '<span class="design-run-tag" title="A design run: Orc designs it with you before anything is built."><svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>Design</span>';
 const EXTERNAL_REVIEW_TAG = '<span class="external-review-tag" title="A review of someone else\'s pull request. Its findings go to the author.">External</span>';
 export function projectIconHtml(path, label) {
   if (!path) return '<span class="project-icon project-folder" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg></span>';
@@ -1079,6 +1081,8 @@ export function runActivity(r, now) {
   return Math.max(r.mtime * 1000, planStartingSince(r.meta || {}) || 0);
 }
 function runAgeDate(r, now) {
+  const since = Date.parse(r.meta?.taskWait?.since);
+  if (Number.isFinite(since)) return new Date(since);
   const running = sessionStatus(r.meta || {}) === 'running';
   const raw = running ? now : runActivity(r, now);
   // Floor running timestamps to the minute so `datetime` and `title` stay
@@ -1090,7 +1094,7 @@ function runAgeDate(r, now) {
 function runAgeHtml(r, now) {
   const date = runAgeDate(r, now);
   if (!date) return '';
-  return `<time class="run-age" datetime="${date.toISOString()}" title="Last activity ${absoluteStamp(date)}">${compactAge(date, new Date(now))}</time>`;
+  return `<time class="run-age" datetime="${date.toISOString()}" title="${r.meta?.taskWait ? 'Waiting since' : 'Last activity'} ${absoluteStamp(date)}">${compactAge(date, new Date(now))}</time>`;
 }
 function nextCompactAgeChangeAt(dateMs, now) {
   const minutes = Math.floor((now - dateMs) / 60000);
@@ -1156,6 +1160,10 @@ function hasEveryWord(fields, q) {
   return words.length > 1 && words.every(word => fields.some(v => v && v.includes(word)));
 }
 export function queryRank(r, q) {
+  if (q.includes('#') || q.startsWith('https://')) {
+    const query = prQuery(q);
+    if (query) return matchingPrUrl(resolvePrUrls(r.meta).urls, query) ? 0 : -1;
+  }
   const fields = searchFields(r);
   if (fields.some(v => v && v.includes(q)) || hasEveryWord(fields, q)) return 0;
   return fields.some(v => v && subsequenceOf(q, v)) ? 1 : -1;
@@ -1719,6 +1727,17 @@ function waitingStepRowHtml(r, last, withProject) {
   </div>`;
 }
 
+// A refresh drops the rows of closed groups from the DOM. Keep their
+// membership so a pending scroll badge can still open the right group.
+const closedGroupHeads = new Map();
+export function closedGroupHeadFor(id) {
+  return closedGroupHeads.get(id);
+}
+
+export function sidebarRunTitle({ id, meta }) {
+  return meta?.title || meta?.sourceRef || id.replace(/-\d{8}-\d{4,6}$/, '');
+}
+
 export function renderList({ trustRunRefs = false } = {}) {
   if (listPressHeld || priorityDragId) {
     listRenderPending = true;
@@ -2169,13 +2188,13 @@ export function renderList({ trustRunRefs = false } = {}) {
   if (typeof lastActiveRunId !== 'undefined') setLastActiveRunId(activeId);
   syncRunWarnings(activeId);
   renderedRunIds = new Set();
+  closedGroupHeads.clear();
   const rowSlotData = new Map();
   const renderRun = ([r, depth, last, hit], withProject = groupBy !== 'project', shelved = false) => {
     if (r.waitingStep) return waitingStepRowHtml(r, last, withProject);
     renderedRunIds.add(r.id);
     const meta = r.meta || {};
-    const name = r.id.replace(/-\d{8}-\d{4,6}$/, '');
-    const title = meta.title || meta.sourceRef || name;
+    const title = sidebarRunTitle(r);
     const { sidebar, badges, state: ownState } = presentRun(r);
     const reviews = meta.route === 'qa' ? reviewsForRun(r.id, runs, byId, reviewsByParent) : [];
     const reviewIds = new Set(reviews.map(review => review.id));
@@ -2212,6 +2231,7 @@ export function renderList({ trustRunRefs = false } = {}) {
     const project = withProject && !candidate && ownProject ? (groupRepos ? { key: 'group', label: `${meta.runGroup.repos} repositories` } : runProject(r)) : null;
     const projectIcon = project && (groupRepos ? projectMonogramHtml('Plan') : isExternalReview(meta) ? EXTERNAL_REVIEW_ICON : isLocalReviewRun(meta) ? REVIEW_ICON : projectIconHtml(runProjectPath(r), project.label));
     const externalTag = isExternalReview(meta) ? EXTERNAL_REVIEW_TAG : '';
+    const designTag = isDesignRun(meta) ? DESIGN_TAG : '';
     // The row is too narrow for both, and whose PR it is says more than the project.
     const reviewAuthor = externalReviewAuthor(meta);
     // dimmed because closing the toggle takes these rows away again
@@ -2236,11 +2256,18 @@ export function renderList({ trustRunRefs = false } = {}) {
     const forkTag = !nForks || groupRoot ? ''
       : !q && (orchestrating(r.id) || startedPlanHosts.has(r.id)) ? `<button class="fork-tag fork-toggle" type="button" data-key="forks-${esc(r.id)}" data-run-id="${esc(r.id)}" aria-label="${forksLabel}" aria-expanded="${forksOpen}" title="${forksOpen ? 'Hide worker and settled forks' : 'Show all forks'}">⑂ ${nForks}</button>`
       : `<span class="fork-tag" aria-label="${forksLabel}">⑂ ${nForks}</span>`;
+    const noteLabel = settledInList ? '' : runNoteLabel(meta.runNote);
     const openSteps = !shelved && !settledInList ? shownManualSteps(meta, r.files || []) : 0;
     const warning = runWarnings.get(r.id)?.message || '';
+    const wait = !reviewing && state.key === 'working' && meta.taskWait;
+    const waitName = wait && (wait.title.split(' · ')[0] || 'worker');
+    const waitLabel = wait && `Waiting on ${waitName}`;
+    const waitTag = wait && wait.runId
+      ? `<a class="state-tag state-working" data-part="state-tag" data-state="working" data-task-wait href="#${encodeURIComponent(wait.runId)}" title="${esc(wait.title)}">${esc(waitLabel)}</a>`
+      : '';
     const mergeReadyLabel = state.key === 'ready' && state.want === 'merge' ? state.detail : '';
     rowSlotData.set(r.id, {
-      id: r.id, title, state: state.key, stateLabel: mergeReadyLabel || stateText(state), stateDetail: state.detail || '',
+      id: r.id, title, state: state.key, stateLabel: waitLabel || mergeReadyLabel || stateText(state), stateDetail: state.detail || '',
       active: r.id === activeId, settled: shelved || settledInList, depth, workerRole, forks: nForks,
       project: project ? (project.key === 'other' ? 'No project' : project.label) : '',
       questions: badges.questions || 0, attention: Boolean(badges.attention && !reviewing), unread,
@@ -2248,25 +2275,26 @@ export function renderList({ trustRunRefs = false } = {}) {
     });
     return `<div class="run${externalTag ? ' external-review' : ''}${depth ? ' fork-child' : ''}${workerRole ? ` worker-${workerRole}` : ''}${depth && planHosts.has(r.id) ? ' plan-child' : ''}${last ? ' fork-last' : ''}${revealed ? ' fork-revealed' : ''}${warning ? ' has-warning' : ''}" data-id="${esc(r.id)}" data-part="run-row" data-state="${esc(state.key)}"${unread ? ' data-unread' : ''}${priorityRootId ? ` data-priority-root="${esc(priorityRootId)}"${depth ? '' : ' draggable="true"'}` : ''}>
       <div class="run-actions" data-part="run-actions">${actions}</div>
-      ${project ? `<div class="run-project" data-part="run-project">${projectIcon}${externalTag}<span class="run-project-name">${reviewAuthor ? `<span class="sr-only">by </span>${esc(reviewAuthor)}` : project.key === 'other' ? 'No project' : esc(project.label)}</span></div>` : externalTag ? `<div class="run-project" data-part="run-project">${EXTERNAL_REVIEW_ICON}${externalTag}<span class="run-project-name"><span class="sr-only">by </span>${esc(reviewAuthor)}</span></div>` : ''}
+      ${project ? `<div class="run-project" data-part="run-project">${projectIcon}${externalTag}${designTag}<span class="run-project-name">${reviewAuthor ? `<span class="sr-only">by </span>${esc(reviewAuthor)}` : project.key === 'other' ? 'No project' : esc(project.label)}</span></div>` : externalTag ? `<div class="run-project" data-part="run-project">${EXTERNAL_REVIEW_ICON}${externalTag}<span class="run-project-name"><span class="sr-only">by </span>${esc(reviewAuthor)}</span></div>` : ''}
       <a class="run-link" href="#${encodeURIComponent(r.id)}" data-id="${esc(r.id)}"${priorityRootId && !depth ? ' draggable="false"' : ''} title="${esc(workerRole ? `${childKind}: ${title}` : candidate ? `${candidate}: ${title}` : title)}"${r.id === activeId ? ' aria-current="page"' : ''}>
       <div class="name" data-part="run-title">${forkPrefix}${candidate ? `<span class="evals-candidate-tag">${highlightSearchMatch(candidate, q)}</span>` : highlightSearchMatch(title, q)}</div>
       </a>
       ${planMatch ? `<a class="run-where run-plan-link" data-part="run-where" data-key="plan-match-${esc(r.id)}" href="#${encodeURIComponent(r.id)}/${PLANNING_PAGE}" aria-label="${esc(`Open plan for ${title}`)}">${whereHtml(hit, q)}</a>`
         : hit ? `<div class="run-where" data-part="run-where">${whereHtml(hit, q)}</div>` : ''}
       <div class="sub" data-part="run-meta"><span class="sub-tags">
+        ${project ? '' : designTag}
         ${['queued', 'paused'].includes(state.key) ? '' : sessionStatusHtml(reviewing ? latestReview.meta : meta)}
-        ${settledInList ? SETTLED_TAG : runStateTagHtml(reviewTag ? { ...state, key: 'reviewing' } : state, mergeReadyLabel)}
+        ${settledInList ? SETTLED_TAG : waitTag || runStateTagHtml(reviewTag ? { ...state, key: 'reviewing' } : state, mergeReadyLabel)}
         ${groupRoot && !settledInList ? `<span class="run-group-counts">${esc(groupCountsLabel(meta.runGroup))}</span>` : ''}
         ${groupStep ? `<span class="run-group-step">Step ${groupStep}</span>` : ''}
         ${badges.questions && !state.countsQuestions ? `<span class="waiting-tag question-tag">${badges.questions} ${badges.questions === 1 ? 'question' : 'questions'}</span>` : ''}
         ${openSteps && !state.countsSteps ? `<span class="steps-tag">${openSteps} ${openSteps === 1 ? 'step' : 'steps'} left</span>` : ''}
-        ${prBadgeHtml(meta)}
+        ${prBadgeHtml(meta, q)}
         ${unread ? '<span class="unread-tag"><span class="dot" aria-hidden="true"></span>Unread</span>' : ''}
         ${forkTag}
         ${deliveryTagHtml(meta, { linkLive: false, withPushed: false, files: r.files || [], working: state.key === 'working' })}
         ${sidebar.stale ? '<span class="stale-tag" aria-label="no recent activity">stale</span>' : ''}
-        ${meta.runNote && !settledInList ? `<span class="run-note-tag">${esc(runNoteLabel(meta.runNote))}</span>` : ''}
+        ${noteLabel ? `<span class="run-note-tag">${esc(noteLabel)}</span>` : ''}
         ${focusTagHtml(meta)}
         ${serversTaskTagHtml(meta)}
         ${evalsTagHtml(meta)}
@@ -2598,7 +2626,12 @@ export function renderList({ trustRunRefs = false } = {}) {
       const expandedStr = String(!collapsed);
       if (entry.head.getAttribute('aria-expanded') !== expandedStr) entry.head.setAttribute('aria-expanded', expandedStr);
       if (entry.body.hidden !== collapsed) entry.body.hidden = collapsed;
-      const slots = collapsed ? [] : groupTrees.flat().map(item => resolveRow(item, false, false));
+      if (collapsed) {
+        for (const tree of group.trees) {
+          for (const [run] of tree) closedGroupHeads.set(run.id, entry.head);
+        }
+      }
+      const slots = groupTrees.flat().map(item => resolveRow(item, false, false));
       groupDescriptors.push({ entry, slots });
     }
     saveCollapsedGroups();
@@ -2859,11 +2892,17 @@ const shelfSize = new ResizeObserver(([entry]) => {
 // the row, not its tags, so hiding one never makes the observer below fire
 // again.
 export function fitRunTagsBatch(lines) {
+  const restoreNumber = tag => {
+    if (tag.dataset?.prNumber && tag.lastChild.data === 'PR') tag.lastChild.data = tag.dataset.prNumber;
+  };
   const items = [];
   for (const line of lines) {
     if (!line) continue;
     const tags = [...line.children];
-    for (const tag of tags) tag.classList.remove('tag-dropped', 'tag-squeezed');
+    for (const tag of tags) {
+      tag.classList.remove('tag-dropped', 'tag-squeezed');
+      restoreNumber(tag);
+    }
     line.removeAttribute('title');
     items.push({ line, tags });
   }
@@ -2875,14 +2914,24 @@ export function fitRunTagsBatch(lines) {
     const state = tags.findIndex(tag => tag.classList.contains('state-tag'));
     const first = tags.findIndex((tag, i) => i > state && tag.getBoundingClientRect().right > edge);
     const stateSqueezed = state >= 0 && tags[state].getBoundingClientRect().right > edge;
-    results.push({ line, tags, state, first, stateSqueezed });
+    results.push({ line, tags, state, first, stateSqueezed, edge });
+  }
+  // Only a number that would drop the link needs a second, batched measurement.
+  const crowded = results.filter(row => row.tags[row.first]?.dataset?.prNumber);
+  for (const row of crowded) row.tags[row.first].lastChild.data = 'PR';
+  for (const row of crowded) {
+    row.first = row.tags.findIndex((tag, i) => i >= row.first && tag.getBoundingClientRect().right > row.edge);
   }
   for (const { line, tags, state, first, stateSqueezed } of results) {
     if (first >= 0) {
       const dropped = tags.slice(first);
-      for (const tag of dropped) tag.classList.add('tag-dropped');
+      for (const tag of dropped) {
+        tag.classList.add('tag-dropped');
+        restoreNumber(tag);
+      }
       // The fork count reads "⑂ 2", so a tag without words gives its label instead.
       const names = dropped.map(tag => {
+        if (tag.dataset?.prNumber) return tag.dataset.prNumber;
         const text = tag.textContent.replace(/\s+/g, ' ').trim();
         return /\p{L}/u.test(text) ? text : tag.getAttribute('aria-label') || '';
       }).filter(Boolean);
@@ -2964,7 +3013,7 @@ onListReconciled = () => {
 };
 
 function openSidebarRow(row, event) {
-  const planLink = event?.target?.closest?.('.run-plan-link');
+  const planLink = event?.target?.closest?.('.run-plan-link, [data-task-wait]');
   if (planLink && (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) return;
   // A waiting step opens its plan until the step has a run of its own.
   const opens = row.dataset.opens || row.dataset.id;
@@ -2982,6 +3031,10 @@ function openSidebarRow(row, event) {
   // Keep Run Control when switching runs from that tab.
   const keepControl = !alreadySelected && location.hash.slice(1).split('/').slice(1).join('/') === CONTROL_KEY;
   if (keepControl) event.preventDefault();
+  else if (openSameRunPlan(opens)) {
+    event.preventDefault();
+    return;
+  }
   location.hash = encodeURIComponent(opens) + (keepControl ? `/${CONTROL_KEY}` : '');
 }
 

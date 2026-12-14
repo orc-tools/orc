@@ -23,10 +23,18 @@ import project_trust
 ROLES = frozenset(orchestrator_tools.ROLES)
 WRITE_ROLES = frozenset({'implementation', 'test', 'general'})
 READ_ONLY_ROLES = ROLES - WRITE_ROLES
-# Design writes the files its task declares, since mockups and variants have
-# to be committed, and is read-only with none, so a proposal can still run
-# before the build branch exists.
-FILES_DECIDE_ROLES = frozenset({'design'})
+# Design and images write the files their task declares, since mockups,
+# variants and pictures have to be committed, and are read-only with none, so
+# a proposal or a picture for the chat can still run before the build branch
+# exists.
+FILES_DECIDE_ROLES = frozenset({'design', 'images'})
+IMAGES = 'images'
+# The agent a coordinator may name for an images task that no route sends
+# anywhere, when the user asks for its picture tool by name.
+PICTURE_AGENT = 'gemini'
+# The model it draws on, as the route board's Images list picks it: any of
+# Gemini's models draws the same pictures, so the quicker, cheaper one.
+PICTURE_MODEL = 'gemini-4-neon'
 TERMINAL = run_tasks.TERMINAL
 EFFORTS = ('low', 'medium', 'high', 'xhigh', 'max', 'ultra')
 
@@ -157,6 +165,16 @@ class Service:
         rules = read(meta) or {}
         return {role: found for role, found in (rules.get('routes') or {}).items() if role in ROLES}
 
+    def picture_route(self):
+        """Where an images task goes when the user asks for Gemini's picture
+        tool and no rule routes images: Gemini's picture model, else its
+        first, or None when this Orc has no Gemini."""
+        modes = (harnesses.manifest(PICTURE_AGENT) or {}).get('modes') or ()
+        models = [mode.get('model') for mode in modes
+                  if isinstance(mode, dict) and mode.get('agent') == PICTURE_AGENT and mode.get('model')]
+        model = PICTURE_MODEL if PICTURE_MODEL in models else next(iter(models), None)
+        return {'provider': PICTURE_AGENT, 'model': model} if model else None
+
     def route_instance(self, meta, provider):
         """(provider instance, None) for a route's agent, or (None, why it
         cannot run here). Claude means the coordinator's own login when it is
@@ -205,6 +223,27 @@ class Service:
                 'or ask the user to change the route in Orchestrate settings.'
                 % (role, found['model'], harnesses.label(found['provider']), reason))
 
+    def design_variants(self, meta):
+        if meta.get('designMode') is not True or not isinstance(meta.get('designConfig'), dict):
+            return []
+        variants = meta['designConfig'].get('variants')
+        return [entry for entry in variants if isinstance(entry, dict)] if isinstance(variants, list) else []
+
+    def design_variant_target(self, meta, role, requested, model, effort=None):
+        if role != 'design':
+            return None
+        matches = []
+        for entry in self.design_variants(meta):
+            agent = entry.get('agent')
+            if not agent or (model and entry.get('model') != model):
+                continue
+            instance, reason = self.route_instance(meta, agent)
+            if requested in (agent, instance):
+                matches.append({'provider': agent, 'instance': instance, 'reason': reason,
+                                'model': entry.get('model'), 'fast': entry.get('fast', False),
+                                'effort': entry.get('effort')})
+        return next((row for row in matches if row['effort'] == effort), matches[0] if matches else None)
+
     def capabilities(self, run_id, args):
         inherited = self.h.run_meta(run_id)
         home = self.home_provider(inherited)
@@ -216,6 +255,18 @@ class Service:
                             **({'fast': found['fast']} if found.get('fast') else {}),
                             **({'unavailable': reason} if reason else {})}
             if instance and instance != home and instance not in routed:
+                routed.append(instance)
+        for variant in self.design_variants(inherited):
+            v_agent = variant.get('agent')
+            if not v_agent:
+                continue
+            instance, reason = self.route_instance(inherited, v_agent)
+            if instance and not reason and instance != home and instance not in routed:
+                routed.append(instance)
+        picture = None if IMAGES in routes else self.picture_route()
+        if picture:
+            instance, _, reason = self.route_target(inherited, picture)
+            if instance and not reason and instance != home and instance not in routed:
                 routed.append(instance)
         available = [choice for choice in self.h.task_agent_choices() if choice['value'] in (home, *routed)]
         source = (Path(__file__).parent / 'js' / 'launch-selection.js').read_text()
@@ -259,6 +310,8 @@ class Service:
         writes = task_writes(role, files)
         if writes and meta.get('route') == 'local-review':
             raise ValueError('standalone reviews may delegate only read-only tasks')
+        if writes and meta.get('route') == 'planning-session':
+            raise ValueError('design runs may delegate only read-only tasks')
         if writes and not files:
             raise ValueError('writing tasks require explicit files')
         parent_worker = meta.get('orchestrationWorker') or {}
@@ -288,15 +341,21 @@ class Service:
         if not isinstance(options, dict):
             raise ValueError('target options must be an object')
         requested = target.get('providerInstanceId', args.get('agent', 'auto'))
-        home = self.home_provider(meta)
-        found = self.routes(meta).get(role)
-        instance, routed_model, refusal = self.route_target(meta, found) if found else (home, None, None)
-        # A route outranks the request, so its agent is the only provider a
-        # coordinator may name besides its own.
-        if requested not in ('auto', home, instance):
-            raise ValueError("workers stay on the coordinator's plan: " + home)
-        requested = home if requested == 'auto' else requested
         model = target.get('model', args.get('model'))
+        home = self.home_provider(meta)
+        design_target = self.design_variant_target(meta, role, requested, model, options.get('effort'))
+        found = None if design_target else self.routes(meta).get(role)
+        if not design_target and not found and role == IMAGES and requested == PICTURE_AGENT:
+            found = self.picture_route()
+        if design_target:
+            instance, routed_model, refusal = design_target['instance'], design_target['model'], design_target['reason']
+        else:
+            instance, routed_model, refusal = self.route_target(meta, found) if found else (home, None, None)
+        # A route or explicit Design variant outranks the coordinator's home plan.
+        if (not design_target and requested not in ('auto', home, instance)
+                and not (found and requested == found['provider'])):
+            raise ValueError("workers stay on the coordinator's plan: " + home)
+        requested = (instance or design_target['provider']) if design_target else (home if requested == 'auto' else requested)
         main = self.h.configured_repo_cwd(meta.get('mainRepoPath') or meta.get('repoPath'))
         if not main:
             raise ValueError('run has no configured repository')
@@ -309,12 +368,13 @@ class Service:
         if prior:
             selection = prior['selection']
         elif refusal:
-            raise ValueError(self.route_refusal(role, found, refusal))
+            raise ValueError(refusal if design_target else self.route_refusal(role, found, refusal))
         elif found:
             selection = self.routed_selection(run_id, role, instance, routed_model, found, options.get('effort'))
         else:
-            selection = self.h.task_selection(run_id, requested, model, options.get('effort'))
-        if model and not prior and not found:
+            effort = (design_target or {}).get('effort') or options.get('effort')
+            selection = self.h.task_selection(run_id, requested, routed_model if design_target else model, effort)
+        if model and not prior and not found and not design_target:
             catalogue = self.capabilities(run_id, {})['providers']
             known = next((item['models'] for item in catalogue if item['providerInstanceId'] == requested), [])
             if model not in [item['id'] for item in known] and model != meta.get('model'):
@@ -329,8 +389,8 @@ class Service:
             if meta.get('phase') != 'build' or not meta.get('branch') or branch != meta['branch'] \
                     or branch in ('main', 'master', meta.get('defaultBranch')):
                 raise ValueError('writing tasks require the frozen parent build branch')
-        permission_args = self.permissions(meta, selection, options,
-                                           route_fast=found.get('fast', False) if found else None)
+        route_fast = design_target['fast'] if design_target else (found.get('fast', False) if found else None)
+        permission_args = self.permissions(meta, selection, options, route_fast=route_fast)
         task, created = run_tasks.reserve(self.h.CONFIG_DIR, run_id, request_id, request, selection)
         if not created:
             return task
@@ -427,8 +487,12 @@ class Service:
             if fast and self.h.offers_fast_mode() and agent not in self.h.NEW_CONV_FAST_ARGS:
                 raise ValueError('fast mode is not available for this provider')
         else:
-            fast = bool(meta.get('launchFast'))
-        argv += self.h.launch_fast_args(agent, selection['model'], fast)
+            parent_fast = meta.get('launchFast')
+            fast = parent_fast if parent_fast == 'ultrafast' else bool(parent_fast)
+        fast_args = self.h.launch_fast_args(agent, selection['model'], fast)
+        if not fast_args and fast == 'ultrafast' and route_fast is None and 'fast' not in options:
+            fast_args = self.h.launch_fast_args(agent, selection['model'], True)
+        argv += fast_args
         return argv
 
     def workspace(self, meta, task, main):
@@ -479,6 +543,8 @@ class Service:
                 row['delivery'] = refreshed['delivery']
         active_children = row.get('childRunId') and run_tasks.has_live_descendants(self.h.CONFIG_DIR, row['childRunId'])
         row['workState'] = 'result_available' if row.get('result') else 'waiting_for_children' if active_children else 'working'
+        if row['state'] in TERMINAL and not result:
+            row['workState'] = row['state']
         row['waitTimedOut'] = False
         return row
 
@@ -678,19 +744,23 @@ class Service:
             raise ValueError('timeoutMs must be between 0 and 3600000')
         return timeout / 1000
 
-    def wait_task(self, run_id, task_id, timeout, acknowledge=True):
+    def wait_task(self, run_id, task_id, timeout, acknowledge=True, caller=None):
         deadline = time.monotonic() + timeout
-        while True:
-            row = self.status(run_id, {'taskId': task_id, '_acknowledge': acknowledge})
-            if row['state'] in TERMINAL:
-                return row
-            if time.monotonic() >= deadline:
-                row['timedOut'] = True
-                row['waitTimedOut'] = True
-                return row
-            time.sleep(min(.5, max(0, deadline - time.monotonic())))
+        args = {'taskId': task_id, '_acknowledge': acknowledge}
+        row = self.status(run_id, args)
+        if row['state'] in TERMINAL:
+            return row
+        with run_tasks.waiting_on(self.h.CONFIG_DIR, caller or run_id, row):
+            while row['state'] not in TERMINAL:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    row['timedOut'] = row['waitTimedOut'] = True
+                    break
+                time.sleep(min(.5, remaining))
+                row = self.status(run_id, args)
+        return row
 
     def wait(self, run_id, args):
         child = self.scoped(run_id, args)
         row = self.descendants(run_id)[child]
-        return self.wait_task(row['parentRunId'], row['taskId'], self.timeout(args), acknowledge=False)
+        return self.wait_task(row['parentRunId'], row['taskId'], self.timeout(args), acknowledge=False, caller=run_id)

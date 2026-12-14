@@ -8,7 +8,7 @@ const STRAIGHT = [0, 0];
 
 // Each scene's pose(time) is the whole choreography: play() in the send-offs
 // plugin lays it out in the DOM, recordScene() paints
-// the same pose onto a canvas, and the landing page (site/) plays it inside a
+// the same pose onto a canvas, and the landing page plays it inside a
 // window. Paper translate is a
 // percentage of the paper's box, as in CSS.
 export const SCENES = {

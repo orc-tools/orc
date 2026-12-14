@@ -157,7 +157,7 @@ export const motionVisualsCardHtml = () => `<div class="settings-card" id="theme
       <div class="theme-options-grid">
         <div class="theme-option-stack">
           <div class="theme-option-item" data-settings-anchor="appearance">
-            <div class="settings-field">
+            <div class="settings-field theme-scheme">
               <span aria-hidden="true">Colour scheme</span>
               <orc-segmented id="set-theme-mode" label="Colour scheme" aria-describedby="hint-theme-mode" value="${esc(themeMode || 'system')}"><button type="button" value="system">System</button><button type="button" value="light">Light</button><button type="button" value="dark">Dark</button></orc-segmented>
             </div>
@@ -487,9 +487,51 @@ export function mountThemeGallery() {
   });
 }
 
+// orc-segmented builds its radios from plain text. Decorate those same
+// buttons so their names, focus and key handling stay with the control.
+function mountSchemePicker(control, signal) {
+  if (!control?.shadowRoot) return;
+  // After a click WebKit can move focus with the arrow keys without
+  // matching :focus-visible. Keep the ring until a click or focus leaves.
+  control.addEventListener('keydown', event => {
+    if (event.key.startsWith('Arrow') || event.key === 'Home' || event.key === 'End') control.dataset.keyboard = '';
+  }, { signal });
+  const clearKeyboard = () => { delete control.dataset.keyboard; };
+  control.addEventListener('pointerdown', clearKeyboard, { signal });
+  control.addEventListener('blur', clearKeyboard, { signal });
+
+  const pane = (paper, ink, width = 48) => `<svg width="${width}" height="30" overflow="hidden" fill="${ink}">
+    <rect width="48" height="30" fill="${paper}"/>
+    <rect width="15" height="30" opacity=".12"/>
+    <rect x="3" y="5" width="9" height="4" rx="2" fill="var(--accent)"/>
+    <rect x="3" y="13" width="9" height="2" rx="1" opacity=".42"/>
+    <rect x="3" y="19" width="6" height="2" rx="1" opacity=".42"/>
+    <rect x="19" y="6" width="17.5" height="2" rx="1" opacity=".78"/>
+    <rect x="19" y="11" width="25" height="2" rx="1" opacity=".38"/>
+    <rect x="19" y="18" width="25" height="8" rx="4" opacity=".13"/>
+    <circle cx="40" cy="22" r="2" fill="var(--accent)"/>
+  </svg>`;
+  const light = 'var(--scheme-light)';
+  const dark = 'var(--scheme-dark)';
+  const night = pane(dark, light);
+  const previews = {
+    system: night + pane(light, dark, 24),
+    light: pane(light, dark),
+    dark: night,
+  };
+  for (const option of control.shadowRoot.querySelectorAll('[part~="option"]')) {
+    if (option.querySelector('[part~="preview"]')) continue;
+    option.insertAdjacentHTML('afterbegin', `<svg part="preview" aria-hidden="true" width="48" height="30" viewBox="0 0 48 30">
+      ${previews[option.value]}
+      <rect x=".5" y=".5" width="47" height="29" rx="3.5" fill="none" stroke="var(--heading)" opacity=".38"/>
+    </svg>`);
+  }
+}
+
 function mountThemeOptions(signal) {
   const options = $('theme-settings');
   const modeControl = $('set-theme-mode');
+  mountSchemePicker(modeControl, signal);
   const motionSwitch = $('set-animations-off');
   const factorySwitch = $('set-factory-visuals');
   const sendOffsSwitch = $('set-send-offs');

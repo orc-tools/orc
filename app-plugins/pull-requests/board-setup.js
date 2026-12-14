@@ -167,7 +167,10 @@ function shareHtml(share) {
 }
 
 function layoutStep(draft, viewer) {
-  const columns = Object.entries(COLUMNS).map(([id, label]) => choice('board-column', id, label, '', { checked: draft.columns.has(id) }));
+  // Ticket chips belong to the Linear conflict checks plugin; a saved choice
+  // stays in the draft while it is off.
+  const columns = Object.entries(COLUMNS).filter(([id]) => id !== 'ticket' || draft.linearTickets)
+    .map(([id, label]) => choice('board-column', id, label, '', { checked: draft.columns.has(id) }));
   return `<div class="prs-board-share-slot" id="prs-board-share-slot">${shareHtml(draft.share)}</div>
     <div class="prs-layout-group" role="group" aria-labelledby="prs-layout-lists-label"><p class="prs-layout-legend" id="prs-layout-lists-label">Lists</p>
       <div id="prs-layout-lists">${layoutListsHtml(draft, viewer)}</div></div>
@@ -189,6 +192,7 @@ export function mountBoardSetup(view, snapshot, { saved, cancel, preview, crest,
     teams: teamsText(snapshot.team?.teams), team: snapshot.team,
     lists: boardLists(snapshot),
     columns: new Set(snapshot.columns || Object.keys(COLUMNS)),
+    linearTickets: snapshot.linearTickets !== false,
     share: { mode: null, text: '', found: null, error: '', status: '' },
   };
   const viewer = snapshot.viewer?.login || '';

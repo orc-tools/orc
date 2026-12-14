@@ -182,13 +182,18 @@ class Service:
                 'action': self.context['ship_action'](meta),
                 'error': error if available else None}
 
-    def watch_tick(self):
+    def watch_tick(self, names=None):
         """Start the build for any completed plan that has Ship when done on, and
         ship every run waiting at its Ship stop, once per digest."""
         if not self.context['is_enabled']():
             return
-        for path in glob.glob(os.path.join(self._runs(), '*', CHOICE_FILE)):
-            run_id = os.path.basename(os.path.dirname(path))
+        root = self._runs()
+        if names is None:
+            choices = (os.path.basename(os.path.dirname(path))
+                       for path in glob.glob(os.path.join(root, '*', CHOICE_FILE)))
+        else:
+            choices = (name for name in names if os.path.lexists(os.path.join(root, name, CHOICE_FILE)))
+        for run_id in choices:
             attempt_path = os.path.join(self._run_dir(run_id), ATTEMPT_FILE)
             skip_digest = _read(attempt_path).get('digest')
             wanted = lambda run_id=run_id: self.enabled(run_id)

@@ -76,9 +76,11 @@
 .prs-advanced { display: grid; gap: 10px; }
 .prs-advanced-lead { margin: 0 0 6px; font-size: 13px; color: var(--muted-strong); }
 .prs-advanced-field { display: grid; grid-template-columns: 150px minmax(0, 1fr); align-items: center; gap: 12px; font-size: 13px; color: var(--heading); }
-.prs-advanced :is(input, select) { box-sizing: border-box; width: 100%; min-height: 34px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; font-size: 13px; font-variant-numeric: tabular-nums; color-scheme: light dark; }
-.prs-advanced :is(input, select):focus { border-color: var(--green); outline: none; }
-.prs-advanced :is(input, select):focus-visible { outline: 2px solid var(--focus, var(--green)); outline-offset: 2px; }
+.prs-advanced-field orc-select { min-width: 0; }
+.prs-advanced-field orc-select::part(trigger) { min-height: 34px; font-size: 13px; }
+.prs-advanced input { box-sizing: border-box; width: 100%; min-height: 34px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; font-size: 13px; font-variant-numeric: tabular-nums; color-scheme: light dark; }
+.prs-advanced input:focus { border-color: var(--green); outline: none; }
+.prs-advanced input:focus-visible { outline: 2px solid var(--focus, var(--green)); outline-offset: 2px; }
 .prs-advanced-range { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--muted-strong); }
 .prs-advanced-range input { flex: 1; min-width: 0; }
 .prs-advanced-foot { display: flex; align-items: center; gap: 8px; width: 100%; }
@@ -129,7 +131,7 @@
 /* The title link stretches over the whole card; the card's own links, buttons and tooltips sit above it. */
 .prs-row { position: relative; }
 .prs-row a.prs-row-title::after { content: ""; position: absolute; inset: 0; border-radius: inherit; }
-.prs-row :is(a:not(.prs-row-title), button, select, [title]) { position: relative; z-index: 1; }
+.prs-row :is(a:not(.prs-row-title), button, orc-select, [title]) { position: relative; z-index: 1; }
 .prs-row-waiting, .prs-row-own { grid-template-columns: 40px minmax(0, 1fr) auto; }
 .prs-row-body { display: grid; gap: 3px; min-width: 0; }
 .prs-row-title { justify-self: start; color: var(--heading); font-size: 14px; font-weight: 500; line-height: 1.4; text-decoration: none; overflow-wrap: anywhere; }
@@ -147,13 +149,6 @@
 .prs-signals { margin: 3px 0 0; display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; }
 .prs-signal { display: inline-flex; align-items: center; gap: 5px; color: var(--muted-strong); white-space: nowrap; }
 .prs-signal .prs-icon { color: var(--prs-tone); }
-.prs-reasons { margin: 6px 0 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; font-size: 12px; }
-.prs-reasons ul { display: contents; list-style: none; }
-.prs-reasons li { display: inline-flex; align-items: center; gap: 5px; color: var(--heading); font-weight: 550; }
-.prs-reasons li .prs-icon { color: var(--red-text); }
-.prs-reasons li[data-kind="feedback"] .prs-icon { color: var(--accent-text); }
-.prs-proposal { font-weight: 600; color: var(--accent-text); }
-.prs-proposal:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
 .prs-signal:is([data-tone="fail"], [data-tone="warn"], [data-tone="gate"]) { color: var(--prs-tone-text); font-weight: 600; }
 .prs-emoji { display: inline-block; width: 14px; font-size: 12px; line-height: 1; text-align: center; flex-shrink: 0; }
 .prs-wait { position: relative; display: grid; justify-items: center; width: 40px; }

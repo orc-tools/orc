@@ -23,7 +23,9 @@ from build_spec import (
     frozen_bindings, read_object, safe_file,
 )
 import branch_patch
+import deployment
 import conflict_clear
+import qa_sharing
 from delivery_record import DeliveryError, meta_lock
 from linked_pr import linked_pr_url
 from merge_queue import MergeQueue, ProtocolError, entry_for
@@ -367,6 +369,7 @@ def ship_template(args: argparse.Namespace) -> int:
     except (OSError, ValueError) as exc:
         print(f"ERROR {exc}", file=sys.stderr)
         return 1
+    deployment.ensure(args.run_dir)
     filled, stale = run_checks.proven_commands(
         str(args.run_dir), {item["participantId"]: item["head"] for item in participants})
     template = {
@@ -451,14 +454,14 @@ def sync_for_ship(args, participants, supplied):
                 f"(buildBaseCommit reset to {str(sync_res.get('newBase', ''))[:7]}); "
                 f"re-run targeted checks at {participants[0]['head'][:7]} and run `orc-delivery-authority ship` again"
             )
-    if (
-        sync_state == "synced"
-        and isinstance(supplied.get("buildProof"), list)
-    ):
+    if sync_state == "synced":
         old_head = sync_res.get("oldHead")
-        for proof_entry in supplied["buildProof"]:
-            if isinstance(proof_entry, dict) and proof_entry.get("head") == old_head:
-                proof_entry["head"] = participants[0]["head"]
+        for section, field in (("buildProof", "head"), ("feedbackEvidence", "producerHead")):
+            entries = supplied.get(section)
+            if old_head and isinstance(entries, list):
+                for entry in entries:
+                    if isinstance(entry, dict) and entry.get(field) == old_head:
+                        entry[field] = participants[0]["head"]
     return participants
 
 
@@ -485,6 +488,16 @@ def prepare_gate_evidence(args, participants, supplied):
     if pr_body_dest.is_symlink() or not pr_body_dest.is_file() or not pr_body_dest.read_bytes().strip():
         raise ValueError("pr-body.md is missing or empty; draft <run-dir>/pr-body.md before opening Ship")
 
+    # Sync can move either endpoint even when command proof carries forward.
+    # Never start an adapter under the publication lock.
+    assessed = deployment.ensure(args.run_dir, execute=False)
+    original = pr_body_dest.read_text()
+    shared = qa_sharing.for_ship(args.run_dir, read_object(args.run_dir / "meta.json"), primary["head"], original)
+    refreshed = deployment.ship_text(args.run_dir, shared)
+    if not assessed:
+        refreshed = refreshed.rstrip() + "\n\n**Deployment safety** · Untested. Check the simulation setup.\n"
+    if refreshed != original:
+        atomic_write(pr_body_dest, refreshed.encode())
     payload = payload_from_input(args.run_dir, supplied)
     validate_payload(args.run_dir, payload)
     return payload, len(patch)
@@ -589,9 +602,7 @@ def gate_inputs(args, meta):
 @contextlib.contextmanager
 def published_evidence(args, participants, supplied):
     # A failed reopen must leave the previous authority and the diff it binds usable.
-    paths = [args.run_dir / "diff.patch", args.run_dir / "delivery-authority.json"]
-    if args.pr_body is not None:
-        paths.append(args.run_dir / "pr-body.md")
+    paths = [args.run_dir / name for name in ("diff.patch", "delivery-authority.json", "pr-body.md")]
     previous = {}
     for path in paths:
         if path.is_symlink():
@@ -637,6 +648,36 @@ def report_gate(run_dir, updated_meta, proof, linked):
     return 0
 
 
+@contextlib.contextmanager
+def checked_gate(args, *, manual):
+    """Run tests outside the repository mutation lock, then verify the checked head still stands."""
+    import merge_checks
+
+    with gate_lock(args.run_dir) as meta:
+        if manual:
+            require_reviewable(args.run_dir, meta)
+        elif meta.get("phase") == SHIP_REVIEW:
+            raise ValueError("this is a manual Ship gate; choose a delivery action in the review")
+        participants, supplied = gate_inputs(args, meta)
+        if not manual:
+            participants = sync_for_ship(args, participants, supplied)
+        primary = participants[0]
+        if not merge_checks.is_source(primary["repoPath"]):
+            yield meta, participants, supplied
+            return
+        state = read_object(args.run_dir / "meta.json")
+
+    merge_checks.check(primary["repoPath"], primary["base"], primary["head"], args.run_dir)
+    with gate_lock(args.run_dir) as meta:
+        if (any(meta.get(key) != state.get(key) for key in ("phase", "status", "mainRepoPath", "branch"))
+                or participant_bindings(meta) != participants):
+            raise ValueError("the run changed during regression checks; verify the latest head and retry")
+        if manual:
+            require_reviewable(args.run_dir, meta)
+        require_committed_worktrees(participants)
+        yield meta, participants, supplied
+
+
 def review(args: argparse.Namespace) -> int:
     # A merge conflict the branch has since moved past stops blocking review.
     cleared, message = conflict_clear.try_clear(args.run_dir)
@@ -644,20 +685,14 @@ def review(args: argparse.Namespace) -> int:
         print(message, file=sys.stderr)
     if message and not cleared:
         raise ValueError(message)
-    with gate_lock(args.run_dir) as meta:
-        require_reviewable(args.run_dir, meta)
-        participants, supplied = gate_inputs(args, meta)
+    with checked_gate(args, manual=True) as (meta, participants, supplied):
         with published_evidence(args, participants, supplied) as proof:
             updated = open_review_gate(args.run_dir, meta)
         return report_gate(args.run_dir, updated, proof, linked_pr_url(updated))
 
 
 def ship(args: argparse.Namespace) -> int:
-    with gate_lock(args.run_dir) as meta:
-        if meta.get("phase") == SHIP_REVIEW:
-            raise ValueError("this is a manual Ship gate; choose a delivery action in the review")
-        participants, supplied = gate_inputs(args, meta)
-        participants = sync_for_ship(args, participants, supplied)
+    with checked_gate(args, manual=False) as (meta, participants, supplied):
         linked = link_branch_pr(args.run_dir, meta)
         with published_evidence(args, participants, supplied) as proof:
             updated = open_delivery_gate(args.run_dir, str(meta.get("runId") or args.run_dir.name))
@@ -686,13 +721,13 @@ def reset_base_to_merged_main(run_dir: Path) -> tuple[str, str] | None:
     meta_path = run_dir / "meta.json"
     with meta_lock(run_dir.parent, read_object(meta_path)):
         meta = Snapshot(read_object(meta_path))
-        if (meta.get("repositoriesVersion") == 1 or meta.get("stackedOn")
+        if (len(repository_roster(meta)) != 1 or meta.get("stackedOn")
                 or meta.get("basedOnRun") or meta.get("parentBranch")):
             return None
         main_repo, worktree, base = meta.get("mainRepoPath"), meta.get("repoPath"), meta.get("buildBaseCommit")
         if not all(isinstance(value, str) and value for value in (main_repo, worktree, base)):
             return None
-        _branch, main_head = collision_radar.default_branch_head(main_repo)
+        _branch, main_head = collision_radar.merge_target_head(main_repo, meta, os.environ.get("ORC_CONFIG_DIR"))
         merged = collision_radar.run_git(worktree, "merge-base", main_head, "HEAD", readonly=True) if main_head else None
         merged_sha = merged.stdout.strip() if merged is not None and merged.returncode == 0 else ""
         if not SHA.match(merged_sha) or merged_sha == base or not collision_radar.is_ancestor(worktree, base, merged_sha):
@@ -762,6 +797,7 @@ def reverify(args: argparse.Namespace) -> int:
             print(f"Moved the diff base from {reset[0][:7]} to {reset[1][:7]}, the main commit "
                   "the branch already holds.", file=sys.stderr)
         total = rerun_checks(run_dir, participant, mark)
+        deployment.ensure(run_dir)
         if git_head(participant["repoPath"]) != head:
             raise ValueError("the branch moved during re-verify; run `orc-delivery-authority reverify` again")
         filled, _stale = run_checks.proven_commands(str(run_dir), {participant["participantId"]: head})

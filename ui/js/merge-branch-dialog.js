@@ -58,12 +58,15 @@ function el(doc, tag, props = {}, children = []) {
   return node;
 }
 
-// What the go button says for a branch name: the merge it starts, or, when
-// the modal only points the run at a branch, Use branch.
-export function goLabel(branch, merges) {
+// What the go button says for a branch name: the merge it starts, in the
+// words of the project's Ship action, or, when the modal only points the run
+// at a branch, Use branch.
+const GO_LABELS = { merge: 'Merge', 'merge-and-push': 'Merge and push', yeet: 'Yeet it' };
+export function goLabel(branch, merges, shipAction = 'merge') {
   const name = String(branch || '').trim();
   if (!merges) return 'Use branch';
-  return name ? `Merge to ${name}` : 'Merge';
+  const verb = GO_LABELS[shipAction] || GO_LABELS.merge;
+  return name ? `${verb} to ${name}` : verb;
 }
 
 /**
@@ -125,7 +128,7 @@ export function openMergeBranchDialog(doc, { offer = {}, opener = null, submit }
 
   const sync = () => {
     const value = input.value.trim();
-    go.textContent = goLabel(value, merges);
+    go.textContent = goLabel(value, merges, offer.merge?.shipAction);
     chips.forEach(chip => chip.setAttribute('aria-pressed', String(chip.dataset.branch === value)));
   };
   chips.forEach(chip => chip.addEventListener('click', () => {

@@ -3,9 +3,9 @@
 // offer the same actions and never drift apart.
 
 import { refresh } from './panel-navigation.js';
-import { announce, isReadOnlyRun, runs } from './core.js';
+import { announce, isReadOnlyRun, runs, toast } from './core.js';
 import { openRunRename } from './run-rename.js';
-import { runPauseActions } from './run-presentation.js';
+import { isOrchestrationWorker, runPauseActions } from './run-presentation.js';
 import { changeRunPause, deleteRun } from './dialogs.js';
 import {
   clearPriorityRoot, clearRunWarning, isSettledByHand, movePriorityRoot, priorityPosition, renderList, setRunWarning, toggleSettle,
@@ -43,6 +43,34 @@ async function focusRun(id, action) {
   renderList();
 }
 
+function canDetachFromParent(id) {
+  const run = runs.find(r => r.id === id);
+  const meta = run?.meta || {};
+  const parentId = meta.parentRunId;
+  if (typeof parentId !== 'string' || !parentId || parentId === id) return false;
+  if (isOrchestrationWorker(meta) || meta.orchestrationWorker) return false;
+  const parent = runs.find(r => r.id === parentId);
+  if (parent?.meta?.route === 'evals') return false;
+  if (meta.route === 'local-review' && parent?.meta?.route === 'qa') return false;
+  return true;
+}
+
+async function detachFromParent(id) {
+  clearRunWarning(id, { kind: 'action', render: true });
+  const data = await postJson(`/runs/${encodeURIComponent(id)}/detach-parent`, {});
+  if (data.error) {
+    setRunWarning(id, `Could not detach from parent: ${data.error}`);
+    toast('Could not detach from parent', { tone: 'error', description: data.error });
+    return;
+  }
+  clearRunWarning(id);
+  const title = runTitle(id);
+  announce(`Detached ${title} from parent`);
+  toast('Detached from parent', { tone: 'success', description: title });
+  try { await refresh({ force: true }); } catch {}
+  renderList();
+}
+
 // The run's actions in menu order, with `{ separator: true }` between groups.
 // `paletteLabel` is the name a row needs out of the menu's context, where
 // "Rename…" alone would not say what it renames.
@@ -55,6 +83,12 @@ export function runActionItems(id) {
     settled
       ? { key: 'unsettle', label: 'Unsettle run', sub: 'Put it back in the list' }
       : { key: 'settle', label: 'Settle run', sub: 'Move it to the settled shelf' },
+    ...(canDetachFromParent(id) ? [{
+      key: 'detach-parent',
+      label: 'Detach from parent',
+      sub: meta.remote ? 'remote run' : 'Move it to the top level',
+      disabled: meta.remote === true,
+    }] : []),
   ];
   const pauseActions = runPauseActions(meta);
   const focus = meta.focusQueue;
@@ -94,6 +128,7 @@ export function runActionCopy(id, key) {
 export function runAction(id, key) {
   if (key === 'rename') openRunRename(id);
   else if (key === 'settle' || key === 'unsettle') toggleSettle(id, { unsettle: key === 'unsettle' });
+  else if (key === 'detach-parent') detachFromParent(id);
   else if (key === 'delete') deleteRun(id);
   else if (['pause', 'pause-until-idle', 'resume'].includes(key)) changeRunPause(id, key);
   else if (key === 'prioritise' || key === 'start') focusRun(id, key);

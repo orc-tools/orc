@@ -169,6 +169,19 @@ def note(run_dir, kind, url=None, now=None, push=None):
         return card
 
 
+def github_alert(run_dir, pr_url, kind, message, url, key):
+    with _locked(run_dir, LOCK_FILE):
+        data = _read(run_dir)
+        items = data.get("items") or []
+        if any(item.get("id") == key for item in items):
+            return
+        now = _now()
+        card = {"id": key, "kind": kind, "message": message, "prUrl": pr_url, "url": url,
+                "at": now, "number": int(pr_url.rsplit("/", 1)[1])}
+        data.update(items=(items + [card])[-ITEMS_MAX:], attentionAt=now)
+        _write_json(os.path.join(run_dir, UPDATES_FILE), data)
+
+
 def acknowledge(run_dir):
     """The user has seen the run's cards. Returns whether anything was waiting."""
     if not os.path.exists(os.path.join(run_dir, UPDATES_FILE)):
@@ -220,6 +233,8 @@ def _name(card):
 
 
 def text(card):
+    if card.get("kind") in ("github-discussion", "github-check"):
+        return card.get("message") or "Pull request update"
     who, channel = _name(card), card.get("channel")
     place = "#%s" % channel if channel else "Slack"
     return {

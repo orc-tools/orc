@@ -211,6 +211,8 @@
   :root[data-ocean] { --sidebar-bg: var(--ocean-veil); --sidebar-border-color: var(--ocean-rule); }
   /* Collapsed, the sidebar is a 44px strip, and the scenery stands at its edge. */
   :root[data-ocean][data-sidebar-collapsed] { --ocean-rail: 44px; }
+  /* While the divider moves, the water waits at the strip's edge, under the glass. */
+  :root[data-ocean][data-sidebar-motion] { --ocean-rail: 44px; }
 }
 @media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   :root[data-ocean] { --ocean-rail: 0px; }

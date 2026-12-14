@@ -24,6 +24,7 @@ const showLabel = () => (window.ORC_INSTANCE?.windows ? 'Show in Explorer' : 'Sh
 // Decimal units, as Finder counts.
 export function formatSize(bytes) {
   if (!Number.isFinite(bytes)) return '';
+  if (bytes === 0) return '0 B';
   if (bytes >= GB) return `${(bytes / GB).toFixed(1)} GB`;
   if (bytes >= 1e6) return `${Math.round(bytes / 1e6)} MB`;
   return `${Math.max(1, Math.round(bytes / 1e3))} KB`;
@@ -117,14 +118,25 @@ function optimize(index) {
   location.hash = 'new';
 }
 
+function folderSizeHtml(bytes, total) {
+  const size = `<span class="storage-usage-size">${formatSize(bytes)}</span>`;
+  if (!Number.isFinite(total) || total <= 0 || !Number.isFinite(bytes) || bytes < 0) return size;
+  const share = Math.min(100, bytes / total * 100);
+  const percent = share > 0 && share < 1 ? '&lt;1%' : `${Math.round(share)}%`;
+  return `<span class="storage-usage-share">${percent}</span>
+      ${size}
+      <span class="storage-usage-track" aria-hidden="true" style="--share: ${share}%"></span>`;
+}
+
 export function storageUsageHtml(usage, limitBytes = usage.limitBytes) {
   const rows = (usage.folders || []).map((folder, index) => `<li>
-      <span class="storage-usage-name">${esc(folder.label)}${folder.hint ? `<small>${esc(folder.hint)}</small>` : ''}</span>
-      <span class="storage-usage-size">${formatSize(folder.bytes)}</span>
+      <span class="storage-usage-name">${esc(folder.label)}</span>
+      ${folderSizeHtml(folder.bytes, usage.totalBytes)}
+      ${folder.hint ? `<small>${esc(folder.hint)}</small>` : ''}
       <span class="storage-usage-actions"><button type="button" class="storage-usage-reveal" data-storage-reveal="${esc(folder.path)}">${showLabel()}</button><button type="button" class="storage-usage-reveal" data-storage-optimize="${index}" aria-label="Optimize ${esc(folder.label)}">Optimize</button>${cleanHtml(folder, usage)}</span>
     </li>`).join('');
   return `<div class="storage-usage-head"><p class="settings-subblock-title">Space Orc uses</p>${totalHtml(usage, limitBytes)}</div>
-    ${rows ? `<ul class="storage-usage-list">${rows}</ul>` : ''}`;
+    ${rows ? `<ul class="storage-usage-list" role="list" aria-label="Folders and their share of Orc's storage">${rows}</ul>` : ''}`;
 }
 
 let shown = null;

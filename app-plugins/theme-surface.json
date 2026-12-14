@@ -137,7 +137,7 @@
       },
       {
         "name": "--orc-font-sans-nudge",
-        "what": "How far a control's label drops so that typeface's capitals sit on its middle (a length, set beside --orc-font-sans)"
+        "what": "How far a control's label drops so that typeface's capitals sit on its middle (a length, set beside --orc-font-sans; negative lifts it). It suits the first family named there, and Orc drops it to 0 where that family is not installed"
       },
       {
         "name": "--orc-radius-sm",
@@ -256,6 +256,10 @@
       {
         "name": "--sidebar-bg",
         "what": "Background of the runs sidebar. On a phone Orc uses the sidebar's ::before and ::after for a solid --bg floor, so a see-through background shows that colour, not the page"
+      },
+      {
+        "name": "--sidebar-surface",
+        "what": "Solid colour of the runs sidebar (--panel by default). --sidebar-bg falls back to it, and the parts drawn over the list match it: project headings, the Settled shelf and its scrim, and the fades at the list's ends"
       },
       {
         "name": "--sidebar-shadow",
@@ -977,7 +981,7 @@
       },
       {
         "name": "unread-tag",
-        "what": "The label on a run that stopped and has not been opened since"
+        "what": "The label on a run that stopped, or came back with a result, and has not been opened since"
       },
       {
         "name": "stale-tag",
@@ -1060,6 +1064,10 @@
         "what": "The sliding hover pill behind an inactive run tab"
       },
       {
+        "name": "run-tools",
+        "what": "The run header's buttons in its top right corner, placed over the title's first line; move it with #head's top padding"
+      },
+      {
         "name": "dot",
         "what": "The live status dot"
       },
@@ -1070,6 +1078,14 @@
       {
         "name": "chat-reviews",
         "what": "Review cards under the chat"
+      },
+      {
+        "name": "plan-chat-lane",
+        "what": "The plan’s notes tray and message composer"
+      },
+      {
+        "name": "plan-notes",
+        "what": "The notes tray in the plan chat lane, hidden when there are no notes to show"
       },
       {
         "name": "chat-composer",
@@ -1094,6 +1110,14 @@
       {
         "name": "chat-working",
         "what": "The working line while the agent runs"
+      },
+      {
+        "name": "chat-work-line",
+        "what": "A step in the agent's work. The step running now holds .chat-live and is drawn as a chip"
+      },
+      {
+        "name": "chat-live",
+        "what": "The verb of the step running now, inside its .chat-work-line, while the agent works"
       },
       {
         "name": "chat-steps-toggle",
@@ -1175,11 +1199,15 @@
       },
       {
         "name": "data-unread",
-        "what": "On a run row that stopped and has not been opened since"
+        "what": "On a run row that stopped, or came back with a result, and has not been opened since"
       },
       {
         "name": "data-sidebar-collapsed",
         "what": "On <html> while the sidebar is collapsed to its 44px strip on a wide window"
+      },
+      {
+        "name": "data-sidebar-motion",
+        "what": "On <html> for the 140 ms while Hide or Show sidebar moves the divider. The sidebar keeps its open layout until it ends, so key strip-only rules on [data-sidebar-collapsed]:not([data-sidebar-motion])"
       },
       {
         "name": "data-focus-mode",
@@ -1190,12 +1218,24 @@
         "what": "On <html> while Orc's own screenshots are taken; hold animations still"
       },
       {
+        "name": "data-animations-off",
+        "what": "On <html> while Disable animations is on; hold animations still and hide motion that only decorates"
+      },
+      {
+        "name": "data-mode",
+        "what": "On .chat: working or busy while the agent works and Stop shows; any other value while it does not, such as idle or question when it waits for you"
+      },
+      {
         "name": "data-tint",
         "what": "On a project-home sticky note: its paper tint (yellow, green, cyan, orange or purple)"
       },
       {
         "name": "data-evals",
         "what": "On #new-view while the composer builds an eval: the Evals candidates take the board's place"
+      },
+      {
+        "name": "data-design",
+        "what": "On #new-view while the composer starts a Design run: the Design controls take the board’s place"
       },
       {
         "name": "data-retired",
@@ -1210,6 +1250,14 @@
       {
         "name": "sidebar-head",
         "what": "The top of the sidebar around the wordmark and controls"
+      },
+      {
+        "name": "qa-browser-button",
+        "what": "The Open QA browser button in the sidebar header"
+      },
+      {
+        "name": "focus-mode-exit",
+        "what": "The Leave Focus mode button in the sidebar header"
       },
       {
         "name": "sidebar-search",

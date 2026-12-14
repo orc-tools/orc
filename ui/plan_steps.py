@@ -117,6 +117,11 @@ _WAITS = re.compile(r"\bwaits?\s+(?:on|for)\s+steps?\s+(\d{1,3}(?:(?:\s*,\s*|\s*
                     re.I)
 
 
+_CREATE_PROJECT = re.compile(
+    r"^[.:]?\s*create\s+(?:the|a)\s+(?:(?:new|standalone|separate)\s+)*"
+    r"(?:project|repository)(?=\s*(?:[.,;]|$)|\s+and\s+)", re.I)
+
+
 def _step(lines):
     first = lines[0]
     repo = _REPO.match(first)
@@ -127,8 +132,11 @@ def _step(lines):
         for number in re.findall(r"\d+", match.group(1)):
             if int(number) not in waits:
                 waits.append(int(number))
-    return {"title": _title(first), "repo": repo.group(2).strip() if repo else "",
+    step = {"title": _title(first), "repo": repo.group(2).strip() if repo else "",
             "waitsOn": waits}
+    if repo and _CREATE_PROJECT.match(" ".join([lines[0][repo.end():], *lines[1:]])):
+        step["createProject"] = True
+    return step
 
 
 def steps(text):

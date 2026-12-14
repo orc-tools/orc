@@ -1,6 +1,7 @@
 // Settings → Other devices → Connected devices: every phone or browser signed
 // in to this Orc, from /api/devices, with Sign out per row and Sign out all.
 // Only the host may sign out another device; a device may sign out itself.
+// Any device may revoke one of the host's GitHub computers.
 import { announce, esc } from './core.js';
 
 const METHOD_TEXT = { github: 'GitHub', code: 'Pairing code', legacy: 'Paired before sign-in' };
@@ -43,7 +44,9 @@ function rowHtml(device, canManage) {
   const kind = device.kind === 'computer' ? 'Computer' : (METHOD_TEXT[device.method] || device.method || '');
   const facts = [kind, device.lastIp && `<span translate="no">${esc(device.lastIp)}</span>`,
     device.login && `<span translate="no">@${esc(device.login)}</span>`, esc(seenText(device.lastSeenAt))].filter(Boolean);
-  const mayRemove = canManage || device.thisDevice;
+  // The host's GitHub computers are revoked at its Worker, which a phone may
+  // ask for too; only the host may sign out another phone or browser.
+  const mayRemove = canManage || device.thisDevice || device.kind === 'computer';
   return `<li class="device-row">
     <div class="device-row-text">
       <span class="device-name">${esc(device.name || 'Device')}${device.thisDevice ? ' <span class="device-this">This device</span>' : ''}</span>
@@ -70,7 +73,7 @@ export async function refreshDevices() {
   const [response, extra] = await Promise.all([fetch('/api/devices', { cache: 'no-store' }), loadExtra().catch(() => [])]);
   if (!response.ok) throw new Error('Could not read connected devices.');
   lastStatus = await response.json();
-  lastExtra = lastStatus.canManage ? extra : [];
+  lastExtra = extra;
   render();
 }
 

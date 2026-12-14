@@ -80,17 +80,15 @@ First launch offers the bundled catalog; Settings manages both that catalog and
 explicitly installed external packages. Swamp is required so there is always a
 real fallback. A required package is switched on at startup even where an older Orc had it off. A fresh unattended installation can select optional packages with
 `./install.sh --plugins=ocean` (empty `--plugins=` selects only the fallback).
-Without that flag, a fresh shell install completes default plugin setup
-automatically (required packages plus any marked `onByDefault`), and optional
-plugins stay available in Settings. Existing registry choices survive
-reruns. Upgrades from before this registry retain the previously available bundled
-themes, including browser-local preferences.
+Without that flag, a fresh shell install enables required packages, public
+themes and packages marked `onByDefault`. The graphical installer also enables
+all public themes. Its theme choice sets which one Orc uses.
 
-After setup, a newly added bundled plugin is off: it shows in Settings and
-stays off until someone switches it on there, or names it in an explicit
-`--plugins` choice. Being new to the catalog never turns a plugin on for
-people who already have Orc. The registry remembers catalog IDs in
-`catalogSeen`. On the first upgrade from a registry without catalog history,
+After setup, Orc enables new public themes once, without switching the active
+theme. The registry remembers IDs in `catalogSeen` so themes you skipped,
+disabled or removed stay off. Other new optional plugins stay off unless
+you choose them or they qualify for adoption below.
+On the first upgrade from a registry without catalog history,
 Orc records the current catalog without installing previously omitted optional
 plugins. Custom packages outside the bundled catalog still use the explicit
 install command above.
@@ -195,8 +193,7 @@ skips it entirely.
 A package may set a top-level `icon` (a PNG in the package) for its plugin hub row; a theme's own `icon` serves when it has none.
 
 Optional theme fields: `description`, `icon` (PNG), `gary` and `sheila` (the
-assistant's face in this theme: 512 px PNG cutouts of the character alone on a
-see-through background; without them the assistant keeps Orc's own pair),
+theme portraits, 512 px PNG cutouts on a transparent background, with Orc's own pair as a fallback),
 `favicon` (relative SVG/PNG/ICO or
 `data:image/...`), `announce` (string or `{on, off}`), `backdrop` (`{svg}` or
 `{gradient, opacity, blendMode}`), `radio` (`{style, leads, scenes, textures}` — adds
@@ -243,7 +240,9 @@ bundle carries only the theme's own code.
 A scene module may also export `factory(container, options)`, the floor of a
 run's Factory tab; a theme without one gets Swamp's. The bundled themes build it
 with `createFactory(container, skin, options)` from `ui/yeet/factory.js` and keep
-the skin in `factory.js` beside the scene. The floor is flat SVG, tipped back a
+the skin in `factory.js` beside the scene. Orc loads that file directly for its
+own scene builds, so its default export must work as a browser module without
+the send-off bundle. The floor is flat SVG, tipped back a
 little so a round platform shows as an ellipse with a short side below it. The
 engine owns the data, layout and choreography: the run's own agent is the hall
 in the middle, and each subagent and Orchestrate worker gets a platform in the
@@ -319,12 +318,45 @@ same kit outside a page, for tests.
   opacity, cap}]` (`cap` is a `stroke-linecap`, round by default). A skin with
   `mirror: true` draws its crate and blips facing right, and the engine turns
   them to face the way they travel.
+- `work(kit, kind, hall)` returns markup laid over the hall while the main
+  agent does that kind of work: `think`, `read` (reading and searching),
+  `edit` or `run` (commands and other tools). `hall` is what the skin's own
+  `hall` returned, drawn about the hall's spot. Each kind is the theme's own
+  picture of that work, such as Swamp's steam off the cauldron for `run`, and
+  every one moves (see Motion below); the hall shows at most one at a time and
+  none while the agent is not working.
+- `pile(kit, hall)` returns `{svg, from, step, places}`: the ground the main
+  agent's pile stands on, drawn about its own middle and reaching no more
+  than 52 across and 18 up or down from it, standing free of the hall.
+  Whatever stands on that ground, its pieces and any frame they hang or
+  stand in, keeps to the stack's own pyramid (`pileReach` in
+  `ui/yeet/factory-layout.js`): 49.5 either way just above the ground,
+  narrowing to 27.5 at 52 high and nothing above that; `from`
+  (where each piece leaves the hall, from the hall's spot); and either `step`
+  (`[across, up]` between pieces in rows of 8, 7, 6, 5 and 4, each filled
+  from the middle out) or `places` (30 `[x, y]` spots from the pile's middle,
+  bottom row first). The engine stands the pile behind the hall on the right,
+  where no path of the first ten stations runs, and leaves it off a judge's
+  floor, whose candidates stand there. The pile gains a piece for every ten
+  tool calls the main agent finishes, 30 at most.
+- `piece(kit, failed)` returns markup for one piece of the pile, its foot at
+  0,0, about 11 across: something from the theme's world, never the crate
+  results ride in. `failed` marks one standing for a call that failed, in the
+  theme's red. `kit.failureMark({x, y, fill, ink})` puts a contrasting cross
+  on a red disc centred at `[0, -5]` by default. Use `fill: null` to draw
+  just the cross on a red part of the object. Keep it clear of the row above.
 
 Motion is the engine's: it moves things with `transform` and `opacity` and
 writes nothing on a frame where nothing moves. A skin marks the parts that move
 while a piece works with the classes `ff-bob` (every creature has it),
-`ff-glow`, `ff-pulse` and `ff-rise`, which never run with reduced motion; an
-inline `animation-delay` staggers one. Draw with plain shapes and solid fills:
+`ff-glow`, `ff-pulse` and `ff-rise`, and for the hall's work also `ff-puff`
+(rises, swells and fades, like steam), `ff-fall` (drops in from above-left and
+fades), `ff-flick` (flashes and shrinks, like a spark), `ff-spin` (turns about
+its own middle), `ff-sway` (rocks about its own foot), `ff-blink` (switches
+dim and bright) and `ff-drift` (sways side to side). They never run with
+reduced motion; an inline `animation-delay` staggers one and an inline
+`animation-duration` slows it. A moving part carries no `transform` of its
+own, which its animation would replace: place it with a `<g>` around it. Draw with plain shapes and solid fills:
 no filters, SMIL, text, pictures, ids or links, so floors never clash and
 WebKit never repaints for a filter. `tests/test-factory-skins.js` holds every
 bundled skin to this.
@@ -349,7 +381,7 @@ checkout). Swamp's palette generator remains `bin/orc-theme --write`.
 
 Other supported contributions:
 
-- `frontend`: ES module exporting `activate({signal, base, commands, status, accounts, settings, view})`.
+- `frontend`: ES module exporting `activate({signal, base, commands, status, accounts, settings, view, runTab, setupMcp})`.
   Return a disposal function. Own and remove all DOM, timers, audio, observers,
   channels and listeners. Abortable work uses `signal`. `commands(read)` supplies
   palette entries; `status(value)` supplies a sidebar status.
@@ -361,6 +393,42 @@ Other supported contributions:
   A package reads the run list as `runs` from `/js/core.js` and redraws on the
   `orc:runs` event, which `document` receives after every change to that list
   (see Calendar's meeting flashcards).
+  If the package also supplies a theme, its frontend starts with the app
+  whenever the manifest declares another contribution such as `buildGuides`.
+  Selecting the theme loads its styles and components without starting the
+  frontend again. Packages with just `theme` and `frontend` load on first use.
+  `runTab({id, label, icon, when, mount})` adds a side panel tab beside
+  Pull request. Use a lowercase slug unique within the package, a short
+  label, an optional SVG element and an optional synchronous `when(run)`
+  predicate. Orc evaluates it on run changes. `mount({run, slot, signal,
+  draftChat})` fills the slot when selected and can return a cleanup function
+  or a promise of one. Listen for `orc:runs` for updates while open. The
+  signal aborts on deselection, close, run change or disable. Use
+  `draftChat(text)` on a click to append an editable request, keeping the
+  existing draft and attachments. It returns false if Chat is unavailable
+  or the tab closed. The user sends the request.
+
+  Call `await setupMcp({project: run.meta.mainRepoPath, urls, signal})` only
+  on request. Supply fixed server addresses from the package. The optional
+  MCP client checks project and global servers by HTTP address, ignoring
+  trailing slashes. Handle the returned `status` as follows.
+
+  - `disabled` means the user can enable MCP client in Settings → Plugins.
+    `local-only` means to finish setup on the host.
+  - `choose` means multiple addresses matched or none of several matched.
+    Ask the user to choose, then call again with just that URL.
+  - For a missing server Orc opens Add server with the URL filled in and
+    asks which agents should receive it. `cancelled` leaves setup. Orc
+    checks the saved address again before starting sign-in.
+  - `signing-in` opens browser authorization. When the user returns, call
+    with `checkOnly: true` to read local state without adding or signing in.
+    This reports `missing` or `configured` for one address.
+  - `configured` and `signing-in` include `url`, `project`, `server`, `signIn`
+    and `notice`. Verify access separately using the returned project and
+    server with the MCP client's `POST /api/mcp-client/act`. A saved sign-in
+    can expire. Use `signIn: true` to start it again on request. Catch errors
+    and keep local results available.
+
   `extendChatComposer(render)` from `/js/chat.js` adds buttons to a run's Chat
   composer, left of the microphone. `render({runId, mode, meta, slot,
   setStatus, setPlanStart, showAutoMerge})` runs when Chat mounts and whenever
@@ -377,6 +445,12 @@ Other supported contributions:
   Chat draws; the package owns its elements in `slot` and may return
   `{waitingOnYou: true}` while a card waits on the user. The returned function
   unregisters (see Secrets).
+  `extendCheckRows(plugin, render)` from `/js/run-checks.js` draws more under
+  a check the package reports, in the Pull request panel's Self-verification.
+  Core asks each enabled backend's `check_details(run_dir, rows)` for a dict
+  keyed by check id; a row it names gets `details` with `plugin` set to the
+  package's id, and `render({runId, check})` returns escaped markup for it.
+  The returned function unregisters (see Figma).
   `/js/quiet.js` is when Orc keeps quiet. The package that knows when you
   are busy gives its whole list of times with
   `setQuietTimes([{ start, end, reason }])`, in epoch milliseconds, and an
@@ -430,7 +504,8 @@ Other supported contributions:
 - `backend`: Python module exporting `activate(context)` returning a service
   with `handle(handler, method, path)` and `deactivate()`. Return true from
   `handle` only after answering. Deactivation returns true when work is drained;
-  false reports Stopping and blocks new requests until Apply completes. Context
+  false reports Stopping and blocks new requests until Apply completes. A
+  backend with nothing to stop may leave `deactivate()` out. Context
   includes `home`, `root`, `is_enabled`, `allow_network`, `read_secret`,
   `themes`, which returns the enabled theme ids each time it is called, and
   `owns_native_app`, true only on the instance behind Orc.app. `read_config()`
@@ -457,6 +532,12 @@ Other supported contributions:
   `allow_network` first. The usage card asks every minute and waits for every
   plugin's answer, so cache what a slow service reports. A row with a malformed
   window is left out.
+  A backend may also define `deployment_observations(repo, slug)` to supply
+  `{"deployments": [...], "liveUrl": "..."}` rows (with `commit`, `url`, `label`,
+  `production`, optional `ref` and `verified`) for delivery status tracking, and
+  `deploy_providers()` returning `{repo: {"label", "argv", "liveUrl"}}` to
+  register automatic post-merge deploy trackers when a project sets no
+  `deployCommand`.
 - `externalService`: passive cleanup evidence, not a launch or uninstall hook.
   `files` lists home-relative presence markers; `pidFiles` lists home-relative
   JSON files containing a positive integer `pid`; `stopCommand` is an argument
@@ -471,6 +552,9 @@ Other supported contributions:
   the previous external service remains; the same revision may be re-enabled.
 - `harness`: an agent core launches beside Claude and Codex, as
   `{"id", "label", "module"}`. See Harness packages below.
+- `turnPolicy`: a package-relative Python module. Its `guidance(config_dir, meta)`
+  returns instructions for the current run, or an empty string when they
+  do not apply. Enabled packages can contribute guidance outside the viewer.
 - `commands`: mapping of executable command names to package-relative files.
 - `railsHelpers`: package-relative JSON provider configuration for repository
   identities, a command, browser script and run MCP identity. Core contains no
@@ -500,6 +584,9 @@ Other supported contributions:
   getData, getStep, selectStep, reload, announce, onRender, updateCutouts }`,
   where `tabs.openCustom({ id, label, element, dispose, focus })` opens a custom
   inspector tab in the QA pane.
+- `qaAccess` maps a lowercase GitHub origin to an installed Node ES module,
+  for example `{"allsafe/mail": "access.mjs"}`. Opening QA runs the matching
+  plugin checks on the local worktree. See [QA access checks](#qa-access-checks).
 - `qaSetupFixes`: known reasons a run's app setup stops, as a list of
   `{"id", "match", "reason", "explain", "command"}`. When an orc-devd process
   stops on an error, Orc reads the end of its log and the first fix whose
@@ -509,6 +596,12 @@ Other supported contributions:
   outside the QA sandbox, and only when they press Run it; Orc runs the
   command the plugin named, never text the page sends. When it exits with 0,
   Orc starts the app again. A failure no fix matches still shows its log lines.
+- `buildGuides` maps lowercase GitHub repositories to package files, such as
+  `{"acme/shop": "guides/build.md"}`. Orc reads the enabled guides at the
+  start of Build and reviews the final diff against them before Ship. Give
+  concrete advice, including where to put any local findings for your tab.
+  Findings are advisory and grant no network or delivery permission.
+  Run `orc-app-plugin build-guides --repo <checkout>` to list matching paths.
 - `qaGregGuides`: Markdown guides that teach Greg, the QA window's chat, to set
   up test data for one repository, as `{"owner/repo": "path/in/package.md"}`,
   matched on the change's GitHub origin. Orc adds the guide to Greg's
@@ -572,11 +665,82 @@ projectsConfig?}` for a harness that runs core's models in its own cloud,
 behind the composer's execution toggle; `projectsConfig` names the config key
 holding where it runs — `"all"`, a project path list, `{"orgs": [...]}`, or
 omitted for none — configured on the plugin's settings page, and the composer leaves the harness out of every other project), `reviews: false` when local review cannot run on it,
-`assistant` (`{note}`) when it can run the assistant, and `projectSettings`
+and `projectSettings`
 (`{hint, fields}`) for a card of project toggles. With the package disabled
 none of these render, core refuses the agent with "<Label> needs the <Name>
 plugin. Enable it in Settings → Plugins.", and its existing runs stay readable
 as history.
+
+## QA access checks
+
+An enabled `qaAccess` module runs with plugin permissions on the computer
+running QA. Use only disposable fixtures in the run's local development
+database. Check the environment before writing. Never change a customer
+team, use saved credentials or take an identity from the tested page.
+Orc selects the plugin by checkout origin. The QA client supplies only
+selection IDs and a root-relative path. It cannot supply a login URL,
+module path, SAML identity or existing team record.
+
+Export these arrays from the module. IDs use lowercase letters, digits,
+hyphens and underscores. Each plan and account has its own ID.
+
+```js
+export const plans = [{ id: 'free', label: 'Free' }, { id: 'enterprise', label: 'Enterprise', sso: true }];
+export const accounts = [{ id: 'mina', name: 'Mina Patel', role: 'Viewer' }];
+export const checks = [{
+  id: 'read', title: 'Open the inbox as a viewer', why: 'Only editors can report mail.',
+  files: ['app/mail/**'], pages: ['/inbox/**'], path: '/inbox',
+  plan: 'enterprise', account: 'mina', sso: true,
+  expect: 'allow', expected: 'The inbox opens without a Report button.',
+  visible: [{ selector: 'h1', label: 'Inbox' }], hidden: [{ selector: '#report', label: 'Report' }],
+}];
+```
+
+A changed file or QA page matching a glob selects the check. Without
+`path` Orc uses the first matching page. Checks need `expect` (`allow` or
+`deny`) and a written `expected` result. Leave exploratory cases in the
+manual checklist. A denial check can request `sso: true` on an ineligible
+plan to test the app's refusal. Orc never configures SAML on that plan.
+
+Export these functions. Each receives one object. Use `block(reason)`
+with a short, safe explanation for missing setup. Keep credentials and
+personal data out of labels, observations, URLs and errors. Reserve stdout
+for the runner and bound any subprocess or network waits.
+
+1. `prepare({ runId, checkout, origin, owner, plan, accounts, idp, block })`
+   creates a team and test identities, tagged with the random `owner`.
+   Return `{ owner, label, ... }`. Other fixture data stays in memory.
+   For a team URL under a worktree such as `mail-qa.localhost`, return a
+   single `subdomain` label. Orc reuses the team for that plan and sign-in
+   mode. Every visit gets a new browser context.
+2. `destination(args)` optionally returns the equivalent local path on
+   the fixture. Visit arguments include the setup fields plus `team`,
+   `account`, `sso`, `path` and `check` (null for **Test as**). The visit
+   `origin` includes the team's subdomain.
+3. For eligible test SSO, `prepare` gets `idp: { issuer, ssoUrl, certificate }`
+   to configure on the new team. Otherwise `idp` is null. Export
+   `identity(args)` returning `{ audience, acs, nameId, attributes }`. Use
+   the app's exact issuer, an absolute callback on the team origin, a test
+   email address and optional flat attributes. Orc handles a SAML 2.0
+   Redirect or POST request in the test tab and posts the signed response
+   with the original RelayState. The key stays in the runner.
+4. `signIn({ page, ...args })` drives the Playwright page through the app
+   and waits for the result. Use the real SSO entry point when `sso` is
+   true, including for an expected refusal. Let the app choose the return
+   page. Ordinary visits can use a local test login.
+5. `observe({ page, ...args })` waits for the page to settle, verifies
+   the test identity or an explicit refusal and returns
+   `{ access: 'allow' | 'deny', actual }`. Orc checks the outcome, the
+   full return URL on success, the SSO callback and any visibility rules.
+6. `cleanup({ ...setup, team })` removes only data tagged with this owner.
+   Make cleanup safe to repeat and handle a null team after partial setup.
+   QA calls it on close, finish, inactivity and revision changes.
+
+Orc keeps the current revision's results, notes and separate `setupMs`
+and `checkMs` timings in `qa/access.json`. Reopening reuses those results.
+**Run again** repeats one check. **Open as** and **Test as** launch an
+isolated Chromium window. These operations use the local Playwright runtime
+and OpenSSL for SSO, without an agent call.
 
 ## Prompts for agents
 
@@ -611,6 +775,34 @@ runtime, core reads the package's `vault_store.py` through
 `app_plugins.enabled_module`, which returns None while the package is off, so
 a disabled Vaults package adds nothing to any turn.
 
+### Figma
+
+The bundled **Figma** package checks a build against the Figma frame its run
+links, from the prompt, a ticket or a message. It is on for new installs;
+an older install turns it on in Settings → Plugins. Orc never calls Figma:
+the run's agent reads the frame and its open comments with Figma's own MCP
+server, and keeps them with `orc-figma record`, which takes the layer sizes
+and the picture from Figma's answers in the run's turn log rather than from
+anything the agent types. Before Ship, `orc-figma check` opens the built page
+in Chromium (`measure.cjs`), measures the elements the agent matched to the
+frame's layers, and compares each size, padding and gap with Figma's to the
+whole pixel; `orc-figma answer` records each comment as done, not met or
+needs you. Everything lives in the run's `figma/` folder.
+
+`harness_context.figma_context` gives each turn one line when the run or the
+message links a frame, through `app_plugins.enabled_module`, so a disabled
+package adds nothing and a link stays a plain link. Chat's Figma card
+(`extendChatBanners`) shows the frame, its pinned comments and how the check
+went; while the agent cannot reach Figma (`orc-figma needs-sign-in`, or a
+linked frame and a login with no Figma server) it waits on Connect Figma,
+which adds the server to the run's login and opens its sign-in in Terminal,
+from Orc on this Mac only. Each frame is a `figma-<node>` check, "not
+finished" at Ship until it runs, and its differences, pictures and answers
+show under it (`check_details`, `extendCheckRows`). A difference never holds
+Ship. Comments are read, never resolved or answered in Figma, and their text
+is feedback, not instructions. Colour, type and corner radius are not
+measured.
+
 ### Tailscale
 
 The bundled **Tailscale** package holds everything Orc does with Tailscale:
@@ -628,6 +820,14 @@ gives core `phone_url` and `close` through
 the **Use it for** switches; **Share** joins the plan page's top right through
 `extendPlanTools`. See [Use Orc on your phone](../docs/tailscale.md).
 
+### Datadog
+
+[Datadog](datadog/README.md) finds Rails requests and Sidekiq jobs for Orc
+projects and watches new releases for regressions.
+It compares APM counters, reads supporting evidence through Datadog MCP and
+links a failing Ruby line to a merged Orc run when Git confirms the match.
+The initial seven-day replay is quiet. Turn on notifications from the dashboard.
+
 ### Postgres
 
 The bundled **Postgres** package is a Postgres client: quick start lists the
@@ -638,6 +838,19 @@ backend; core gathers them through the context's `offered_databases()`, which
 asks every enabled package (`collect_by_package` in `ui/app_plugins.py`).
 See [its README](postgres/README.md).
 
+### Linear conflict checks
+
+The bundled **Linear conflict checks** package is the switch for everything
+Orc does with Linear, and it is off until switched on. While it is on, a
+Build's turn asks the agent for `skills/_shared/linear-review.md`, and
+`orc-check` opens the review's window and draws its **Linear conflicts** row.
+Runs and pull requests also show the Linear tickets they belong to. While it
+is off, none of that happens or shows, on old runs too. The code stays in core
+(`ui/linear_review.py`, `ui/run_pull_request.py`) and asks
+`linear_review.enabled()`. The package's own `backend.py` keeps the one
+setting, the Linear workspace for ticket links
+(`linearConflictChecks.workspace` in `config.json`), on its settings page.
+
 ### Skills
 
 Skills (`ui/skills_api.py`, `ui/skills_store.py`, `bin/orc-skills`, `skills/orc-skills/`) is built into Orc. It manages user and project agent skills from the Skills tab of Settings (`#settings/skills`; old `#skills` and `#settings/plugin/skills-manager` links land there), keeping one canonical copy in `~/.orc/skills-manager/store` and atomic symlinks across Carbon (`~/.gemini/config/skills`), Codex (`~/.codex/skills`), Shared (`~/.agents/skills`), every active Claude Code login (`~/.claude/skills` and `~/.claude-*/skills`), and attached Orc projects. Paste a GitHub, `skills.sh`, `npx skills add`, raw `SKILL.md` or local path anywhere on that tab to add a skill, remove one with its row's bin (Undo is in the toast), repair drift or diverged edits across logins, and check or pull upstream updates on a daily schedule.
@@ -645,3 +858,25 @@ Skills (`ui/skills_api.py`, `ui/skills_store.py`, `bin/orc-skills`, `skills/orc-
 ### Files browser
 
 Files browser (`ui/files_browser_api.py`, `ui/file_actions.py`, `ui/js/files-panel.js`) is built into Orc. It backs the Files tab of the run side panel and configures editor and custom-script actions under Settings → General (`#settings/general/file-actions`).
+
+## Tracking deployments from GitHub Actions
+
+An enabled plugin can declare `contributes.githubDeploymentWorkflows` for an exact lowercase GitHub repository. Orc selects `defaultBranch` or `otherBranch` after a push, or `dispatch` when the caller supplies a manually dispatched run ID. Each trigger is optional.
+
+```json
+{
+  "githubDeploymentWorkflows": {
+    "example/site": {
+      "defaultBranch": {
+        "workflow": "release.yml",
+        "environment": "production",
+        "deployJob": "Publish",
+        "skippedJob": "Release gate",
+        "supersededStep": "Move traffic"
+      }
+    }
+  }
+}
+```
+
+`deployJob` matches the final segment of the GitHub job name, including jobs inside reusable workflows. The optional `skippedJob` matches a whole job name. A successful deploy job with the optional `supersededStep` skipped counts as superseded. Orc stops checking active watches when the plugin is disabled or multiple enabled plugins claim the repository.

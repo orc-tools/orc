@@ -84,3 +84,57 @@
 }
 #cmdk { animation: cmdk-in .12s ease-out; }
 @keyframes cmdk-in { from { opacity: 0; transform: translateX(-50%) translateY(-4px); } }
+
+/* ---- QA browser picker (ui/js/qa-picker.js) ----
+   A native <dialog> shaped like the palette, so the QA window, which has no
+   orc-ui components, can open it too. */
+.qa-pick {
+  box-sizing: border-box; width: min(560px, calc(100vw - 24px)); max-height: min(70vh, 600px);
+  margin: 12vh auto auto; padding: 0; overflow: hidden;
+  border: 1px solid var(--border); border-radius: 12px;
+  background: var(--bg); color: var(--text); font: inherit; font-size: 13px;
+}
+.qa-pick[open] { display: flex; flex-direction: column; }
+.qa-pick::backdrop { background: color-mix(in srgb, #000 35%, transparent); }
+.qa-pick[aria-busy="true"] { cursor: progress; }
+.qa-pick-field {
+  display: flex; align-items: center; gap: 10px; flex: none;
+  padding: 12px 14px; border-bottom: 1px solid var(--border); color: var(--muted-strong);
+}
+.qa-pick-field input {
+  flex: 1; min-width: 0; padding: 0; border: 0; outline: 0; background: none;
+  font: inherit; font-size: 14px; color: var(--heading);
+}
+.qa-pick-body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 4px 6px 8px; }
+.qa-pick-group {
+  display: flex; align-items: center; gap: 8px; padding: 10px 8px 4px;
+  font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted-strong);
+}
+.qa-pick-project, .qa-pick-project-name {
+  margin-left: auto; font: inherit; font-size: 12px; font-weight: 500;
+  letter-spacing: 0; text-transform: none; color: var(--text);
+}
+.qa-pick-project::part(trigger) { min-height: 26px; background: var(--chip); }
+.qa-pick-opt {
+  display: flex; align-items: baseline; gap: 12px; padding: 8px; border-radius: 8px;
+  cursor: var(--orc-cursor-pointer, pointer);
+}
+.qa-pick-opt.is-active { background: color-mix(in srgb, var(--accent) 18%, transparent); }
+.qa-pick-label { flex: none; min-width: 72px; color: var(--heading); font-weight: 500; }
+.qa-pick-label mark { background: none; color: inherit; font-weight: 700; }
+.qa-pick-desc { min-width: 0; color: var(--muted-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qa-pick-opt.is-run { flex-direction: column; align-items: stretch; gap: 2px; }
+.qa-pick-opt.is-run .qa-pick-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qa-pick-opt.is-wrap :is(.qa-pick-label, .qa-pick-desc) { white-space: normal; }
+.qa-pick-note { margin: 0; padding: 6px 8px; color: var(--muted-strong); }
+.qa-pick-error { margin: 0; padding: 8px 14px; color: var(--red-text); border-top: 1px solid var(--border); }
+.qa-pick-error[hidden] { display: none; }
+.qa-pick-foot {
+  flex: none; display: flex; align-items: center; gap: 12px; padding-right: 14px;
+  border-top: 1px solid var(--border);
+}
+.qa-pick-hints {
+  flex: 1; min-width: 0; padding: 7px 14px;
+  font-size: 11px; line-height: 18px; color: var(--muted-strong);
+}
+.qa-pick-window { flex: none; font-size: 12px; }

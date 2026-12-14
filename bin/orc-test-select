@@ -251,6 +251,28 @@ class Selection:
 
 
 CORE_LAYERS = {'python', 'javascript', 'shell'}
+CORE_PREFIXES = ('bin/', 'ui/', 'app-plugins/', 'hooks/', 'distribution/', 'lib/', 'private/')
+
+
+def before_merge(root, changed, added):
+    """Require a mapping for each new core path, even alongside a suite fallback."""
+    config = load_config(root)
+    core = [path for path in added if path.startswith(CORE_PREFIXES)]
+    fallbacks, _ = select(root, config, core, False, stop_on_first_hit=True)
+    missing = [reason for reason in fallbacks if reason.startswith('unmapped: ')]
+    if missing:
+        raise UsageError('Add coverage in tests/selection.json for ' + ', '.join(missing))
+    inventory = test_inventory(root)
+    targets = set()
+    for rule in config['rules']:
+        if not rule.get('beforeMerge'):
+            continue
+        for test in rule['tests']:
+            if test not in inventory:
+                raise UsageError(f'Missing beforeMerge test: {test}')
+            if test in changed or any(matches_any(path, rule['paths']) for path in changed):
+                targets.add(test)
+    return sorted(targets)
 
 
 def select(root, config, changed, browser, *, stop_on_first_hit=False):
@@ -272,14 +294,36 @@ def select(root, config, changed, browser, *, stop_on_first_hit=False):
     fallback_reasons = []
     needs_smoke = False
 
-    def scan(needles, reason, layers):
-        hits = []
+    # A generated bundle can change hundreds of paths covered by the same
+    # rules. Match each rule once, then keep the reason for each changed path.
+    @functools.lru_cache(maxsize=None)
+    def rule_tests(patterns):
+        if not any('*' in p or '?' in p for p in patterns):
+            return sorted(set(patterns).intersection(inventory))
+        return [test for test in inventory if matches_any(test, patterns)]
+
+    def matching_text(needles, layers):
         for test, layer in inventory.items():
             if layer in layers and any(n.found_in(text_of(test)) for n in needles):
-                hits.append(selection.add(test, reason))
+                yield test
                 if stop_on_first_hit:
                     break
-        return hits
+
+    @functools.lru_cache(maxsize=None)
+    def mentioning(terms):
+        needles = [Needle(term, re.escape(term)) for term in terms]
+        return list(matching_text(needles, CORE_LAYERS))
+
+    def scan(needles, reason, layers):
+        return [selection.add(test, reason) for test in matching_text(needles, layers)]
+
+    @functools.lru_cache(maxsize=None)
+    def theme_package(folder):
+        manifest = root / folder / 'orc-plugin.json'
+        try:
+            return 'theme' in json.loads(manifest.read_text()).get('contributes', {})
+        except (OSError, ValueError, AttributeError, TypeError):
+            return (manifest.parent / 'theme.css').is_file()
 
     for path in changed:
         if matches_any(path, config.get('ignore', [])):
@@ -293,13 +337,17 @@ def select(root, config, changed, browser, *, stop_on_first_hit=False):
         for rule in config.get('rules', []):
             if not matches_any(path, rule.get('paths', [])):
                 continue
+            if rule.get('themeOnly') and not theme_package('/'.join(path.split('/')[:2])):
+                continue
             reason = f"{rule.get('why', 'rule')}: {path}"
-            patterns = [p.replace('{stem}', stem) for p in rule.get('tests', [])]
-            hit_layers += [selection.add(test, reason) for test in inventory
-                           if matches_any(test, patterns)]
+            patterns = tuple(p.replace('{stem}', stem) for p in rule.get('tests', []))
+            layers = [selection.add(test, reason) for test in rule_tests(patterns)]
+            # A stylesheet scan of embedded styles says nothing about Python coverage.
+            if not rule.get('supplemental'):
+                hit_layers += layers
             if rule.get('mentions'):
-                needles = [Needle(m, re.escape(m)) for m in rule['mentions']]
-                hit_layers += scan(needles, reason, CORE_LAYERS)
+                hit_layers += [selection.add(test, reason)
+                               for test in mentioning(tuple(rule['mentions']))]
 
         if layer_of(path):
             selection.add(path, 'changed')
@@ -349,6 +397,8 @@ def parse_args(argv):
     parser.add_argument('--json', action='store_true', help='print one JSON object')
     parser.add_argument('--browser', action='store_true',
                         help='also select Playwright specs (tests/e2e/*.spec.js)')
+    parser.add_argument('--before-merge', action='store_true',
+                        help='check added core paths and list required tests for the index against --base')
     parser.add_argument('paths', nargs='*', help='changed paths; skips git when given')
     return parser.parse_args(argv)
 
@@ -357,6 +407,18 @@ def main(argv):
     args = parse_args(argv)
     try:
         root = repo_root()
+        if args.before_merge:
+            if not args.base or args.paths or args.json or args.browser:
+                raise UsageError('--before-merge takes only --base REF')
+            base = resolve_ref(root, args.base)
+            if not base:
+                raise UsageError(f'cannot resolve base: {args.base}')
+            diff = ('diff', '--cached', '--no-renames', '--name-only', base)
+            changed = set(git_paths(root, *diff))
+            added = git_paths(root, *diff, '--diff-filter=A')
+            for test in before_merge(root, changed, added):
+                print(test)
+            return EXIT_SELECTED
         config = load_config(root)
         if args.paths:
             base = None

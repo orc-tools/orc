@@ -21,6 +21,7 @@ from merge_queue import (  # noqa: E402
     MergeQueue, MergeTransaction, ProtocolError as MergeError,
     branch_checkout, entry_for, lock_path, now, read_json, write_json,
 )
+import build_progress  # noqa: E402
 import collision_radar  # noqa: E402
 import deploys  # noqa: E402
 import early_resolution  # noqa: E402
@@ -1722,6 +1723,8 @@ def main(argv=None):
                 tag_created = None
         elif not push_error and tag_created:
             tag_result = "pushed %s" % tag_created
+    if push_after and not push_error:
+        build_progress.note(runs_dir / args.run_id, target, target_branch)
     # Keep Merge and push's consent through push failures so a later retry can finish it.
     close_error = None
     if close_after:
@@ -1729,10 +1732,16 @@ def main(argv=None):
                                     push_pending=push_error is not None)
     if push_after:
         # A failed push keeps the run listed: its Push to origin button retries.
+        # Deploy after merge deploys the default branch, so a merge into
+        # another branch queues none.
+        try:
+            on_default = target_branch == default_branch(target)
+        except MergeError:
+            on_default = False
         try:
             clear_post_merge_pending(
                 runs_dir, args.run_id, settle=settle_after and push_error is None,
-                deploy="yeet" if settle_after else "merge-and-push",
+                deploy=("yeet" if settle_after else "merge-and-push") if on_default else None,
                 pushed=push_error is None)
         except RefusedTransition as exc:
             print("orc-merge-main: %s" % exc, file=sys.stderr)

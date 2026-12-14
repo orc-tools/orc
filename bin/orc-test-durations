@@ -15,7 +15,8 @@ a busy pool ran them 1.5 to 1.9 times slower), else 2. A browser spec gets the
 median of its last five runs' share of the browser layer (its seconds over the
 Playwright workers of that run), else the median of the recorded specs, else 0.
 With --shards a sharded Python file prints one line per shard
-(<path>#<n>of<count>) carrying its part of the time.
+(<path>#<n>of<count>) with its own median from complete passing runs.
+With no history for that shard count it gets an equal share of the file.
 With --stable it pins recorded weights for part selection in the worktree's
 Git directory, or beside an explicit records file. Ordinary estimates read
 the latest records and write nothing.
@@ -71,8 +72,8 @@ def read_records(path):
                 yield record
 
 
-def samples_by_file(records):
-    """Return {file: [seconds, ...]}, one sample per run, oldest first."""
+def samples_by_file(records, *, include_shards=False):
+    """Return one sample per complete pass, oldest first, optionally per shard too."""
     # Each sample is (position of its first record, file, seconds), so a file
     # that switched between whole and sharded runs keeps its true run order.
     whole = []
@@ -96,7 +97,7 @@ def samples_by_file(records):
         group = sharded.setdefault((name, record.get("invocation")), {
             "position": position, "count": int(count), "seen": {}, "failed": False,
         })
-        if status == "pass" and int(count) == group["count"]:
+        if status == "pass" and 1 <= int(index) <= int(count) == group["count"]:
             group["seen"][int(index)] = seconds
         else:
             group["failed"] = True
@@ -104,6 +105,10 @@ def samples_by_file(records):
     for (name, _invocation), group in sharded.items():
         if not group["failed"] and len(group["seen"]) == group["count"]:
             runs.append((group["position"], name, sum(group["seen"].values())))
+            if include_shards:
+                for index, seconds in group["seen"].items():
+                    job = f"{name}#{index}of{group['count']}"
+                    runs.append((group["position"], job, seconds))
     samples = {}
     for _position, name, seconds in sorted(runs):
         samples.setdefault(name, []).append(seconds)
@@ -134,7 +139,7 @@ def recorded_weights(records):
         rows = []
     return {
         "python": {name: statistics.median(values[-SAMPLES:])
-                   for name, values in samples_by_file(rows).items()},
+                   for name, values in samples_by_file(rows, include_shards=True).items()},
         "browser": {spec: statistics.median(values[-SAMPLES:])
                     for spec, values in browser_samples(rows).items()},
     }
@@ -191,7 +196,9 @@ def estimate(paths, table, python, browser, shards=False):
             yield f"{seconds:.1f} {path}"
             continue
         for index in range(1, count + 1):
-            yield f"{seconds / count:.1f} {path}#{index}of{count}"
+            suffix = f"#{index}of{count}"
+            duration = python.get(name + suffix, seconds / count)
+            yield f"{duration:.1f} {path}{suffix}"
 
 
 def parse_table(text):

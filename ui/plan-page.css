@@ -7,7 +7,7 @@
 /* The chat box's foot is the page's foot, so nothing scrolls under it. */
 #content:has(> .plan-page > .plan-layout > .plan-chat:not([hidden], .plan-history)) { padding-bottom: 0; }
 
-.plan-page { container: plan-page / inline-size; color: var(--text); }
+.plan-page { container: plan-page / inline-size; color: var(--text); --plan-note-hover: light-dark(color-mix(in srgb, var(--chip) 65%, transparent), var(--chip)); }
 .plan-layout {
   display: grid; align-items: start; justify-content: center;
   grid-template-columns: minmax(0, 46rem) minmax(17rem, 21rem);
@@ -114,8 +114,24 @@
    answers one of them names the plan page first. */
 .plan-page .plan-section:first-child { margin-top: 32px; }
 .plan-page .plan-section > h2 {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
   margin: 0 0 14px; padding-bottom: 8px; border-bottom: 1px solid var(--border);
   font-size: 16px; font-weight: 600; line-height: 1.3; color: var(--heading);
+}
+.plan-section-notes-badge {
+  display: inline-flex; align-items: center; flex: none;
+  padding: 1px 8px; border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--orange) 40%, transparent);
+  background: color-mix(in srgb, var(--orange) 13%, transparent);
+  color: var(--orc-orange-text, var(--gate));
+  font-size: 11px; font-weight: 600; line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  cursor: var(--orc-cursor-pointer, pointer);
+}
+.plan-section-notes-badge::before { content: attr(data-label); }
+.plan-section-notes-badge:hover {
+  border-color: color-mix(in srgb, var(--orange) 65%, transparent);
+  background: color-mix(in srgb, var(--orange) 20%, transparent);
 }
 .plan-section > h2:focus { outline: none; }
 .plan-section > h2:focus-visible { outline: 2px solid var(--focus); outline-offset: 4px; border-radius: 4px; }
@@ -153,6 +169,7 @@
   font-variant-numeric: tabular-nums; white-space: nowrap;
 }
 
+.plan-page :is(.plan-noted, .plan-note-pin) { scroll-margin-bottom: var(--plan-chat-h, 0px); }
 .plan-arrived { position: relative; }
 .plan-arrived:not(.plan-step)::after {
   content: ""; position: absolute; inset: -2px -4px; border-radius: 6px; pointer-events: none;
@@ -178,8 +195,8 @@
 /* One PR or Split, before the steps it draws its PRs on, in the page's own type. */
 .plan-start-choice { justify-self: start; font-family: inherit; --orc-text: var(--heading); }
 .plan-start-choice::part(option) {
-  padding: calc(2 * var(--orc-font-sans-nudge, 0px)) 12px 0; font-size: 12.5px; font-weight: 600;
-  line-height: calc(24px - 2 * var(--orc-font-sans-nudge, 0px));
+  padding: max(0px, 2 * var(--orc-font-sans-nudge, 0px)) 12px max(0px, -2 * var(--orc-font-sans-nudge, 0px)); font-size: 12.5px; font-weight: 600;
+  line-height: calc(24px - 2 * max(var(--orc-font-sans-nudge, 0px), -1 * var(--orc-font-sans-nudge, 0px)));
 }
 /* Start, below the steps and Builds with. In Split it starts every step;
    each step's own Start, on its row, starts just that one. */
@@ -339,6 +356,24 @@ orc-button.plan-chat-call[data-tone="ask"] { --orc-green: var(--orange); }
 .plan-builds-effort { flex: none; width: auto; min-width: 0; }
 .plan-builds-flags { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .plan-builds-flags > [hidden] { display: none; }
+.plan-work :is(.plan-builds-model, .plan-builds-effort)::part(trigger) {
+  gap: 6px; padding: 4px 8px;
+}
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
+  /* Extend the hit areas into the gaps, including between wrapped rows. */
+  .plan-work :is(.plan-builds-row, .plan-builds-flags) { row-gap: 10px; }
+  .plan-work .plan-builds-flags { column-gap: 8px; }
+  .plan-work :is(.plan-builds-model, .plan-builds-effort)::part(trigger),
+  .plan-work .plan-builds-flags > *::part(button) {
+    position: relative; min-height: 36px;
+  }
+  .plan-work .plan-builds-flags > *::part(button) { width: auto; min-width: 36px; height: 36px; }
+  .plan-work :is(.plan-builds-model, .plan-builds-effort)::part(trigger)::after,
+  .plan-work .plan-builds-flags > *::part(button)::after {
+    content: ""; position: absolute; inset: -5px -1px;
+  }
+  .plan-work .plan-builds-flags > *::part(button)::after { inset-inline: -5px; }
+}
 .plan-builds-note { margin: 0; color: var(--muted-strong); font-size: 12px; line-height: 1.45; }
 .plan-builds-note.is-error { color: var(--red-text, var(--red)); }
 /* ---- notes on the plan (ui/js/plan-notes.js) ----
@@ -357,16 +392,21 @@ orc-button.plan-chat-call[data-tone="ask"] { --orc-green: var(--orange); }
 }
 .plan-layout:has(> .plan-history) .plan-doc { padding-bottom: 24px; }
 .plan-chat.plan-history { grid-area: history; position: static; align-self: start; }
-.plan-history .plan-chat-lane { padding: 0; background: none; }
+.plan-history .plan-chat-lane { max-height: none; padding: 0; background: none; }
 .plan-history .plan-chat-lane::after { display: none; }
 .plan-history .plan-notes { max-height: none; }
 .plan-chat[hidden], .plan-chat .newconv-prompt[hidden] { display: none; }
-/* The foot runs up behind the box's bottom corners. */
+/* The foot runs up behind the box's bottom corners. By default the lane is a
+   flex column capped just under the plan column's top edge, so the tray grows
+   automatically with what it holds until it reaches that height and scrolls. */
 .plan-chat-lane {
   --plan-chat-foot: 16px;
-  position: relative; display: grid; min-width: 0; padding-bottom: var(--plan-chat-foot);
+  position: relative; display: flex; flex-direction: column; min-width: 0;
+  max-height: calc(var(--plan-view-h, 100vh) - var(--plan-edge-top) - 12px);
+  padding-bottom: var(--plan-chat-foot);
   background: linear-gradient(var(--bg) 0 0) bottom / 100% calc(var(--plan-chat-foot) + var(--composer-radius, 9px)) no-repeat;
 }
+.plan-chat-lane > .newconv-prompt { flex: none; }
 /* The scroller's fractional top can leave a pixel row of the plan below the
    foot. A solid shadow covers it. Its box ends inside the foot, so the shadow
    starts there too and overlaps the foot's edge, with no seam between them. */
@@ -383,7 +423,7 @@ orc-button.plan-chat-call[data-tone="ask"] { --orc-green: var(--orange); }
    own content (the revising card) shrink to nothing once the box reaches its
    height limit; with max-content rows the box scrolls instead. */
 .plan-notes {
-  display: grid; grid-auto-rows: max-content; gap: 8px; min-width: 0; max-height: calc(min(40vh, 340px) + var(--plan-notes-tuck)); overflow-y: auto;
+  flex: 0 1 auto; display: grid; grid-auto-rows: max-content; gap: 8px; min-width: 0; min-height: 0; overflow-y: auto;
   padding: 10px 12px calc(10px + var(--plan-notes-tuck)); --plan-notes-tuck: 0px;
   border: 1px solid var(--border); border-radius: 10px; background: var(--panel);
   font-size: 13px; line-height: 1.45;
@@ -396,26 +436,15 @@ orc-button.plan-chat-call[data-tone="ask"] { --orc-green: var(--orange); }
   margin-bottom: calc(-1 * var(--plan-notes-tuck)); border-bottom: 0; border-radius: 10px 10px 0 0;
 }
 .plan-notes[hidden] { display: none; }
-/* Maximized, the box drops its usual height limit: it is as tall as what it
-   holds, growing as revisions open, until it reaches just under the plan
-   column's top edge, where it scrolls. The chat box keeps its place at the
-   foot, the plan scrolls behind, and the side column stays where it is. A
-   column of flex rows lets the box give way under the lane's limit. */
-.plan-chat.is-maximized > .plan-chat-lane {
-  display: flex; flex-direction: column;
-  max-height: calc(var(--plan-view-h, 100vh) - var(--plan-edge-top) - 12px);
-}
-.plan-chat.is-maximized .plan-notes { flex: 0 1 auto; min-height: 0; max-height: none; }
-.plan-chat.is-maximized .plan-chat-lane > .newconv-prompt { flex: none; }
-/* The maximize button ends the box's first row, in the fold arrows' chip. */
-.plan-notes-maximize {
+/* The minimize button ends the box's first row, in the fold arrows' chip. */
+.plan-notes-minimize {
   display: grid; place-items: center; flex: none; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 6px;
   background: color-mix(in srgb, var(--muted-strong) 14%, transparent); color: var(--muted-strong);
   cursor: var(--orc-cursor-pointer, pointer);
 }
-.plan-notes-maximize:hover { color: var(--heading); background: color-mix(in srgb, var(--muted-strong) 24%, transparent); }
-.plan-notes-maximize:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-.plan-notes-earlier-head > .plan-notes-maximize { margin-left: auto; }
+.plan-notes-minimize:hover { color: var(--heading); background: color-mix(in srgb, var(--muted-strong) 24%, transparent); }
+.plan-notes-minimize:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.plan-notes-earlier-head > .plan-notes-minimize { margin-left: auto; }
 .plan-notes-subtitle { margin: 0; color: var(--muted-strong); font-size: 12px; font-weight: 600; }
 .plan-notes-fold-meta { color: var(--muted-strong); font-size: 12px; }
 /* Orc's answers' heading row folds them wherever it is clicked, as the chat's
@@ -427,6 +456,12 @@ orc-button.plan-chat-call[data-tone="ask"] { --orc-green: var(--orange); }
   background: none; color: inherit; font: inherit; text-align: left; cursor: var(--orc-cursor-pointer, pointer);
 }
 .plan-notes-fold > :not(.plan-notes-fold-icon) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plan-notes-fold:has([data-state="stale-anchor"]) {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); row-gap: 2px;
+}
+.plan-notes-fold .plan-notes-fold-meta:has([data-state="stale-anchor"]) {
+  grid-column: 2; white-space: normal;
+}
 .plan-notes-fold-icon {
   display: grid; place-items: center; flex: none; width: 20px; height: 20px; border-radius: 6px;
   background: color-mix(in srgb, var(--muted-strong) 14%, transparent); color: var(--muted-strong);
@@ -455,7 +490,33 @@ orc-button.plan-chat-call[data-tone="ask"] { --orc-green: var(--orange); }
 }
 .plan-notes-hint, .plan-notes-status { margin: 0; color: var(--muted-strong); font-size: 12px; line-height: 1.5; }
 .plan-notes-status.is-error { color: var(--red-text, var(--red)); overflow-wrap: anywhere; }
-.plan-notes-list, .plan-notes-answers { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.plan-review-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-width: 0;
+}
+:is(.plan-notes-earlier, .plan-notes-answers-head, .plan-notes-answers) + .plan-review-bar {
+  padding-top: 8px; border-top: 1px solid var(--border);
+}
+.plan-review-summary {
+  display: inline-flex; align-items: center; gap: 6px; flex: 1 1 auto; min-width: 0;
+  padding: 2px 0; border: 0; border-radius: 4px; background: none;
+  color: inherit; font: inherit; font-size: 12.5px; line-height: 1.4; text-align: left;
+  cursor: var(--orc-cursor-pointer, pointer);
+}
+.plan-review-summary:hover .plan-review-count { color: var(--accent-text); }
+.plan-review-summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.plan-review-dot {
+  width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--orange);
+}
+.plan-review-count { flex: none; color: var(--heading); font-weight: 600; font-variant-numeric: tabular-nums; }
+.plan-review-cue {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--muted-strong); font-size: 12px;
+}
+.plan-review-actions { display: inline-flex; align-items: center; gap: 6px; flex: none; margin-left: auto; }
+.plan-review-actions [data-plan-notes-clear]::part(button) {
+  border: 1px solid var(--control-border);
+}
+.plan-notes-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
 .plan-notes-list > li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; gap: 8px; }
 .plan-notes-item { display: grid; gap: 2px; min-width: 0; }
 .plan-notes-quote {
@@ -467,26 +528,6 @@ button.plan-notes-quote { cursor: var(--orc-cursor-pointer, pointer); }
 p.plan-notes-quote { margin: 0; }
 button.plan-notes-quote:hover { color: var(--accent-text); }
 .plan-notes-quote:focus-visible, .plan-notes-delete:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
-.plan-notes-body, .plan-notes-reply, .plan-notes-asked { margin: 0; overflow-wrap: anywhere; }
-.plan-notes-body { color: var(--heading); }
-.plan-notes-asked { color: var(--muted-strong); font-size: 12px; }
-/* A note's pictures: the first as a thumbnail, and how many. */
-.plan-notes-images {
-  display: inline-flex; align-items: center; gap: 8px; justify-self: start; margin-top: 2px; padding: 0;
-  border: 0; background: none; color: var(--muted-strong); font: inherit; font-size: 12px;
-  cursor: zoom-in;
-}
-.plan-notes-images img {
-  width: 32px; height: 20px; object-fit: cover; border: 1px solid var(--border); border-radius: 4px;
-  background: var(--bg);
-}
-.plan-notes-images:hover { color: var(--accent-text); }
-.plan-notes-images:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
-.plan-notes-reply { color: var(--text); }
-.plan-notes-answers > li { display: grid; gap: 2px; padding-left: 10px; border-left: 2px solid var(--border); }
-.plan-notes-state { color: var(--accent-text); font-size: 12px; font-weight: 600; }
-.plan-notes-state:is([data-state="declined"], [data-state="needs-input"]) { color: var(--yellow-text, var(--heading)); }
-.plan-notes-state:is([data-state="failed"], [data-state="stale-anchor"]) { color: var(--red-text, var(--red)); }
 .plan-notes-delete {
   display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px;
   background: none; color: var(--muted-strong); cursor: var(--orc-cursor-pointer, pointer);
@@ -498,12 +539,29 @@ button.plan-notes-quote:hover { color: var(--accent-text); }
   font-variant-numeric: tabular-nums; line-height: 1;
 }
 /* A part of the plan that takes a note says so under the pointer. */
-.plan-page[data-plan-notes] :is(.plan-lede, .plan-doc) :is(p, li, blockquote, pre, td, th, h2, h3, h4) {
-  border-radius: 4px; cursor: var(--orc-cursor-pointer, pointer);
+.plan-page[data-plan-notes] :is(.plan-lede, .plan-doc, .design-brief) :is(p, li, blockquote, pre, td, th, h2, h3, h4) {
+  position: relative; border-radius: 6px; cursor: var(--orc-cursor-pointer, pointer);
 }
-.plan-page[data-plan-notes] :is(.plan-lede, .plan-doc) :is(p, li, blockquote, pre, td, th, h2, h3, h4):hover:not(:has(:is(p, li, blockquote, pre, .plan-note-form):hover)) {
-  background: color-mix(in srgb, var(--accent) 9%, transparent);
-  box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 9%, transparent);
+.plan-page[data-plan-notes] .plan-doc-steps > li:not(:has(> p:nth-of-type(2))):not(:has(.plan-note-form:hover)):hover,
+.plan-page[data-plan-notes] :is(.plan-lede, .plan-doc, .design-brief) :is(p, li, blockquote, pre, td, th, h2, h3, h4):not(.plan-doc-steps > li:not(:has(> p:nth-of-type(2))) > p):hover:not(:has(:is(p, li, blockquote, pre, .plan-note-form):hover)) {
+  background: var(--plan-note-hover);
+  box-shadow: 0 0 0 6px var(--plan-note-hover);
+}
+@media (hover: hover) {
+  .plan-page[data-plan-notes] .plan-doc-steps > li:not(:has(> p:nth-of-type(2))):not(.plan-arrived, :has(.plan-note-form)):hover::after,
+  .plan-page[data-plan-notes] :is(.plan-lede, .plan-doc, .design-brief) :is(p, li, blockquote, h2, h3, h4):not(.plan-doc-steps > li:not(:has(> p:nth-of-type(2))) > p, .plan-arrived, :has(.plan-note-form)):hover:not(:has(:is(p, li, blockquote, pre, .plan-note-form):hover))::after {
+    content: "+ Note";
+    position: absolute; top: -16px; right: 0; z-index: 2; pointer-events: none;
+    display: inline-flex; align-items: center;
+    padding: 1px 7px; border-radius: 6px;
+    border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+    background: color-mix(in srgb, var(--accent) 14%, var(--bg));
+    color: var(--accent-text);
+    font-family: var(--orc-font-sans, inherit);
+    font-size: 11px; font-weight: 600; line-height: 1.35;
+    letter-spacing: 0; text-transform: none; white-space: nowrap;
+  }
+  .plan-page[data-plan-notes] :is(.plan-noted, li:has(> .plan-noted)):hover::after { right: 24px; }
 }
 .plan-page :is(.plan-lede, .plan-doc) img { cursor: zoom-in; }
 .plan-page .plan-noted { position: relative; }
@@ -656,6 +714,164 @@ button.plan-notes-quote:hover { color: var(--accent-text); }
   .plan-nav { display: none; }
   .plan-tools { border-top: 1px solid var(--border); }
 }
+@container plan-page (max-width: 600px) {
+  .plan-review-cue { display: none; }
+}
 @container plan-page (max-width: 520px) {
   .plan-lede { font-size: 15px; }
+}
+
+/* Design uses the plan's own notes and build controls. The canvas gets both
+   columns until the user settles a layout. */
+.plan-page .design-layout {
+  max-width: 1032px; margin: 0 auto; column-gap: 28px; row-gap: 20px;
+  grid-template-columns: minmax(0, 1.55fr) minmax(320px, 1fr);
+  grid-template-rows: auto auto auto;
+  grid-template-areas: "head head" "doc work" "history history";
+}
+.plan-page .design-compare {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: "head" "doc" "history";
+}
+.plan-page .design-compare[data-count="3"],
+.plan-page .design-compare[data-count="5"],
+.plan-page .design-compare[data-count="6"] { max-width: 1220px; }
+.plan-page .design-compare[data-count="4"] { max-width: 1080px; }
+.design-layout .plan-head { margin: 0; align-items: center; justify-content: space-between; }
+.design-head-meta { display: inline-flex; align-items: center; gap: 10px; flex: none; }
+.design-variance-pill {
+  padding: 3px 10px; border-radius: 999px; background: var(--accent-soft);
+  color: var(--accent-text); font-size: 12px; font-weight: 600;
+}
+.design-round { flex: none; font: inherit; font-size: 13px; color: var(--muted-strong); }
+.plan-page .design-options {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px;
+  padding: 0; align-items: start;
+}
+.plan-page .design-options[data-count="3"],
+.plan-page .design-options[data-count="5"],
+.plan-page .design-options[data-count="6"] {
+  grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px;
+}
+.plan-page .design-final {
+  max-width: 1120px;
+  grid-template-rows: auto 1fr;
+  grid-template-areas: "head head" "doc work";
+}
+.plan-page .design-final:has(> .plan-history) {
+  grid-template-rows: auto auto 1fr;
+  grid-template-areas: "head head" "doc work" "history work";
+}
+.plan-page .design-final .design-options {
+  display: block; padding-bottom: calc(44px + var(--plan-chat-h, 0px));
+}
+.plan-page .design-final:has(> .plan-history) .design-options { padding-bottom: 24px; }
+.design-layout .plan-chat { grid-area: history; width: 100%; max-width: 46rem; justify-self: center; }
+.plan-page .design-final .plan-chat:not(.plan-history) {
+  grid-column: 1; grid-row: 1 / -1; align-self: end; max-width: none; justify-self: stretch;
+}
+.plan-page .design-final .plan-chat.plan-history {
+  grid-area: history; max-width: none; justify-self: stretch;
+}
+.design-layout .plan-chat:not(.plan-history) { bottom: 0; }
+.design-layout .plan-work-steps:empty { display: none; }
+.plan-page .design-final .plan-work {
+  display: flex; flex-direction: column; gap: 0; padding: 0; overflow: hidden;
+}
+.design-brief {
+  flex: 0 1 auto; min-height: 0; overflow-y: auto; padding: 16px 16px 14px;
+  font-size: 14px; line-height: 1.55;
+}
+.design-brief .plan-work-title { display: flex; align-items: center; gap: 8px; font-size: 16px; line-height: 1.3; }
+.design-brief p { margin: 8px 0 0; }
+.design-brief ul { display: grid; gap: 10px; margin: 12px 0 0; padding-left: 18px; }
+.design-brief li::marker { color: var(--muted-strong); }
+.design-brief .plan-note-form { scroll-margin-bottom: 12px; }
+.design-work-foot {
+  flex: none; display: grid; gap: 10px; padding: 12px 16px; border-top: 1px solid var(--border);
+  font-size: 13px; line-height: 1.45;
+}
+.design-work-foot:not(:has(> :not([hidden], :empty))) { display: none; }
+.design-option { margin: 0; min-width: 0; }
+/* A card you can pick from answers the pointer or the keyboard as a whole: a faint
+   fill, a ring round its picture, and Use filled like Send. The padding and
+   negative margin keep the fill off the grid's measured widths. */
+.design-option:has([data-design-use]) {
+  padding: 10px; margin: -10px; border-radius: 12px;
+  transition: background-color 120ms ease;
+}
+.design-option:has([data-design-use]:not([disabled])):is(:hover, :focus-within) {
+  background: color-mix(in srgb, var(--heading) 6%, transparent);
+}
+.design-option:has([data-design-use]:not([disabled])):is(:hover, :focus-within) img {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+.design-option:is(:hover, :focus-within) [data-design-use]:not([disabled])::part(button) {
+  background: var(--green); border-color: var(--green); color: var(--panel);
+}
+.design-option-head { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; }
+.design-option-head [data-design-use] { flex: none; white-space: nowrap; }
+.design-option-head [data-design-use]::part(button) { white-space: nowrap; }
+.design-option h2 {
+  color: var(--heading); font-size: 15.5px; line-height: 1.3; font-weight: 600;
+  margin: 0 auto 0 0; min-width: 0;
+}
+.design-option h2 > .design-option-title {
+  display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.design-option-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: -4px 0 10px; }
+.design-option-meta {
+  flex: none; padding: 2px 7px; border-radius: 999px; background: var(--chip);
+  color: var(--text); font-size: 11px; font-weight: 500; white-space: nowrap;
+}
+.design-zoom, .design-selected {
+  display: block; margin: 0; border: 0; background: none; padding: 0;
+  cursor: var(--orc-cursor-pointer, pointer); color: var(--muted-strong);
+}
+.design-zoom { flex: none; display: grid; place-items: center; width: 30px; height: 30px; }
+.design-zoom:hover { color: var(--accent-text); }
+.design-selected { width: 100%; border-radius: 8px; }
+.design-layout :is(.design-zoom, .design-selected):focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 2px;
+}
+.design-options img, .design-options .plan-note-shot { display: block; width: 100%; border-radius: 8px; }
+.design-option figcaption, .design-wait { color: var(--muted-strong); margin-top: 9px; font-size: 13px; line-height: 1.5; }
+.design-wait { align-self: center; text-align: center; }
+@container plan-page (max-width: 1020px) {
+  .plan-page .design-options[data-count="3"],
+  .plan-page .design-options[data-count="5"],
+  .plan-page .design-options[data-count="6"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container plan-page (max-width: 810px) {
+  .plan-page .design-layout {
+    grid-template-columns: minmax(0, 1fr); grid-template-rows: auto;
+    grid-template-areas: "head" "doc" "work" "history"; gap: 16px;
+  }
+  .plan-page .design-compare { grid-template-areas: "head" "doc" "history"; }
+  .plan-page .design-options,
+  .plan-page .design-options[data-count="3"],
+  .plan-page .design-options[data-count="5"],
+  .plan-page .design-options[data-count="6"] { grid-template-columns: minmax(0, 1fr); }
+  .design-layout .plan-work { margin-top: 0; }
+  .design-layout .plan-title { font-size: 20px; }
+}
+@container plan-page (max-width: 899px) {
+  .plan-page .design-final {
+    grid-template-columns: minmax(0, 1fr); grid-template-rows: auto;
+    grid-template-areas: "head" "doc" "work" "history"; gap: 16px;
+  }
+  .plan-page .design-final:has(> .plan-history) {
+    grid-template-rows: auto;
+    grid-template-areas: "head" "doc" "work" "history";
+  }
+  .plan-page .design-final .design-options { padding-bottom: 0; }
+  .plan-page .design-final { padding-bottom: 20px; }
+  .plan-page .design-final :is(.plan-noted, .plan-note-pin) { scroll-margin-bottom: 0; }
+  .plan-page .design-final .plan-chat:not(.plan-history) { grid-area: history; position: static; align-self: start; }
+  .plan-page .design-final .plan-chat:not(.plan-history) .plan-chat-lane { max-height: none; padding: 0; background: none; }
+  .plan-page .design-final .plan-chat:not(.plan-history) .plan-chat-lane::after { display: none; }
+  .plan-page .design-final .plan-chat:not(.plan-history) .plan-notes { max-height: none; }
+  .plan-page .design-final .plan-work { margin-top: 0; overflow: visible; }
+  .plan-page .design-final .design-brief { overflow: visible; }
+  .plan-page .design-final .plan-title { font-size: 20px; }
 }

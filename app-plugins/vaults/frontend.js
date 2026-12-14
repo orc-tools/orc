@@ -543,8 +543,8 @@ function newBuildsHtml() {
       <div class="vault-field"><span id="vault-new-model-label">Model</span><orc-model-picker id="vault-new-model" floating aria-labelledby="vault-new-model-label"></orc-model-picker></div>
       <div class="vault-field"><span aria-hidden="true">Effort</span><orc-effort-slider id="vault-new-effort"></orc-effort-slider></div>
     </div>
-    ${accounts.length > 1 ? `<label class="vault-field vault-account" for="vault-new-account">Claude login
-      <select id="vault-new-account" name="account">${accounts.map((name, index) => `<option value="${esc(name)}"${index ? '' : ' selected'}>${esc(name)}</option>`).join('')}</select></label>` : ''}
+    ${accounts.length > 1 ? `<label class="vault-field vault-account">Claude login
+      <orc-select id="vault-new-account" name="account" aria-label="Claude login">${accounts.map((name, index) => `<option value="${esc(name)}"${index ? '' : ' selected'}>${esc(name)}</option>`).join('')}</orc-select></label>` : ''}
     <p class="vault-note">Used for this page’s first build and every build after. Change it later in the vault’s settings.</p>`;
 }
 
@@ -1050,11 +1050,22 @@ function modelHtml() {
       <div class="vault-field"><span id="vault-model-label">Model</span><orc-model-picker id="vault-model" floating aria-labelledby="vault-model-label"></orc-model-picker></div>
       <div class="vault-field"><span aria-hidden="true">Effort</span><orc-effort-slider id="vault-effort"></orc-effort-slider></div>
     </div>
-    ${accounts.length > 1 ? `<label class="vault-field vault-account" for="vault-account">Claude login
-      <select id="vault-account" ${saving ? 'disabled' : ''}>${accounts.map(name => `<option value="${esc(name)}"${name === account ? ' selected' : ''}>${esc(name)}</option>`).join('')}</select></label>
+    ${accounts.length > 1 ? `<label class="vault-field vault-account">Claude login
+      <orc-select id="vault-account" aria-label="Claude login" ${saving ? 'disabled' : ''}>${accounts.map(name => `<option value="${esc(name)}"${name === account ? ' selected' : ''}>${esc(name)}</option>`).join('')}</orc-select></label>
       <p class="vault-note">Connections such as Notion belong to a login, so pick the one that has them.</p>` : ''}
     ${statusHtml('model')}
   </section>`;
+}
+
+function automationAlertHtml(item, index, disabled) {
+  const { condition, message } = item.alert || {};
+  const when = condition || 'When the check succeeds';
+  const detail = message ? `${when}, say “${message}”` : when;
+  return `<div class="vault-alert">
+    <label class="vault-switch"><input type="checkbox" role="switch" id="vault-notify-${index}" data-vault-notify="${esc(item.id)}"
+      aria-label="${esc('Notify me about ' + item.title)}" aria-describedby="vault-rule-${index}" ${item.notify ? 'checked' : ''} ${disabled}><span>Notify me</span></label>
+    <span id="vault-rule-${index}">${esc(detail)}</span>
+  </div>`;
 }
 
 function automationsHtml() {
@@ -1065,8 +1076,10 @@ function automationsHtml() {
       <div class="vault-automation-text">
         <span class="vault-automation-title" id="vault-automation-${index}">${esc(item.title)}</span>
         <span class="vault-tag">${esc(item.label)}</span>
+        ${$('automations-btn') ? `<a href="#automations/vault:${esc(detailSlug)}:${esc(item.id)}">Edit steps and view history</a>` : ''}
         <p>${esc(item.do)}</p>
         ${item.lastRun ? `<p class="vault-note">Last ran ${esc(relativeStamp(new Date(item.lastRun)).replace(/^./, first => first.toLowerCase()))}</p>` : ''}
+        ${automationAlertHtml(item, index, disabled)}
       </div>
       <div class="vault-automation-actions">
         <label class="vault-switch"><input type="checkbox" role="switch" id="vault-automation-on-${index}" data-vault-automation-on="${esc(item.id)}" aria-labelledby="vault-automation-${index}" ${item.enabled ? 'checked' : ''} ${disabled}><span>${item.enabled ? 'On' : 'Off'}</span></label>
@@ -1075,7 +1088,7 @@ function automationsHtml() {
       </div>
     </li>`;
   return `<section class="vault-panel" aria-labelledby="vault-automations-title">
-    <div class="vault-panel-head">${panelIcon('automations')}<h3 id="vault-automations-title" tabindex="-1">Automations</h3><p>What this page does on its own. Add one by asking the page, such as “rebuild this every weekday at 8”.</p></div>
+    <div class="vault-panel-head">${panelIcon('automations')}<h3 id="vault-automations-title" tabindex="-1">Automations</h3><p>Ask the page when to run and what to say in a notification.</p></div>
     ${automations.length ? `<ul class="vault-automations">${automations.map(row).join('')}</ul>` : '<p class="vault-note">Nothing yet. This page changes only when you ask.</p>'}
     <label class="vault-switch vault-calendar"><input type="checkbox" role="switch" id="vault-calendar" data-vault-calendar ${settings.calendar ? 'checked' : ''} ${disabled}><span>Give each build my next 24 hours of meetings, from Calendar</span></label>
     ${statusHtml('automations')}
@@ -1265,7 +1278,7 @@ function syncHtml() {
   const disabled = busy ? 'disabled' : '';
   if (!sync.available) {
     return `<h4 class="vault-subhead" id="vault-sync-title">Your other Macs</h4>
-      <p class="vault-note" id="vault-sync-off">To keep this vault the same on your other Macs, set up your Cloudflare Worker first: sign this Mac in with GitHub in Settings › Account, or follow <code translate="no">cloud/project-memory/README.md</code>.</p>`;
+      <p class="vault-note" id="vault-sync-off">To keep this vault the same on your other Macs, set up your Cloudflare Worker first: sign this Mac in with GitHub in Settings › Account, or connect your own Worker in the same settings.</p>`;
   }
   const line = sync.enabled ? syncLine(sync) : null;
   const large = sync.enabled ? sync.tooLarge || [] : [];
@@ -2031,6 +2044,7 @@ function onChange(event) {
   else if (target.id === 'vault-new-model') pickNewModel(target);
   else if (target.id === 'vault-effort') saveSettings({ effort: target.value }, 'model', 'Effort saved.');
   else if (target.id === 'vault-account') saveSettings({ account: target.value }, 'model', 'Login saved.');
+  else if (target.dataset?.vaultNotify) changeAutomation(target.dataset.vaultNotify, { notify: target.checked }, target.checked ? 'Notifications on.' : 'Notifications off.');
   else if (target.dataset?.vaultAutomationOn) changeAutomation(target.dataset.vaultAutomationOn, { enabled: target.checked }, target.checked ? 'Automation on.' : 'Automation off.');
   else if (target.matches?.('[data-vault-sync]')) setSync(target.checked);
   else if (target.matches?.('[data-vault-calendar]')) saveSettings({ calendar: target.checked }, 'automations', target.checked ? 'Builds now get your meetings.' : 'Builds no longer get your meetings.');

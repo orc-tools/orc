@@ -1,3 +1,4 @@
+import { registerRunTab } from './plugin-run-tabs.js';
 import { afterFirstPaint } from './core.js';
 import { availableThemes, defaultTheme, chooseFunMode, paintedFunMode, pendingFunMode, previewFunMode, savedFunMode, setThemeLoader } from './fun-modes.js';
 import { clearThemeComponents, registerThemeComponents, unregisterThemeComponents } from './theme-components.js';
@@ -42,8 +43,9 @@ export function extendPlanTools(id, render) {
 export const pluginSettingsWide = id => wideSettings.has(id);
 // This Mac opens every package's settings; a paired browser only those a
 // package opens to it.
-const settingsMount = (id, state = globalThis.ORC_APP_PLUGINS) =>
-  state?.canManage || (state?.canSwitch && pairedSettings.has(id)) ? settingsCards.get(id) : undefined;
+function settingsMount(id, state = globalThis.ORC_APP_PLUGINS) {
+  return state?.canManage || (state?.canSwitch && pairedSettings.has(id)) ? settingsCards.get(id) : undefined;
+}
 // Hidden packages and required packages that are not themes (Skills) are part
 // of Orc: Settings lists no row or switch for either. Required themes stay
 // listed in Appearance, which filters by theme itself.
@@ -57,7 +59,8 @@ export const themeOnlyPlugin = plugin => Boolean(plugin?.contributes?.theme)
 export const hubPlugin = plugin => listedPlugin(plugin) && !themeOnlyPlugin(plugin);
 
 export const canOpenPluginSettings = (plugin, state = globalThis.ORC_APP_PLUGINS) =>
-  Boolean(plugin?.enabled && plugin.state === 'enabled' && settingsMount(plugin.id, state));
+  Boolean(plugin && (plugin.enabled && plugin.state === 'enabled')
+    && settingsMount(plugin.id, state));
 export const configurablePlugins = (state = globalThis.ORC_APP_PLUGINS) =>
   (state?.plugins || []).filter(plugin => canOpenPluginSettings(plugin, state));
 
@@ -218,6 +221,12 @@ function pluginContext(plugin, running) {
   return {
     signal: controller.signal, base: plugin.base,
     requires: Object.fromEntries(requires.map(need => [need, active.get(need)?.module])),
+    runTab: spec => registerRunTab(plugin.id, spec, controller.signal),
+    async setupMcp(options) {
+      const client = active.get('mcp-client');
+      if (!client?.module?.setupMcp) return { status: 'disabled' };
+      return client.module.setupMcp(options, client.plugin.base, client.controller.signal);
+    },
     commands: read => commands.set(plugin.id, read),
     accounts: mount => { if (!controller.signal.aborted) accountCards.set(plugin.id, mount); },
     settings: (mount, { wide = false, paired = false } = {}) => {
@@ -256,13 +265,22 @@ async function stopPlugin(id, running) {
   if (notesProviders.delete(id)) syncNotesMount();
 }
 
-// A theme package is listed from the start, but its stylesheet, components
-// and frontend load only once the theme is needed: painted, saved, picked or
-// previewed. Every theme frontend only paints its own theme. The required
-// theme's sheet holds the base palette every other theme builds on, so it is
-// always needed. Callers share one load; a load the package was stopped
-// during stops quietly, and a failed one is not kept, so the next need tries
-// again.
+// A theme's CSS and components load on first use. Only a frontend dedicated
+// to that theme waits with them. A mixed package can add tabs in any theme.
+function themeOnly(plugin) {
+  return plugin.contributes?.theme && Object.keys(plugin.contributes)
+    .every(key => key === 'theme' || key === 'frontend');
+}
+
+async function activateFrontend(running, module) {
+  if (running.controller.signal.aborted) return;
+  running.module = module;
+  const dispose = await module.activate(pluginContext(running.plugin, running));
+  // A stop during activation found nothing to dispose of.
+  if (running.controller.signal.aborted) await dispose?.();
+  else running.dispose = dispose;
+}
+
 const themeRunning = themeId => [...active.values()].find(running => running.theme === themeId) || null;
 
 function loadTheme(running) {
@@ -284,7 +302,7 @@ async function activateTheme(running) {
       if (required?.theme) await loadTheme(required);
     }
     if (!current()) return;
-    const frontend = plugin.contributes.frontend ? import(plugin.base + plugin.contributes.frontend) : null;
+    const frontend = themeOnly(plugin) && plugin.contributes.frontend ? import(plugin.base + plugin.contributes.frontend) : null;
     const components = theme.components ? import(plugin.base + theme.components) : null;
     frontend?.catch(() => {});
     components?.catch(() => {});
@@ -314,18 +332,7 @@ async function activateTheme(running) {
         console.warn(`[orc-theme] ${theme.id} components: ${compError?.message || compError}`);
       }
     }
-    if (frontend) {
-      const module = await frontend;
-      if (!current()) return;
-      running.module = module;
-      const dispose = await module.activate(pluginContext(plugin, running));
-      // Stopped while it activated: the stop found nothing to dispose of.
-      if (controller.signal.aborted) {
-        await dispose?.();
-        return;
-      }
-      running.dispose = dispose;
-    }
+    if (frontend) await activateFrontend(running, await frontend);
   } catch (error) {
     if (!current()) return;
     active.delete(plugin.id);
@@ -394,16 +401,16 @@ export function applyAppPlugins(state, { deferNonThemes = null } = {}) {
       if (running.theme) document.documentElement.removeAttribute('data-' + running.theme);
     }
     const starting = startOrder(wanted).filter(plugin => !active.has(plugin.id));
-    // Register themes first and load the base, saved, and painted themes right
-    // away so first paint never waits on non-theme plugin frontends.
-    const themePlugins = starting.filter(plugin => Boolean(plugin.contributes?.theme));
-    const nonThemePlugins = starting.filter(plugin => !plugin.contributes?.theme);
-    for (const plugin of themePlugins) {
-      const controller = new AbortController();
-      const requires = plugin.requires || [];
-      const running = { controller, digest: plugin.digest, requires, plugin, theme: plugin.contributes.theme.id };
-      active.set(plugin.id, running);
+    // A mixed package shares one lifetime across the two loading paths.
+    const startingPlugins = starting.map(plugin => ({
+      controller: new AbortController(), digest: plugin.digest, requires: plugin.requires || [],
+      plugin, theme: plugin.contributes?.theme?.id,
+    }));
+    for (const running of startingPlugins) {
+      if (running.theme) active.set(running.plugin.id, running);
     }
+    const appPlugins = startingPlugins.filter(({ plugin, theme }) =>
+      !theme || (plugin.contributes.frontend && !themeOnly(plugin)));
     let wantedSaved = saved;
     try { wantedSaved = localStorage.getItem('orcFunMode') || saved; } catch {}
     // A pick still loading is what the page is about to paint.
@@ -424,28 +431,24 @@ export function applyAppPlugins(state, { deferNonThemes = null } = {}) {
     }
     if (!listed(wantedSaved)) chooseFunMode(defaultTheme(), wantedSaved);
     previewFunMode(listed(wantedPainted) ? wantedPainted : defaultTheme());
-    if (nonThemePlugins.length && deferNonThemes) {
+    if (appPlugins.length && deferNonThemes) {
       await deferNonThemes;
     }
-    // Every non-theme frontend downloads at once; activation still goes in order.
-    const modules = new Map(nonThemePlugins.filter(plugin => plugin.contributes?.frontend)
-      .map(plugin => [plugin.id, import(plugin.base + plugin.contributes.frontend)]));
+    // Download together, then activate in dependency order.
+    const modules = new Map(appPlugins.filter(({ plugin }) => plugin.contributes?.frontend)
+      .map(({ plugin }) => [plugin.id, import(plugin.base + plugin.contributes.frontend)]));
     for (const loading of modules.values()) loading.catch(() => {});
-    for (const plugin of nonThemePlugins) {
-      const controller = new AbortController();
-      const requires = plugin.requires || [];
-      const running = { controller, digest: plugin.digest, requires, plugin };
+    for (const running of appPlugins) {
+      const { plugin, requires, controller } = running;
+      if (controller.signal.aborted) continue;
       try {
         const missing = requires.find(need => !active.has(need));
         if (missing) throw new Error(plugin.name + ' needs the ' + (state.plugins.find(other => other.id === missing)?.name || missing) + ' plugin.');
         for (const need of requires) if (active.get(need).theme) await loadTheme(active.get(need));
-        if (plugin.contributes?.frontend) {
-          const module = await modules.get(plugin.id);
-          running.module = module;
-          running.dispose = await module.activate(pluginContext(plugin, running));
-        }
-        active.set(plugin.id, running);
+        if (modules.has(plugin.id)) await activateFrontend(running, await modules.get(plugin.id));
+        if (!controller.signal.aborted) active.set(plugin.id, running);
       } catch (error) {
+        active.delete(plugin.id);
         await stopPlugin(plugin.id, running);
         plugin.error = String(error);
         plugin.state = 'error';
@@ -507,6 +510,22 @@ export function refreshAppPlugins({ force = false } = {}) {
 
 export const appPluginsSettled = () => startupSettled;
 
+export async function mutatePlugins(state, action, extra = {}) {
+  notePluginChange();
+  const response = await fetch('/api/app-plugins', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action, revision: state.revision, ...extra }),
+  });
+  const result = await response.json();
+  // `code` names a Git failure (auth, missing, branch) so a form can offer a retry.
+  if (!response.ok) throw Object.assign(new Error(result.error || `Plugin action failed (${response.status})`), { code: result.code });
+  await applyAppPlugins(result);
+  return result;
+}
+
+// A plugin is on once it is installed and enabled. Everything else, a bundled
+// plugin never installed included, is off.
+export const pluginOn = plugin => Boolean(plugin.installed && plugin.enabled);
 export async function startAppPlugins({ deferNonThemes } = {}) {
   const defer = deferNonThemes !== undefined
     ? (isCoreBootHash() ? deferNonThemes : null)

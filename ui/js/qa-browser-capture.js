@@ -1,5 +1,5 @@
 // Region Capture restricts the shared image to this inspector's page viewport.
-async function capturePage(viewport) {
+export async function capturePage(viewport) {
   if (!window.CropTarget || !navigator.mediaDevices?.getDisplayMedia) {
     throw new Error('Page capture is unavailable in this browser. Open the QA window in Orc.app.');
   }

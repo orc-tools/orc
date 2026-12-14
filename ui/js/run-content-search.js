@@ -5,6 +5,7 @@
 // and the palette's Search runs both read it here, below their own instant
 // title matches.
 import { esc } from './core.js';
+import { prQuery } from './pr-badge.js';
 
 // Content matches word starts, so two letters would match half the index.
 export const CONTENT_MIN_CHARS = 3;
@@ -26,7 +27,8 @@ let pollTimer;
 
 export function contentQuery(q) {
   const term = String(q || '').trim().toLowerCase();
-  return term.length >= CONTENT_MIN_CHARS ? term : '';
+  // The word index strips '#' and prefix-matches 5300 for #530.
+  return term.length >= CONTENT_MIN_CHARS && !prQuery(term) ? term : '';
 }
 
 export function onContentResults(listener) {

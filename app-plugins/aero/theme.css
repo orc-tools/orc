@@ -1,0 +1,243 @@
+/* Vista Aero. The slate under the glass stays opaque on document pages. */
+:root[data-aero] {
+  color-scheme: light;
+  --bg: #e4f3fc; --panel: #f8fcff; --border: #93b5ce;
+  --text: #17354e; --heading: #062541; --muted: #547188; --accent: #00569b;
+  --accent-soft: #bee7fd; --chip: #d6ecf8; --code: #e3f0fb;
+  --green: #236a0e; --yellow: #775400; --red: #af1735;
+  --purple: #613793; --cyan: #00626f; --orange: #933d00;
+  --aero-line: #578fb7; --aero-light: #ffffffcf; --aero-gleam: #ffffff70;
+  --aero-bar: #9bcdf3; --aero-frost: #f3fbffde;
+  --aero-selection: #9fdbfd; --aero-button-ink: #fff; --aero-veil: #5edaff12;
+  --aero-clearing: #d6f1ff; --aero-glow: #effeff;
+
+  --aero-wallpaper: url("./aurora.webp") center / cover no-repeat;
+  --aero-reflection: linear-gradient(115deg, transparent 12%, var(--aero-gleam) 12.2%,
+    transparent 23%, transparent 72%, var(--aero-gleam) 72.2%, transparent 76%);
+  --aero-gloss: linear-gradient(to bottom, var(--aero-gleam), transparent 48%, #00568a19 49%, #91faff22);
+  --aero-glass: var(--aero-reflection), var(--aero-gloss), var(--aero-bar);
+  --aero-selection-fill: var(--aero-gloss), var(--aero-selection);
+  --aero-bevel: inset 0 0 0 1px var(--aero-light);
+  --aero-rim: 0 0 0 1px var(--aero-line), var(--aero-bevel);
+  --aero-sheet: linear-gradient(var(--aero-frost), var(--aero-frost)), var(--aero-wallpaper);
+  --aero-shadow: 0 4px 12px #001f4740;
+
+  --orc-font-sans: "Segoe UI", "Inter", system-ui, sans-serif;
+  /* Segoe UI draws its capitals below a control's middle, so labels lift. */
+  --orc-font-sans-nudge: -.06em;
+  --orc-radius-sm: 3px; --orc-radius-md: 6px; --orc-button-radius: 4px;
+  --focus: var(--accent); --ready-text: var(--green); --blue-text: var(--accent);
+  --float-shadow: 0 7px 20px #00163150;
+  --sidebar-bg: var(--aero-sheet);
+  --sidebar-border-color: var(--aero-line);
+  --sidebar-shadow: var(--aero-bevel);
+  --run-row-radius: 4px; --run-row-border-width: 1px;
+  --run-row-hover-bg: var(--aero-gloss), var(--chip);
+  --run-row-active-bg: var(--aero-selection-fill);
+  --run-row-active-border-color: var(--aero-line);
+  --tab-bar-bg: var(--aero-gloss), var(--chip);
+  --tab-bar-border-color: var(--aero-line);
+  --tab-radius: 4px; --tab-indicator-color: var(--aero-selection-fill);
+  --tab-hover-indicator-color: var(--aero-gloss), var(--panel);
+  --settled-shelf-bg: var(--aero-glass);
+  --settled-shelf-border-color: var(--aero-line); --settled-shelf-radius: 0;
+  --settled-shelf-shadow: var(--aero-bevel);
+  --composer-border-color: var(--aero-line); --composer-radius: 7px;
+  --composer-shadow: var(--aero-bevel);
+  --chat-bubble-border-width: 1px; --chat-bubble-border-color: var(--border);
+  --chat-bubble-bg: var(--panel); --chat-bubble-user-bg: linear-gradient(var(--panel), var(--chip));
+  --chat-bubble-radius: 7px; --chat-bubble-shadow: var(--aero-bevel);
+  --card-radius: 6px; --card-border-color: var(--border);
+  --dialog-radius: 8px; --dialog-border-color: var(--aero-line);
+  --dialog-shadow: 0 0 0 4px var(--aero-bar), 0 0 0 5px var(--aero-light), var(--float-shadow);
+  --nc-firefly-gold: transparent; --nc-firefly-lime: transparent;
+  --nc-firefly-alpha: 0; --nc-mist-alpha-low: 0; --nc-mist-alpha-high: 0;
+}
+:root[data-aero][data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0c1f36; --panel: #102b45; --border: #507997;
+  --text: #ddf2ff; --heading: #f6fdff; --muted: #96b4ca; --accent: #77dfff;
+  --accent-soft: #125073; --chip: #1a405d; --code: #0a2033;
+  --green: #adf074; --yellow: #ffdd72; --red: #ff9297;
+  --purple: #d3b6ff; --cyan: #72f1e2; --orange: #ffbb79;
+  --aero-line: #589ac0; --aero-light: #b7efff55; --aero-gleam: #daffff25;
+  --aero-bar: #104367; --aero-frost: #071c33da;
+  --aero-selection: #064a70; --aero-button-ink: #052237; --aero-veil: #04193666;
+  --aero-clearing: #041834; --aero-glow: #032342;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-aero]:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0c1f36; --panel: #102b45; --border: #507997;
+    --text: #ddf2ff; --heading: #f6fdff; --muted: #96b4ca; --accent: #77dfff;
+    --accent-soft: #125073; --chip: #1a405d; --code: #0a2033;
+    --green: #adf074; --yellow: #ffdd72; --red: #ff9297;
+    --purple: #d3b6ff; --cyan: #72f1e2; --orange: #ffbb79;
+    --aero-line: #589ac0; --aero-light: #b7efff55; --aero-gleam: #daffff25;
+    --aero-bar: #104367; --aero-frost: #071c33da;
+    --aero-selection: #064a70; --aero-button-ink: #052237; --aero-veil: #04193666;
+    --aero-clearing: #041834; --aero-glow: #032342;
+  }
+}
+
+:root[data-aero] body { font-family: var(--orc-font-sans); }
+@media (pointer: fine) and (forced-colors: none) {
+  :root[data-aero], :root[data-aero] body {
+    --orc-cursor-pointer: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x2='0' y2='1'%3E%3Cstop offset='.4' stop-color='white'/%3E%3Cstop offset='1' stop-color='%23b4e5ff'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cg stroke='%23102639' stroke-width='1.35' stroke-linejoin='round'%3E%3Cpath fill='url(%23g)' d='M9.5 15.5V4a2.2 2.2 0 0 1 4.4 0v6a2.2 2.2 0 0 1 4.4 0v1a2.2 2.2 0 0 1 4.4 0v1.5a2 2 0 0 1 4 0V18c0 4-2 5-2 8H12c0-3-5-6-7.5-10a2.1 2.1 0 0 1 3-3Z'/%3E%3Cpath d='M13.9 10v4m4.4-3.5v4m4.4-2v3' fill='none'/%3E%3Crect x='11' y='25' width='14.5' height='4' rx='1.5' fill='%232c9cda'/%3E%3C/g%3E%3Cpath d='M12 26.3h12.5' stroke='%23e4ffff'/%3E%3Ccircle cx='22' cy='27.8' r='.95' fill='%23caff56'/%3E%3C/svg%3E") 11 2, pointer;
+  }
+  :root[data-aero] :where(a[href], summary, button:enabled, select:enabled, [role="button"], [role="tab"]) {
+    cursor: var(--orc-cursor-pointer);
+  }
+}
+:root[data-aero] ::selection { background: var(--accent); color: var(--aero-button-ink); }
+:root[data-aero] :is(#head, #sidebar-head, #sidebar-footer) {
+  background: var(--aero-glass);
+  box-shadow: var(--aero-bevel);
+}
+:root[data-aero] #logo-icon {
+  background: radial-gradient(circle at 50% 88%, #9effff, #007ace 54%, #013978 84%, #b4fcff);
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px #174369, 0 0 0 2px var(--aero-light);
+}
+:root[data-aero] :is(.logo-word, #head h1) { text-shadow: 0 1px 4px var(--aero-glow); }
+:root[data-aero] :is(#search-wrap, #sidebar-usage, .nc-tray) {
+  background: var(--aero-gloss), var(--chip);
+  box-shadow: var(--aero-bevel);
+}
+:root[data-aero] :is(#search-wrap, #list) { padding-top: var(--orc-space-2); }
+/* The square glass shelf would sit on the last run's border, so the list
+   ends the same gap short of it as it starts below the search. */
+:root[data-aero] #list:has(> .settled-heading) { padding-bottom: var(--orc-space-2); }
+/* The square glass shelf is one bar, so its button fills it edge to edge:
+   the whole bar takes the hover and the click, not a rounded box inside it.
+   The button's padding takes over the heading's, keeping the label put. */
+:root[data-aero] :is(#list, .settled-drawer) > .settled-heading { padding: 0; }
+:root[data-aero] #settled-head {
+  width: 100%; margin: 0; border-radius: 0; padding: 12px 18px 8px;
+}
+:root[data-aero] .settled-drawer #settled-head { padding-block: 12px; }
+:root[data-aero] #settled-head:hover { background: var(--aero-gloss); box-shadow: var(--aero-bevel); }
+:root[data-aero] :is(.run.active, .run:hover, #tabbar) { box-shadow: var(--aero-bevel); }
+/* Each glass band frames its own padding, so the stock run header reads
+   chunky here: tighten the title band and the tab pills on the desktop
+   layout. The phone shell's header (mobile-shell.css) keeps its own sizes. */
+@media (min-width: 701px) and (min-height: 501px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {
+  :root[data-aero] #head { padding-top: 9px; }
+  :root[data-aero] #head h2 { margin-bottom: 4px; }
+  :root[data-aero] #links { margin-bottom: 7px; }
+  :root[data-aero] #links .run-tools { top: 7px; }
+  :root[data-aero] #tabs button { padding-block: 6px; }
+}
+:root[data-aero] :is(.tab-indicator, .tab-hover-indicator) { box-shadow: var(--aero-rim); }
+:root[data-aero] .dot {
+  background-image: radial-gradient(circle at 38% 24%, #fff, transparent 45%);
+  box-shadow: inset 0 -1px 2px #00254066;
+}
+:root[data-aero] :is(orc-button:not([variant]), orc-button[variant="primary"], orc-split-button) {
+  --orc-button-text: var(--aero-button-ink);
+}
+:root[data-aero] :is(orc-button:not([variant]), orc-button[variant="primary"])::part(button),
+:root[data-aero] orc-split-button::part(trigger) {
+  background-image: linear-gradient(#ffffff35, #ffffff16 47%, #001e3d10 49%, #8efaff20);
+  box-shadow: inset 0 0 0 1px #ffffff5c;
+}
+/* A split button is one piece of glass: one rim runs around both halves, so
+   the design system's divider is the only line where they meet. */
+:root[data-aero] orc-split-button { position: relative; }
+:root[data-aero] orc-split-button > orc-button:not([slot])::part(button),
+:root[data-aero] orc-split-button::part(trigger) { box-shadow: none; }
+:root[data-aero] orc-split-button::after {
+  content: ""; position: absolute; inset: 1px; pointer-events: none;
+  border: 1px solid #ffffff5c; border-radius: calc(var(--orc-split-button-radius) - 1px);
+}
+:root[data-aero] orc-split-button:is([disabled], :has(> orc-button[disabled]:not([slot])))::after { opacity: .5; }
+:root[data-aero] :is(#nc-start, #nc-send, #chat-send) {
+  --orc-green: var(--accent);
+}
+:root[data-aero] #cmdk-layout::before {
+  content: "Vista Aero";
+  background: linear-gradient(#001e51a6, #0019339c), var(--aero-wallpaper);
+  color: #fff; font: 500 18px var(--orc-font-sans); text-shadow: 0 1px 3px #00223b;
+}
+
+/* Light through the frame, a quiet sheet behind the transcript. */
+:root[data-aero] .chat {
+  --composer-shadow: none;
+  background: var(--aero-sheet);
+}
+@media (min-width: 800px) {
+  :root[data-aero] .chat {
+    --chat-pane: min(100cqw - 16px, 996px);
+    background: linear-gradient(var(--aero-veil), var(--aero-veil)), var(--aero-wallpaper);
+  }
+  :root[data-aero] .chat > :is(.chat-body, .chat-reviews, .chat-composer) {
+    background: var(--aero-frost);
+    border-inline: 1px solid var(--aero-light);
+  }
+}
+:root[data-aero] {
+  --aero-home: linear-gradient(var(--aero-clearing), transparent 38%),
+    linear-gradient(var(--aero-veil), var(--aero-veil)), var(--aero-wallpaper);
+}
+:root[data-aero] #new-view { background: var(--aero-home); }
+/* On a phone the body's padding holds the status bar and home indicator,
+   and main's holds the menu row, so a wallpaper on the view alone left plain
+   bands above and below it. The body paints it instead, from edge to edge of
+   the screen, and the clearing starts at the top of the screen. */
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
+  :root[data-aero] body:has(#new-view:not([hidden])) { background: var(--aero-home); }
+  :root[data-aero] #new-view { background: none; }
+}
+:root[data-aero] .nc-title {
+  text-shadow: 0 1px 3px var(--aero-clearing), 0 0 12px var(--aero-glow);
+}
+:root[data-aero] .nc-tray { border-radius: 0 0 6px 6px; }
+:root[data-aero] .newconv-prompt:has(textarea:focus) { --nc-beam-underlay: var(--accent); }
+:root[data-aero] .nc-note {
+  --note-paper: var(--aero-gloss) top / 100% 36px no-repeat,
+    linear-gradient(color-mix(in srgb, var(--note-tint) 20%, var(--panel)) 36px,
+      color-mix(in srgb, var(--note-tint) 9%, var(--panel)) 36px);
+  --note-edge: color-mix(in srgb, var(--note-tint) 55%, var(--border));
+  --note-font: var(--orc-font-sans);
+  --note-lean: 0; --note-radius: 6px; --note-fold: 0px; --note-rule: transparent;
+  --note-tape: none; --note-trim: var(--aero-bevel);
+  --note-shadow: drop-shadow(var(--aero-shadow));
+}
+:root[data-aero] .nc-note-head { margin: -7px 0 13px; }
+:root[data-aero] :is(.factory-label, .factory-ticket, .factory-recenter, .factory-zoom, .factory-roster-toggle) {
+  background: linear-gradient(var(--aero-gleam), transparent 16px), var(--panel);
+  border-radius: 5px;
+  box-shadow: var(--aero-bevel), 0 2px 4px #05294540;
+}
+:root[data-aero] .factory-label.is-main { background: var(--aero-gloss), var(--chip); }
+:root[data-aero] .factory-label:is(.is-hot, .is-selected) { box-shadow: 0 0 0 2px var(--accent), var(--aero-bevel); }
+:root[data-aero] .factory-roster { background: var(--aero-sheet); }
+:root[data-aero] .factory-agent.is-selected { background: var(--aero-selection-fill); }
+
+.aero-sky { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.aero-bubble {
+  position: absolute; aspect-ratio: 1; border-radius: 50%;
+  background: radial-gradient(ellipse 21% 12% at 32% 18%, white, transparent),
+    radial-gradient(circle at 52% 44%, #77ffff0a 44%, #40dfff54 56%, #caffffcd 65%, #009cde9c 70%);
+}
+.aero-sky .aero-bubble { opacity: .64; }
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  :root[data-aero]:not([data-orc-shot]) .aero-sky .aero-bubble {
+    animation-name: aero-float; animation-timing-function: ease-in-out;
+    animation-iteration-count: infinite; animation-direction: alternate;
+  }
+}
+@media (forced-colors: active), print {
+  .aero-sky { display: none; }
+  :root[data-aero] :is(.chat, #new-view) { background: var(--bg); }
+}
+.aero-typed { animation: aero-pop .72s ease-out both; }
+@keyframes aero-float {
+  from { transform: translate(-7px, 27px); }
+  to { transform: translate(10px, -32px); }
+}
+@keyframes aero-pop {
+  from { transform: translate(-50%, -50%) scale(.6); }
+  70% { opacity: 1; }
+  to { transform: translate(var(--aero-drift), -40px) scale(1.15); opacity: 0; }
+}

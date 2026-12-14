@@ -3,11 +3,9 @@
 // Self-verification, at every stage of the run. Chat shows a card above the
 // chat box only once the run reaches Ship (and after delivery), never during
 // Build, Verify, or a Ship hold while the agent may still solve the failure
-// itself, and only for a check that failed and that no other run is fixing,
-// since that card holds Fix it. A check running, passed, skipped, left
-// unfinished or being fixed elsewhere leaves no card at Ship, during a merge,
-// or after delivery. They are the agent's own report: Orc reruns nothing and
-// no check holds Ship.
+// itself. Keep failures linked to another run in the header, with the
+// original reports under the fold. Only untracked failures offer Fix it.
+// Orc reruns nothing and no check holds Ship.
 // A failure the agent saw on main too reads amber, as one this run did not
 // cause. On an open run that takes chat messages, Fix it asks this run's agent
 // to fix its own red failures (with a secondary link to start a new run); an
@@ -18,7 +16,7 @@
 // run; the card then counts only the rows still showing, and a hidden check
 // comes back once the agent reports it again.
 import { CARD_CHEVRON, animateCardFold, cardPreference, flipCardPreference, selectingTextIn, wireCardHead } from './chat-card.js';
-import { announce, esc, fileUrl, keepRecent } from './core.js';
+import { EXTERNAL_ICON, announce, esc, fileUrl, keepRecent } from './core.js';
 
 // Each status and how a count of it reads: one word, or one for one check and
 // another for more.
@@ -40,7 +38,7 @@ const counted = (status, count) => {
 // reports come in: `main`, `fixing`, `fixed`, `answered` and `unfinished` are
 // its own words for them.
 function settledChecks(checks, working) {
-  return (checks || []).filter(check => check && ['pass', 'fail', 'skip', 'running'].includes(check.status))
+  return (checks || []).filter(check => check && !check.deploymentOnly && ['pass', 'fail', 'skip', 'running'].includes(check.status))
     .map(check => {
       if (check.status === 'running' && !working) return { ...check, status: 'unfinished' };
       if (check.status !== 'fail') return check;
@@ -59,8 +57,11 @@ function settledChecks(checks, working) {
 
 // The checks that need the reader: failed, here or on main too, with no run
 // started to fix them. Chat shows them only once the run reaches Ship.
-const failedChecks = view => view.filter(check => check.status === 'fail' || check.status === 'main');
-const chatChecks = (checks, working, { show = true } = {}) => (show ? failedChecks(settledChecks(checks, working)) : []);
+const needsFix = check => check.status === 'fail' || check.status === 'main';
+const failedChecks = view => view.filter(needsFix);
+const tracked = check => ['fixing', 'fixed', 'answered'].includes(check.status);
+const originalReport = check => tracked(check) ? { ...check, status: check.onMain ? 'main' : 'fail' } : check;
+const chatChecks = (checks, working, { show = true } = {}) => (show ? settledChecks(checks, working).filter(check => needsFix(check) || tracked(check)) : []);
 
 // What the list adds up to.
 function checksSummary(checks) {
@@ -85,7 +86,7 @@ function checksSummary(checks) {
 }
 
 function checkDetail(check) {
-  if (check.status === 'unfinished') return 'Not finished';
+  if (check.status === 'unfinished') return check.incomplete && check.detail ? `Not finished: ${check.detail}` : 'Not finished';
   const detail = check.detail || '';
   if (check.status !== 'skip') return detail;
   return !detail ? 'Skipped' : /^skipped\b/i.test(detail) ? detail : `Skipped: ${detail}`;
@@ -141,7 +142,36 @@ const HIDE_ICON = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" s
 
 const checkKey = check => check.id || check.label;
 
-function checkRowHtml(runId, check, { hideable = false } = {}) {
+const fixLink = check => `<a href="#${encodeURIComponent(check.fix.id)}" data-focus-key="fix-run:${esc(check.id)}">${esc(check.fix.title || check.fix.id)}</a>`;
+
+function trackedLine(check) {
+  return `<span class="chat-check-tracked"><strong>${esc(check.label)}</strong> <span>${CHECK_NAMES[check.status]} in</span> ${fixLink(check)}</span>`;
+}
+
+// Plugins draw more under a check they report (app-plugins/README.md): a
+// row whose `details` name the plugin gets what its `render({runId, check})`
+// returns, as markup the plugin has escaped. Only the Pull request panel's
+// Self-verification draws it; Chat's card stays one line a check.
+const rowExtensions = new Map();
+
+export function extendCheckRows(plugin, render) {
+  rowExtensions.set(plugin, render);
+  return () => { if (rowExtensions.get(plugin) === render) rowExtensions.delete(plugin); };
+}
+
+function checkExtraHtml(runId, check) {
+  const render = check.details && rowExtensions.get(check.details.plugin);
+  if (!render) return '';
+  try {
+    const html = render({ runId, check });
+    return html ? `<div class="run-check-extra">${html}</div>` : '';
+  } catch (error) {
+    console.error(error);
+    return '';
+  }
+}
+
+function checkRowHtml(runId, check, { hideable = false, extras = false } = {}) {
   const detail = checkDetail(check);
   const label = check.kind === 'command' ? `<code translate="no">${esc(check.label)}</code>` : esc(check.label);
   const pictures = checkPictures(runId, check);
@@ -152,14 +182,14 @@ function checkRowHtml(runId, check, { hideable = false } = {}) {
   // fixing names that run first, linked. When another build in the same repo
   // looks like it is already fixing an on-main failure, flag it beside the mark.
   const onMain = check.status === 'main' ? CHECK_NAMES.main : '';
-  const fixing = ['fixing', 'fixed', 'answered'].includes(check.status);
-  const fixVerb = { fixed: 'Fixed', answered: 'Answered' }[check.status] || 'Being fixed';
+  const fixing = tracked(check);
+  const fixVerb = CHECK_NAMES[check.status];
   const fixedIn = fixing ? `${fixVerb} in ${check.fix.title || check.fix.id}` : '';
   const related = check.status === 'main' && check.relatedFix ? check.relatedFix : null;
   const relatedVerb = related ? (related.state === 'merged' ? 'Possibly fixed' : 'Possibly being fixed') : '';
   const relatedIn = related ? `${relatedVerb} in ${related.title || related.id}` : '';
   const lead = onMain ? `<span class="run-check-on-main">${onMain}</span>`
-    : fixing ? `<span class="run-check-fix">${fixVerb} in <a href="#${encodeURIComponent(check.fix.id)}" data-focus-key="fix-run:${esc(check.id)}">${esc(check.fix.title || check.fix.id)}</a></span>` : '';
+    : fixing ? `<span class="run-check-fix">${fixVerb} in ${fixLink(check)}</span>` : '';
   const relatedLead = related
     ? `<span class="run-check-related-fix"${related.state === 'merged' ? ' data-state="merged"' : ''}>${relatedVerb} in <a href="#${encodeURIComponent(related.id)}" data-focus-key="related-fix:${esc(check.id)}">${esc(related.title || related.id)}</a></span>` : '';
   const said = [onMain || fixedIn, relatedIn, detail].filter(Boolean);
@@ -174,7 +204,7 @@ function checkRowHtml(runId, check, { hideable = false } = {}) {
   return `<li class="run-check" data-status="${check.status}" data-check-id="${esc(checkKey(check))}">
       <span class="run-check-mark">${CHECK_MARKS[check.status]}<span class="sr-only">${['main', 'fixing'].includes(check.status) ? 'Failed' : CHECK_NAMES[check.status]}:</span></span>
       <span class="run-check-label">${label}</span>
-      ${detailHtml ? `<span class="run-check-detail"${said.length ? ` title="${esc(said.join(' · '))}"` : ''}>${detailHtml}</span>` : ''}${hide}
+      ${detailHtml ? `<span class="run-check-detail"${said.length ? ` title="${esc(said.join(' · '))}"` : ''}>${detailHtml}</span>` : ''}${hide}${extras ? checkExtraHtml(runId, check) : ''}
     </li>`;
 }
 
@@ -186,7 +216,7 @@ export const checkRowsHtml = (runId, checks, options) => checks.map(check => che
 const HIDDEN_RUNS_MAX = 128;
 const hiddenKey = runId => `orc-checks-hidden:${runId}`;
 const hiddenRuns = new Map();
-const reportOf = check => JSON.stringify([check.status, check.detail || '', check.updatedAt || '']);
+const reportOf = check => JSON.stringify([originalReport(check).status, check.detail || '', check.updatedAt || '']);
 
 function hiddenChecks(runId) {
   let entry = hiddenRuns.get(runId);
@@ -346,7 +376,7 @@ function checksFootHtml(summary, failed, listed, { working = false, fixable = tr
   const fixButton = fixable
     ? '\n        <orc-button variant="ghost" size="compact" data-checks-fix data-focus-key="fix">Fix it</orc-button>' : '';
   return `<div class="chat-checks-foot" ${listed ? '' : 'hidden'}>
-      <p class="chat-checks-note">${note}</p>
+      ${fixable ? `<p class="chat-checks-note">${note}</p>` : ''}
       <div class="chat-checks-actions">${secondary}${showHidden}${fixButton}
       </div>
     </div>`;
@@ -368,9 +398,9 @@ export function renderChecksCard(host, options) {
   const { runId, checks, working, show = true, onFixInRun, onFixInNewRun, onFix, onLinkFixRun, onToggle, onAfterFold } = options;
   const fixNew = onFixInNewRun || onFix;
   const repaint = () => (onToggle ? onToggle() : renderChecksCard(host, options));
-  const failed = chatChecks(checks, working, { show });
+  const reports = chatChecks(checks, working, { show });
   // Rows the reader hid leave the card; with none left the card goes, as if none failed.
-  const { shown: view, hiddenCount } = splitHidden(runId, failed);
+  const { shown: view, hiddenCount } = splitHidden(runId, reports);
   if (!view.length) {
     pendingFocus.delete(host);
     host.hidden = true;
@@ -380,44 +410,54 @@ export function renderChecksCard(host, options) {
     host.replaceChildren();
     return { open: false, fold() {} };
   }
-  const summary = checksSummary(view);
-  const preference = cardPreference(checksFoldKey(runId));
-  const listed = !preference.minimized;
+  const failed = failedChecks(view);
+  const linked = view.filter(tracked);
+  const onlyLinked = !failed.length;
+  const summary = checksSummary(onlyLinked ? linked : failed);
+  const key = checksFoldKey(runId);
+  const preference = cardPreference(key);
+  const listed = onlyLinked ? preference.shownWhenDone : !preference.minimized;
+  const flip = () => flipCardPreference(key, onlyLinked ? 'shownWhenDone' : 'minimized');
+  // A header with links keeps the full lane even with its details closed.
+  const compact = !listed && !linked.length;
+  const mainFix = onlyLinked && linked.some(check => check.onMain && check.status === 'fixing');
   const fixInRun = summary.state === 'failed' && !!onFixInRun;
-  const fixInNewRun = !!fixNew;
+  const fixInNewRun = !onlyLinked && !!fixNew;
   const fixable = fixInRun || fixInNewRun;
   const canLinkRelated = !fixInRun && fixInNewRun && !!onLinkFixRun;
-  const result = { open: listed, fold() { if (listed) flipCardPreference(checksFoldKey(runId), 'minimized'); } };
+  const result = { open: listed, fold() { if (listed) flip(); } };
   const signature = JSON.stringify([runId, view, hiddenCount, summary.state, preference, working, fixInRun, fixInNewRun, canLinkRelated]);
   if (host.dataset.signature === signature) return result;
   const paint = () => {
     host.dataset.signature = signature;
     host.dataset.listed = String(listed);
     host.hidden = false;
-    host.toggleAttribute('data-folded', !listed);
+    host.toggleAttribute('data-folded', compact);
     const focusKey = pendingFocus.get(host) || (host.contains(document.activeElement) ? document.activeElement.dataset.focusKey : null);
     pendingFocus.delete(host);
-    host.innerHTML = `<section class="chat-card chat-checks-card" data-state="${summary.state}" ${listed ? '' : 'data-folded'} aria-labelledby="chat-checks-title">
+    host.innerHTML = `<section class="chat-card chat-checks-card" data-state="${summary.state}" ${linked.length ? 'data-tracked' : ''} ${mainFix ? 'data-main' : ''} ${compact ? 'data-folded' : ''} aria-labelledby="chat-checks-title">
       <div class="chat-card-head">
         <span class="chat-card-dot" aria-hidden="true"></span>
-        <h2 id="chat-checks-title">${esc(summary.title)}</h2>
-        <span class="chat-card-count">${esc(summary.count)}</span>
+        <div class="chat-check-heading">
+          <h2 id="chat-checks-title" class="${onlyLinked ? 'sr-only' : ''}">${esc(summary.title)}</h2>
+          ${linked.map(trackedLine).join('')}
+        </div>
+        ${onlyLinked ? '' : `<span class="chat-card-count">${esc(summary.count)}</span>`}
         <button type="button" class="chat-card-toggle chat-card-fold chat-steps-toggle" aria-expanded="${listed}" aria-controls="chat-checks-list" aria-label="${listed ? 'Minimize checks' : 'Show checks'}" data-focus-key="toggle">${CARD_CHEVRON}</button>
       </div>
-      <ul id="chat-checks-list" class="chat-card-body chat-card-list run-checks" ${listed ? '' : 'hidden'}>${checkRowsHtml(runId, view, { hideable: true })}</ul>
-      ${fixable || hiddenCount ? checksFootHtml(summary, view, listed, { working, fixable, fixInRun, fixInNewRun, canLinkRelated, hiddenCount }) : ''}
+      <ul id="chat-checks-list" class="chat-card-body chat-card-list run-checks" ${listed ? '' : 'hidden'}>${checkRowsHtml(runId, view.map(originalReport), { hideable: true })}</ul>
+      ${fixable || hiddenCount ? checksFootHtml(summary, failed, listed, { working, fixable, fixInRun, fixInNewRun, canLinkRelated, hiddenCount }) : ''}
     </section>`;
     if (fixable) {
+      const startFix = () => fixNew(fixRequest(failed), failed.map(check => check.id));
       host.querySelector('[data-checks-fix]').onclick = fixInRun
-        ? () => onFixInRun(fixRequest(view, { inRun: true }))
-        : () => fixNew(fixRequest(view), view.map(check => check.id));
+        ? () => onFixInRun(fixRequest(failed, { inRun: true }))
+        : startFix;
       const fixNewButton = host.querySelector('[data-checks-fix-new]');
-      if (fixNewButton && fixNew) {
-        fixNewButton.onclick = () => fixNew(fixRequest(view), view.map(check => check.id));
-      }
+      if (fixNewButton) fixNewButton.onclick = startFix;
       const linkButton = host.querySelector('[data-checks-link-fix]');
       if (linkButton) {
-        linkButton.onclick = () => onLinkFixRun(view.filter(check => check.relatedFix)
+        linkButton.onclick = () => onLinkFixRun(failed.filter(check => check.relatedFix)
           .map(check => ({ checkId: check.id, fixRunId: check.relatedFix.id })));
       }
     }
@@ -448,7 +488,7 @@ export function renderChecksCard(host, options) {
     watchCheckRows(host, runId);
     const toggle = host.querySelector('.chat-card-toggle');
     toggle.onclick = () => {
-      flipCardPreference(checksFoldKey(runId), 'minimized');
+      flip();
       repaint();
     };
     wireCardHead(host.querySelector('.chat-card-head'), toggle);
@@ -458,7 +498,7 @@ export function renderChecksCard(host, options) {
     }
   };
   // A card already on screen travels to its folded row, or back.
-  const moved = host.querySelector('.chat-card') && host.dataset.listed !== String(listed);
+  const moved = host.querySelector('.chat-card') && !linked.length && host.dataset.listed !== String(listed);
   if (moved) animateCardFold(host, paint, 'chat-checks-ghost', onAfterFold);
   else paint();
   // A card that comes or changes while Chat is open says so; one there when Chat opens does not.
@@ -468,24 +508,218 @@ export function renderChecksCard(host, options) {
   return result;
 }
 
+const LINEAR_TITLES = new Map([
+  ['overlap', 'Risk of duplicate work'], ['conflict', 'Conflicting requirement'],
+  ['regression', 'Risk of regression'], ['possible-fix', 'This change may fix another bug'],
+]);
+const LINEAR_WARNING = '<svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path fill-rule="evenodd" d="M10.1 3.6a2.2 2.2 0 0 1 3.8 0l9 15.1a2.2 2.2 0 0 1-1.9 3.3H3a2.2 2.2 0 0 1-1.9-3.3ZM11 9a1 1 0 1 1 2 0v5a1 1 0 1 1-2 0Zm-.25 9a1.25 1.25 0 1 0 2.5 0 1.25 1.25 0 1 0-2.5 0Z"/></svg>';
+
+export function linearFindingsHtml(checks) {
+  const review = checks?.find(check => check?.id === 'linear-review' && check.status === 'pass');
+  if (!Array.isArray(review?.linearFindings)) return '';
+  const seen = new Set();
+  return review.linearFindings.map(item => {
+    const heading = LINEAR_TITLES.get(item?.kind);
+    if (!heading || seen.has(item.id)
+        || !['url', 'id', 'title', 'assignee', 'status', 'summary', 'action', 'expected', 'actual']
+          .every(key => typeof item[key] === 'string' && item[key].trim())
+        || !/^https:\/\/linear\.app\/[\w-]+\/issue\/[A-Z][A-Z0-9]*-\d+$/.test(item.url)
+        || item.url.split('/').pop() !== item.id) return '';
+    seen.add(item.id);
+    const link = `href="${esc(item.url)}" target="_blank" rel="noopener noreferrer"`;
+    const note = item.kind === 'possible-fix';
+    return `<article class="linear-finding" data-ticket="${esc(item.id)}" data-kind="${item.kind}" aria-label="${heading} · ${esc(item.id)}">
+      <h2>${note ? '' : LINEAR_WARNING}${heading}</h2>
+      <h3><a class="linear-ticket" ${link}>${esc(item.id)}</a> ${esc(item.title)}</h3>
+      <div class="linear-owner">${esc(item.assignee || 'Unassigned')} · ${esc(item.status)}</div>
+      <p>${esc(item.summary)}</p>
+      <p class="linear-action">${esc(item.action)}</p>
+      <div class="linear-actions">
+        <a class="linear-link chat-action is-primary" ${link} aria-label="Open ${esc(item.id)} in Linear">Open in Linear ${EXTERNAL_ICON}</a>
+        <details class="linear-comparison">
+          <summary>${CARD_CHEVRON}Compare details</summary>
+          <dl>
+            <dt>Ticket acceptance criteria</dt><dd>${esc(item.expected)}</dd>
+            <dt>This build</dt><dd>${esc(item.actual)}</dd>
+          </dl>
+        </details>
+      </div>
+    </article>`;
+  }).join('');
+}
+
+const deploymentStates = { reproduced: 'fail', verified: 'pass', untested: 'main', running: 'running' };
+function trialHtml(events, control) {
+  if (!Array.isArray(events) || !events.length) return '';
+  const route = control ? 'Control · both on the baseline' : 'Rollout · A baseline, B candidate';
+  return `<strong>${route}</strong><ol>${events.map(event => {
+    const facts = Object.entries(event.values || {}).map(([key, value]) => `${key} ${value}`).join(' · ');
+    return `<li>${esc(event.role)} · ${esc(event.action)}${event.ok ? '' : ' · failed'}${facts ? `<br><code>${esc(facts)}</code>` : ''}</li>`;
+  }).join('')}</ol>`;
+}
+
+function databaseFindingHtml(item, canApply, sent) {
+  const q = item.queries;
+  const counts = q && ['estimated', 'measured'].includes(q.kind) ? `<table class="database-counts">
+    <caption>${q.kind === 'measured' ? 'Measured' : 'Estimated'} queries</caption>
+    <thead><tr><th>Current PR</th><th>Proposed fix</th></tr></thead>
+    <tbody><tr><td>${esc(String(q.current))}</td><td>${esc(String(q.proposed))}</td></tr></tbody></table>` : '';
+  const diff = (text, sign) => text.split('\n').map(line => `<span>${sign} ${esc(line)}</span>`).join('');
+  const preview = item.before && item.after && /^[0-9a-f]{64}$/.test(item.token);
+  const fix = `<p>${esc(item.fix)}</p>${counts}<p>${esc(item.tradeoff)}</p>`;
+  const submission = sent?.get(item.token);
+  return `<details class="deployment-row database-risk" open data-result="main" data-rollout="risk-${esc(item.token)}">
+    <summary>${CHECK_MARKS.main}<span>${esc(item.title)}</span>${CARD_CHEVRON}</summary>
+    <div><p>${esc(item.reason)}</p><p><code>${esc(item.path).replaceAll('/', '/<wbr>')}:${esc(String(item.line))}</code></p>
+    <p>${esc(item.evidence)}</p>
+    ${preview ? `<details class="database-preview" data-rollout="fix-${esc(item.token)}">
+      <summary>${CARD_CHEVRON}View proposed fix</summary>
+      <pre aria-label="Proposed change"><code class="removed">${diff(item.before, '−')}</code><code class="added">${diff(item.after, '+')}</code></pre>
+      ${fix}
+      ${canApply ? `<button class="chat-action is-primary" data-database-fix="${esc(item.token)}" ${submission?.disabled ? 'disabled' : ''}>Apply fix and reverify</button>
+      <p role="status">${esc(submission?.text || 'This run will apply the change and return to Ship for review.')}</p>` : ''}
+    </details>` : fix}</div></details>`;
+}
+
+function deploymentSections(checks, canApply, sent) {
+  const remaining = new Map();
+  for (const check of checks) {
+    const review = check?.database;
+    if (Array.isArray(review?.findings) && review.findings.length) remaining.set(review.participant, check);
+  }
+  const sections = [];
+  for (const check of checks) {
+    if (!check?.deployment) continue;
+    const pid = check.deployment.identity?.participant;
+    sections.push(deploymentHtml(check, remaining.get(pid)?.database, canApply, sent));
+    remaining.delete(pid);
+  }
+  for (const check of remaining.values()) sections.push(deploymentHtml(check, check.database, canApply, sent));
+  return sections.join('');
+}
+
+function deploymentHtml(check, database, canApply, sent) {
+  const report = check.deployment || { rows: [] };
+  const risks = database?.findings || [];
+  const riskPill = risks.length ? `<span class="pr-verification-pill" data-status="main">${risks.length} database risk${risks.length > 1 ? 's' : ''}</span>` : '';
+  if (!Array.isArray(report?.rows)) return '';
+  const rows = report.rows.filter(r => Object.hasOwn(deploymentStates, r.status));
+  const pills = Object.entries(deploymentStates).map(([name, status]) => {
+    const count = rows.filter(r => r.status === name).length;
+    return count ? `<span class="pr-verification-pill" data-status="${status}">${count} ${name}</span>` : '';
+  }).join('');
+  const info = report.identity;
+  const versions = info ? `<p>${esc(info.source)} · ${esc(info.baseline || '?')} → ${esc(info.head || '?')}<br>
+    ${esc(info.runtime)}${info.seed == null ? '' : ` · seed ${esc(String(info.seed))}`}</p>` : '';
+  const line = (key, mark, title, state, label, content) =>
+    `<details data-rollout="${esc(check.id)}-${esc(String(key))}" class="deployment-row" data-result="${state}">
+      <summary>${mark}<span>${esc(title)}</span><small>${label}</small>${CARD_CHEVRON}</summary>
+      <div>${content}</div></details>`;
+  const sequence = Array.isArray(report.sequence) ? line('plan',
+    CHECK_MARK(`${CHECK_RING}<path d="M8 4v4l3 1.5"/>`), 'Deployment sequence and rollback', 'plan', '2 steps',
+    report.sequence.map(text => `<p>${esc(text)}</p>`).join('')) : '';
+  const pid = info?.participant || database?.participant;
+  const participant = pid && pid !== 'primary' ? ` · ${esc(pid)}` : '';
+  // Folded to its pills unless something failed or the database review found a risk.
+  const open = check.status === 'fail' || risks.length > 0 || rows.some(row => row.status === 'reproduced');
+  return `<details class="pr-verification deployment" data-rollout="${esc(check.id)}" data-start-open="${open}"${open ? ' open' : ''}>
+    <summary class="deployment-head"><span class="pr-verification-title">Deployment safety${participant}</span>
+      <span class="pr-verification-count" role="status">${riskPill}${pills}</span>${CARD_CHEVRON}</summary>
+    <div data-section-body="deployment">
+      ${report.headline ? `<p class="deployment-advice" data-result="${check.status}"><strong>${esc(report.headline)}</strong> ${esc(report.message)}</p>` : ''}
+      ${risks.map(item => databaseFindingHtml(item, canApply, sent)).join('')}
+      ${rows.map((row, i) => line(row.key || i, CHECK_MARKS[row.status === 'untested' ? 'skip' : deploymentStates[row.status]],
+        row.name, deploymentStates[row.status], row.status[0].toUpperCase() + row.status.slice(1),
+        `${row.trigger ? `<p>${esc(row.trigger)}</p>` : ''}<p>${esc(row.reason)}</p>
+          ${row.fix ? `<p><strong>Smallest fix</strong> · ${esc(row.fix)}</p>` : ''}
+          ${trialHtml(row.events, false)}${trialHtml(row.control, true)}${versions}`)).join('')}
+      ${sequence}
+    </div></details>`;
+}
+
 // The Pull request panel's section. `source` is "ship" when the run reported no
 // checks and the rows are what it recorded at Ship instead. It starts folded to
-// its header, whose pills already name any failure; `open` is the reader's own
-// choice once made.
-export function checksSectionHtml(runId, { checks, source } = {}, { open = null, working = false } = {}) {
-  const view = settledChecks(checks, working);
-  if (!view.length) return '';
+// its header unless a check failed, here or on main too; `open` is the reader's
+// own choice once made. When a check failed, passing checks fold into one
+// expandable row below the failing/other rows and `passedOpen` keeps the
+// reader's choice across panel refreshes.
+export function readinessChecksSummary(checks, working = false) {
+  const findings = linearFindingsHtml(checks);
+  const view = settledChecks(checks, working).filter(check =>
+    (!findings || check.id !== 'linear-review') && !check.database?.findings?.length);
+  if (!view.length) return null;
+  const counts = { pass: 0, fixed: 0, answered: 0, fail: 0, main: 0, fixing: 0, skip: 0, running: 0, unfinished: 0 };
+  for (const check of view) counts[check.status] += 1;
+  const total = view.length;
+  const passed = counts.pass + counts.fixed;
+  const failed = counts.fail;
+  let tone = 'muted';
+  let text = `${total} skipped`;
+  if (failed > 0) {
+    tone = 'fail';
+    text = total === 1 ? '1 check failed' : `${failed} of ${total} checks failed`;
+  } else if (counts.running > 0) {
+    tone = 'active';
+    text = `Verifying · ${passed}/${total} passed`;
+  } else if (counts.unfinished > 0) {
+    tone = 'warn';
+    text = `${counts.unfinished} check${counts.unfinished === 1 ? '' : 's'} not finished`;
+  } else if (counts.main > 0) {
+    tone = 'warn';
+    text = `${passed}/${total} passed · ${counts.main} fails on main`;
+  } else if (counts.fixing > 0) {
+    tone = 'active';
+    text = `${counts.fixing} being fixed`;
+  } else if (passed > 0) {
+    tone = 'pass';
+    text = `${passed}/${total} check${total === 1 ? '' : 's'} passed`;
+  } else if (counts.answered > 0) {
+    text = `${counts.answered} answered`;
+  }
+  const webkitVerified = view.some(check =>
+    (check.status === 'pass' || check.status === 'fixed')
+    && (/^webkit\b/i.test(check.id || '') || /\bwebkit\b/i.test(check.label || '')));
+  return { total, passed, failed, tone, text, webkitVerified };
+}
+
+export function checksSectionHtml(runId, { checks, source } = {}, { open = null, passedOpen = false, working = false, canApply = false, sent } = {}) {
+  const findings = linearFindingsHtml(checks);
+  const deployments = deploymentSections(checks || [], canApply, sent);
+  const view = settledChecks(checks, working).filter(check =>
+    (!findings || check.id !== 'linear-review') && !check.database?.findings?.length);
+  if (!view.length) return findings + deployments;
   const summary = checksSummary(view);
-  const shown = open === true;
+  const failed = failedChecks(view);
+  const shown = open ?? failed.length > 0;
+  const passing = failed.length > 0 ? view.filter(check => check.status === 'pass') : [];
+  let bodyHtml;
+  if (passing.length > 0) {
+    const ownFailed = view.filter(check => check.status === 'fail');
+    const mainFailed = view.filter(check => check.status === 'main');
+    const other = view.filter(check => !['fail', 'main', 'pass'].includes(check.status));
+    const lead = [...ownFailed, ...mainFailed, ...other];
+    const passedLabel = `${passing.length} check${passing.length === 1 ? '' : 's'} passed`;
+    bodyHtml = `<ul class="run-checks">${checkRowsHtml(runId, lead, { extras: true })}</ul>
+        <details class="pr-verification-passed"${passedOpen ? ' open' : ''}>
+          <summary class="pr-verification-passed-head">
+            <span class="pr-verification-passed-mark">${CHECK_MARKS.pass}</span>
+            <span class="pr-verification-passed-label">${esc(passedLabel)}</span>
+            ${CARD_CHEVRON}
+          </summary>
+          <ul class="run-checks">${checkRowsHtml(runId, passing, { extras: true })}</ul>
+        </details>`;
+  } else {
+    bodyHtml = `<ul class="run-checks">${checkRowsHtml(runId, view, { extras: true })}</ul>`;
+  }
   const pills = summary.pills.map(pill => `<span class="pr-verification-pill" data-status="${pill.status}">${esc(pill.text)}</span>`).join(' ');
-  return `<section class="pr-verification" aria-label="Self-verification">
+  return `${findings}<section class="pr-verification" aria-label="Self-verification">
       <button type="button" class="pr-verification-head" data-section="verification" aria-expanded="${shown}">
         <span class="pr-verification-title">Self-verification</span>
         <span class="pr-verification-count">${pills}</span>${CARD_CHEVRON}
       </button>
       <div data-section-body="verification"${shown ? '' : ' hidden'}>
         ${source === 'ship' ? '<p class="pr-verification-note">This run reported no checks as it worked. These are the commands and flows it recorded at Ship.</p>' : ''}
-        <ul class="run-checks">${checkRowsHtml(runId, view)}</ul>
+        ${bodyHtml}
       </div>
-    </section>`;
+    </section>${deployments}`;
 }

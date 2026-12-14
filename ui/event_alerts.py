@@ -1,0 +1,128 @@
+"""Opt-in notifications from settled run transitions and approved vault rules."""
+import queue
+import sys
+import threading
+from urllib.parse import quote
+
+import run_unread
+
+
+LABELS = {"attention": "Input is needed", "plan": "Plan is ready", "answered": "Question answered",
+          "ship": "Ready to merge", "finished": "Run finished", "merged": "Merged"}
+
+
+# An alert's identity for a reply to a follow-up on a finished run.
+REPLY = ("reply-to-follow-up",)
+
+
+def choices(config):
+    ui = config.get("ui") if isinstance(config, dict) else None
+    saved = ui.get("eventAlerts") if isinstance(ui, dict) else None
+    return saved if isinstance(saved, dict) else {}
+
+
+def watching(settings):
+    return any(settings.get(key) is True for key in LABELS)
+
+
+def run_event(meta, previous):
+    """One visible result, with the identity of the request it belongs to."""
+    status = meta.get("status")
+    phase = meta.get("phase")
+    if (not status or status == "cancelled" or meta.get("mergeQueued") or meta.get("runPause")
+            or (meta.get("focusQueue") or {}).get("paused") or meta.get("route") == "orchestration-worker"):
+        return None
+    if meta.get("pendingQuestion") or meta.get("secretRequestIds"):
+        requests = tuple(key for key, visible in run_unread.actions(meta, status)
+                         if visible and key.startswith(("question:", "secret:")))
+        if requests:
+            return "attention", requests
+    # The sidebar temporarily projects an open gate as running during a reply.
+    # Keep the same gate claimed until it changes or closes.
+    if meta.get("sessionActivity") == "running" or meta.get("postMergePending") or meta.get("tasksRunning"):
+        if previous and previous[0] == "attention" and previous[1][:1] == REPLY:
+            return previous
+        if previous and previous[0] in ("plan", "ship", "merged", "finished") and previous[1] == phase:
+            return previous
+        return None
+    if status == "complete" and meta.get("outcome") == "question":
+        return "answered", (meta.get("headlessTurn") or {}).get("turn")
+    latest = run_unread.result(meta, status)
+    if latest:
+        # A finished run that comes back again answered a follow-up.
+        replied = bool(previous) and previous[0] == "attention" and tuple(previous[1][:1]) == REPLY
+        if previous and (replied or previous[0] in ("merged", "finished")):
+            if (previous[1][-1] if replied else previous[-1]) != latest:
+                return "attention", REPLY + (latest,)
+            if replied:
+                return previous
+        return ("merged" if status != "complete" else "finished"), phase, latest
+    if status == "awaiting-gate":
+        if phase in ("ship", "ship-review"):
+            return "ship", phase
+        if phase == "plan" or (phase == "planning" and (meta.get("planning") or {}).get("state") == "complete"):
+            if meta.get("planRevising") or any(
+                    child.get("state") == "launched" and child.get("childRunId") and child.get("mode") != "orc-plan-session"
+                    for child in meta.get("relationshipChildren") or [] if isinstance(child, dict)):
+                return None
+            return "plan", phase
+    if (meta.get("mergeConflict") or {}).get("resolutionPending"):
+        return None
+    actions = tuple(key for key, visible in run_unread.actions(meta, status) if visible)
+    return ("attention", actions) if actions else None
+
+
+class Notifications:
+    """One observer per server. The first snapshot establishes a quiet baseline."""
+
+    def __init__(self, broadcast, push):
+        self.broadcast = broadcast
+        self.push = push
+        self.previous = None
+        self.outbox = queue.Queue(maxsize=64)
+        self.lock = threading.Lock()
+        self.sending = False
+
+    def observe(self, rows, settings):
+        previous = self.previous
+        current, pending = {}, []
+        for row in rows:
+            name, meta = row["id"], row["meta"]
+            old = previous.get(name) if previous else None
+            event = run_event(meta, old)
+            current[name] = event
+            if previous is None or not event or event == old or settings.get(event[0]) is not True:
+                continue
+            message = "Replied" if event[0] == "attention" and event[1][:1] == REPLY else LABELS[event[0]]
+            pending.append((meta.get("title") or name, message, "#" + quote(name, safe="")))
+        self.previous = current
+        for title, message, url in pending:
+            self.send(title, message, url, settings)
+
+    def send(self, title, message, url, settings):
+        self.broadcast({"type": "notification", "title": title, "message": message, "url": url})
+        if settings.get("phone") is not True:
+            return
+        # Network calls must never hold a vault's build lock or delay the next run scan.
+        with self.lock:
+            try:
+                self.outbox.put_nowait((title, message, url))
+            except queue.Full:
+                print("Orc phone notifications are backed up. Dropped an alert.", file=sys.stderr)
+                return
+            if not self.sending:
+                self.sending = True
+                threading.Thread(target=self._deliver, daemon=True, name="orc-alerts").start()
+
+    def _deliver(self):
+        while True:
+            with self.lock:
+                try:
+                    title, message, url = self.outbox.get_nowait()
+                except queue.Empty:
+                    self.sending = False
+                    return
+            try:
+                self.push(title, message, url=url, thread=url)
+            except Exception as error:
+                print("Orc phone notification failed: %s" % error, file=sys.stderr)

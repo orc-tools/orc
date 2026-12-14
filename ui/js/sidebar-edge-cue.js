@@ -3,7 +3,7 @@
 // the edge scrolls the row into view. The events are the ones Orc can play a
 // sound for (activity.js), whether or not a sound is set for them.
 import { $, runs, runState, isSidebarDone } from './core.js';
-import { revealSidebarRow } from './filters.js';
+import { closedGroupHeadFor, revealSidebarRow, sidebarRunTitle } from './filters.js';
 
 // runId -> the event kind, the last edge the row sat past and when it happened
 const pending = new Map();
@@ -26,13 +26,15 @@ export function noteSidebarEvent(id, kind) {
 // The poll's latest states: a cue goes once its run has left the state it
 // was raised for, such as a gate answered from somewhere else.
 export function pruneSidebarEvents(stateOf) {
-  let changed = false;
+  if (!pending.size) return;
   for (const [id, cue] of pending) {
-    if (stateOf(id)?.[cue.kind]) continue;
+    const state = stateOf(id);
+    // A reply to a follow-up sounds as attention while the run stays finished.
+    if (state?.[cue.kind] || (cue.kind === 'attention' && state?.reply)) continue;
     pending.delete(id);
-    changed = true;
   }
-  if (changed) scheduleEdgeCues();
+  // A title can change inside a closed group without any row redrawing.
+  scheduleEdgeCues();
 }
 // Opening a run is seeing it.
 export function dismissSidebarEvent(id) {
@@ -75,10 +77,10 @@ function visibleBox(list) {
 function targetFor(id, list) {
   const rows = [...list.querySelectorAll('.run')].filter(el => el.dataset.id === id && !el.closest('#settled-body'));
   const row = rows.find(el => el.getClientRects().length);
-  if (row) return { kind: 'row', el: row, title: row.querySelector('.name')?.textContent };
+  if (row) return { kind: 'row', el: row };
   const hidden = rows.find(el => el.closest('.run-group-body[hidden]'));
-  const head = hidden?.closest('.run-group')?.querySelector(':scope > .run-group-head');
-  if (head?.getClientRects().length) return { kind: 'group', el: head, title: hidden.querySelector('.name')?.textContent };
+  const head = hidden?.closest('.run-group')?.querySelector(':scope > .run-group-head') || closedGroupHeadFor(id);
+  if (head?.getClientRects().length) return { kind: 'group', el: head };
   return null;
 }
 
@@ -158,7 +160,7 @@ function paint() {
       }
       const state = runState(run?.meta || {}, run?.files || []);
       const distance = edge === 'top' ? view.top - box.bottom : box.top - view.bottom;
-      found[edge].push({ id, distance, state, title: target.title || run?.meta?.title || id });
+      found[edge].push({ id, distance, state, title: run ? sidebarRunTitle(run) : id });
     }
   }
   const listTop = list.offsetTop;

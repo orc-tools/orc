@@ -314,7 +314,7 @@ function comicPage(view) {
     const h = Math.round(notes
       ? clamp(96, Math.min(height * .15, room), 150)
       : Math.min(clamp(fold ? 110 : 150, Math.min(height * .36, w * .36), 360), room));
-    const shown = !view.hasAttribute('data-evals') && (notes || h >= 110);
+    const shown = !view.hasAttribute('data-evals') && !view.hasAttribute('data-design') && (notes || h >= 110);
     // Only a change is written: the observer below hears every write.
     if (foot.hidden === shown) foot.hidden = !shown;
     foot.style.setProperty('--comic-strip-tier-h', h + 'px');
@@ -374,7 +374,7 @@ function comicPage(view) {
   // what the foot and the path have room for.
   const changed = new MutationObserver(schedule);
   changed.observe(scroll, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden'] });
-  changed.observe(view, { attributes: true, attributeFilter: ['data-evals'] });
+  changed.observe(view, { attributes: true, attributeFilter: ['data-evals', 'data-design'] });
   layout();
 
   window.addEventListener('orc-newconv-launch', event => {

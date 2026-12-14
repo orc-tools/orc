@@ -6,11 +6,60 @@
 // (planStartingSince in run-presentation.js, planStepStates in
 // plan-page.js). The hold ends when the build run is listed, when the launch
 // fails, or a while after the host accepted it, if its run never shows.
-import { reflectRunChange } from './panel-navigation.js';
-import { runs, setRuns } from './core.js';
+import { refresh, reflectRunChange } from './panel-navigation.js';
+import { runById, runs, setRuns } from './core.js';
 
-// After the host answered with its run, and while it has not answered.
-const PLAN_START_LISTED_MS = 20000;
+// The notes response can beat the run list. Keep its result across stale
+// polls, including after the reader leaves the plan, until the host agrees.
+const PLAN_LISTED_MS = 20000;
+const revisions = new Map();
+const withRevision = (run, revising) => ({ ...run, meta: { ...run.meta, planRevising: revising } });
+
+export function holdPlanRevisions(list) {
+  if (!revisions.size) return list;
+  return list.map(run => {
+    const held = revisions.get(run.id);
+    if (!held) return run;
+    if (!!run.meta?.planRevising === held.revising || run.meta?.route !== 'planning-session'
+        || run.meta.status === 'cancelled' || run.meta.phase === 'done') {
+      clearTimeout(held.timer);
+      revisions.delete(run.id);
+      return run;
+    }
+    return withRevision(run, held.revising);
+  });
+}
+
+// While the plan is open its notes poll follows the revision to completion.
+// After leaving, the host must take over even if it missed a short revision.
+export function expirePlanRevision(id) {
+  const held = revisions.get(id);
+  if (!held || held.timer != null) return;
+  held.timer = setTimeout(() => {
+    revisions.delete(id);
+    refresh({ force: true, reapply: true });
+  }, PLAN_LISTED_MS);
+}
+
+export function syncPlanRevision(id, revising) {
+  const run = runById(id);
+  if (!run) return;
+  const held = revisions.get(id);
+  if (!!run.meta?.planRevising === revising) {
+    if (held && revising) {
+      clearTimeout(held.timer);
+      held.timer = null;
+    }
+    return;
+  }
+  clearTimeout(held?.timer);
+  revisions.set(id, { revising, timer: null });
+  if (!revising) expirePlanRevision(id);
+  setRuns(runs.map(row => row === run ? withRevision(row, revising) : row));
+  reflectRunChange(id);
+}
+
+// While the host has not answered Start work.
 const PLAN_START_ANSWER_MS = 2 * 60 * 1000;
 const planStartHolds = new Map();
 
@@ -98,7 +147,7 @@ export function planStartAccepted(planId, hold, childRunId) {
   if (!planStartHolds.get(planId)?.includes(hold)) return;
   hold.childRunId = childRunId || '';
   clearTimeout(hold.timer);
-  hold.timer = setTimeout(() => planStartRelease(planId, hold), PLAN_START_LISTED_MS);
+  hold.timer = setTimeout(() => planStartRelease(planId, hold), PLAN_LISTED_MS);
   planStartRedraw(planId);
 }
 

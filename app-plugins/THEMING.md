@@ -92,7 +92,7 @@ Fonts, corners and the few effects Orc leaves to the theme.
 | Token | What it does |
 |---|---|
 | `--orc-font-sans` | The interface typeface |
-| `--orc-font-sans-nudge` | How far a control's label drops so that typeface's capitals sit on its middle (a length, set beside --orc-font-sans) |
+| `--orc-font-sans-nudge` | How far a control's label drops so that typeface's capitals sit on its middle (a length, set beside --orc-font-sans; negative lifts it). It suits the first family named there, and Orc drops it to 0 where that family is not installed |
 | `--orc-radius-sm` | Small corner radius (inputs, chips) |
 | `--orc-radius-md` | Medium corner radius (cards, menus) |
 | `--orc-radius-1` | Design-system radius step 1 |
@@ -129,6 +129,7 @@ Shape, borders, backgrounds and shadows for individual parts of the shell. Any y
 | `--sidebar-border-width` | Border width on the right edge of the runs sidebar |
 | `--sidebar-border-color` | Border colour on the right edge of the runs sidebar |
 | `--sidebar-bg` | Background of the runs sidebar. On a phone Orc uses the sidebar's ::before and ::after for a solid --bg floor, so a see-through background shows that colour, not the page |
+| `--sidebar-surface` | Solid colour of the runs sidebar (--panel by default). --sidebar-bg falls back to it, and the parts drawn over the list match it: project headings, the Settled shelf and its scrim, and the fades at the list's ends |
 | `--sidebar-shadow` | Shadow cast by the runs sidebar |
 | `--run-row-padding` | Padding inside a row in the run list |
 | `--run-row-inset` | Gap between a row and each side of the run list (8px by default); the list's scrollbar sits inside the right one |
@@ -254,6 +255,8 @@ Stable `data-part` hooks on the main regions of the shell. Prefer these over ids
 |---|---|
 | `[data-part="sidebar"]` | The runs sidebar (<aside#run-sidebar>) |
 | `[data-part="sidebar-head"]` | The top of the sidebar around the wordmark and controls |
+| `[data-part="qa-browser-button"]` | The Open QA browser button in the sidebar header |
+| `[data-part="focus-mode-exit"]` | The Leave Focus mode button in the sidebar header |
 | `[data-part="sidebar-search"]` | The search, filter, and new-conversation bar in the sidebar |
 | `[data-part="run-list"]` | The scrollable run list container |
 | `[data-part="run-group"]` | A grouped section of runs in the sidebar |
@@ -432,7 +435,7 @@ Shadow-DOM `part` names exposed on `<orc-*>` design-system and composer controls
 | `.fork-last` | The last fork under its parent |
 | `.state-tag` | A run's state label in the list |
 | `.state-want` | The action or detail following a run's state label |
-| `.unread-tag` | The label on a run that stopped and has not been opened since |
+| `.unread-tag` | The label on a run that stopped, or came back with a result, and has not been opened since |
 | `.stale-tag` | The label on a run gone quiet |
 | `.focus-tag` | The label on the active run in Queue mode |
 | `.pushed-tag` | The label on a run whose branch is pushed |
@@ -453,15 +456,20 @@ Shadow-DOM `part` names exposed on `<orc-*>` design-system and composer controls
 | `.logo-word` | The word inside #logo |
 | `.tab-indicator` | The sliding marker under the selected run tab |
 | `.tab-hover-indicator` | The sliding hover pill behind an inactive run tab |
+| `.run-tools` | The run header's buttons in its top right corner, placed over the title's first line; move it with #head's top padding |
 | `.dot` | The live status dot |
 | `.chat-body` | The chat's message column |
 | `.chat-reviews` | Review cards under the chat |
+| `.plan-chat-lane` | The plan’s notes tray and message composer |
+| `.plan-notes` | The notes tray in the plan chat lane, hidden when there are no notes to show |
 | `.chat-composer` | The chat's composer area |
 | `.chat-composer-info` | The line under the chat composer |
 | `.chat-md` | Rendered Markdown in a chat message |
 | `.chat-time` | A message's time |
 | `.chat-fold` | A folded group of agent steps |
 | `.chat-working` | The working line while the agent runs |
+| `.chat-work-line` | A step in the agent's work. The step running now holds .chat-live and is drawn as a chip |
+| `.chat-live` | The verb of the step running now, inside its .chat-work-line, while the agent works |
 | `.chat-steps-toggle` | The button that shows or hides agent steps |
 | `.chat-files-title` | The changed-files card title |
 | `.am-invite` | The invitation to answer questions in answer mode |
@@ -486,12 +494,16 @@ Shadow-DOM `part` names exposed on `<orc-*>` design-system and composer controls
 | `[data-settle-arriving]` | On <html> while a settle's leaving page still covers the next screen; hold the composer's focus rim at rest until it goes |
 | `[data-part]` | Names a promised part of the shell; see Named parts below |
 | `[data-state]` | On run rows, status lamps, state tags, factory stage, and answer-mode markers |
-| `[data-unread]` | On a run row that stopped and has not been opened since |
+| `[data-unread]` | On a run row that stopped, or came back with a result, and has not been opened since |
 | `[data-sidebar-collapsed]` | On <html> while the sidebar is collapsed to its 44px strip on a wide window |
+| `[data-sidebar-motion]` | On <html> for the 140 ms while Hide or Show sidebar moves the divider. The sidebar keeps its open layout until it ends, so key strip-only rules on [data-sidebar-collapsed]:not([data-sidebar-motion]) |
 | `[data-focus-mode]` | On <html> while Focus mode shows a run's chat and pull request in Basics, with the sidebar folded |
 | `[data-orc-shot]` | On <html> while Orc's own screenshots are taken; hold animations still |
+| `[data-animations-off]` | On <html> while Disable animations is on; hold animations still and hide motion that only decorates |
+| `[data-mode]` | On .chat: working or busy while the agent works and Stop shows; any other value while it does not, such as idle or question when it waits for you |
 | `[data-tint]` | On a project-home sticky note: its paper tint (yellow, green, cyan, orange or purple) |
 | `[data-evals]` | On #new-view while the composer builds an eval: the Evals candidates take the board's place |
+| `[data-design]` | On #new-view while the composer starts a Design run: the Design controls take the board’s place |
 | `[data-retired]` | On a decommissioned station's floating label in the Factory tab |
 
 ### Shared names

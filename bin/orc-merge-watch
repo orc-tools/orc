@@ -168,8 +168,8 @@ def watch(runs_dir: Path, run_id: str, base_url: str, timeout: float,
             if meta.get("status") == "merging":
                 say("orc-ui has sent the conflict resolution to this session")
             elif conflict.get("resolutionPending") is True:
-                say("orc-ui sends the conflict resolution to this session once "
-                    "the merge ahead finishes; no approval needed")
+                say("orc-ui sends the conflict resolution to this session "
+                    "when it is free; no approval needed")
             else:
                 say("orc-ui is not sending this resolution, and the merge is "
                     "already approved, so resolve it in this turn without "

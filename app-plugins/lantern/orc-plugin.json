@@ -1,0 +1,30 @@
+{
+  "apiVersion": 3,
+  "id": "lantern",
+  "name": "Lantern Festival",
+  "icon": "icon.png",
+  "version": "1.0.0",
+  "description": "Watch the lanterns rise over a river town where koi deliver the day's work.",
+  "contributes": {
+    "frontend": "frontend.js",
+    "theme": {
+      "id": "lantern",
+      "label": "Lantern Festival",
+      "description": "Koi couriers, paper wishes and a river full of light.",
+      "css": "theme.css",
+      "icon": "dock-icon.png",
+      "favicon": "icon.png",
+      "gary": "gary.png",
+      "sheila": "sheila.png",
+      "scene": "scene.bundle.js",
+      "announce": { "on": "Lantern Festival is lit", "off": "Lantern Festival off" },
+      "radio": {
+        "style": "A summer festival drifting over water, Japanese acoustic instruments and a mellow broken beat",
+        "leads": ["plucked koto", "breathy shinobue flute", "muted upright bass", "soft electric piano"],
+        "scenes": ["the first red lantern lighting up at dusk", "koi circling the ferry", "a boat slipping under a bridge in the moonlight"],
+        "textures": ["a wooden oar in water", "glass wind chimes", "distant festival drums", "soft vinyl crackle"]
+      }
+    }
+  },
+  "build": { "scene": "scene.js" }
+}

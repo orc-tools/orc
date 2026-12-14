@@ -1,0 +1,15 @@
+[data-plugin-settings="github"] [data-webhook] .settings-field {
+  max-width: none;
+}
+[data-plugin-settings="github"] [data-webhook] .integration-body {
+  margin-block-start: 10px;
+}
+[data-plugin-settings="github"] [data-webhook] .integration-body > orc-button {
+  align-self: flex-start;
+}
+[data-plugin-settings="github"] [data-webhook] details .settings-field {
+  margin-block: 10px;
+}
+[data-plugin-settings="github"] [role="alert"]:empty {
+  display: none;
+}

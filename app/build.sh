@@ -146,7 +146,13 @@ else
 fi
 
 echo "==> Compiling Swift sources"
-swiftc -O "$APP_DIR/main.swift" -o "$MACOS_DIR/Orc"
+sources=("$APP_DIR/main.swift")
+if [[ -f "$REPO/private/native-sources.txt" ]]; then
+    while read -r flag source; do
+        sources+=(-D "$flag" "$REPO/$source")
+    done < "$REPO/private/native-sources.txt"
+fi
+swiftc -O "${sources[@]}" -o "$MACOS_DIR/Orc"
 
 echo "==> Code signing"
 if ! sign_with_local_identity; then

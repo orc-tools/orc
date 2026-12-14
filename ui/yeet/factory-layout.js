@@ -49,6 +49,17 @@ export const ADVISOR = { x: -205, y: -96 };
 // The platforms' sizes on the floor, as the ellipses their tops show.
 export const HALL_RIM = { rx: 92, ry: 44 };
 export const STATION_RIM = { rx: 34, ry: 18 };
+// The main agent's pile stands behind the hall on the right, between the
+// paths to the second station and the fifth, where no path of the first ten
+// stations or the advisor's crosses it. Its ground reaches PILE_GROUND either
+// way from its spot, and whatever stands on it, a stack in rows of 8 down to
+// 4 pieces 11 across, reaches `pileReach(rise)` either way `rise` above it,
+// up to PILE_HEIGHT.
+export const PILE_GROUND = { rx: 52, ry: 18 };
+export const PILE_HEIGHT = 52;
+export const PILE_CLEAR = 10;
+export const pileReach = rise => (rise > PILE_HEIGHT ? 0 : rise <= 0 ? PILE_GROUND.rx : 49.5 - 22 * rise / PILE_HEIGHT);
+export const pileSpot = (hall = HALL_RIM) => ({ x: hall.rx + 112, y: -22 });
 
 export const LIVE = new Set(['queued', 'running']);
 export const FINISHED = new Set(['done', 'failed', 'stopped']);

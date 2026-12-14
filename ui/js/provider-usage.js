@@ -665,8 +665,13 @@ function usageWindowsHtml(provider) {
   const windows = provider.status === 'available' && Array.isArray(provider.windows)
     ? provider.windows.filter(window => typeof window?.remainingPercent === 'number' && Number.isFinite(window.remainingPercent)) : [];
   if (!windows.length) return '';
+  // A plain agy weekly allowance is already in the summary. Model limits
+  // still need their switches, even if there is only one.
+  const headline = provider.provider === 'agy' ? headlineWindow(provider) : null;
+  const details = windows.filter(window => window !== headline || excludable(window));
+  if (!details.length) return '';
   const name = providerName(provider);
-  return `<div class="login-windows" role="group" aria-label="${esc(name)} usage windows">${windows.map(window => {
+  return `<div class="login-windows" role="group" aria-label="${esc(name)} usage windows">${details.map(window => {
     const { remaining, percent, elapsed, level } = windowState(provider, window);
     const when = elapsed ? 'reset passed; check again' : resetText(window.resetsAt);
     const toggle = windowToggleHtml(provider, window, 'Counts in headline');

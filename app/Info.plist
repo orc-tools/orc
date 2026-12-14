@@ -25,7 +25,9 @@
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Orc uses the microphone to turn your speech into an editable prompt, and to let you talk with your assistant. Speech is recognized on your Mac and no audio is kept.</string>
+	<string>Orc uses the microphone when you start a voice feature, such as dictating an editable prompt or talking with your assistant.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Orc transcribes your voice on this Mac when you use speech recognition.</string>
 	<key>NSRequiresAquaSystemAppearance</key>
 	<false/>
 	<key>NSPrincipalClass</key>

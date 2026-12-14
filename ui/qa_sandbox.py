@@ -348,7 +348,8 @@ def sandbox_config(scratch_dir: str, checkout_dir: str | None = None) -> dict[st
 
 
 def _create_session_files(cwd: str, urls: dict[str, str] | None, interactive: bool,
-                          extra: dict[str, str] | None = None) -> tuple[str, str, dict[str, str], list[str]]:
+                          extra: dict[str, str] | None = None, *,
+                          writable_scratch: str | None = None) -> tuple[str, str, dict[str, str], list[str]]:
     status = availability()
     if not status["available"]:
         raise SandboxError(status["reason"] or "QA sandbox is unavailable.")
@@ -360,7 +361,17 @@ def _create_session_files(cwd: str, urls: dict[str, str] | None, interactive: bo
         fd, cfg_path = tempfile.mkstemp(prefix="orc-qa-cfg-", suffix=".json")
         paths.append(cfg_path)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(sandbox_config(scratch_dir, cwd), handle)
+            config = sandbox_config(scratch_dir, cwd)
+            if writable_scratch:
+                # Stack tests run in a disposable checkout, never the QA checkout.
+                root = os.path.realpath(writable_scratch)
+                if (not os.path.basename(root).startswith("orc-stack-")
+                        or os.path.dirname(root) != os.path.realpath(tempfile.gettempdir())
+                        or not os.path.realpath(cwd).startswith(root + os.sep)):
+                    raise SandboxError("Expected a disposable stack checkout.")
+                config["filesystem"]["denyWrite"] = []
+                config["filesystem"]["allowWrite"].append(os.path.realpath(cwd))
+            json.dump(config, handle)
         env = scrubbed_env(scratch_dir, urls=urls, interactive=interactive, checkout_dir=cwd, extra=extra)
     except BaseException:
         cleanup_paths(paths)
@@ -373,11 +384,13 @@ def prepare_run(
     cwd: str,
     urls: dict[str, str] | None = None,
     extra: dict[str, str] | None = None,
+    *, writable_scratch: str | None = None,
 ) -> tuple[list[str], dict[str, str], list[str]]:
     """Prepare ``(argv, env, cleanup_paths)`` to run a one-shot sandboxed command."""
     node = find_node()
     bundle = bundle_path()
-    _, cfg_path, env, paths = _create_session_files(cwd, urls, interactive=False, extra=extra)
+    _, cfg_path, env, paths = _create_session_files(cwd, urls, interactive=False, extra=extra,
+                                                    writable_scratch=writable_scratch)
     if not node or not os.path.isfile(bundle):
         cleanup_paths(paths)
         raise SandboxError("QA sandbox runtime is unavailable.")

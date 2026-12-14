@@ -73,7 +73,7 @@ export function createToolTabs({ pane, runId, data, onSelect, onClose, updateCut
     list.append(group);
     item.button = button;
     button.onkeydown = event => {
-      const ordered = [...items.values()];
+      const ordered = [...items.values()].filter(tab => !tab.button.parentNode.hidden);
       const index = ordered.indexOf(item);
       const next = { ArrowRight: (index + 1) % ordered.length, ArrowLeft: (index + ordered.length - 1) % ordered.length,
         Home: 0, End: ordered.length - 1 }[event.key];
@@ -91,22 +91,35 @@ export function createToolTabs({ pane, runId, data, onSelect, onClose, updateCut
     const closeTab = () => {
       if (!items.has(item.id)) return;
       items.delete(item.id);
-      if (active === item) select(qa);
+      if (active === item) {
+        const remaining = [...items.values()].find(tab => !tab.button.parentNode.hidden);
+        select(qaHidden ? remaining || qa : qa);
+      }
       item.dispose?.();
       item.element?.remove();
       onClose(item);
       group.remove();
       place(lastToolbar);
-      (strip.hidden ? trigger : active.button).focus();
+      if (strip.hidden && data()?.reproduction) document.querySelector('[data-copy="open"], [data-copy="reopen"]')?.focus();
+      else (strip.hidden ? trigger : active.button).focus();
     };
     closeBtn.onclick = closeTab;
     item._close = closeTab;
   }
 
   let lastToolbar;
+  // A run with no steps has no QA step tab; its pane offers the tools instead.
+  let qaHidden = false;
+  function hideQa(hidden) {
+    if (hidden === qaHidden) return;
+    qaHidden = hidden;
+    qa.button.parentNode.hidden = hidden;
+  }
+
   function place(toolbar) {
     lastToolbar = toolbar;
     strip.hidden = items.size === 1;
+    if (data()?.reproduction) return;
     const parent = strip.hidden ? toolbar : strip;
     if (parent && picker.parentNode !== parent) parent.insertBefore(picker, parent.querySelector('[data-act="open-external"]'));
   }
@@ -184,5 +197,5 @@ export function createToolTabs({ pane, runId, data, onSelect, onClose, updateCut
   window.addEventListener('pagehide', event => {
     if (!event.persisted) for (const item of items.values()) item.dispose?.();
   });
-  return { place, open, openCustom, close: closeTabById, get: id => items.get(id) || null, get active() { return active; }, qa, selectQa: () => select(qa) };
+  return { place, open, openCustom, close: closeTabById, get: id => items.get(id) || null, get active() { return active; }, qa, hideQa, selectQa: () => select(qa) };
 }

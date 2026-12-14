@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Point this machine at the Cloudflare Worker in cloud/project-memory,
+"""Point this machine at the Cloudflare Worker,
 which holds usage stats, version claims, vault sync and synced settings.
 
-  orc-cloud configure --url https://orc-project-memory.<you>.workers.dev
+  orc-cloud configure --url https://orc-worker.<you>.workers.dev
       Save the Worker URL and make sure the Keychain holds the access token.
   orc-cloud status      Show whether a Worker is set up and what it reports.
 

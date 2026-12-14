@@ -6,7 +6,11 @@
 // hacker, a bug or a little terminal beside it. Each station is wired to the
 // monolith by its own trace, and finished jobs come home on floppy disks. By
 // night it glows green on black; by day the same board is a pen plot on
-// greenbar paper. app-plugins/README.md documents the parts.
+// greenbar paper. While the main agent works, a fan spins up on the board
+// for commands, scan lines sweep the monolith's face for reading, a
+// soldering iron works a joint for editing and three lights tick across the
+// lid for thinking; finished work piles up as chips in a parts tray.
+// app-plugins/README.md documents the parts.
 
 const pen = (p, width = 1.3, key = 'ink') => `stroke="${p[key]}" stroke-width="${width}" stroke-linejoin="round" stroke-linecap="round"`;
 
@@ -90,6 +94,7 @@ export default {
       bookA: '#39ff6a', bookB: '#4fd8ff', bookC: '#d59bff', sheet: '#061a0c',
       page: '#061a0c', pageEdge: '#39ff6a', post: '#39ff6a', crate: '#030c06', blip: '#ffb03a',
       ruin: '#020904', ruinEdge: '#1d4a2a', off: '#061a0c',
+      mark: '#ff6b5e', markFill: '#3a0d0a',
     },
     light: {
       ground: '#f1efdc', band: '#e3ecd3', groundTrace: '#c5d8bc', shadow: 'rgba(15, 91, 46, 0.1)',
@@ -98,6 +103,7 @@ export default {
       bookA: '#0f5b2e', bookB: '#00659e', bookC: '#7a3fb0', sheet: '#fbfaf0',
       page: '#fbfaf0', pageEdge: '#0f5b2e', post: '#0f5b2e', crate: '#fbfaf0', blip: '#a35c00',
       ruin: '#eeecd9', ruinEdge: '#9cb89f', off: '#e3ecd3',
+      mark: '#b3261e', markFill: '#f6d6d0',
     },
   },
 
@@ -182,6 +188,73 @@ export default {
       front: openBook(p),
       creature: [-6, -8], creatureScale: 1.35, lamp: [-33, -2], page: [46, 6], label: 50, rim: { rx: 44, ry: 22 },
     };
+  },
+
+  // The main agent's work at the monolith, whose face spans x -20 to 20 and
+  // y -42 to -8 under its lid (y -58 to -47).
+  work(kit, kind) {
+    const p = kit.palette;
+    const at = (x, y, markup) => `<g transform="translate(${x} ${y})">${markup}</g>`;
+    const time = (duration, delay) => `style="animation-duration: ${duration}s; animation-delay: ${delay}s"`;
+    if (kind === 'run') {
+      // A cooling fan spun up on the board beside the socket, the die
+      // flickering under load.
+      const blades = [0, 90, 180, 270].map(angle => {
+        const r = angle * Math.PI / 180;
+        const point = (radius, turn) => `${kit.n(Math.cos(r + turn) * radius)} ${kit.n(Math.sin(r + turn) * radius)}`;
+        return `M${point(2.6, 0)}Q${point(7, 0.5)} ${point(7.6, 1.1)}L${point(2.6, 0.9)}Z`;
+      }).join('');
+      const fan = `<rect x="-10" y="-10" width="20" height="20" rx="2" fill="${p.body}" ${pen(p, 1.4)}/>`
+        + `<circle r="8.4" fill="none" ${pen(p, 1, 'dim')}/>`
+        + [[-7.6, -7.6], [7.6, -7.6], [-7.6, 7.6], [7.6, 7.6]].map(([x, y]) => `<circle cx="${x}" cy="${y}" r=".9" fill="${p.dim}"/>`).join('')
+        + `<g class="ff-spin" ${time(0.6, 0)}><path d="${blades}" fill="${p.lid}" ${pen(p, 1.1)}/><circle r="2.6" fill="${p.body}" ${pen(p, 1.1)}/></g>`;
+      return at(54, 24, fan) + `<rect class="ff-blink" ${time(0.3, 0)} x="-5.5" y="-30" width="11" height="10" fill="${p.hot}"/>`;
+    }
+    if (kind === 'read') {
+      // Scan lines sweeping up the monolith's face.
+      return [0, -0.8, -1.6].map(delay => at(0, -10,
+        `<rect class="ff-rise" ${time(2.4, delay)} x="-19" y="-0.8" width="38" height="1.6" fill="${p.hot}"/>`)).join('')
+        + at(0, -24, `<rect class="ff-rise" ${time(2.4, -1.2)} x="-19" y="-0.6" width="38" height="1.2" fill="${p.ink}" opacity=".7"/>`);
+    }
+    if (kind === 'edit') {
+      // A soldering iron rocking on a joint on the board, a wisp of flux
+      // smoke off it and a spark at the tip. An unpainted point to the
+      // left balances the iron's box, so it rocks on its tip.
+      const iron = `<g class="ff-sway" ${time(1.3, 0)}><path d="M40 26L45 21" ${pen(p, 1.6)}/>`
+        + `<path d="M45 21L54 12" stroke="${p.ink}" stroke-width="5" stroke-linecap="round"/><path d="M45 21L54 12" stroke="${p.body}" stroke-width="2.6" stroke-linecap="round"/>`
+        + `<path d="M55 11L64 2" stroke="${p.ink}" stroke-width="6.4" stroke-linecap="round"/><path d="M55 11L64 2" stroke="${p.lid}" stroke-width="4" stroke-linecap="round"/>`
+        + `<rect x="16" y="2" width="1" height="1" fill="none"/></g>`;
+      return `<ellipse class="ff-glow" cx="40" cy="27" rx="3.2" ry="1.6" fill="${p.hot}"/>` + iron
+        + at(40, 25, `<path class="ff-flick" ${time(0.9, 0)} d="M0 -4L1 -1L4 0L1 1L0 4L-1 1L-4 0L-1 -1Z" fill="${p.amber}"/>`)
+        + [[38, 20, 0], [42, 18, -1.3]].map(([x, y, delay]) => at(x, y,
+          `<circle class="ff-puff" ${time(2.6, delay)} r="2.6" fill="none" ${pen(p, 1, 'dim')}/>`)).join('');
+    }
+    // Three lights ticking across the lid while the hacker thinks.
+    return [-9, 0, 9].map((x, index) => `<rect class="ff-blink" ${time(1.2, kit.n(-1.2 + index * 0.4))} x="${x - 2}" y="-54.5" width="4" height="4" fill="${p.hot}"/>`).join('');
+  },
+
+  // A parts tray of its own, where chips of finished work pile up.
+  pile(kit) {
+    const p = kit.palette;
+    const pockets = [-36, -24, -12, 0, 12, 24, 36].map(x => `M${x} -11v20`).join('');
+    return {
+      svg: `<rect x="-50" y="-9" width="100" height="27" rx="4" fill="${p.shadow}"/>`
+        + `<rect x="-48" y="-8" width="96" height="22" rx="3" fill="${p.boardWall}" ${pen(p, 1.4)}/>`
+        + `<rect x="-48" y="-13" width="96" height="22" rx="3" fill="${p.board}" ${pen(p, 1.4)}/>`
+        + `<path d="${pockets}M-44 -1H44" ${pen(p, 1, 'dim')}/>`
+        + `<path d="M-42 4h8l3 3h12M42 4h-8l-3 3h-12M-12 6H12" ${pen(p, 1.2, 'ink')} fill="none"/>`
+        + `<path d="M-8 12H8" stroke="${p.amber}" stroke-width="2" stroke-dasharray="2 3"/>`,
+      from: [0, -24], step: [11.4, 10],
+    };
+  },
+
+  piece(kit, failed) {
+    const p = kit.palette;
+    const key = failed ? 'mark' : 'ink';
+    return `<path d="M-3-8v-1.5M0-8v-1.5M3-8v-1.5M-3-1.9v1.5M0-1.9v1.5M3-1.9v1.5" ${pen(p, 1.3, key)}/>`
+      + `<rect x="-4.8" y="-8.1" width="9.6" height="6.4" rx=".8" fill="${failed ? p.mark : p.face}" ${pen(p, 1, key)}/>`
+      + (failed ? kit.failureMark({ y: -4.9, fill: null, ink: 'markFill' })
+        : `<path d="M-4.7-6a1.15 1.15 0 0 1 0 2.3M-1.4-5h3.7" fill="none" ${pen(p, 1.15, 'hot')}/><circle cx="3" cy="-6.5" r=".7" fill="${p.ink}"/>`);
   },
 
   // A floppy disk.

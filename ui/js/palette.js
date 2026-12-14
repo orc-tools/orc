@@ -26,6 +26,7 @@ import { trackUsage } from './usage-tracking.js';
 import { shortcutHint, shortcutMatches } from './shortcuts.js';
 import { configurablePlugins, pluginCommands } from './app-plugins.js';
 import { focusModeOn, setFocusMode } from './focus-mode.js';
+import { openQaBrowser } from './qa-launch.js';
 import { requestPluginGitInstall } from './plugin-settings.js';
 import { downloadPrivatePlugin, formatBytes, revealInFinder } from './finder.js';
 import {
@@ -731,19 +732,30 @@ function openCurrentPageInBrowser() {
   // mounted, a Ship-ready run gets one row that goes to it.
   function shipRows(run) {
     const id = run.id;
-    const frame = document.querySelector?.('.chat-delivery iframe');
-    if (frame?.getAttribute('src') === `/runs/${encodeURIComponent(id)}/chat-delivery`) {
+    const prFrame = document.querySelector?.('#run-pr-footer:not([hidden]) iframe.pr-delivery');
+    const chatFrame = document.querySelector?.('.chat-delivery iframe');
+    const frame = prFrame?.getAttribute('src') === `/runs/${encodeURIComponent(id)}/pr-delivery`
+      ? prFrame
+      : chatFrame?.getAttribute('src') === `/runs/${encodeURIComponent(id)}/chat-delivery`
+        ? chatFrame : null;
+    if (frame) {
       let buttons = [];
       try { buttons = [...frame.contentDocument.querySelectorAll('#orc-next button')]; } catch {}
-      return buttons.filter(button => !button.hidden && !button.matches('.orc-next-feedback-toggle') && button.textContent.trim())
-        .map(button => ({
-          label: button.textContent.trim().replace(/\s+/g, ' '),
-          sub: 'Ship action',
-          track: 'Ship action',
-          keywords: ['ship', 'merge', 'yeet', 'pull request'],
-          disabled: button.disabled || button.getAttribute('aria-disabled') === 'true',
-          action: () => { closePalette(); button.click(); },
-        }));
+      const seen = new Set();
+      return buttons.filter(button => {
+        if (button.hidden || button.matches('.orc-next-feedback-toggle')) return false;
+        const label = button.textContent.trim().replace(/\s+/g, ' ');
+        if (!label || seen.has(label)) return false;
+        seen.add(label);
+        return true;
+      }).map(button => ({
+        label: button.textContent.trim().replace(/\s+/g, ' '),
+        sub: 'Ship action',
+        track: 'Ship action',
+        keywords: ['ship', 'merge', 'yeet', 'pull request'],
+        disabled: button.disabled || button.getAttribute('aria-disabled') === 'true',
+        action: () => { closePalette(); button.click(); },
+      }));
     }
     if (!isShipReady(run.meta || {})) return [];
     return [{
@@ -955,6 +967,11 @@ function openCurrentPageInBrowser() {
       { label: 'Switch project…', shortcut: 'switch-project', action: () => openSwitchProjectTier() },
     ];
     cmds.push({ label: 'New conversation', shortcut: 'new-conversation', action: () => { location.hash = 'new'; closePalette(); } });
+    cmds.push({
+      label: 'Open QA browser', sub: 'Test a run, a pull request or a project’s main checkout',
+      keywords: ['qa', 'test', 'browser', 'pull request', 'review'],
+      action: () => { closePalette(); openQaBrowser(); },
+    });
     cmds.push({ label: 'Open merge queue', action: () => openQueueCommand() });
     cmds.push({ label: 'Clear merge queue', action: () => openQueueCommand(true) });
     const focusOn = focusModeOn();

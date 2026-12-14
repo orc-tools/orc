@@ -84,14 +84,14 @@ export const envChatLabel = chat => (chat.title ? `${chat.label} · ${chat.title
 function shellHtml() {
   return `<section class="mcpc-chat" aria-label="Agent chat">
     <div class="mcpc-chat-head">
-      <label class="mcpc-chat-pick"><span>Chat</span><select data-chat="pick" aria-label="Chat"></select></label>
+      <label class="mcpc-chat-pick"><span>Chat</span><orc-select size="compact" data-chat="pick" aria-label="Chat"></orc-select></label>
     </div>
     <div class="mcpc-chat-scroll">
       <div class="chat-rows mcpc-chat-rows" role="log" aria-live="polite" aria-label="Conversation with the agent"></div>
       <p class="mcpc-chat-intro"></p>
     </div>
     <form class="mcpc-chat-composer" novalidate>
-      <label class="mcpc-chat-agent"><span>Agent</span><select data-chat="agent" aria-label="Agent"></select></label>
+      <label class="mcpc-chat-agent"><span>Agent</span><orc-select size="compact" data-chat="agent" aria-label="Agent"></orc-select></label>
       <textarea data-chat="text" rows="2" aria-label="Message the agent" placeholder="Ask the agent to try a tool…"></textarea>
       <div class="mcpc-chat-actions">
         <p class="mcpc-chat-error" role="alert" hidden></p>
@@ -154,6 +154,7 @@ function paint() {
   if (pick.dataset.html !== options) {
     pick.innerHTML = options;
     pick.dataset.html = options;
+    pick.syncCustomSelect?.();
   }
   root.querySelector('.mcpc-chat-head').hidden = !chats.length;
   const agents = (view.agents || []).filter(agent => agent.available);
@@ -162,6 +163,7 @@ function paint() {
   if (agentSelect.dataset.html !== agentOptions) {
     agentSelect.innerHTML = agentOptions;
     agentSelect.dataset.html = agentOptions;
+    agentSelect.syncCustomSelect?.();
   }
   root.querySelector('.mcpc-chat-agent').hidden = Boolean(chat) || agents.length < 2;
   const scroller = root.querySelector('.mcpc-chat-scroll');
@@ -303,7 +305,8 @@ export function mountEnvChat(container, { api, environment, agents, onChange }) 
     setError('');
     paint();
     schedule(0);
-    if (!kept.chat) text.focus();
+    // The picker refocuses its own trigger once its change event returns.
+    if (!kept.chat) queueMicrotask(() => text.focus());
   }, { signal });
   root.querySelector('[data-chat="agent"]').addEventListener('change', event => { kept.agent = event.target.value; }, { signal });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) schedule(0); }, { signal });

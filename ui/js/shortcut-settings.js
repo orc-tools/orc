@@ -3,7 +3,7 @@
 // allowed.
 import { esc } from './core.js';
 import {
-  SHORTCUT_COMMANDS, resetShortcuts, setShortcutOverride, setShortcutRecording, shortcutCommand,
+  SHORTCUT_COMMANDS, SHORTCUT_GROUPS, resetShortcuts, setShortcutOverride, setShortcutRecording, shortcutCommand,
   shortcutFromEvent, shortcutIsCustom, shortcutKeys, shortcutKeyLabel, shortcutProblem,
 } from './shortcuts.js';
 
@@ -16,27 +16,39 @@ function shortcutKeysHtml(id) {
   return keys.map(text => `<kbd>${esc(shortcutKeyLabel(text))}</kbd>`).join('<span class="shortcut-or">or</span>');
 }
 
-const shortcutKeysText = id => shortcutKeys(id).map(shortcutKeyLabel).join(' or ') || 'no shortcut';
+const shortcutKeysText = keys => keys.map(shortcutKeyLabel).join(' or ') || 'no shortcut';
 
 function shortcutRowHtml(command) {
   const id = esc(command.id), label = esc(command.label);
+  const description = `shortcut-keys-${id}` + (command.note ? ` shortcut-note-${id}` : '');
   return `<li class="shortcut-row" data-shortcut-id="${id}" data-settings-anchor="shortcut-${id}">
-    <span class="shortcut-text"><span class="shortcut-name">${label}</span>${command.note ? `<span class="settings-hint">${esc(command.note)}</span>` : ''}</span>
-    <orc-chip class="shortcut-custom" variant="accent" hidden>Custom</orc-chip>
-    <button type="button" class="settings-btn-inline shortcut-change" data-shortcut-change aria-pressed="false" aria-label="Change shortcut for ${label}" aria-describedby="shortcut-keys-${id}"><span class="shortcut-keys" id="shortcut-keys-${id}"></span></button>
+    <span class="shortcut-text"><span class="shortcut-name">${label}</span>
+      <orc-chip class="shortcut-custom" variant="accent" hidden>Custom</orc-chip>
+    </span>
+    <button type="button" class="settings-btn-inline shortcut-change" data-shortcut-change aria-pressed="false" aria-label="Change shortcut for ${label}" aria-describedby="${description}"><span class="shortcut-keys" id="shortcut-keys-${id}"></span></button>
+    ${command.note ? `<span class="settings-hint" id="shortcut-note-${id}">${esc(command.note)}</span>` : ''}
   </li>`;
+}
+
+function shortcutGroupHtml([name, commands], index) {
+  return `<div class="settings-subblock shortcut-group">
+    <h3 class="settings-subblock-title" id="shortcut-group-${index}">${esc(name)}</h3>
+    <ul class="shortcut-list" role="list" aria-labelledby="shortcut-group-${index}">${commands.map(shortcutRowHtml).join('')}</ul>
+  </div>`;
 }
 
 export function shortcutSettingsHtml({ tipsOn = true } = {}) {
   return `<div class="settings-card" id="shortcuts-card" data-settings-anchor="shortcuts">
     <fieldset class="settings-fieldset">
       <legend class="settings-label">Keyboard shortcuts</legend>
-      <p class="settings-hint">Click a shortcut, then press the new keys. Press its default keys to restore it, Backspace to remove it, or Esc to cancel. Changes apply here and in Orc.app straight away.</p>
-      <ul class="shortcut-list" aria-label="Keyboard shortcuts">${SHORTCUT_COMMANDS.map(shortcutRowHtml).join('')}</ul>
-      <div class="shortcut-actions"><button type="button" id="shortcuts-reset-all" class="settings-btn-inline">Reset all shortcuts</button></div>
+      <p class="settings-hint">Select a shortcut, then press the new keys. Changes apply here and in Orc.app straight away.</p>
+      ${Object.entries(SHORTCUT_GROUPS).map(shortcutGroupHtml).join('')}
+      <div class="shortcut-actions">
+        <button type="button" id="shortcuts-reset-all" class="settings-btn-inline">Reset all shortcuts</button>
+        <p id="shortcuts-status" class="settings-note" role="status" aria-live="polite"></p>
+      </div>
       <orc-switch class="settings-check shortcut-tips-switch" id="set-shortcut-tips" name="set-shortcut-tips" label="Show “Did you know” tips" aria-describedby="hint-shortcut-tips" ${tipsOn ? 'checked' : ''}></orc-switch>
       <p class="settings-hint" id="hint-shortcut-tips">Suggests a shortcut when you do something by mouse that has one. At most one a day; a dismissed tip never comes back.</p>
-      <p id="shortcuts-status" class="settings-note" role="status" aria-live="polite"></p>
     </fieldset>
   </div>`;
 }
@@ -54,11 +66,19 @@ function renderShortcutRow(id) {
   row.querySelector('.shortcut-custom').hidden = !shortcutIsCustom(id);
 }
 
-function shortcutStatus(text, tone = '') {
+function shortcutStatus(text, { button, error = false } = {}) {
   const status = document.getElementById('shortcuts-status');
   if (!status) return;
-  status.className = `settings-note${tone ? ` ${tone}` : ''}`;
+  // A taller message can rebalance General's columns. Keep the command at
+  // the same height on screen unless the message needs more room below it.
+  const row = button?.parentElement || status.parentElement;
+  const top = row.getBoundingClientRect().top;
+  if (button) row.append(status);
+  status.classList.toggle('error', error);
   status.textContent = text;
+  const shift = row.getBoundingClientRect().top - top;
+  if (shift) document.getElementById('settings-view').scrollTop += shift;
+  if (text) row.scrollIntoView({ block: 'nearest' });
 }
 
 function stopShortcutRecording() {
@@ -76,7 +96,8 @@ function startShortcutRecording(id, button) {
   renderShortcutRow(id);
   // WebKit does not focus a clicked button, and recording ends when focus leaves.
   button.focus();
-  shortcutStatus(`Press the new keys for ${shortcutCommand(id).label}. Its default keys restore it, Backspace removes it, Esc cancels.`);
+  const restore = shortcutIsCustom(id) ? ` Press ${shortcutKeysText(shortcutCommand(id).keys)} to restore the default.` : '';
+  shortcutStatus(`Press the new keys. Backspace removes the shortcut and Esc cancels.${restore}`, { button });
 }
 
 function finishShortcutChange(id, message) {
@@ -99,7 +120,7 @@ globalThis.window?.addEventListener?.('keydown', event => {
   if (event.repeat) return;
   if (plain && event.key === 'Escape') {
     stopShortcutRecording();
-    shortcutStatus(`${label} keeps ${shortcutKeysText(id)}.`);
+    shortcutStatus(`${label} keeps ${shortcutKeysText(shortcutKeys(id))}.`);
     return;
   }
   if (plain && (event.key === 'Backspace' || event.key === 'Delete')) {
@@ -111,12 +132,12 @@ globalThis.window?.addEventListener?.('keydown', event => {
   if (!text) return;
   const problem = shortcutProblem(id, text);
   if (problem) {
-    shortcutStatus(`${problem} Try other keys, or press Esc.`, 'error');
+    shortcutStatus(`${problem} Try other keys, or press Esc.`, { error: true });
     return;
   }
   setShortcutOverride(id, text);
-  finishShortcutChange(id, shortcutIsCustom(id)
-    ? `${label} is now ${shortcutKeysText(id)}.` : `${label} is back to ${shortcutKeysText(id)}.`);
+  const keys = shortcutKeysText(shortcutKeys(id));
+  finishShortcutChange(id, shortcutIsCustom(id) ? `${label} is now ${keys}.` : `${label} is back to ${keys}.`);
 }, true);
 
 export function mountShortcutSettings({ onChange = () => {} } = {}) {
@@ -125,6 +146,11 @@ export function mountShortcutSettings({ onChange = () => {} } = {}) {
   shortcutSettingsChanged = onChange;
   stopShortcutRecording();
   for (const command of SHORTCUT_COMMANDS) renderShortcutRow(command.id);
+  // Blurring on mouse down would collapse the message and move the next
+  // control out from under the pointer before its click arrives.
+  card.addEventListener('mousedown', event => {
+    if (shortcutRecorder && event.button === 0 && event.target.closest('button, orc-switch')) event.preventDefault();
+  });
   card.addEventListener('click', event => {
     const button = event.target.closest('button');
     const id = button?.closest('.shortcut-row')?.dataset.shortcutId;
@@ -137,9 +163,10 @@ export function mountShortcutSettings({ onChange = () => {} } = {}) {
       stopShortcutRecording();
       resetShortcuts();
       for (const command of SHORTCUT_COMMANDS) renderShortcutRow(command.id);
-      shortcutStatus('Every shortcut is back to its default.');
+      button.focus();
+      shortcutStatus('Every shortcut is back to its default.', { button });
       shortcutSettingsChanged();
-    }
+    } else shortcutRecorder?.button.blur();
   });
   card.addEventListener('focusout', event => {
     if (shortcutRecorder && event.target === shortcutRecorder.button) {

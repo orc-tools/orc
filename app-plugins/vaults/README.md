@@ -160,8 +160,7 @@ sent to Orc's sign-in page first and comes back to the vault after it.
 ## On your other Macs
 
 A vault can also stay the same on every Mac you use, through your own
-Cloudflare Worker
-([`cloud/project-memory`](../../cloud/project-memory/README.md#vault-sync)).
+Orc Cloudflare Worker.
 Sync is off until you turn it on for a vault: open the cog's **Other
 devices** and turn on **Keep this vault the same on my other Macs**. A Mac
 signed in to the same Worker then gets the vault by itself within a minute,
@@ -209,6 +208,25 @@ for. With Calendar off or not connected, they do nothing.
 Only a build you asked for can add, change or remove an automation. One that
 an automation started cannot, so a document or an invite the page reads
 cannot schedule anything.
+
+### Notifications
+
+Ask in chat, for example, "When Morning docs finds a new document, tell me
+'New meeting reading is ready'." In **Settings → Automations**, review the
+condition and message, then turn on **Notify me** for that automation. With
+no custom rule the alert says when the check succeeds. The switch starts
+off and is separate from the schedule. Editing the automation turns its
+alerts off until you approve the changed rule.
+
+Each time the automation runs, its builder checks the condition, even with
+the page closed. Orc sends the saved message only after a successful match.
+**Open vault** on the pop-up takes you back to the page. Switching off
+**Notify me** also silences a check that is still running.
+
+**Settings → Sounds → Notifications** controls run pop-ups separately from
+sound effects. To also send enabled run and vault alerts to every signed-in
+iPhone, turn on phone delivery there after [setting up push](../../docs/ios.md#3-turn-on-notifications).
+The vault name and message or run title and event can appear on the lock screen.
 
 ## What a page may use
 

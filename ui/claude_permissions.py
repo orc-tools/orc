@@ -17,6 +17,8 @@ import os
 from pathlib import Path
 import shutil
 
+from app_plugins import catalog_policy
+
 DISABLE = "disable"
 BYPASS_FLAGS = (["--dangerously-skip-permissions"], ["--permission-mode", "bypassPermissions"])
 AUTO_FLAGS = ["--permission-mode", "auto"]
@@ -99,7 +101,7 @@ def effective_args(args, cwd, config_dir=None, managed_dirs=MANAGED_DIRS):
 # orc-bring-to-main, orc-record-delivery) are never listed: auto mode keeps
 # judging them, and Ship stays the user's.
 LOCAL_HELPERS = {
-    "orc-app-plugin": ("repository-rules", "verification-guides"),
+    "orc-app-plugin": ("repository-rules", "verification-guides", "build-guides"),
     "orc-browser-failures": ("list", "check", "check-report"),
     # `orc-check run` runs the command it is given, so only the reporting forms.
     "orc-check": ("start", "pass", "fail", "skip"),
@@ -159,20 +161,19 @@ def _invocations():
         yield from (("%s %s" % (helper, sub)) for sub in subcommands) if subcommands else [helper]
 
 
-def _orc_on_path(helper, path=None):
-    """Whether a bare `helper` runs Orc's own script: PATH has no relative
-    entry a `cd` could redirect, and the name resolves into an Orc tree (the
-    links install.sh puts in ~/.local/bin)."""
+def _helper_on_absolute_path(helper, path):
     path = os.environ.get("PATH", "") if path is None else path
-    entries = path.split(os.pathsep)
-    if any(entry and not os.path.isabs(entry) for entry in entries) or "" in entries:
-        return False
+    if not all(os.path.isabs(entry) for entry in path.split(os.pathsep)):
+        return None
     found = shutil.which(helper, path=path)
-    if not found:
-        return False
-    real = Path(os.path.realpath(found))
-    return (real.parent.name == "bin" and real.name == helper
-            and (real.parent.parent / "skills" / "orc" / "SKILL.md").is_file())
+    return Path(found).resolve() if found else None
+
+
+def _orc_on_path(helper, path=None):
+    """Whether a bare helper resolves to Orc's own script."""
+    real = _helper_on_absolute_path(helper, path)
+    return bool(real and real.parent.name == "bin" and real.name == helper
+                and (real.parent.parent / "skills" / "orc" / "SKILL.md").is_file())
 
 
 def helper_rules(root, config_dir=None, path=None):
@@ -186,6 +187,11 @@ def helper_rules(root, config_dir=None, path=None):
         rules += ["Bash(%s/%s *)" % (directory, call) for call in _invocations()]
     rules += ["Bash(%s *)" % call for call in _invocations()
               if _orc_on_path(call.split(" ", 1)[0], path)]
+    release = Path(root).resolve()
+    policy = catalog_policy(release)
+    helpers = getattr(policy, "local_helpers", lambda _root: {})(release)
+    rules += ["Bash(%s *)" % name for name, target in helpers.items()
+              if _helper_on_absolute_path(name, path) == target]
     return rules
 
 

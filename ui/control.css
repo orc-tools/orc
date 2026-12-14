@@ -49,6 +49,12 @@
 /* The state is said in the colour its sidebar tag has (.state-<key>). */
 .cc-menu-state { font-weight: 600; }
 .cc-menu-agent { min-width: 0; }
+.cc-project {
+  display: inline-flex; flex: none; align-items: center; min-height: 24px; color: var(--accent-text);
+  font-size: 13px; font-weight: 500; text-decoration: underline; text-underline-offset: 3px;
+  text-decoration-color: color-mix(in srgb, var(--accent-text) 60%, transparent);
+}
+.cc-project:hover { text-decoration-color: currentColor; }
 .cc-list { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
 .cc-list .cp-key { --cp-key-radius: var(--tab-radius, 8px); display: flex; padding: 6px 10px; touch-action: manipulation; }
 .cc-list .cp-key::after { content: none; }
@@ -68,7 +74,8 @@
   .cc-menu { grid-area: 1 / 2; position: sticky; top: 0; padding-top: 8px; }
   .cc-page { grid-area: 1 / 1; }
   .cc-menu-head { padding: 0 10px; }
-  .cc-menu-facts { display: grid; gap: 1px; margin: 4px 0 14px; padding: 0 10px 0 29px; font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
+  .cc-menu-facts { display: grid; gap: 1px; margin: 4px 0 0; padding: 0 10px 0 29px; font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
+  .cc-project { margin: 4px 0 10px 29px; }
   .cc-menu-agent { display: grid; }
   .cc-menu-dot { display: none; }
 }
@@ -84,6 +91,7 @@
   }
   .cc-menu::before { content: ""; position: absolute; inset: -20px 0 100%; background: var(--bg); }
   .cc-menu-left { display: flex; align-items: center; gap: 14px; }
+  .cc-project { margin-right: auto; }
   .cc-menu-head { flex: none; }
   .cc-menu-facts { display: flex; gap: 10px; min-width: 0; font-size: 12.5px; white-space: nowrap; }
   .cc-menu-agent { overflow: hidden; text-overflow: ellipsis; }
@@ -105,16 +113,24 @@
   /* A section a jump lands on stops below the line. */
   .cc-page .control-group { scroll-margin-top: calc(var(--cc-jump-height) + 46px); }
 }
-/* A phone's line keeps the state and the drop-down. The title stays for a
-   screen reader, which the page is named by. */
+/* On phones the title and project link sit above the state and section picker. */
 @container control-room (max-width: 559.98px) {
   .cc-frame { --cc-jump-height: 44px; }
-  .cc-menu-title { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
+  .cc-menu { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 8px; padding: 0; }
+  .cc-menu-left, .cc-menu-head { display: contents; }
+  .cc-menu-title { grid-area: 1 / 1; }
+  .cc-menu .cp-beacon { grid-area: 2 / 1; }
+  .cc-menu-facts { grid-area: 2 / 1; padding-left: 18px; white-space: normal; }
   .cc-menu-agent { display: none; }
-  .cc-menu-head { gap: 8px; }
-  .cc-menu-left { gap: 8px; }
+  .cc-project { grid-area: 1 / 2; justify-self: end; min-height: 44px; margin: 0; }
+  .cc-jump { grid-area: 2 / 2; justify-self: end; }
+  .control-center .cc-jump-button { padding-right: 0; }
+  .cc-page .control-group { scroll-margin-top: calc(2 * var(--cc-jump-height) + 34px); }
 }
-@media (pointer: coarse) { .cc-frame { --cc-jump-height: 44px; } }
+@media (pointer: coarse) {
+  .cc-frame { --cc-jump-height: 44px; }
+  .cc-project { min-height: 44px; }
+}
 /* A window too short to spare the line, such as a phone on its side, lets
    the menu scroll away with the page. */
 @media (max-height: 500px) {
@@ -124,7 +140,7 @@
    tall one: what you operate, what the run is, and what it handed on and
    recorded. The columns are fixed, not balanced by CSS columns as Settings'
    cards are. A balanced page would move a group to another column when its
-   prompt, cost or tasks load, and WebKit reports a group's position wrongly
+   prompt or tasks load, and WebKit reports a group's position wrongly
    inside CSS columns, which the lit key is read from. Lifecycle sits under
    Run Details so the first two columns end near the same height. */
 .control-groups { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0 16px; align-items: start; min-width: 0; }
@@ -243,7 +259,7 @@ a.control-task-title:hover { text-decoration: underline; }
 .control-path { display: flex; flex-wrap: wrap; min-width: 0; }
 .control-path-dir, .control-path-name { flex: 0 1 auto; min-width: 0; }
 .control-path-dir { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; direction: rtl; color: var(--muted-strong); }
-/* Models and Cost. A model id keeps one line at every width: the cell with
+/* A model id keeps one line at every width: the cell with
    max-width 0 takes what the other column leaves, and an id wider than that
    ends in an ellipsis. */
 .control-table { width: 100%; border-collapse: collapse; font-size: 12px; line-height: 1.45; font-variant-numeric: tabular-nums; }
@@ -253,13 +269,9 @@ a.control-task-title:hover { text-decoration: underline; }
   font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase;
 }
 .control-table tbody tr + tr > * { border-top: 1px solid color-mix(in srgb, var(--border) 65%, transparent); }
-.control-table .control-table-num { width: 1%; padding-left: 16px; text-align: right; white-space: nowrap; }
-.control-table td.control-table-num { color: var(--heading); }
 .control-table-cell { max-width: 0; }
-.control-table-id { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--heading); font-weight: 600; }
-.control-table-models .control-table-id { font-weight: 400; }
+.control-table-id { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--heading); font-weight: 400; }
 .control-table-sub { display: block; color: var(--muted-strong); }
-.control-table-sub span { white-space: nowrap; }
 .control-table .control-table-role { width: 42%; padding-right: 16px; color: var(--heading); font-weight: 600; }
 .control-table .control-table-phase th {
   padding: 14px 0 4px; color: var(--muted-strong);
@@ -267,8 +279,6 @@ a.control-task-title:hover { text-decoration: underline; }
 }
 .control-table tbody:first-of-type .control-table-phase th { padding-top: 10px; }
 .control-table .control-table-phase + tr > * { border-top: 0; }
-.control-table tfoot > tr > * { border-top: 1px solid var(--border); color: var(--heading); font-weight: 600; }
-.control-table tfoot .control-table-sub { font-weight: 400; }
 .control-history-links a { color: var(--accent); text-decoration: none; }
 .control-history-links a:hover { text-decoration: underline; }
 .control-history-links a:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }

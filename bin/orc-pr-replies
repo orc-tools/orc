@@ -158,6 +158,9 @@ def load_plan(run_dir, meta):
 
 
 def gh(args, stdin=""):
+    from github_provider import enabled
+    if not enabled():
+        raise ReplyError("Enable the GitHub plugin to post replies.")
     executable = shutil.which("gh")
     if not executable:
         raise ReplyError("gh is not installed")

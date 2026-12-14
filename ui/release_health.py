@@ -146,9 +146,7 @@ def boot_problem(release, **timing):
                'LANG': os.environ.get('LANG', 'en_US.UTF-8'),
                # The release is immutable and shared; bytecode beside it
                # would change its bytes.
-               'PYTHONDONTWRITEBYTECODE': '1',
-               # An empty home would otherwise download the radio library.
-               'ORC_RADIO_MEDIA_URL': 'http://127.0.0.1:9/media'}
+               'PYTHONDONTWRITEBYTECODE': '1'}
         with log_path.open('wb') as log:
             process, url = launch_probe(serve, cwd=home, env=env, stdout=log, stderr=subprocess.STDOUT)
         try:

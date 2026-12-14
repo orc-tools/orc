@@ -29,13 +29,16 @@ Every run keeps its plan, proof and decisions as files you can read later.
   <img src="app-plugins/ocean/icon.png" alt="Ocean" title="Ocean" width="54" height="54">
   <img src="app-plugins/synthwave/icon.png" alt="Synthwave" title="Synthwave" width="54" height="54">
   <img src="app-plugins/hotel/icon.png" alt="Hotel" title="Hotel" width="54" height="54">
+  <img src="app-plugins/lantern/icon.png" alt="Lantern Festival" title="Lantern Festival" width="54" height="54">
   <img src="app-plugins/orbit/icon.png" alt="Orbit" title="Orbit" width="54" height="54">
   <img src="app-plugins/phosphor/icon.png" alt="Phosphor" title="Phosphor" width="54" height="54">
   <img src="app-plugins/pocket/icon.png" alt="Pocket" title="Pocket" width="54" height="54">
   <img src="app-plugins/ninetyseven/icon.png" alt="Orcsoft 97" title="Orcsoft 97" width="54" height="54">
+  <img src="app-plugins/aero/icon.png" alt="Vista Aero" title="Vista Aero" width="54" height="54">
   <img src="app-plugins/dino/icon.png" alt="Dino" title="Dino" width="54" height="54">
   <img src="app-plugins/upside-down/icon.png" alt="Upside Down" title="Upside Down" width="54" height="54">
   <img src="app-plugins/comic-strip/icon.png" alt="Comic Strip" title="Comic Strip" width="54" height="54">
+  <img src="app-plugins/silent-night/icon.png" alt="Silent Night" title="Silent Night" width="54" height="54">
 </p>
 
 <p align="center"><sub>Every theme has a day and a night.</sub></p>

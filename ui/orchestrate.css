@@ -52,24 +52,28 @@
 .orch-job-route { display: grid; align-items: center; gap: 6px 16px; grid-template-columns: 190px minmax(0, 1fr) auto; }
 /* An unrouted job keeps Fast's column, so the sliders line up from card to card. */
 .orch-fast.is-off { visibility: hidden; }
+/* The helpers fold under the Planner and the Implementer, closed until wanted. */
+.orch-helpers { border: 1px solid var(--border); border-radius: 8px; }
+.orch-helpers-head {
+  display: flex; align-items: baseline; gap: 8px; padding: 9px 12px; cursor: var(--orc-cursor-pointer, pointer); list-style: none;
+  color: var(--muted-strong); font-size: 12px; border-radius: 8px;
+}
+.orch-helpers-head::-webkit-details-marker { display: none; }
+.orch-helpers-head:hover { color: var(--heading); }
+.orch-helpers-head:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.orch-helpers-name { flex: none; color: var(--heading); font-size: 13.5px; font-weight: 600; line-height: 1.3; }
+.orch-helpers-what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.orch-helpers-show { flex: none; }
+.orch-helpers-show::after { content: 'Show ›'; }
+.orch-helpers[open] .orch-helpers-show::after { content: 'Hide ⌄'; }
+.orch-helpers-jobs { display: grid; gap: 10px; padding: 0 8px 8px; }
 .orch-job-note { margin: 0; color: var(--yellow-text, var(--yellow)); font-size: 12px; }
 .orch-job-note[hidden] { display: none; }
 
-.orch-pick { position: relative; display: block; min-width: 0; }
-.orch-pick::after {
-  content: ''; position: absolute; top: 50%; right: 12px; width: 6px; height: 6px;
-  border-right: 1.6px solid var(--muted-strong); border-bottom: 1.6px solid var(--muted-strong);
-  transform: translateY(-70%) rotate(45deg); pointer-events: none;
-}
-.orch-pick select {
-  appearance: none; width: 100%; min-height: 32px; padding: 5px 30px 5px 10px;
-  border: 1px solid var(--control-border, var(--border)); border-radius: 8px;
-  background: var(--panel); color: var(--text); font: inherit; font-size: 13px; text-overflow: ellipsis;
-  cursor: var(--orc-cursor-pointer, pointer);
-}
-.orch-pick select:focus { border-color: var(--focus); outline: none; }
-.orch-pick select:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
-.orch-job.is-broken .orch-pick select { border-color: var(--yellow); }
+.orch-pick { display: block; min-width: 0; }
+.orch-pick orc-select { display: block; width: 100%; min-width: 0; }
+.orch-pick orc-select::part(trigger) { min-height: 32px; font-size: 13px; }
+.orch-job.is-broken .orch-pick orc-select::part(trigger) { border-color: var(--yellow); }
 
 /* Two range inputs share one rail. board.js moves them from presses on the
    rail, so neither covers the other's thumb; the keyboard still works each. */
@@ -205,7 +209,7 @@
   .orch-job-does { flex: 1 1 100%; order: 1; padding-left: 17px; white-space: normal; }
 }
 @media (pointer: coarse) {
-  .orch-pick select { min-height: 44px; }
+  .orch-pick orc-select::part(trigger) { min-height: 44px; }
   .orch-model { min-height: 44px; }
 }
 @media (forced-colors: active) {
@@ -260,7 +264,7 @@
 .orch-preset.is-renaming { padding-right: 8px; cursor: text; }
 /* A tab is dragged to a new place. A sideways touch drags it; an upward one
    still scrolls the page. */
-.orch-preset[data-reorder] { touch-action: pan-y; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.orch-preset { touch-action: pan-y; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .orch-presets-list.reordering, .orch-presets-list.reordering .orch-preset { cursor: grabbing; }
 .orch-preset.dragging {
   position: relative; z-index: 1; border-color: color-mix(in srgb, var(--yellow) 60%, transparent);
@@ -282,24 +286,8 @@
   color: var(--muted-strong); font: inherit; font-size: 12.5px; cursor: var(--orc-cursor-pointer, pointer);
 }
 .orch-presets-act:hover { background: var(--chip); color: var(--heading); }
-[data-orch-presets-delete]:hover { background: color-mix(in srgb, var(--red) 14%, transparent); color: var(--red-text, var(--red)); }
 .orch-presets-act[hidden] { display: none; }
-.orch-presets-side .settings-note.is-quiet {
-  position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
-}
-/* Export's word and its tick share one cell, so the button keeps its width. */
-[data-orch-presets-export] { display: inline-grid; place-items: center; }
-[data-orch-presets-export] > * { grid-area: 1 / 1; transition: opacity .15s ease-out; }
-.orch-presets-tick {
-  width: 15px; height: 15px; fill: none; stroke: var(--green); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
-  opacity: 0; transform: scale(.7);
-}
-[data-orch-presets-export].is-copied > span { opacity: 0; }
-[data-orch-presets-export].is-copied .orch-presets-tick { animation: orch-presets-tick .28s ease-out .05s forwards; }
-@keyframes orch-presets-tick { to { opacity: 1; transform: scale(1); } }
-@media (prefers-reduced-motion: reduce) {
-  [data-orch-presets-export].is-copied .orch-presets-tick { animation: none; opacity: 1; transform: none; }
-}
+#orch-preset-menu.orc-menu { min-width: 154px; border-radius: 10px; }
 .orch-presets-hint { max-width: 92ch; margin: 0; }
 /* Export's text to copy, or a box to paste into for Import, where the page
    cannot use the clipboard. */

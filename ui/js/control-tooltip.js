@@ -142,14 +142,20 @@ export class ControlTooltip {
       if (!this._focused) this._dismissed = false;
       this.sync();
     });
-    hover.addEventListener('pointerdown', () => { this._pointerDown = true; });
-    for (const type of ['pointerup', 'pointercancel', 'click']) {
-      hover.addEventListener(type, () => { this._pointerDown = false; });
+    for (const target of new Set([hover, ...[focus].flat()])) {
+      target.addEventListener('pointerdown', () => {
+        this._pointerDown = true;
+        this._focused = false;
+        this.sync();
+      });
+      for (const type of ['pointerup', 'pointercancel', 'click']) {
+        target.addEventListener(type, () => { this._pointerDown = false; });
+      }
     }
     // A pointer press focuses the control too; only keyboard focus opens it.
     for (const control of [focus].flat()) {
       control.addEventListener('focus', () => {
-        if (!this._pointerDown || control.matches(':focus-visible')) {
+        if (!this._pointerDown) {
           this._focused = true;
           this._dismissed = false;
         }

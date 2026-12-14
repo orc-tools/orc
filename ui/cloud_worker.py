@@ -1,4 +1,4 @@
-"""The user's Cloudflare Worker in cloud/project-memory: where it is, how to
+"""The user's Cloudflare Worker: where it is, how to
 reach it, and this machine's identity there.
 
 Usage stats, release version claims, vault sync, settings backup and the
@@ -26,7 +26,7 @@ MACHINE_SECRET = 'ORC_CLOUD_MACHINE_TOKEN'
 ACCOUNT_KEY = 'cloudAccount'
 CONFIG_KEY = 'projectMemorySync'
 URL = re.compile(r'https://[A-Za-z0-9.-]+(?::\d+)?/?|http://127\.0\.0\.1:\d+/?')
-NOT_CONFIGURED = 'Deploy cloud/project-memory and run orc-cloud configure --url <Worker URL>.'
+NOT_CONFIGURED = 'Deploy the Orc Cloudflare Worker and run orc-cloud configure --url <Worker URL>.'
 
 
 class WorkerError(RuntimeError):

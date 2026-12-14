@@ -40,7 +40,7 @@ def _old_markdown(text):
             provider = heading.group(1).lower()
             continue
         cells = [cell.strip().strip('`') for cell in line.strip().strip('|').split('|')]
-        if provider is None or len(cells) < 3 or cells[0].lower() not in rules.TASK_ROLES:
+        if provider is None or len(cells) < 3 or cells[0].lower() not in rules.ROUTED_ROLES:
             continue
         found.setdefault(provider, {})[cells[0].lower()] = {'model': cells[-2], 'effort': cells[-1].lower()}
     return found
@@ -54,7 +54,7 @@ def _old_routes(preferences):
     order = sorted((name for name in preferences if isinstance(name, str)),
                    key=lambda name: (not name.startswith('claude'), name != 'codex', name))
     routes = {}
-    for role in rules.TASK_ROLES:
+    for role in rules.ROUTED_ROLES:
         for name in order:
             roles = preferences[name] if isinstance(preferences[name], dict) else {}
             saved = roles.get(role) if isinstance(roles.get(role), dict) else {}

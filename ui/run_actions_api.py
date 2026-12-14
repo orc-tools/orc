@@ -37,6 +37,7 @@ RUN_ACTIONS = {
     "deploy-dismiss": "deploy_dismiss",
     "ship-reverify": "ship_reverify",
     "ship-reverify-fix": "ship_reverify_fix",
+    "detach-parent": "detach_parent",
 }
 
 SPECIAL_ACTIONS = {
@@ -103,7 +104,7 @@ class Service:
             return handler.send_error(400)
         meta = self.runtime["run_meta"](run_id)
         if (self.runtime["has_question_outcome"](meta)
-                and action not in ("link", "fork", "follow-up")
+                and action not in ("link", "fork", "follow-up", "detach-parent")
                 # Focusing or closing its own pane leaves the answer intact:
                 # session_action writes nothing back for a question run.
                 # Shell tabs also leave the published answer intact.
@@ -126,7 +127,7 @@ class Service:
                 409, "answered question runs are read-only", False)
         # Cancelling settles unfinished history, and stopping its agent ends a
         # turn, without resuming or upgrading it.
-        if (action not in ("link", "fork", "follow-up", "cancel", "session")
+        if (action not in ("link", "fork", "follow-up", "cancel", "session", "detach-parent")
                 and run_relationships.retired_lifecycle(meta)):
             return handler.json_error(409, self.runtime["LEGACY_READ_ONLY_ERROR"], False)
         if action in ("chat-send", "chat-stop", "chat-send-now", "chat-retry", "chat-resume-queue"):
@@ -150,6 +151,12 @@ class Service:
                 return handler.chat_send_now(run_id, options)
             if action == "chat-retry":
                 return handler.chat_retry(run_id, options)
+            if "databaseFix" in options:
+                import database_review
+                try:
+                    options = {"text": database_review.request(run_dir, options["databaseFix"])}
+                except ValueError as error:
+                    return handler.json_error(409, str(error), False)
             return handler.chat_send(run_id, options)
         if action == "focus":
             if not self.runtime["_origin_may_mutate"](handler.headers):
@@ -441,7 +448,7 @@ class Service:
         if action == "question-set-submit":
             return handler.question_set_submit(run_id, data)
         with self.run_mutation_lock(run_id):
-            if action not in ("link", "fork") and self.runtime["merged_to_parent_read_only"](run_id):
+            if action not in ("link", "fork", "detach-parent") and self.runtime["merged_to_parent_read_only"](run_id):
                 return handler.json_error(
                     409, "run is read-only after merge to parent", False)
             if (action not in JSON_ACTIONS and action not in RUN_ACTIONS

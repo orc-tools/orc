@@ -1,0 +1,27 @@
+#!/usr/bin/env python3
+"""Attach the deployment from an authorized chat push or workflow dispatch to its run."""
+import argparse
+import os
+from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
+import build_progress
+from run_relationships import valid_run_id
+
+p = argparse.ArgumentParser(description=__doc__)
+p.add_argument("--run-id", required=True)
+p.add_argument("--repo", type=Path, default=Path.cwd())
+p.add_argument("--branch", required=True)
+p.add_argument("--commit", required=True)
+p.add_argument("--provider", choices=build_progress.NAMES)
+p.add_argument("--workflow-run", type=int, help="GitHub Actions run ID for a manually dispatched workflow")
+p.add_argument("--pr", type=int)
+args = p.parse_args()
+if not valid_run_id(args.run_id) or not build_progress.SHA.fullmatch(args.commit):
+    p.error("a valid run ID and full pushed commit SHA are required")
+root = Path(os.environ.get("ORC_RUNS_DIR", Path.home() / ".orc/runs"))
+if not (root / args.run_id / "meta.json").is_file():
+    p.error("run not found")
+build_progress.register(root / args.run_id, args.repo, args.branch, args.commit,
+                        provider="actions" if args.workflow_run else args.provider,
+                        workflow_run=args.workflow_run, pr=args.pr)

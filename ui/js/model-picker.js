@@ -41,7 +41,8 @@ export function agentSetupLabel(setup) {
 }
 
 // A preset's icon: the picture it was given, the logo of an agent (its
-// lead's unless another was picked), or the Presets glyph when it has neither.
+// planner's, or its implementer's when Planner is unplugged, unless another
+// was picked), or the Presets glyph when it has neither.
 const presetIconHtml = icon => {
   if (typeof icon?.image === 'string' && icon.image.startsWith('data:image/')) {
     return `<span class="mark preset-image" aria-hidden="true"><img src="${esc(icon.image)}" alt=""></span>`;
@@ -66,6 +67,8 @@ class OrcModelPicker extends HTMLElement {
         summary:hover, details[open] summary { border-color: var(--orc-green, #9dc76b); }
         summary[data-evals] { border-color: color-mix(in srgb, var(--yellow) 55%, var(--orc-control-border, #757d79)); }
         summary[data-evals]:hover, details[open] summary[data-evals] { border-color: var(--yellow); }
+        summary[data-design-lead] { border-color: color-mix(in srgb, var(--accent) 55%, var(--orc-control-border, #757d79)); }
+        summary[data-design-lead]:hover, details[open] summary[data-design-lead] { border-color: var(--accent); }
         summary .mark { width: 16px; height: 16px; }
         /* Drops the label as far as the theme font asks, as orc-select does. */
         .value { position: relative; top: var(--orc-font-sans-nudge, 0px); flex: 1; min-width: 0; min-block-size: 1lh; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -74,6 +77,7 @@ class OrcModelPicker extends HTMLElement {
         .value[data-orchestrates] { flex: 0 1 auto; }
         .orchestrates { flex: none; width: 14px; height: 14px; margin: 0 auto 0 -2px; color: var(--orc-muted-strong); }
         .evals-pill { flex: none; padding: 1px 6px; border: 1px solid color-mix(in srgb, var(--yellow) 55%, transparent); border-radius: 999px; background: color-mix(in srgb, var(--yellow) 12%, transparent); color: var(--yellow-text); font-size: 11px; font-weight: 600; line-height: 1.4; font-variant-numeric: tabular-nums; }
+        .design-lead-pill { flex: none; padding: 1px 6px; border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent); border-radius: 999px; background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent-text); font-size: 11px; font-weight: 600; line-height: 1.4; }
         .chevron { flex-shrink: 0; color: var(--orc-muted-strong); }
         details[open] .chevron { transform: rotate(180deg); }
         .mark { display: inline-flex; flex: none; width: 14px; height: 14px; color: var(--heading); }
@@ -177,7 +181,7 @@ class OrcModelPicker extends HTMLElement {
         @media (forced-colors: active) {
           .tab[aria-pressed="true"], .row[aria-current="true"] { outline: 2px solid Highlight; }
           li.dragging { outline: 2px solid Highlight; }
-          summary[data-evals] { border-color: Highlight; }
+          summary[data-evals], summary[data-design-lead] { border-color: Highlight; }
           .star[aria-pressed="true"] svg { fill: Highlight; }
           .add-preset:disabled { color: GrayText; opacity: 1; }
         }
@@ -302,7 +306,7 @@ class OrcModelPicker extends HTMLElement {
   }
 
   connectedCallback() {
-    this._upgradeProp('plans');
+    this._upgradeProp('planMode');
     this._upgradeProp('selection');
     this.unsubscribeCatalog = subscribeModelCatalog(() => {
       this.renderSummary();
@@ -372,16 +376,18 @@ class OrcModelPicker extends HTMLElement {
     if (this.details.open) this.redrawKeepingFocus();
   }
 
-  // Whether Start writes a plan first. The composer sets it, and on a preset
-  // with a planner the pill then names the planner, the model the prompt
-  // goes to first. Kept out of `selection`, which the launch state owns.
-  set plans(value) {
-    if (Boolean(value) === Boolean(this._plans)) return;
-    this._plans = Boolean(value);
+  // Whether Start writes a plan or runs Design first. The composer sets it
+  // to 'plan', 'design', or '', and on a preset with a matching route the pill
+  // names the model the prompt goes to first. Kept out of `selection`, which
+  // the launch state owns.
+  set planMode(value) {
+    const next = value === 'design' || value === 'plan' ? value : '';
+    if (next === this.planMode) return;
+    this._planMode = next;
     if (this.selected) this.renderSummary();
   }
 
-  get plans() { return Boolean(this._plans); }
+  get planMode() { return this._planMode || ''; }
 
   get agent() { return this.state.agent; }
 
@@ -493,39 +499,54 @@ class OrcModelPicker extends HTMLElement {
   }
 
   renderSummary() {
-    const { agent, model, fast, evals, orchestration } = this.state;
+    const { agent, model, fast, evals, designLead, orchestration } = this.state;
+    const leadingDesign = Boolean(designLead && !evals);
     const entry = agent ? modelEntry(agent, model) : null;
     const label = entry?.[1] || model || agentLabel(agent);
     // The pill always names the model that runs first: on a preset, its
-    // lead's, or its planner's while Start writes a plan. The preset's name
-    // stays in the panel and the title, never the pill. A preset that routes
-    // jobs adds Orchestrate's mark (the label and title say "Orchestrate"); a
-    // lead-only one reads like that model picked by hand.
+    // lead's, its planner's while Start plans, or its design model (falling
+    // back to its planner) while Start designs. The preset's name stays in the
+    // panel and the title, never the pill. A preset that routes jobs adds
+    // Orchestrate's mark (the label and title say "Orchestrate"); a lead-only
+    // one reads like that model picked by hand.
     const preset = this.state.preset ? this.presets().find(entry => entry.id === this.state.preset) || null : null;
     const presetOrchestrates = Boolean(preset && preset.orchestrates !== false && orchestration);
-    const planner = !evals && this.plans && preset?.planner || null;
-    const shown = planner
-      ? [this.hasAttribute('show-agent') && agentLabel(planner.agent), planner.name].filter(Boolean).join(' · ')
+    const mode = !evals ? this.planMode : '';
+    const first = mode === 'design' ? (preset?.design || preset?.planner || null)
+      : mode === 'plan' ? (preset?.planner || null)
+      : null;
+    const firstEffort = mode === 'design' && first?.effort ? effortLabel(first.effort) : '';
+    const firstVerb = mode === 'design' ? 'designed' : 'planned';
+    const firstNamed = first ? (firstEffort ? `${first.name} (${firstEffort})` : first.name) : '';
+    const shown = first
+      ? [this.hasAttribute('show-agent') && agentLabel(first.agent), first.name].filter(Boolean).join(' · ')
       : [this.hasAttribute('show-agent') && agentLabel(agent), label].filter(Boolean).join(' · ');
     const summary = this.shadowRoot.querySelector('summary');
-    // During Evals the composer's own model only compares the candidates.
+    // During Evals the composer's own model only compares the candidates;
+    // during mixed-model Design it leads the interview and orchestrates variants.
     summary.toggleAttribute('data-evals', Boolean(evals));
-    summary.innerHTML = `${agentMarkHtml(planner ? planner.agent : agent)}<span class="value" part="value"${presetOrchestrates ? ' data-orchestrates' : ''}>${esc(shown)}</span>${presetOrchestrates ? ORCHESTRATES : ''}${evals ? '<span class="evals-pill">Judge</span>' : ''}${CHEVRON}`;
+    summary.toggleAttribute('data-design-lead', leadingDesign);
+    const rolePill = evals ? '<span class="evals-pill">Judge</span>'
+      : leadingDesign ? '<span class="design-lead-pill">Lead</span>' : '';
+    summary.innerHTML = `${agentMarkHtml(first ? first.agent : agent)}<span class="value" part="value"${presetOrchestrates ? ' data-orchestrates' : ''}>${esc(shown)}</span>${presetOrchestrates ? ORCHESTRATES : ''}${rolePill}${CHEVRON}`;
     const speed = fast ? `, ${fastLabel(fast).toLowerCase()} mode` : '';
     summary.setAttribute('aria-label', !agent ? 'Agent and model: none connected'
       : evals
         ? `Judge agent and model: ${agentLabel(agent)}, ${label}`
-        : planner
-          ? `Agent and model: planned by ${planner.name} on ${agentLabel(planner.agent)}, built by ${label} on ${agentLabel(agent)}${speed}${presetOrchestrates ? ', Orchestrate' : ''}, ${preset.name} preset`
-          : `Agent and model: ${agentLabel(agent)}, ${label}${presetOrchestrates ? ', Orchestrate' : ''}${speed}${preset ? `, ${preset.name} preset` : ''}`);
+        : leadingDesign
+          ? `Design lead agent and model: ${agentLabel(first?.agent || agent)}, ${first?.name || label}`
+          : first
+            ? `Agent and model: ${firstVerb} by ${firstNamed} on ${agentLabel(first.agent)}, built by ${label} on ${agentLabel(agent)}${speed}${presetOrchestrates ? ', Orchestrate' : ''}, ${preset.name} preset`
+            : `Agent and model: ${agentLabel(agent)}, ${label}${presetOrchestrates ? ', Orchestrate' : ''}${speed}${preset ? `, ${preset.name} preset` : ''}`);
     const about = !agent ? '' : entry ? `${agentLabel(agent)} · ${label} · ${entry[2]}` : agentLabel(agent);
     // A preset with routed jobs plans and delegates; a lead-only preset or
     // plain model launches without Orchestrate.
-    const led = planner ? `planned by ${planner.name}, built by ${about}` : `led by ${about}`;
+    const led = first ? `${firstVerb} by ${firstNamed}, built by ${about}` : `led by ${about}`;
     summary.title = evals ? `Judge: ${about}. Compares the candidates and writes the report.`
+      : leadingDesign ? `Lead: ${first ? `${agentLabel(first.agent)} · ${firstNamed}` : about}. Runs any interview and orchestrates the design variants.`
       : preset ? (presetOrchestrates
         ? `${preset.name}: Orchestrate, ${led}. Pick a model instead to launch without Orchestrate.`
-        : `${preset.name}: ${planner ? led : about}. No jobs are routed, so this preset launches without Orchestrate.`)
+        : `${preset.name}: ${first ? led : about}. No jobs are routed, so this preset launches without Orchestrate.`)
       : about;
   }
 
@@ -556,8 +577,9 @@ class OrcModelPicker extends HTMLElement {
       this.tab = available.includes(this.state.agent) ? this.state.agent : available[0] || 'presets';
     }
     const judging = Boolean(this.state.evals);
-    this.panel.setAttribute('aria-label', judging ? 'Choose the judge' : 'Choose agent and model');
-    this.shadowRoot.querySelector('.panel-header > span').textContent = judging ? 'Judge' : 'Agent and model';
+    const leadingDesign = Boolean(this.state.designLead && !judging);
+    this.panel.setAttribute('aria-label', judging ? 'Choose the judge' : leadingDesign ? 'Choose the design lead' : 'Choose agent and model');
+    this.shadowRoot.querySelector('.panel-header > span').textContent = judging ? 'Judge' : leadingDesign ? 'Design lead' : 'Agent and model';
     const tabs = [...presets ? [['presets', 'Presets']] : [], ...options];
     this.shadowRoot.querySelector('.rail').innerHTML = tabs.map(([tab, label], index) => `
       ${presets && index === 1 ? '<hr>' : ''}
@@ -594,7 +616,7 @@ class OrcModelPicker extends HTMLElement {
           ${presetIconHtml(entry.icon)}
           <span class="text">
             <span class="name"><span>${esc(entry.name)}</span></span>
-            <span class="meta"><span>${esc(entry.caption || lead || 'No lead yet')}</span></span>
+            <span class="meta"><span>${esc(entry.caption || lead || 'No Implementer yet')}</span></span>
           </span>
           ${key}
         </button>

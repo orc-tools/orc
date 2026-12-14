@@ -652,21 +652,22 @@ def run_server_state(run_dir: Path, repo_id: str | None):
 
     def save() -> None:
         # A server can take minutes to come up, and the run's agent or the UI
-        # may write meta.json meanwhile. So this saves over what is on disk
-        # now and changes only what a server start or stop owns.
-        fresh = read_run_meta(meta_path)
-        try:
-            fresh_state, fresh_worktree, fresh_primary = worktree_state(fresh, repo_id)
-        except WorktreeError:
-            # The worktree left the run while the server booted: nothing to record.
-            return
-        for key in SERVER_KEYS:
-            if key in worktree:
-                fresh_worktree[key] = worktree[key]
-            else:
-                fresh_worktree.pop(key, None)
-        project_primary(fresh, fresh_state, fresh_primary)
-        write_meta(meta_path, fresh, caller="orc-worktree")
+        # may write meta.json meanwhile. Hold the run lock across the read and
+        # write so concurrent updates are neither clobbered nor rejected as stale.
+        with locked_run(run_dir):
+            fresh = read_run_meta(meta_path)
+            try:
+                fresh_state, fresh_worktree, fresh_primary = worktree_state(fresh, repo_id)
+            except WorktreeError:
+                # The worktree left the run while the server booted: nothing to record.
+                return
+            for key in SERVER_KEYS:
+                if key in worktree:
+                    fresh_worktree[key] = worktree[key]
+                else:
+                    fresh_worktree.pop(key, None)
+            project_primary(fresh, fresh_state, fresh_primary)
+            write_locked(meta_path, fresh, caller="orc-worktree")
 
     return state.get("mainRepoPath") or meta.get("mainRepoPath"), worktree, save
 
@@ -1105,7 +1106,9 @@ def runs_dir() -> Path:
 
 
 def tree_owner(run_dir: Path, target: Path) -> tuple[Path, dict] | None:
-    """(meta path, meta) of the other run whose enabled worktree is `target`."""
+    """(meta path, meta) of the other run whose enabled worktree is `target`.
+    A record that already handed the tree on is skipped, so the run that
+    holds it now answers, not the one it came from."""
     own = run_dir.resolve()
     for meta_path in sorted(runs_dir().glob("*/meta.json"), key=str):
         if meta_path.parent.resolve() == own:
@@ -1118,19 +1121,16 @@ def tree_owner(run_dir: Path, target: Path) -> tuple[Path, dict] | None:
         for state in states:
             worktree = state.get("worktree")
             if (isinstance(worktree, dict) and worktree.get("enabled") is True
+                    and not worktree.get("handedTo")
                     and isinstance(worktree.get("path"), str)
                     and normalized(worktree["path"]) == target):
                 return meta_path, meta
     return None
 
 
-def take_settled_tree(run_dir: Path, target: Path, adapter: str) -> dict:
-    """Hands `target` from the finished run that made it to this one, which
-    works on the same branch: a follow-up run of a merged or complete run.
-    The old run stops owning it, so its cleanup never deletes the tree under
-    this run, and this run keeps the old app (its devd id, url, server).
-    Returns the old worktree block plus `takenFrom`. Refuses while the owner
-    is still open, and for a tree no run made."""
+def settled_tree_owner(run_dir: Path, target: Path) -> tuple[Path, dict]:
+    """(meta path, meta) of the finished run that made `target`. Refuses while
+    the owner is still open, and for a tree no run made."""
     found = tree_owner(run_dir, target)
     if found is None:
         raise WorktreeError(
@@ -1143,6 +1143,19 @@ def take_settled_tree(run_dir: Path, target: Path, adapter: str) -> dict:
         raise WorktreeError(
             "worktree path is already registered to another run: %s is still open "
             "(%s) and works in %s; finish or cancel it first" % (owner, meta.get("status"), target))
+    return found
+
+
+def take_settled_tree(run_dir: Path, target: Path, adapter: str,
+                      found: tuple[Path, dict] | None = None) -> dict:
+    """Hands `target` from the finished run that made it to this one, which
+    works on the same branch: a follow-up run of a merged or complete run.
+    The old run stops owning it, so its cleanup never deletes the tree under
+    this run, and this run keeps the old app (its devd id, url, server).
+    Returns the old worktree block plus `takenFrom`. `found` is the owner
+    `settled_tree_owner` already checked."""
+    meta_path, meta = found or settled_tree_owner(run_dir, target)
+    owner = meta.get("runId") if isinstance(meta.get("runId"), str) else meta_path.parent.name
     previous = {}
     for state in [meta] + [p for p in meta.get("repositories") or [] if isinstance(p, dict)]:
         worktree = state.get("worktree")
@@ -1154,6 +1167,65 @@ def take_settled_tree(run_dir: Path, target: Path, adapter: str) -> dict:
             worktree.update(managedByOrc=False, handedTo=run_dir.resolve().name)
     write_meta(meta_path, meta, caller="orc-worktree")
     return {**previous, "takenFrom": owner}
+
+
+def commits(count: int) -> str:
+    return "%d commit%s" % (count, "" if count == 1 else "s")
+
+
+def existing_branch(repo: Path, branch: str, base: str, checkout: Path | None = None) -> dict | None:
+    """How a local `branch` that already exists stands against the run's base,
+    before a new build opens on it; None when it is new or already at `base`.
+    Everything on a leftover branch (ahead 0, behind > 0) is already in the
+    base, so `bring_up` can move it there without losing a commit: otherwise
+    the build would open on old code while the run records `base`. A branch
+    with commits of its own is kept. `checkout` is the tree the build will use
+    when it already holds the branch; it must be clean to move it, and no
+    other tree may hold it."""
+    tip = ref_commit(repo, "refs/heads/%s" % branch)
+    if tip is None or tip == base:
+        return None
+    held = sorted(str(path) for path, name in listed_worktrees(repo).items()
+                  if name == branch and (checkout is None or path != checkout.resolve()))
+    if held:
+        raise WorktreeError(
+            "branch %s is checked out in %s: switch that checkout to another branch, "
+            "or pick another branch name" % (branch, held[0]))
+    ahead, behind = (int(n) for n in run_git(
+        repo, "rev-list", "--left-right", "--count", "%s...%s" % (tip, base)).stdout.split())
+    found = {"branch": branch, "tip": tip, "base": base, "ahead": ahead, "behind": behind,
+             "moved": ahead == 0}
+    if found["moved"] and checkout is not None \
+            and run_git(checkout, "status", "--porcelain").stdout.strip():
+        raise WorktreeError(
+            "branch %s is %s behind the base and has none of its own, but "
+            "%s has uncommitted changes: commit or discard them, or pick another branch name"
+            % (branch, commits(behind), checkout))
+    return found
+
+
+def bring_up(repo: Path, run_dir: Path, found: dict | None, checkout: Path | None = None) -> dict | None:
+    """Moves a leftover branch `existing_branch` found to the base, or says
+    the build keeps a branch with work of its own. Returns the note for the
+    helper's output."""
+    if found is None:
+        return None
+    branch, base = found["branch"], found["base"]
+    if found["moved"]:
+        if checkout is None:
+            run_git(repo, "branch", "--force", branch, base)
+        else:
+            # An ignored local file, such as .env, the base now tracks stops the move.
+            run_git(checkout, "merge", "--ff-only", "--no-overwrite-ignore", "--quiet", base)
+        note = ("Branch %s already existed %s behind the base with none of its own, "
+                "so it was moved up to the base %s." % (branch, commits(found["behind"]), base[:12]))
+        why = "Everything on it was already in the base, so the build starts on current code."
+    else:
+        note = ("Branch %s already existed, %s ahead of the base and %d behind it; "
+                "the build continues on it." % (branch, commits(found["ahead"]), found["behind"]))
+        why = "It holds commits the base does not have, so Orc kept them."
+    record_decision(run_dir, "build", note, why)
+    return {key: found[key] for key in ("tip", "ahead", "behind", "moved")} | {"note": note}
 
 
 def setup_generic(run_dir: Path, repo_id: str | None = None,
@@ -1198,6 +1270,9 @@ def setup_generic(run_dir: Path, repo_id: str | None = None,
     participant, primary = selection if selection else (None, True)
     reused = False
     handed = None
+    existing = None
+    # A run on an open PR's own branch keeps the PR's commits and base.
+    pr_run = bool(meta.get("prUrl"))
     if target in listed:
         if listed[target] != branch:
             raise WorktreeError(
@@ -1212,14 +1287,24 @@ def setup_generic(run_dir: Path, repo_id: str | None = None,
             and normalized(recorded.get("path", "")) == target
         )
         if not owns_target:
-            handed = take_settled_tree(run_dir, target, expected)
+            # A finished run's tree, still on the old run's last commit.
+            settled = settled_tree_owner(run_dir, target)
+            found = None if pr_run else existing_branch(repo, branch, details["baseCommit"], target)
+            # Moved first, so a failed move never leaves the tree half handed over.
+            existing = bring_up(repo, run_dir, found, target)
+            handed = take_settled_tree(run_dir, target, expected, settled)
         reused = True
     else:
         if target.exists():
             raise WorktreeError("worktree path already exists but is not registered: %s" % target)
         target.parent.mkdir(parents=True, exist_ok=True)
         branch_exists = ref_commit(repo, "refs/heads/%s" % branch) is not None
+        recorded = participant_value(meta, participant, "worktree")
+        own_tree = isinstance(recorded, dict) and normalized(recorded.get("path", "")) == target
         if branch_exists:
+            # Recreating this run's own tree: the branch holds this run's work.
+            if not (pr_run or own_tree):
+                existing = bring_up(repo, run_dir, existing_branch(repo, branch, details["baseCommit"]))
             run_git(repo, "worktree", "add", str(target), branch)
         else:
             run_git(repo, "worktree", "add", "-b", branch, str(target),
@@ -1269,6 +1354,8 @@ def setup_generic(run_dir: Path, repo_id: str | None = None,
                     "buildBaseCommit": state["buildBaseCommit"]})
     if handed:
         details["takenFrom"] = handed["takenFrom"]
+    if existing:
+        details["existingBranch"] = existing
     if expected == "devd":
         # Like a generic server, a failed registration or boot never fails
         # setup: the tree exists, and `orc-devd start` retries it.
@@ -1302,6 +1389,8 @@ def teardown_generic(run_dir: Path, repo_id: str | None = None) -> dict:
     worktree = state.get("worktree")
     if not isinstance(worktree, dict) or worktree.get("enabled") is not True:
         return {"ok": True, "enabled": False, "removed": False}
+    if worktree.get("managedByOrc") is not True or worktree.get("handedTo"):
+        raise WorktreeError("worktree is not managed by Orc")
     adapter = worktree.get("adapter")
     if adapter not in ("generic", "devd"):
         raise WorktreeError("teardown cannot tear down the %s adapter" % adapter)
@@ -1322,7 +1411,11 @@ def teardown_generic(run_dir: Path, repo_id: str | None = None) -> dict:
     participant, primary = selection if selection else (None, True)
     inherit_root_worktree(meta, participant, primary)
     state = participant if participant is not None else meta
-    worktree = state["worktree"]
+    previous = worktree
+    worktree = state.get("worktree")
+    if (not isinstance(worktree, dict) or worktree.get("managedByOrc") is not True
+            or worktree.get("handedTo") or worktree.get("path") != previous.get("path")):
+        raise WorktreeError("worktree ownership changed during teardown")
     raw_repo = state.get("mainRepoPath")
     raw_target = worktree.get("path")
     if not isinstance(raw_repo, str) or not isinstance(raw_target, str):
@@ -1420,7 +1513,11 @@ def default_minimal_source(run_dir: Path, meta: dict) -> str:
     return json.dumps(payload, sort_keys=True)
 
 
-def checkout_in_place(repo: Path, branch: str, base_commit: str) -> None:
+def checkout_in_place(repo: Path, run_dir: Path, branch: str, base_commit: str,
+                      keep_branch: bool = False) -> dict | None:
+    """Puts the main checkout on `branch` for a run without a worktree,
+    moving a leftover branch up to the base as a worktree build does unless
+    `keep_branch` (a PR's own branch, or a run that already started here)."""
     dirty = run_git(repo, "status", "--porcelain").stdout.strip()
     current = ""
     sym = subprocess.run(
@@ -1429,22 +1526,21 @@ def checkout_in_place(repo: Path, branch: str, base_commit: str) -> None:
     )
     if sym.returncode == 0:
         current = sym.stdout.strip()
-    if current == branch:
-        return
-    if dirty:
+    if current != branch and dirty:
         raise WorktreeError(
             "checkout %s has uncommitted changes; refusing in-place branch switch to %s"
             % (repo, branch)
         )
-    exists = subprocess.run(
-        ["git", "-C", str(repo), "show-ref", "--verify", "--quiet",
-         "refs/heads/%s" % branch],
-        capture_output=True, text=True, check=False, env=project_setup.git_env(),
-    ).returncode == 0
-    if exists:
+    holds = current == branch
+    found = None if keep_branch else existing_branch(repo, branch, base_commit, repo if holds else None)
+    existing = bring_up(repo, run_dir, found, repo if holds else None)
+    if holds:
+        return existing
+    if ref_commit(repo, "refs/heads/%s" % branch) is not None:
         run_git(repo, "checkout", branch)
     else:
         run_git(repo, "checkout", "-b", branch, base_commit)
+    return existing
 
 
 def fresh_reopened_branch(repo: Path, meta: dict, branch: str) -> str:
@@ -1709,10 +1805,13 @@ def start_minimal(
             "repoPath": details["repoPath"],
             "buildBaseCommit": details["buildBaseCommit"],
             "worktree": meta.get("worktree"),
+            **({"existingBranch": details["existingBranch"]} if details.get("existingBranch") else {}),
         }
 
     base_commit = resolved["baseCommit"]
-    checkout_in_place(repo, clean_branch, base_commit)
+    # meta.worktree is written once a run has started, so a rerun keeps its branch.
+    existing = checkout_in_place(repo, run_dir, clean_branch, base_commit,
+                                 keep_branch=bool(meta.get("prUrl")) or isinstance(meta.get("worktree"), dict))
     selection = participant_selection(meta, None)
     participant, primary = selection if selection else (None, True)
     state = participant if participant is not None else meta
@@ -1739,6 +1838,7 @@ def start_minimal(
         "repoPath": str(repo),
         "buildBaseCommit": state["buildBaseCommit"],
         "worktree": state["worktree"],
+        **({"existingBranch": existing} if existing else {}),
     }
 
 

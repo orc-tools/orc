@@ -1,8 +1,7 @@
 // The launch choices for one run started outside the composer: the build a
 // plan starts, and the Set up verification card's setup run.
 import { cachedConfigData, fetchConfigData } from './config-data.js';
-import { harnessEffortLevels } from './harnesses.js';
-import { isFastChoice, launchFastControlState, launchPermissionMode, launchTakesEffort, launchTakesPermissions, ncAgents, ncDefaultAgent, ncSupportsUltra, permissionDefaultSkips } from './launch-options.js';
+import { isFastChoice, launchEffortLevels, launchFastControlState, launchPermissionMode, launchTakesEffort, launchTakesPermissions, ncAgents, ncDefaultAgent, ncSupportsUltra, permissionDefaultSkips } from './launch-options.js';
 import { launchPresets, subscribeLaunchPresets } from './launch-presets.js';
 import { syncModelCatalog } from './model-catalog.js';
 import { createLaunchSelection, effortControlState, launchModelFor, launchModelSelection } from './launch-selection.js';
@@ -17,7 +16,7 @@ function validPresetLeadEffort(presetId, agent, model, capabilities = {}) {
   if (!effort || !launchTakesEffort({ agent, model })) return null;
   const selected = launchModelSelection({ agent, model });
   const ultra = ncSupportsUltra(capabilities, selected.agent, selected.model);
-  const { options } = effortControlState(effort, ultra, harnessEffortLevels(agent, model));
+  const { options } = effortControlState(effort, ultra, launchEffortLevels(capabilities, agent, model));
   return options.some(([key]) => key === effort) ? effort : null;
 }
 

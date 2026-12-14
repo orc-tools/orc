@@ -1,15 +1,18 @@
 // orc-ui: Settings screen form rendering, project settings, and persistence.
 
-import { applyUiConfig, ncSwitchProject, offerProjectVerification, refresh, route, setNewConvPendingProject } from './activity.js';
+import { applyUiConfig, ncSwitchProject, offerProjectVerification, refresh, route, setNewConvPendingProject, settingsCameFrom } from './activity.js';
+import { projectSettingsHash, settingsProjectForPath } from './settings-state.js';
 import { cachedConfigData, fetchConfigData, normPath } from './config-data.js';
-import { $, POWER_MODES, RUN_MODE_LABEL, announce, esc, powerModeOf, queueBuildsOnlyOf, setSidebarProjectOrder } from './core.js';
+import { $, CONTROL_KEY, POWER_MODES, RUN_MODE_LABEL, announce, esc, powerModeOf, queueBuildsOnlyOf, runs, setSidebarProjectOrder } from './core.js';
 import { focusControl, projectIconHtml, renderList } from './filters.js';
+import { mountRecordingSettings } from './qa-director-settings.js';
+import { qaOpensInPlaceByDefault, qaOwnWindow, setQaOwnWindow } from './qa-picker.js';
 import { QA_CHAT_DEFAULT, QA_CHAT_EFFORTS, offersPermissionSwitch, permissionPreference, qaChatChoice } from './launch-options.js';
 import { modelLabel } from './run-presentation.js';
 import { modelIsHidden, subscribeModelCatalog, syncModelCatalog } from './model-catalog.js';
 import { reducedMotion } from './motion.js';
 import { automuteDuringMeetings, meetingCalendarConnected, quietNow, setAutomuteDuringMeetings } from './quiet.js';
-import { ADD_SOUND, NO_SOUND, SOUND_EVENTS, allSounds, eventSound, eventSoundsToSave, playChoice, playSound, setCustomSounds, setSoundVolume, soundVolume } from './sound.js';
+import { ADD_SOUND, NO_SOUND, SOUND_EVENTS, allSounds, defaultEventSound, eventSound, eventSoundsToSave, playChoice, playSound, setCustomSounds, setSoundVolume, soundVolume } from './sound.js';
 import { setShortcutOverrides, shortcutOverridesForConfig } from './shortcuts.js';
 import { mountPluginAccounts } from './app-plugins.js';
 import { enabledHarnesses } from './harnesses.js';
@@ -35,17 +38,19 @@ import { deactivateInstructions, instructionsPanelHtml, mountInstructionsSetting
 import { activateOrchestrate, deactivateOrchestrate, orchestratePanelHtml } from './orchestrate.js';
 import { activateIntegrations, deactivateIntegrations, integrationsPanelHtml, writeIntegrations } from './integrations.js';
 import {
+  PERMISSION_OPTIONS, STARTED_RUN_KEY, STARTED_RUN_OPTIONS, startedRunOption,
   SETTINGS_TABS_SAVING_THEMSELVES, SETTINGS_TABS_WITHOUT_CONFIG, settingsTabViewPanelsHtml, syncSettingsTabView,
   setSettingsDeferredData, settingsDeferredData, settingsPanelHtml, settingsTabFromHash, settingsTabsHtml,
   wireSettingsTabs, projBoolFields, RETIRED_PROJECT_KEYS, defaultShipAction, devServerSetupUnused,
-  MERGE_TO_BRANCH, PROJECT_SHIP_ACTIONS, projectMergeBranchMode, projectMergeBranchRecent, projectShipChoice,
+  MERGE_INTO_CHOICES, PROJECT_SHIP_ACTIONS, projectMergeInto, projectMergeBranchRecent, projectShipOverride,
   ringDevServerSetup, shipActionLabel, shipDefaultCardHtml, SHIP_ACTION_SETTINGS_HASH,
-  branchExample, writeDefaultShipAction, writeOfferOtherShipActions, writeOfferShipWhenDone,
+  branchExample, writeDefaultShipAction, writeOfferShipWhenDone,
   writePrPushAction, writeProjectShipAction, RUNS_AT_ONCE_OPTIONS, projectRunsAtOnce, writeProjectRunsAtOnce,
   projectGeneratedFiles, writeProjectGeneratedFiles, generatedFileRuleRowHtml, projectDeployCommand,
-  writeProjectDeployCommand, projectMergeBranch, writeProjectMergeBranch, flushSettingsSave, focusSettingsHeading, keepDevServerSetupInView,
+  writeProjectDeployCommand, projectLiveUrl, writeProjectLiveUrl, projectDeployEnvironment,
+  writeProjectDeployEnvironment, projectMergeBranch, writeProjectMergeBranch, flushSettingsSave, focusSettingsHeading, keepDevServerSetupInView,
   mergedRepoEntry, projectDeleteBlockersHtml, projectDeleteCountsHtml, projectFieldChecked, projectIndexRowHtml,
-  busiestProjectRuns, sortSettingsProjects, projectKeyFromSettingsHash, projectName, projectOrderFromConfigPayload,
+  busiestProjectRuns, sortSettingsProjects, projectKeyFromSettingsHash, projectName, projectOrderFromConfigPayload, projectSettingsTargetHash,
   projectSearchMatches, revealSettingsAnchor, scheduleSettingsSave, setSettingsData, setSettingsDirty,
   setSettingsPendingConfig, setSettingsRenderedHash, setSettingsReturnAnnouncement, setSettingsReturnFocusProject,
   setSettingsSaveQueued, setSettingsSaveTimer, setSettingsSaving, settingsControlNeedsDebounce, settingsData,
@@ -136,8 +141,7 @@ function projectDetailControlsHtml(p, repos, defaultAction, defaultInstructions 
         <p class="settings-hint" id="hint-proj-${esc(harness.id)}">${esc(harness.projectSettings.hint)}</p>
       </div>`).join('');
   // A count saved by hand above the menu's choices stays selectable.
-  const shipOverride = projectShipChoice(entry);
-  const toBranch = shipOverride === MERGE_TO_BRANCH;
+  const shipOverride = projectShipOverride(entry);
   const instructions = typeof entry.prBodyInstructions === 'string' && entry.prBodyInstructions.trim()
     ? entry.prBodyInstructions : defaultInstructions;
   const runsAtOnce = projectRunsAtOnce(entry);
@@ -161,14 +165,14 @@ function projectDetailControlsHtml(p, repos, defaultAction, defaultInstructions 
     <div class="settings-card"><fieldset class="settings-fieldset">
       <legend class="settings-label">Delivery</legend>
       <div class="settings-field">
-        <orc-select id="proj-ship-action" name="proj-ship-action" data-proj-ship-action label="Ship action">
+        <orc-select id="proj-ship-action" name="proj-ship-action" data-proj-ship-action data-default-ship-action="${esc(defaultAction)}" label="Ship action">
           <option value="" ${shipOverride ? '' : 'selected'}>Use the default (${esc(shipActionLabel(defaultAction))})</option>
           ${PROJECT_SHIP_ACTIONS.map(action => `<option value="${action.value}" ${shipOverride === action.value ? 'selected' : ''}>${esc(action.label)}</option>`).join('')}
         </orc-select>
       </div>
-      <p class="settings-hint">The button a finished run leads with. The menu beside it offers the other actions for one run. Merge and push also pushes the branch it merged into to origin. Yeet it does the same, then settles the run. Merge to branch merges into the branch below and keeps the last one you used. The run’s worktree is removed once it is merged or its PR is open. <a href="${SHIP_ACTION_SETTINGS_HASH}">Change the default</a></p>
+      <p class="settings-hint">The button a finished run leads with. The menu beside it offers the other actions for one run. Merge and push also pushes the branch it merged into to origin. Yeet it does the same, then settles the run. The run’s worktree is removed once it is merged or its PR is open. <a href="${SHIP_ACTION_SETTINGS_HASH}">Change the default</a></p>
       <p class="settings-hint">Agents treat this project’s code as their own unless it ships by Open PR. They merge repeated code and fix related problems as they work. With Open PR they keep to the request.</p>
-      ${projectMergeBranchFieldHtml(entry, toBranch)}
+      ${projectMergeBranchFieldHtml(entry, (shipOverride || defaultAction) !== 'pr')}
       <div class="settings-field">
         <label class="settings-label" for="proj-pr-body-instructions">Pull request description instructions</label>
         <textarea id="proj-pr-body-instructions" name="prBodyInstructions" rows="6" aria-describedby="hint-proj-pr-body"
@@ -191,6 +195,26 @@ function projectDetailControlsHtml(p, repos, defaultAction, defaultInstructions 
         </div>
         <div class="proj-suggest" data-proj-suggest="deploy" role="status" aria-live="polite" hidden></div>
         <p class="settings-hint" id="hint-proj-deploy">Once a run’s merge reaches origin, Orc runs this in the project’s own checkout, on the new main. The run shows Deploying, then Deployed or Deploy failed with its log and Retry. Leave it empty to deploy by hand.</p>
+      </div>
+      <div class="settings-subblock proj-live-deployment" data-proj-live-deployment>
+        <p class="settings-subblock-title">Live deployment</p>
+        <div class="proj-live-fields">
+          <div class="settings-field">
+            <label class="proj-live-label" for="proj-live-url">Live URL</label>
+            <input id="proj-live-url" name="liveUrl" data-proj-live-url type="url"
+                   maxlength="1000" autocomplete="off" spellcheck="false" translate="no"
+                   aria-describedby="hint-proj-live-deploy" placeholder="https://example.com"
+                   value="${esc(projectLiveUrl(entry))}">
+          </div>
+          <div class="settings-field">
+            <label class="proj-live-label" for="proj-deploy-env">GitHub environment</label>
+            <input id="proj-deploy-env" name="deployEnvironment" data-proj-deploy-env type="text"
+                   maxlength="200" autocomplete="off" spellcheck="false" translate="no"
+                   aria-describedby="hint-proj-live-deploy" placeholder="Production"
+                   value="${esc(projectDeployEnvironment(entry))}">
+          </div>
+        </div>
+        <p class="settings-hint" id="hint-proj-live-deploy">Where the run header’s live badge and Deployed card link once a merge is live. Set GitHub environment when a repository deploys more than one production app (such as a site and Storybook). Leave both empty to follow GitHub’s primary production deployment.</p>
       </div>
     </fieldset></div>
     <div class="settings-card"><fieldset class="settings-fieldset" aria-describedby="hint-proj-agent">
@@ -365,36 +389,46 @@ function wireProjectDevServer(project, markDirty) {
   loadProjectCommandSuggestions(project);
 }
 
-// The project's merge branch. With Merge to branch it reads Merge into and
-// gains the recent branches and Ask which branch every time.
-const MERGE_BRANCH_HINT = 'The branch this project’s runs start from and merge back into, and the one its PRs target. Leave it empty for the repository’s default branch. A run can pick another from its Ship menu.';
-const MERGE_INTO_HINT = 'Runs start from this branch, merge back into it and open their PRs against it. Picking another on a run’s Ship menu merges that run there. With Ask every time, the Ship button opens a branch picker on the last branch picked, and that pick becomes this branch.';
-export function projectMergeBranchFieldHtml(entry, toBranch) {
+// Merge into: where a project's merges land, beside how it ships. A set
+// branch or Ask each run shows the branch box and the recent branches. Open
+// PR has no merge to aim. Switching to it clears the merge controls while
+// leaving recent branches available if the user switches back.
+const MERGE_INTO_HINTS = {
+  '': 'Runs start from the repository’s default branch and merge back into it. A run can pick another branch from its Ship menu.',
+  fixed: 'Runs start from this branch, merge back into it and open their PRs against it. Merge and push and Yeet it push it to origin. Picking another on a run’s Ship menu merges that run there.',
+  ask: 'The Ship button opens a branch picker on the last branch picked, and that pick becomes this branch. Merge and push and Yeet it push it to origin.',
+};
+export function projectMergeBranchFieldHtml(entry, merges) {
   const branch = projectMergeBranch(entry);
   const recent = projectMergeBranchRecent(entry);
+  const into = projectMergeInto(entry);
   const chip = name => `<button type="button" class="proj-merge-chip" data-merge-branch-chip="${esc(name)}" aria-pressed="${name === branch}" translate="no">${esc(name)}</button>`;
-  return `<div class="settings-field proj-merge-branch">
-        <label class="settings-label" for="proj-merge-branch" data-merge-branch-label>${toBranch ? 'Merge into' : 'Merge branch'}</label>
-        <input id="proj-merge-branch" name="mergeBranch" data-proj-merge-branch type="text"
-               maxlength="200" autocomplete="off" spellcheck="false" translate="no"
-               aria-describedby="hint-proj-merge-branch" placeholder="The default branch"
-               value="${esc(branch)}">
-        <div class="proj-merge-more" data-merge-branch-more ${toBranch ? '' : 'hidden'}>
+  return `<div class="settings-field proj-merge-branch" data-merge-into-field ${merges ? '' : 'hidden'}>
+        <p class="settings-label" id="proj-merge-into-label" aria-hidden="true">Merge into</p>
+        <orc-segmented id="proj-merge-into" data-proj-merge-into label="Merge into" aria-describedby="hint-proj-merge-branch" value="${esc(into)}">${MERGE_INTO_CHOICES.map(choice =>
+          `<button type="button" value="${esc(choice.value)}">${esc(choice.label)}</button>`).join('')}</orc-segmented>
+        <div class="proj-merge-more" data-merge-branch-more ${into ? '' : 'hidden'}>
+          <input id="proj-merge-branch" name="mergeBranch" data-proj-merge-branch type="text"
+                 maxlength="200" autocomplete="off" spellcheck="false" translate="no" aria-label="Branch"
+                 aria-describedby="hint-proj-merge-branch" placeholder="release/next"
+                 value="${esc(branch)}">
           <div class="proj-merge-recent" role="group" aria-label="Recent branches" ${recent.length ? '' : 'hidden'}>
             <span class="proj-merge-recent-title">Recent</span>${recent.map(chip).join('')}
           </div>
-          <orc-checkbox id="proj-merge-branch-ask" name="proj-merge-branch-ask" data-proj-merge-branch-ask label="Ask which branch every time" ${projectMergeBranchMode(entry) === 'ask' ? 'checked' : ''}></orc-checkbox>
         </div>
-        <p class="settings-hint" id="hint-proj-merge-branch">${toBranch ? MERGE_INTO_HINT : MERGE_BRANCH_HINT}</p>
+        <p class="settings-hint" id="hint-proj-merge-branch">${MERGE_INTO_HINTS[into]}</p>
       </div>`;
 }
 
 function renderProjectSettingsForm(projectKey) {
-  const project = settingsData.projects.find(candidate => normPath(candidate.key || candidate.path) === normPath(projectKey));
+  const project = settingsProjectForPath(projectKey, settingsData.projects);
   const body = project
     ? projectDetailControlsHtml(project, settingsData.config.repos || {}, defaultShipAction(settingsData.config), settingsData.defaultPrBodyInstructions)
     : `<section aria-labelledby="project-settings-title"><h3 id="project-settings-title" tabindex="-1">Project not found</h3><p class="settings-note error" role="alert">This project is no longer available.</p><a class="settings-btn-inline" href="#settings/projects">Return to Settings</a></section>`;
-  $('settings-view').innerHTML = settingsSkeletonHtml(body, project ? project.key || project.path : projectKey);
+  const fromRun = settingsCameFrom?.endsWith(`/${CONTROL_KEY}`)
+    && projectSettingsTargetHash(settingsCameFrom, runs, '', settingsData.projects) === projectSettingsHash(project?.key || projectKey).slice(1);
+  const back = fromRun ? { backHref: `#${settingsCameFrom}`, backLabel: 'Back to run settings' } : null;
+  $('settings-view').innerHTML = settingsSkeletonHtml(body, projectKey, back);
   if (project) wireProjectSettingsEvents(project);
   const title = $('project-settings-title');
   title?.focus();
@@ -469,6 +503,21 @@ function syncQaChatModelOptions() {
   select.syncCustomSelect?.();
 }
 
+function settingsChoiceHtml(id, label, value, options, noteHtml) {
+  return `<div class="settings-field settings-choice">
+    <p class="settings-subblock-title" aria-hidden="true">${esc(label)}</p>
+    <orc-segmented id="set-${id}" label="${esc(label)}" aria-describedby="hint-${id}" value="${esc(value)}">
+      ${options.map(option => `<button type="button" value="${esc(option.value)}">${esc(option.label)}</button>`).join('')}
+    </orc-segmented>
+    <div class="settings-hint" id="hint-${id}">
+      <ul class="settings-choice-hints" role="list">
+        ${options.map(option => `<li><span class="sr-only">${esc(option.label)}:</span> ${esc(option.hint)}</li>`).join('')}
+      </ul>
+      <p class="settings-hint">${noteHtml}</p>
+    </div>
+  </div>`;
+}
+
 function qaChatCardHtml(ui) {
   const chosen = qaChatChoice(ui);
   return `<div class="settings-card" data-settings-anchor="qa-window">
@@ -483,24 +532,53 @@ function qaChatCardHtml(ui) {
         <orc-segmented id="set-qa-chat-effort" label="Chat effort" aria-describedby="hint-qa-chat" value="${chosen.effort}">${QA_CHAT_EFFORTS.map(([value, label]) => `<button type="button" value="${value}">${label}</button>`).join('')}</orc-segmented>
       </div>
       <p class="settings-hint" id="hint-qa-chat">The model Greg answers on when you chat in a QA window. You can pick another for one window from the chat itself.</p>
+      ${qaOpensInPlaceByDefault() ? `<orc-switch class="settings-check" id="set-qa-own-window" label="Open QA in its own window" aria-describedby="hint-qa-own-window" ${qaOwnWindow() ? 'checked' : ''}></orc-switch>
+      <p class="settings-hint" id="hint-qa-own-window">On this device QA opens in this tab, with Back to Orc at the top of its steps. Saved on this device only.</p>` : ''}
+    </fieldset>
+    <fieldset class="settings-fieldset" id="qa-recording">
+      <legend class="settings-label">Auto-QA</legend>
+      <div data-recording-fields></div>
+      <p class="settings-hint" role="status">Loading recording settings…</p>
     </fieldset>
     </div>`;
 }
 
+const RUN_ALERTS = [
+  ['attention', 'Input is needed'], ['plan', 'Plan is ready'], ['answered', 'Question answered'],
+  ['ship', 'Ready to merge'], ['finished', 'Run finished'], ['merged', 'Merged'],
+];
+
+function notificationsHtml(choices) {
+  const toggle = (key, label) => `<orc-switch class="settings-check" name="set-alert-${key}" id="set-alert-${key}"
+    data-alert="${key}" label="${esc(label)}" ${choices?.[key] === true ? 'checked' : ''}></orc-switch>`;
+  return `<fieldset class="settings-fieldset" data-settings-anchor="notifications" id="event-alerts">
+    <legend class="settings-label">Notifications</legend>
+    <p class="settings-hint">Choose when a pop-up appears in Orc. You can mute sounds separately.</p>
+    <div class="settings-alerts">${RUN_ALERTS.map(([key, label]) => toggle(key, label)).join('')}</div>
+    <div class="settings-automute">
+      ${toggle('phone', 'Also send run and vault alerts to signed-in iPhones')}
+      <p class="settings-hint">Choose which vault alerts to receive in each vault’s Automations settings.</p>
+    </div>
+  </fieldset>`;
+}
+
 function eventSoundRowsHtml(choices) {
-  return SOUND_EVENTS.map(event => {
-    const chosen = eventSound(event.id, choices);
-    const options = [[NO_SOUND, 'No sound'], ...allSounds().map(sound => [sound.id, sound.label]), [ADD_SOUND, 'Your own sound…']];
-    return `<div class="settings-event-sound">
+  return SOUND_EVENTS.map(event => eventSoundRowHtml(event, choices)).join('');
+}
+
+function eventSoundRowHtml(event, choices) {
+  const chosen = eventSound(event.id, choices);
+  const following = event.follows && !Object.hasOwn(Object(choices), event.id) ? event.follows : '';
+  const options = [[NO_SOUND, 'No sound'], ...allSounds().map(sound => [sound.id, sound.label]), [ADD_SOUND, 'Your own sound…']];
+  return `<div class="settings-event-sound">
         <div class="settings-field">
-          <orc-select id="set-sound-${event.id}" name="set-sound-${event.id}" label="${esc(event.label)}" aria-describedby="hint-sound-${event.id}">
-            ${options.map(([value, label]) => `<option value="${value}" ${chosen === value ? 'selected' : ''}>${esc(label)}${value === event.sound ? ' (default)' : ''}</option>`).join('')}
+          <orc-select id="set-sound-${event.id}" name="set-sound-${event.id}" label="${esc(event.label)}" aria-describedby="hint-sound-${event.id}"${following ? ` data-sound-following="${esc(following)}"` : ''}>
+            ${options.map(([value, label]) => `<option value="${value}" ${chosen === value ? 'selected' : ''}>${esc(label)}${value === defaultEventSound(event.id, choices) ? ' (default)' : ''}</option>`).join('')}
           </orc-select>
         </div>
         <button type="button" id="sound-play-${event.id}" class="settings-btn-inline" aria-label="Play the ${esc(event.label)} sound" ${chosen === NO_SOUND ? 'disabled' : ''}>Play</button>
         <p class="settings-hint" id="hint-sound-${event.id}">${esc(event.hint)}</p>
       </div>`;
-  }).join('');
 }
 
 function customSoundsHtml() {
@@ -587,24 +665,12 @@ export function renderSettingsForm({ focusPlugin = null } = {}) {
     <fieldset class="settings-fieldset">
       <legend class="settings-label">Composer &amp; new runs</legend>
       <div class="settings-group" data-settings-anchor="new-runs">
-        <div class="settings-field settings-started-run">
-          <span aria-hidden="true">When a run starts</span>
-          <orc-segmented id="set-started-run" label="When a run starts" aria-describedby="hint-started-run" value="${ui.startedRun === 'background' ? 'background' : 'open'}"><button type="button" value="open">Open it</button><button type="button" value="background">Open in background</button></orc-segmented>
-        </div>
-        <ul class="settings-hint settings-power-hints" id="hint-started-run">
-          <li><strong>Open it:</strong> Start takes you to the new run's Chat. ⌘Enter starts it in the background instead.</li>
-          <li><strong>Open in background:</strong> Start keeps the composer open for your next prompt and the run carries on in the sidebar. ⌘Enter opens it instead.</li>
-        </ul>
+        ${settingsChoiceHtml('started-run', 'When a run starts', startedRunOption(ui).value,
+          STARTED_RUN_OPTIONS, `<kbd>${STARTED_RUN_KEY}</kbd> uses the other option once.`)}
       </div>
       <div class="settings-subblock" data-settings-anchor="permissions">
-        <div class="settings-field settings-permission-default">
-          <span aria-hidden="true">Default permissions</span>
-          <orc-segmented id="set-permission-default" label="Default permissions" aria-describedby="hint-permission-default" value="${permissionPreference(ui.permissionDefault)}"><button type="button" value="bypass">Skip checks</button><button type="button" value="auto">Auto</button></orc-segmented>
-        </div>
-        <ul class="settings-hint settings-power-hints" id="hint-permission-default">
-          <li><strong>Skip checks:</strong> the agent runs every action without asking.</li>
-          <li><strong>Auto:</strong> the agent's own checks approve or refuse each action. Claude Code uses auto mode and Codex uses full auto. Other agents still skip checks.</li>
-        </ul>
+        ${settingsChoiceHtml('permission-default', 'Default permissions', permissionPreference(ui.permissionDefault),
+          PERMISSION_OPTIONS, 'With Auto, Claude Code uses auto mode and Codex uses full auto. Other agents still skip checks.')}
         <orc-switch class="settings-check" id="set-offer-permissions" name="set-offer-permissions" label="Offer the permissions switch" aria-describedby="hint-offer-permissions" ${offersPermissionSwitch(ui) ? 'checked' : ''}></orc-switch>
         <p class="settings-hint" id="hint-offer-permissions">Shows a switch when you start a conversation, so one run can differ from the default. Hidden, every run uses the default, as runs started from tickets always do.</p>
       </div>
@@ -615,11 +681,8 @@ export function renderSettingsForm({ focusPlugin = null } = {}) {
     <div class="settings-card" data-settings-anchor="performance">
     <fieldset class="settings-fieldset">
       <legend class="settings-label">Performance &amp; storage</legend>
-      <div class="settings-field settings-power-mode">
-        <span aria-hidden="true">${RUN_MODE_LABEL}</span>
-        <orc-segmented id="set-power-mode" label="${RUN_MODE_LABEL}" aria-describedby="hint-power-mode" value="${powerModeOf(ui)}">${POWER_MODES.map(mode => `<button type="button" value="${mode.value}">${mode.label}</button>`).join('')}</orc-segmented>
-      </div>
-      <ul class="settings-hint settings-power-hints" id="hint-power-mode">${POWER_MODES.map(mode => `<li><strong>${mode.label}:</strong> ${mode.hint}</li>`).join('')}</ul>
+      ${settingsChoiceHtml('power-mode', RUN_MODE_LABEL, powerModeOf(ui), POWER_MODES,
+        'Queue mode follows sidebar priority order and caps test and build workers.')}
       <div class="settings-queue-builds" id="queue-builds" ${powerModeOf(ui) === 'low' ? '' : 'hidden'}>
         <orc-switch class="settings-check" id="set-queue-builds" name="set-queue-builds" label="Only queue build runs" aria-describedby="hint-queue-builds" ${queueBuildsOnlyOf(ui) ? 'checked' : ''}></orc-switch>
         <p class="settings-hint" id="hint-queue-builds">Plans, questions, reviews and flashcards start straight away. Builds go one at a time, and each keeps its place until Ship.</p>
@@ -701,8 +764,8 @@ export function renderSettingsForm({ focusPlugin = null } = {}) {
       </div>
     </fieldset>
     </div>
-    <div class="settings-card" data-settings-anchor="event-sounds">
-    <fieldset class="settings-fieldset">
+    <div class="settings-card settings-event-options">
+    <fieldset class="settings-fieldset" data-settings-anchor="event-sounds">
       <legend class="settings-label">Event sounds</legend>
       <p class="settings-hint">The sound each event plays when a run reaches it. Choosing one plays it.</p>
       <div id="event-sound-rows">${eventSoundRowsHtml(ui.eventSounds)}</div>
@@ -710,6 +773,7 @@ export function renderSettingsForm({ focusPlugin = null } = {}) {
       <input type="file" id="sound-file" accept="audio/*,.mp3,.wav,.m4a,.ogg,.flac,.aif,.aiff" hidden>
       <span id="sound-test-status" class="settings-note" role="status" aria-live="polite"></span>
     </fieldset>
+    ${notificationsHtml(ui.eventAlerts)}
     </div>`, 'settings-sounds')}
     ${settingsPanelHtml('account', tab, `
     ${accountLoginsHtml(ui.showUsage !== false)}
@@ -781,7 +845,7 @@ function wireSettingsEvents() {
   projectSearch?.addEventListener('input', applyProjectSearch);
   // Staged project paths, search filters and the per-browser volume must not schedule config persistence.
   body.querySelectorAll('input, select, orc-select, orc-checkbox, orc-switch, orc-input, textarea').forEach(el => {
-    if (el.closest('.settings-volume') || el.closest('#proj-add') || el.closest('#proj-search-box') || (el.closest('#account-logins') && el.id !== 'set-show-usage') || el.closest('#link-card') || el.closest('#secrets-card') || el.closest('#file-actions-card') || el.closest('#theme-settings') || el.closest('#theme-gallery') || el.closest('#pair-custom') || el.closest('#custom-sounds') || el.closest('#settings-panel-instructions') || el.closest('#settings-panel-orchestrate') || el.id === 'sound-file') return;
+    if (el.closest('.settings-volume') || el.closest('#proj-add') || el.closest('#proj-search-box') || (el.closest('#account-logins') && el.id !== 'set-show-usage') || el.closest('#link-card') || el.closest('#secrets-card') || el.closest('#file-actions-card') || el.closest('#theme-settings') || el.closest('#theme-gallery') || el.closest('#pair-custom') || el.closest('#event-sound-rows') || el.closest('#custom-sounds') || el.closest('#settings-panel-instructions') || el.closest('#settings-panel-orchestrate') || el.id === 'sound-file') return;
     // A switch with no name acts at once, as Tailscale's and a plugin's do.
     if (el.matches('orc-switch:not([name])')) return;
     el.addEventListener(settingsControlNeedsDebounce(el) ? 'input' : 'change', markDirty);
@@ -808,11 +872,13 @@ function wireSettingsEvents() {
     showQueueBuildsSwitch(powerModeControl.value);
     markDirty(event);
   });
+  mountRecordingSettings($('qa-recording'));
   mountFastModeSettings(settingsData);
   $('set-permission-default')?.addEventListener('change', markDirty);
   $('set-started-run')?.addEventListener('change', markDirty);
   $('set-cost-currency')?.addEventListener('change', markDirty);
   $('set-qa-chat-effort')?.addEventListener('change', markDirty);
+  $('set-qa-own-window')?.addEventListener('change', event => setQaOwnWindow(event.target.checked));
 
   const addBtn = $('proj-add-btn');
   const addInput = $('proj-add-path');
@@ -938,12 +1004,19 @@ function wireSettingsEvents() {
     soundStatus.textContent = message;
   };
   // Adding or removing a sound redraws every row, keeping what each shows.
-  const rowValues = () => Object.fromEntries(SOUND_EVENTS.map(event => [event.id, $(`set-sound-${event.id}`)?.value]));
+  const soundRowValue = (id, overrides) => {
+    if (overrides && Object.hasOwn(overrides, id)) return overrides[id];
+    const control = $(`set-sound-${id}`);
+    if (!control) return undefined;
+    const follows = control.dataset?.soundFollowing;
+    return follows ? soundRowValue(follows, overrides) : control.value;
+  };
+  const rowValues = overrides => Object.fromEntries(SOUND_EVENTS.map(event => [event.id, soundRowValue(event.id, overrides)]));
   const redrawSoundRows = (choices, { save = false } = {}) => {
     settingsData.customSounds = allSounds().filter(sound => sound.custom).map(sound => ({ id: sound.id, label: sound.label, url: sound.clip }));
     $('event-sound-rows').innerHTML = eventSoundRowsHtml(choices);
     $('custom-sounds').innerHTML = customSoundsHtml();
-    wireSoundRows(true);
+    wireSoundRows();
     if (save) scheduleSettingsSave();
   };
   const fileInput = $('sound-file');
@@ -952,27 +1025,43 @@ function wireSettingsEvents() {
     addFor = eventId;
     fileInput.click();
   };
-  // `redrawn` rows were drawn after wireSettingsEvents() gave every control
-  // its save listener, so they save for themselves.
-  const wireSoundRows = redrawn => {
-    for (const event of SOUND_EVENTS) {
-      const select = $(`set-sound-${event.id}`);
-      const button = $(`sound-play-${event.id}`);
-      const preview = playTestSound(() => playChoice(select.value));
-      let shown = select.value;
-      button.onclick = preview;
-      select.addEventListener('change', () => {
-        if (select.value === ADD_SOUND) {
-          // The row goes back to its sound until a file is added for it.
-          pickSoundFile(event.id);
-          redrawSoundRows({ ...rowValues(), [event.id]: shown });
-          return;
+  const wireSoundRow = event => {
+    const select = $(`set-sound-${event.id}`);
+    const button = $(`sound-play-${event.id}`);
+    const preview = playTestSound(() => playChoice(select.value));
+    let shown = select.value;
+    button.onclick = preview;
+    select.addEventListener('change', () => {
+      if (select.value === ADD_SOUND) {
+        // The row goes back to its sound until a file is added for it.
+        pickSoundFile(event.id);
+        const values = rowValues({ [event.id]: shown });
+        redrawSoundRows(eventSoundsToSave(settingsData?.config?.ui?.eventSounds, id => values[id]));
+        return;
+      }
+      shown = select.value;
+      if (select.dataset) delete select.dataset.soundFollowing;
+      const followers = SOUND_EVENTS.filter(other => other.follows === event.id);
+      if (typeof eventSoundsToSave === 'function' && (followers.length || event.follows)) {
+        const nextChoices = eventSoundsToSave(settingsData?.config?.ui?.eventSounds, id => rowValues()[id]);
+        if (event.follows && select.dataset && !Object.hasOwn(nextChoices || {}, event.id)) {
+          select.dataset.soundFollowing = event.follows;
         }
-        shown = select.value;
-        if (redrawn) scheduleSettingsSave();
-        button.disabled = select.value === NO_SOUND;
-        if (!button.disabled) preview();
-      });
+        for (const follower of followers) {
+          const row = $(`set-sound-${follower.id}`)?.closest?.('.settings-event-sound');
+          if (!row) continue;
+          row.outerHTML = eventSoundRowHtml(follower, nextChoices);
+          wireSoundRow(follower);
+        }
+      }
+      if (typeof scheduleSettingsSave === 'function') scheduleSettingsSave();
+      button.disabled = select.value === NO_SOUND;
+      if (!button.disabled) preview();
+    });
+  };
+  const wireSoundRows = () => {
+    for (const event of SOUND_EVENTS) {
+      wireSoundRow(event);
     }
     const added = $('custom-sounds');
     if (!added) return;
@@ -989,7 +1078,7 @@ function wireSettingsEvents() {
           if (!res.ok) throw new Error(body.error || 'Couldn’t remove that sound');
           setCustomSounds(body.sounds);
           // A row that played it falls back to its event's default.
-          redrawSoundRows(rowValues(), { save: true });
+          redrawSoundRows(eventSoundsToSave(settingsData?.config?.ui?.eventSounds, id => rowValues()[id]), { save: true });
         } catch (error) {
           button.disabled = false;
           showSoundError(error.message);
@@ -998,7 +1087,7 @@ function wireSettingsEvents() {
     });
     $('sound-add').onclick = () => pickSoundFile(null);
   };
-  wireSoundRows(false);
+  wireSoundRows();
   fileInput?.addEventListener('change', async () => {
     const file = fileInput.files?.[0];
     const eventId = addFor;
@@ -1017,9 +1106,8 @@ function wireSettingsEvents() {
       if (!res.ok || !body.sound) throw new Error(body.error || 'Couldn’t add that sound');
       soundStatus.textContent = '';
       setCustomSounds(body.sounds);
-      const values = rowValues();
-      if (eventId) values[eventId] = body.sound.id;
-      redrawSoundRows(values, { save: Boolean(eventId) });
+      const values = rowValues(eventId ? { [eventId]: body.sound.id } : undefined);
+      redrawSoundRows(eventSoundsToSave(settingsData?.config?.ui?.eventSounds, id => values[id]), { save: Boolean(eventId) });
       playTestSound(() => playChoice(body.sound.id))();
     } catch (error) {
       showSoundError(error.message);
@@ -1320,28 +1408,37 @@ async function wireProjectVerification(project) {
   $('hint-proj-verify').hidden = !parts.hint;
 }
 
-// Picking Merge to branch shows its branch box; leaving it for another Ship
-// action clears the branch and keeps the recent ones. A recent chip fills the
-// box and saves.
+// Open PR hides Merge into; the switch shows the branch box for A set branch
+// and Ask each run. Going back to the default branch clears the branch and
+// keeps the recent ones. A recent chip fills the box and saves.
 function wireProjectMergeBranch(markDirty) {
   const select = document.querySelector('[data-proj-ship-action]');
+  const field = document.querySelector('[data-merge-into-field]');
+  const into = $('proj-merge-into');
   const input = $('proj-merge-branch');
-  if (!select || !input) return;
+  if (!select || !field || !into || !input) return;
   const more = document.querySelector('[data-merge-branch-more]');
-  const label = document.querySelector('[data-merge-branch-label]');
   const hint = $('hint-proj-merge-branch');
   const chips = () => Array.from(document.querySelectorAll('[data-merge-branch-chip]'));
   const syncChips = () => chips().forEach(chip =>
     chip.setAttribute('aria-pressed', String(chip.dataset.mergeBranchChip === input.value.trim())));
-  let toBranch = select.value === MERGE_TO_BRANCH;
   select.addEventListener('change', () => {
-    const now = select.value === MERGE_TO_BRANCH;
-    if (toBranch && !now) input.value = '';
-    toBranch = now;
-    if (more) more.hidden = !now;
-    if (label) label.textContent = now ? 'Merge into' : 'Merge branch';
-    if (hint) hint.textContent = now ? MERGE_INTO_HINT : MERGE_BRANCH_HINT;
+    field.hidden = (select.value || select.dataset.defaultShipAction) === 'pr';
+    if (field.hidden) {
+      into.value = '';
+      input.value = '';
+      if (more) more.hidden = true;
+      if (hint) hint.textContent = MERGE_INTO_HINTS[''];
+      syncChips();
+    }
+  });
+  into.addEventListener('change', event => {
+    const value = into.value || '';
+    if (!value) input.value = '';
+    if (more) more.hidden = !value;
+    if (hint) hint.textContent = MERGE_INTO_HINTS[value] || MERGE_INTO_HINTS[''];
     syncChips();
+    markDirty(event);
   });
   input.addEventListener('input', syncChips);
   chips().forEach(chip => chip.addEventListener('click', () => {
@@ -1400,6 +1497,12 @@ export function buildConfigFromForm() {
 
   cfg.ui = cfg.ui || {};
   delete cfg.ui.notifications;
+  const alerts = $('event-alerts');
+  if (alerts) {
+    const enabled = [...alerts.querySelectorAll('[data-alert]')].filter(control => control.checked);
+    if (enabled.length) cfg.ui.eventAlerts = Object.fromEntries(enabled.map(control => [control.dataset.alert, true]));
+    else delete cfg.ui.eventAlerts;
+  }
   // Only the answer that differs from the default is persisted — same rule as
   // writeProjectBoolean() applies to the project booleans.
   for (const [id, key, fallback] of [['set-sounds', 'sounds', true], ['set-offer-fast', 'offerFastMode', true], ['set-offer-permissions', 'offerPermissionSwitch', false], ['set-show-usage', 'showUsage', true], ['set-queue-builds', 'queueBuildsOnly', true], ['set-auto-update', 'autoUpdate', false], ['set-shortcut-tips', 'shortcutTips', true]]) {
@@ -1410,7 +1513,12 @@ export function buildConfigFromForm() {
   }
   // Only mounted rows prove the choices were read from this config.
   if ($('set-sound-ship')) {
-    const eventSounds = eventSoundsToSave(cfg.ui.eventSounds, id => $(`set-sound-${id}`)?.value);
+    const eventSounds = eventSoundsToSave(cfg.ui.eventSounds, id => {
+      const control = $(`set-sound-${id}`);
+      if (!control) return undefined;
+      const follows = control.dataset?.soundFollowing;
+      return follows ? $(`set-sound-${follows}`)?.value : control.value;
+    });
     if (eventSounds) cfg.ui.eventSounds = eventSounds;
     else delete cfg.ui.eventSounds;
   }
@@ -1467,7 +1575,7 @@ export function buildConfigFromForm() {
 
   const defaultShip = $('set-ship-action');
   if (defaultShip) writeDefaultShipAction(cfg, 'shipAction', defaultShip.value);
-  if ($('set-offer-other-ship-actions')) writeOfferOtherShipActions(cfg, $('set-offer-other-ship-actions').checked);
+  delete cfg.offerOtherShipActions;
   if ($('set-offer-ship-when-done')) writeOfferShipWhenDone(cfg, $('set-offer-ship-when-done').checked);
   if ($('set-pr-push-action')) writePrPushAction(cfg, $('set-pr-push-action').value);
 
@@ -1499,7 +1607,8 @@ export function buildConfigFromForm() {
     const shipActionField = row?.querySelector?.('[data-proj-ship-action]');
     if (shipActionField) {
       writeProjectShipAction(base, shipActionField.value,
-        !!row.querySelector?.('[data-proj-merge-branch-ask]')?.checked);
+        (shipActionField.value || shipActionField.dataset?.defaultShipAction) === 'pr'
+          ? '' : row.querySelector?.('[data-proj-merge-into]')?.value || '');
     }
     else if (p.added && !aliases.length && p.initialShipAction) {
       writeProjectShipAction(base, p.initialShipAction);
@@ -1522,6 +1631,10 @@ export function buildConfigFromForm() {
     }
     const deployField = row?.querySelector?.('[data-proj-deploy-command]');
     if (deployField) writeProjectDeployCommand(base, deployField.value);
+    const liveUrlField = row?.querySelector?.('[data-proj-live-url]');
+    if (liveUrlField) writeProjectLiveUrl(base, liveUrlField.value);
+    const deployEnvField = row?.querySelector?.('[data-proj-deploy-env]');
+    if (deployEnvField) writeProjectDeployEnvironment(base, deployEnvField.value);
     const mergeBranchField = row?.querySelector?.('[data-proj-merge-branch]');
     if (mergeBranchField) writeProjectMergeBranch(base, mergeBranchField.value);
     const devServerToggle = row?.querySelector?.('[data-proj-dev-server-on]');

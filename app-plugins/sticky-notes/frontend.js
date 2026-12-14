@@ -418,6 +418,39 @@ async function postJson(path, body, options = {}) {
 
 const HANDOUT_HTML = '<button type="button" class="nc-handout" title="Drag out a note, or press to add one"><svg class="nc-handout-note" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3h16a1 1 0 0 1 1 1v11l-6 6H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z" fill="var(--yellow)" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M21 15h-5a1 1 0 0 0-1 1v5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M12 7v7M8.5 10.5h7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="nc-handout-label">New sticky note</span><svg class="nc-handout-trash" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><g class="nc-handout-lid"><path d="M4 6h16" /><path d="M9 6V4.5A1.5 1.5 0 0 1 10.5 3h3A1.5 1.5 0 0 1 15 4.5V6" /></g><path d="M6 6l1 13.2A2 2 0 0 0 9 21h6a2 2 0 0 0 2-1.8L18 6" /><path d="M10 10.5v6M14 10.5v6" /></svg><span class="nc-handout-trash-label">Drop to delete</span></button>';
 
+// The link to the offline ticket page shows while this Mac cannot be reached
+// (two missed run-list polls, or a phone with no network), and while tickets
+// wait on this device: one Orc turned down or that needs pairing is only
+// visible on that page, so the way there stays open even when Orc answers.
+function bindOfflineLink(signal) {
+  let waiting = 0;
+  let generation = 0;
+  const render = () => {
+    if (!offline) return;
+    const unreachable = 'viewerDisconnected' in document.documentElement.dataset || navigator.onLine === false;
+    offline.hidden = !unreachable && !waiting;
+    offline.textContent = unreachable || !waiting ? 'Write tickets offline'
+      : `${waiting} ticket${waiting === 1 ? '' : 's'} waiting to sync`;
+  };
+  const countWaiting = async () => {
+    const mine = ++generation;
+    let count = 0;
+    try {
+      const { localTickets } = await import('/ticket-outbox.js');
+      count = (await localTickets()).filter(ticket => ticket.state === 'pending').length;
+    } catch {}
+    if (mine !== generation || signal.aborted) return;
+    waiting = count;
+    render();
+  };
+  document.addEventListener('orc-viewer-connection', render, { signal });
+  window.addEventListener('online', render, { signal });
+  window.addEventListener('offline', render, { signal });
+  window.addEventListener('orc-ticket-outbox-change', countWaiting, { signal });
+  render();
+  countWaiting();
+}
+
 function unmountStickyNotes() {
   unloading = true;
   clearTimeout(unloadResetTimer);
@@ -483,11 +516,12 @@ function mountStickyNotes({ view, add, removed, updated }, parentSignal) {
   tools.innerHTML = HANDOUT_HTML;
   handout = tools.querySelector('.nc-handout');
   // The offline composer is for a phone that cannot reach this Mac, so the way
-  // to it only shows where a phone would look (notes.css).
+  // to it only shows where a phone would look (notes.css), and only while it
+  // is needed (syncOfflineLink).
   offline = document.createElement('a');
   offline.className = 'nc-offline-link';
   offline.href = '/offline.html';
-  offline.textContent = 'Write tickets offline';
+  offline.hidden = true;
   tools.append(offline);
   board = document.createElement('section');
   board.className = 'nc-notes';
@@ -506,6 +540,7 @@ function mountStickyNotes({ view, add, removed, updated }, parentSignal) {
   bindBoard(signal);
   bindMenu(signal);
   bindHandout(handout, signal);
+  bindOfflineLink(signal);
   if (drafts.length) renderNotes();
   resizeObserver = new ResizeObserver(() => layoutNotes());
   resizeObserver.observe(board);

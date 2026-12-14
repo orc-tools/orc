@@ -39,11 +39,29 @@ export function projectSettingsTargetHash(hash, runList, composerProject, config
     path = run ? runProjectPath(run) : '';
   }
   if (!path) return 'settings';
-  const key = normPath(path).toLowerCase();
-  if (!Array.isArray(configured)) return projectSettingsHash(normPath(path)).slice(1);
-  const project = configured.find(candidate => [candidate.key, candidate.path]
-    .some(value => typeof value === 'string' && value && normPath(value).toLowerCase() === key));
-  return project ? projectSettingsHash(project.key || project.path).slice(1) : 'settings/projects';
+  return projectSettingsHref(path, configured).slice(1);
+}
+
+export function projectSettingsHref(path, configured) {
+  if (!path) return '#settings/projects';
+  if (!Array.isArray(configured)) return projectSettingsHash(normPath(path));
+  const project = settingsProjectForPath(path, configured);
+  return project ? projectSettingsHash(project.key || project.path) : '#settings/projects';
+}
+
+export function settingsProjectForPath(path, configured) {
+  const key = normPath(path);
+  const folded = key.toLowerCase();
+  let fallback;
+  for (const project of configured) {
+    for (const alias of [project.key, project.path, project.checkoutPath]) {
+      if (typeof alias !== 'string' || !alias) continue;
+      const value = normPath(alias);
+      if (value === key) return project;
+      if (value.toLowerCase() === folded) fallback ??= project;
+    }
+  }
+  return fallback;
 }
 // END TESTABLE: which Settings page ⇧⌘, opens
 
@@ -61,21 +79,31 @@ export const SHIP_ACTIONS = [
   { value: 'yeet', label: 'Yeet it (merge, push and settle)' },
   { value: 'merge', label: 'Merge to main' },
 ];
-// Merge to branch is a project's own choice, never the default: a branch
-// belongs to one repository. It saves as Merge to main plus `mergeBranchMode`
-// (merge_target.py), so everything that merges reads it as `merge`.
-export const MERGE_TO_BRANCH = 'merge-branch';
+// A project's own menu says how a run ships; where it merges is its own
+// choice below it (Merge into), so Merge reads without "to main" there.
+export const PROJECT_SHIP_ACTIONS = [
+  { value: 'pr', label: 'Open PR' },
+  { value: 'merge', label: 'Merge' },
+  { value: 'merge-and-push', label: 'Merge and push' },
+  { value: 'yeet', label: 'Yeet it (merge, push and settle)' },
+];
+// Merge into: the repository's default branch (''), one branch the project
+// sets ("fixed"), or a branch picked on each run ("ask"). A branch belongs to
+// one repository, so it is never the default for every project. It saves as
+// `mergeBranchMode` beside the Ship action (merge_target.py).
 export const MERGE_BRANCH_MODES = ['fixed', 'ask'];
-export const PROJECT_SHIP_ACTIONS = [...SHIP_ACTIONS, { value: MERGE_TO_BRANCH, label: 'Merge to branch' }];
+export const MERGE_INTO_CHOICES = [
+  { value: '', label: 'Default branch' },
+  { value: 'fixed', label: 'A set branch' },
+  { value: 'ask', label: 'Ask each run' },
+];
 export const DEFAULT_SHIP_ACTION = 'pr';
 export const knownShipAction = value => SHIP_ACTIONS.some(known => known.value === value) ? value : '';
-export const shipActionLabel = value => PROJECT_SHIP_ACTIONS.find(action => action.value === value)?.label || value;
-// Mirrors merge_target.mode: "fixed" or "ask" for a Merge to branch project.
+export const shipActionLabel = value => SHIP_ACTIONS.find(action => action.value === value)?.label || value;
+// Mirrors merge_target.mode: "fixed" or "ask" for a project that merges
+// into a branch of its own. Open PR has no merge to aim.
 export const projectMergeBranchMode = entry =>
-  entry?.shipAction === 'merge' && MERGE_BRANCH_MODES.includes(entry?.mergeBranchMode) ? entry.mergeBranchMode : '';
-// The project's own choice as its Ship action menu shows it: Merge to branch
-// for a Merge to main that names its branch mode, else projectShipOverride.
-export const projectShipChoice = entry => projectMergeBranchMode(entry) ? MERGE_TO_BRANCH : projectShipOverride(entry);
+  entry?.shipAction !== 'pr' && MERGE_BRANCH_MODES.includes(entry?.mergeBranchMode) ? entry.mergeBranchMode : '';
 export function defaultShipAction(config) {
   return knownShipAction(config?.shipAction) || DEFAULT_SHIP_ACTION;
 }
@@ -128,6 +156,10 @@ export function requestDevServerSetup(projectKey) {
 export function requestDeployCommandEdit(projectKey) {
   if (projectSpotlightHandler) projectSpotlightHandler(projectKey, 'deploy-command');
   else pendingProjectSpotlightRequest = { key: projectKey, section: 'deploy-command' };
+}
+export function requestLiveDeploymentEdit(projectKey) {
+  if (projectSpotlightHandler) projectSpotlightHandler(projectKey, 'live-deployment');
+  else pendingProjectSpotlightRequest = { key: projectKey, section: 'live-deployment' };
 }
 
 let unsavedInstructionsCheck = () => false;

@@ -27,6 +27,7 @@ export const NC_EFFORT_OPTIONS = [
   ['xhigh', 'Extra high effort'],
   ['max', 'Max effort'],
   ['ultra', 'Ultra effort'],
+  ['persistent', 'Persistent effort'],
 ];
 // An effort level's short name, such as "Extra high" for xhigh. A session can
 // report levels no launch offers.
@@ -40,6 +41,31 @@ export function runModelLabel(meta, fallback = '') {
   return [model, effortLabel(meta?.launchEffort)].filter(Boolean).join(' · ');
 }
 export const NC_DEFAULT_EFFORT = 'medium';
+
+// Codex's Persistent effort works for a day at a time unless the prompt
+// names a limit, so the composer offers one (0 is No limit, the default) and
+// the launch adds a deadline line to the prompt. Saved per model.
+export const PERSISTENT_TIME_LIMITS = [0, 1, 4, 8, 24];
+export const timeLimitApplies = state => state?.agent === 'codex' && state?.effort === 'persistent' && !state?.evals;
+export const timeLimitName = hours => (hours ? `${hours} hour${hours === 1 ? '' : 's'}` : 'No limit');
+const timeLimitKey = model => `orcNewConvTimeLimit:codex:${model || ''}`;
+export function savedTimeLimit(model, storage = browserLaunchStorage) {
+  let saved = null;
+  try { saved = Number(storage?.getItem(timeLimitKey(model))); } catch (error) {}
+  return PERSISTENT_TIME_LIMITS.includes(saved) ? saved : 0;
+}
+export function rememberTimeLimit(model, hours, storage = browserLaunchStorage) {
+  if (!PERSISTENT_TIME_LIMITS.includes(hours)) return false;
+  try { storage?.setItem(timeLimitKey(model), String(hours)); } catch (error) {}
+  return true;
+}
+// A run's recorded deadline as a clock time, such as "16:30", or '' for a run
+// launched without one.
+export function timeLimitDeadline(meta) {
+  const deadline = new Date(meta?.launchTimeLimit?.deadline || NaN);
+  return Number.isNaN(deadline.getTime()) ? ''
+    : deadline.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
 
 // Settings' "QA window": the Claude Code model and effort Greg answers on in
 // a QA window (ui/qa_chat.py), saved as `ui.qaChat`. Missing, or a value this
@@ -112,7 +138,13 @@ export function sessionModelBadge(meta, session = {}) {
     ? effort.source === 'session' ? 'Latest effort reported by this session' : 'Effort selected at launch; the session has not reported its current effort'
     : 'This session has not reported its effort level',
   speedName && `${speedName} mode selected at launch`].filter(Boolean).join('. ');
-  return { text: [modelName, effortName].filter(Boolean).join(' '), speedName, title };
+  // A time limit only binds the effort it was chosen with.
+  const deadline = effort.level === 'persistent' ? timeLimitDeadline(meta) : '';
+  return {
+    text: [[modelName, effortName].filter(Boolean).join(' '), deadline && `until ${deadline}`].filter(Boolean).join(' · '),
+    speedName,
+    title: deadline ? `${title}. Time limit: ${timeLimitName(meta.launchTimeLimit.hours)}, until ${deadline}` : title,
+  };
 }
 // The bolts after a session's model and effort; nothing at standard speed.
 export const sessionSpeedHtml = speedName => (speedName
@@ -137,7 +169,7 @@ export const permissionPreference = value => value === 'bypass' ? 'bypass' : 'au
 export const permissionDefaultSkips = () => permissionPreference(globalThis.ORC_PERMISSION_DEFAULT) === 'bypass';
 export const launchPermissionMode = (agent, skip) => skip ? 'bypass' : AUTO_PERMISSION_MODES[agent];
 // Ultra is Codex-only and depends on the model, so a proposal's setup offers up to Max.
-export const PROPOSAL_EFFORT_OPTIONS = NC_EFFORT_OPTIONS.filter(([key]) => key !== 'ultra');
+export const PROPOSAL_EFFORT_OPTIONS = NC_EFFORT_OPTIONS.filter(([key]) => key !== 'ultra' && key !== 'persistent');
 export const proposalEffortOptions = (agent, model = null) => {
   const levels = harnessEffortLevels(agent, model);
   return levels ? PROPOSAL_EFFORT_OPTIONS.filter(([key]) => levels.includes(key)) : PROPOSAL_EFFORT_OPTIONS;
@@ -147,6 +179,15 @@ export const proposalEffortFor = (agent, effort, fallback = NC_DEFAULT_EFFORT, m
   if (options.some(([key]) => key === effort)) return effort;
   return options.some(([key]) => key === fallback) ? fallback : options[0][0];
 };
+
+export function launchEffortLevels(capabilities, agent, model) {
+  const support = capabilities?.codex;
+  if (agent === 'codex' && Array.isArray(support?.persistentModels)
+      && support.persistentModels.includes(model || support.defaultModel)) {
+    return NC_EFFORT_OPTIONS.map(([key]) => key);
+  }
+  return harnessEffortLevels(agent, model);
+}
 
 export function ncSupportsUltra(capabilities, agent, model) {
   const support = capabilities?.[agent];

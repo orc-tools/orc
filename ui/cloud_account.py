@@ -1,4 +1,4 @@
-"""GitHub sign-in through the user's Worker (cloud/project-memory), and the
+"""GitHub sign-in through the user's Worker, and the
 settings that follow a GitHub account from computer to computer.
 
 A computer signs in once: the Worker sends the browser to GitHub and back to
@@ -44,7 +44,7 @@ BEGIN_WINDOW = 60
 BEGINS_PER_CLIENT = 5
 PUSH_DELAY = 3
 MAX_PENDING = 32
-TOP_KEYS = ("branch", "shipAction", "offerOtherShipActions", "offerShipWhenDone", "prPushAction")
+TOP_KEYS = ("branch", "shipAction", "offerShipWhenDone", "prPushAction")
 UI_KEYS = ("sounds", "eventSounds", "archiveSettledAssetsDays", "prPoll", "projectOrder",
            "modelPins", "planRenewalDays", "hiddenServerProjects",
            "pinnedServerProjects")

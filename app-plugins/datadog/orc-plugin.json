@@ -1,0 +1,13 @@
+{
+  "apiVersion": 3,
+  "id": "datadog",
+  "name": "Datadog",
+  "version": "1.0.0",
+  "description": "Watch Rails and Sidekiq releases for errors, match them to Orc runs and check recovery.",
+  "icon": "icon.png",
+  "pairedSwitch": false,
+  "contributes": {
+    "frontend": "frontend.js",
+    "backend": "backend.py"
+  }
+}

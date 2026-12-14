@@ -249,6 +249,8 @@
 @media (min-width: 701px) and (min-height: 501px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {
   :root[data-dino] { --sidebar-bg: var(--dino-veil); --sidebar-border-color: var(--dino-rule); }
   :root[data-dino][data-sidebar-collapsed] { --dino-rail: 44px; }
+  /* While the divider moves, the valley waits at the strip's edge, under the veil. */
+  :root[data-dino][data-sidebar-motion] { --dino-rail: 44px; }
 }
 @media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   :root[data-dino] { --dino-rail: 0px; }

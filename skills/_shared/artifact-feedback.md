@@ -59,6 +59,10 @@ concise evidence-backed reply.
 
 - **Clarification:** fold the answer into the immutable brief and continue to
   Plan only when no user-owned decision remains.
+- **Design:** For `designMode: true`, follow the batch order above and the
+  reply guidance under Planning. Use **Revise and choose** in
+  [design.md](../orc-plan/design.md) for visual rounds and the gate command
+  in place of the ordinary plan rewrite and gate below.
 - **Planning:** the notes are on a finished plan (`planning/planning.mdx`), from
   its plan page. Revise the plan in place and redo any mockup a note changes
   (re-running the five-point self-check in `ui-craft.md` on the new PNG),
@@ -67,7 +71,11 @@ concise evidence-backed reply.
   A note with `images` carries pictures the reader attached, and may have no
   words: `inspect` lists their paths under `imageFiles` by item id. Open and
   look at each one before revising, and say in the answer which picture it
-  is about when a note has several. Answer every note: say what changed, or why nothing did. Reopen no
+  is about when a note has several. Answer every note directly in one or two
+  short sentences by default. Say what changed or why nothing did. The reader
+  already sees the question and status label, so skip both. Use a compact
+  Markdown table for comparisons when it saves words. Give more detail when
+  requested or needed to explain a decision. Reopen no
   answered round, and start no work unless the batch plainly asks to build;
   then, after stopping at the gate below, follow **Build when asked** in
   `planning-session.md`. Then stop for the user again: a plan run reruns

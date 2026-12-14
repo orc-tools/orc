@@ -65,6 +65,15 @@ export function expiresIn(expiresAt, now = Date.now()) {
   const hours = Math.max(1, Math.round(left / 3600000));
   return `Expires in ${hours} hour${hours === 1 ? '' : 's'}`;
 }
+
+export function forwardsSummary(active) {
+  const list = Array.isArray(active) ? active : [];
+  if (!list.length) return '';
+  const ports = list.map(entry => entry?.publicPort || entry?.port || entry?.target).filter(Boolean);
+  const count = list.length;
+  const noun = count === 1 ? 'port' : 'ports';
+  return ports.length ? `${count} ${noun} forwarded (${ports.join(', ')})` : `${count} ${noun} forwarded`;
+}
 // END TESTABLE: tailscale setup steps
 
 function stepHtml(step, index, next) {
@@ -125,6 +134,15 @@ const SETUP_HTML = `<div class="ts-setup">
         </orc-accordion>
       </div>
     </section>
+    <section class="ts-use tailscale-channel" aria-label="Forward localhost links">
+      <orc-switch class="settings-check" data-ts-forwards-toggle label="Forward localhost links" description="Private to your tailnet · on demand" disabled></orc-switch>
+      <p class="settings-hint tailscale-switch-hint" aria-hidden="true">Private to your tailnet · on demand</p>
+      <p class="settings-note tailscale-channel-status" data-ts-note="forwards" role="status"></p>
+      <div class="ts-forward-bar" data-ts-forwards-bar hidden>
+        <p class="settings-note" data-ts-forwards-summary role="status"></p>
+        <button type="button" class="settings-btn-inline" data-ts-forwards-stop>Stop all</button>
+      </div>
+    </section>
     <section class="ts-use tailscale-channel" aria-label="Share plans by link">
       <orc-switch class="settings-check" data-ts-channel="share" label="Share plans by link" description="Public through Funnel · port 10000" disabled></orc-switch>
       <p class="settings-hint tailscale-switch-hint" aria-hidden="true" data-ts-hint="share">Public through Funnel · port 10000</p>
@@ -182,6 +200,19 @@ function mountSetup(slot) {
       slot.querySelector(`[data-ts-note="${channel}"]`).textContent = eligible ? (channelNote(state) || waiting) : '';
     }
     const phone = status?.phone || {};
+    const forwards = status?.forwards || {};
+    const forwardsEnabled = forwards.enabled !== false;
+    const activeForwards = Array.isArray(forwards.active) ? forwards.active : [];
+    const forwardsToggle = part('forwards-toggle');
+    const phoneOn = !!phone.enabled;
+    forwardsToggle.checked = phoneOn && forwardsEnabled;
+    forwardsToggle.toggleAttribute('disabled', !eligible || !phoneOn || (!forwardsEnabled && !(connected && progress.phoneReady)));
+    slot.querySelector('[data-ts-note="forwards"]').textContent = !eligible ? ''
+      : !phoneOn ? (progress.phoneReady ? 'Turn on Phone access first.' : 'Finish step 4 first.')
+      : (forwards.error || '');
+    const forwardsBar = part('forwards-bar');
+    forwardsBar.hidden = !eligible || activeForwards.length === 0;
+    part('forwards-summary').textContent = forwardsSummary(activeForwards);
     const retry = slot.querySelector('[data-ts-retry="phone"]');
     retry.hidden = !eligible || !phone.enabled || !!phone.running;
     retry.disabled = !connected;
@@ -225,6 +256,12 @@ function mountSetup(slot) {
   const run = action => perform(async () => { await post(action); });
 
   slot.addEventListener('change', event => {
+    if (event.target.closest?.('[data-ts-forwards-toggle]')) {
+      const on = !!event.detail?.checked;
+      trackUsage('tailscale.channel', 'Tailscale › Forward localhost links', { on });
+      run(on ? 'forwards-enable' : 'forwards-disable');
+      return;
+    }
     const channel = event.target.closest?.('[data-ts-channel]')?.dataset.tsChannel;
     if (!channel) return;
     const on = !!event.detail?.checked;
@@ -240,6 +277,13 @@ function mountSetup(slot) {
       perform();
     } else if (target.matches('[data-ts-retry]')) run('phone-enable');
     else if (target.matches('[data-ts-remove]')) run('phone-disable');
+    else if (target.matches('[data-ts-forwards-stop]')) {
+      trackUsage('tailscale.channel', 'Tailscale › Stop forwarded localhost ports');
+      perform(async () => {
+        await post('forwards-stop');
+        return 'Stopped forwarded localhost ports.';
+      });
+    }
     // With a custom code saved there is no code to show, so the button swaps it for a random one.
     else if (target.matches('[data-ts-pair]')) {
       perform(async () => {

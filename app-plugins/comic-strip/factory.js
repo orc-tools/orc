@@ -3,7 +3,11 @@
 // front with newsprint rolls at its door, every station is a hand-ruled comic
 // panel with a piece of the print shop and one of the orc crew on it, and the
 // paths are inked gutters with a dashed centre line. Finished jobs wait as
-// tied bundles of papers. app-plugins/README.md documents the parts.
+// tied bundles of papers. While the main agent works, the house shows it:
+// sound-effect bursts as the presses run, a magnifier over the windows as it
+// reads, a dip pen inking the masthead as it edits and a thought balloon as it
+// thinks; rolls of newsprint stack up on a pallet panel beside it.
+// app-plugins/README.md documents the parts.
 
 const PANEL = [[-35, -15], [33, -18], [36, 15], [-33, 17]];
 
@@ -108,6 +112,7 @@ export default {
       gutter: '#fffaf0', lane: '#2f7c8f',
       post: '#192632', crate: '#f4ead2', blip: '#fffaf0', page: '#fffdf6', pageEdge: '#192632',
       ruin: '#ded3ba', ruinSide: '#cdc1a6', ruinEdge: '#978b74', off: '#d6cbb2',
+      pow: '#f6c945', bang: '#d9483b', rollSide: '#e6dcc2',
     },
     dark: {
       ground: '#17232e', dot: '#22323f', seam: '#2b3d4b', shadow: 'rgba(4, 8, 12, 0.5)', ink: '#080e14',
@@ -117,6 +122,7 @@ export default {
       gutter: '#46627a', lane: '#fff2d5',
       post: '#080e14', crate: '#f1e7cf', blip: '#fff2d5', page: '#f1e7cf', pageEdge: '#080e14',
       ruin: '#1d2c38', ruinSide: '#16222c', ruinEdge: '#4c606e', off: '#22323f',
+      pow: '#f2c443', bang: '#e5574a', rollSide: '#c9bd9f',
     },
   },
 
@@ -214,6 +220,81 @@ export default {
         + `<path d="M-8 11l7 -2.7M-8 15l7 -2.7M5 8.5l7 2.7M5 12.5l7 2.7" stroke="${p.ink}" stroke-width=".9" stroke-opacity=".55"/>`,
       creature: [-6, -8], creatureScale: 1.35, lamp: [-32, -2], page: [46, 6], label: 52, rim: { rx: 43, ry: 22 },
     };
+  },
+
+  // The main agent's work at the Print House. Most of it is drawn in the
+  // house's own frame (its front spans -30..50, the masthead -3..23 at
+  // -45..-35, the lower roofs sit at -31).
+  work(kit, kind) {
+    const p = kit.palette;
+    const n = kit.n;
+    const at = (x, y, markup) => `<g transform="translate(${x} ${y})">${markup}</g>`;
+    const style = (delay, duration) => `style="animation-delay: ${delay}s${duration ? `; animation-duration: ${duration}s` : ''}"`;
+    const house = markup => `<g transform="translate(4 3) scale(1.15)">${markup}</g>`;
+    if (kind === 'run') {
+      // The presses thunder: sound-effect bursts pop off both roofs and the
+      // walls shake.
+      const burst = (r, colour, bars) => {
+        const points = Array.from({ length: 18 }, (_, index) => {
+          const a = (index / 18) * Math.PI * 2;
+          const radius = index % 2 ? r * 0.58 : r * (index % 4 ? 0.9 : 1.05);
+          return `${n(Math.cos(a) * radius)},${n(Math.sin(a) * radius * 0.82)}`;
+        }).join(' ');
+        return `<polygon points="${points}" fill="${colour}"${inked(p, 1.3)}/>`
+          + `<path d="${bars}" fill="none"${inked(p, 1.8)}/>`;
+      };
+      const shake = (x, y, delay) => at(x, y, `<path class="ff-blink" d="M0 0q3 4 0 8M3 -3q3 7 0 14" fill="none"${inked(p, 1.4)} ${style(delay, 0.5)}/>`);
+      // The big burst rattles on the right-hand roof, a smaller one pops on
+      // the left, and the wall beside them shakes.
+      return house(at(43, -47, `<g class="ff-sway" ${style(0, 0.35)}>${burst(11, p.pow, 'M-5 -1.5h7M-3.5 2.5h7')}</g>`)
+        + at(-17, -42, `<g class="ff-flick" ${style(-0.3, 1.4)}>${burst(8.5, p.bang, 'M-4 -1h7M-4 3h4')}</g>`)
+        + shake(63, -26, 0) + shake(63, -12, -0.25));
+    }
+    if (kind === 'read') {
+      // A magnifier rocking along the front windows.
+      const glass = `<path d="M5 5L11 13" fill="none"${inked(p, 4.6)}/><path d="M5 5L11 13" stroke="${p.trim}" stroke-width="2.4" stroke-linecap="round"/>`
+        + `<circle r="7.5" fill="${p.glass}" fill-opacity=".6"${inked(p, 1.8)}/>`
+        + `<circle r="7.5" fill="none" stroke="${p.sheet}" stroke-width="1.4" stroke-dasharray="0 4 9 100"/>`
+        + `<path d="M-4.5 -2a5 5 0 0 1 3.5 -3.6" stroke="${p.sheet}" stroke-width="1.6" fill="none" stroke-linecap="round"/>`;
+      return house(at(-15, -22, `<g class="ff-drift" ${style(0, 2.8)}><g class="ff-sway" ${style(-0.5, 2.2)}>${glass}</g></g>`));
+    }
+    if (kind === 'edit') {
+      // A dip pen inking the masthead, flicking blots.
+      const pen = `<path d="M0 0L-2.6 -6.4L1.4 -7.6Z" fill="${p.steel}"${inked(p, 1)}/><path d="M-.6 -5.8L0 -1.5" stroke="${p.ink}" stroke-width=".8"/>`
+        + `<path d="M-2.4 -7L5.6 -25L9.4 -23.4L1.2 -7.8Z" fill="${p.trim}"${inked(p, 1.2)}/>`
+        + `<path d="M-2.6 -6.4L1.4 -7.6L1.9 -9.6L-1.7 -8.6Z" fill="${p.ink}"/>`;
+      const blot = (x, y, r, delay) => at(x, y, `<g class="ff-flick" ${style(delay, 1.3)}><circle r="${r}" fill="${p.ink}"/><circle cx="${n(r * 1.3)}" cy="${n(-r * 0.6)}" r="${n(r * 0.4)}" fill="${p.ink}"/></g>`);
+      return house(`<g transform="translate(21 -37) rotate(30) scale(1.1)"><g class="ff-sway" ${style(0, 1)}>${pen}</g></g>`
+        + blot(31, -28, 1.9, 0) + blot(14, -28, 1.5, -0.45) + blot(41, -27, 1.3, -0.9)
+        + `<circle class="ff-glow" cx="-22" cy="-28" r="1.6" fill="${p.ink}"/><circle class="ff-glow" cx="-19.6" cy="-29" r=".7" fill="${p.ink}"/>`);
+    }
+    // Thinking: a thought balloon over the orc, its dots coming in turn.
+    const puffs = [[-73, -42, 7], [-64, -47, 8.5], [-54, -43, 7], [-59, -36, 6.5], [-70, -35, 6.5]];
+    const balloon = puffs.map(([x, y, r]) => `<circle cx="${x}" cy="${y}" r="${r}" fill="${p.sheet}"${inked(p, 3.2)}/>`).join('')
+      + puffs.map(([x, y, r]) => `<circle cx="${x}" cy="${y}" r="${r}" fill="${p.sheet}"/>`).join('');
+    const dots = [-70, -64, -58].map((x, index) => at(x, -41, `<circle class="ff-blink" r="1.6" fill="${p.ink}" ${style(n(-0.4 * (2 - index)), 1.2)}/>`)).join('');
+    const trail = [[-52, -25, 2.8, 0], [-50, -18, 1.8, -0.5]]
+      .map(([x, y, r, delay]) => at(x, y, `<circle class="ff-pulse" r="${r}" fill="${p.sheet}"${inked(p, 1.2)} ${style(delay)}/>`)).join('');
+    return trail + balloon + dots;
+  },
+
+  // A pallet panel beside the house, where rolls of fresh newsprint stack.
+  pile(kit) {
+    const p = kit.palette;
+    return {
+      svg: panel(kit, { sx: 1.36, sy: .62, side: 5, top: 'paper', shadow: false })
+        + `<path d="M-39 3H-13M15 4H38" ${inked(p, 1.3)}/><path d="M-28 6H29" stroke="${p.panelSide}" stroke-width="2.4" stroke-dasharray=".3 4"/>`
+        + `<path d="M-10 6l3-4 4 1 3-2 3 2 6-1-2 5-8-1-5 2Z" fill="${p.pow}" ${inked(p, 1)}/>`,
+      from: [24, -46], step: [11.3, 9.2],
+    };
+  },
+
+  piece(kit, failed) {
+    const p = kit.palette;
+    return `<path d="M-2-8.3L.6-10C5-11 7-4 3.9-2L.2-.7Z" fill="${p.rollSide}" ${inked(p, 1)}/>`
+      + `<circle cx="-1" cy="-4.4" r="4.25" fill="${p.sheet}" ${inked(p, 1.1)}/>`
+      + (failed ? kit.failureMark({ x: -1, y: -4.4, fill: 'bang' })
+        : `<path d="M1.5-4.5a2.5 2.5 0 1 0-2.4 2.6q2-.4 1.1-2.5l-1.5.1" fill="none" ${inked(p, 1.1)}/>`);
   },
 
   // A bundle of papers tied with string.

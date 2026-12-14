@@ -11,6 +11,7 @@ import claude_permissions
 import code_ownership
 import delegation_policy
 import harnesses
+import linear_review
 import local_review
 import orc_context
 import orchestration_launch
@@ -136,18 +137,113 @@ def no_project_context(meta, run_dir=None):
             "in, rather than picking one." % (meta.get("runId"), folder, ending))
 
 
+def _design_context(meta):
+    base = ("Design mode. Follow %s for this visual plan, including when processing notes. "
+            "Use only Orc’s bundled Impeccable references. Keep every file in the run folder."
+            % (skill_commands.SKILLS / "orc-plan/design.md"))
+    cfg = meta.get("designConfig") if isinstance(meta.get("designConfig"), dict) else None
+    variants = cfg.get("variants") if isinstance(cfg, dict) and isinstance(cfg.get("variants"), list) else []
+    if not variants:
+        return base
+    letters = "ABCDEF"
+    default_var = cfg.get("variation") or "balanced"
+    mixed = bool(cfg.get("mixedModels"))
+    lines = ["%s Configured variants (%d, default variation: %s, %s):" % (
+        base, len(variants), default_var,
+        "mixed models — orchestrate each variant on its model in parallel" if mixed else "single model — plan and draw all variants together")]
+    for idx, variant in enumerate(variants[:len(letters)]):
+        if not isinstance(variant, dict):
+            continue
+        letter = letters[idx]
+        model = variant.get("label") or variant.get("model") or variant.get("agent") or "default"
+        parts = ["%s: %s (%s/%s" % (letter, model, variant.get("agent") or "", variant.get("model") or "")]
+        if variant.get("effort"):
+            parts[-1] += ", effort=%s" % variant["effort"]
+        if variant.get("fast"):
+            parts[-1] += ", fast=%s" % ("ultrafast" if variant["fast"] == "ultrafast" else "on")
+        parts[-1] += ")"
+        parts.append("variation=%s" % (variant.get("variation") or default_var))
+        if variant.get("note"):
+            parts.append("note=%r" % variant["note"])
+        lines.append("  - " + ", ".join(parts))
+    return "\n".join(lines)
+
+
+def _plugin_turn_guidance(config_dir, meta):
+    try:
+        entries = _plugin_registry(config_dir).contributions("turnPolicy")
+    except (app_plugins.PluginError, OSError):
+        return ""
+    lines = []
+    for root, entry in entries:
+        try:
+            module = app_plugins.cached_module("orc_turn_policy_", root, entry)
+            if guidance := module.guidance(config_dir, meta):
+                lines.append(guidance)
+        except Exception:
+            continue
+    return "\n\n".join(lines)
+
+
 def turn_policy(meta, *, run_dir=None, config_dir=None):
     cfg = _config_dir(run_dir=run_dir, config_dir=config_dir)
     unplaced = no_project(meta)
+    design = (isinstance(meta, dict) and meta.get("designMode") is True
+              and meta.get("route") == "planning-session" and meta.get("phase") == "planning")
     parts = [delegation_context(meta, cfg),
+             _design_context(meta) if design else "",
              no_project_context(meta, run_dir) if unplaced else ship_when_done_context(meta, run_dir, cfg),
              "" if unplaced else code_ownership.hook_context(meta, cfg),
              power_mode.hook_context(meta.get("runId") if isinstance(meta, dict) else None, meta),
              chat_settings.hook_context(meta),
+             (f"After an authorized push that triggers a cloud build, record it from the pushed checkout with "
+              f"orc-watch-deployment --run-id {meta['runId']} --branch <pushed-branch> --commit <full-sha> "
+              "--provider <cloudflare|vercel|actions>. For a manual workflow dispatch also pass "
+              "--workflow-run <Actions run ID>. This only observes the build."
+              if run_dir and meta and SAFE_RUN_ID.fullmatch(meta.get("runId") or "")
+              and not unplaced and meta.get("route") != "orchestration-worker" else ""),
+             _plugin_turn_guidance(cfg, meta),
+             "" if unplaced else linear_review.guidance(cfg, meta),
              "" if unplaced else project_settings.deploy_command_hook_context(meta, cfg),
              project_settings.pr_push_hook_context(meta, cfg),
              local_review.round_context(meta, run_dir)]
     return "\n\n".join(part for part in parts if part) + agent_browser.hook_context(meta)
+
+
+def figma_context(meta, run_dir, text="", *, config_dir=None):
+    """The Figma plugin's line for a turn whose message or run links a Figma
+    frame, or whose run already keeps one (app-plugins/figma). Empty while
+    the plugin is off."""
+    if not run_dir or not isinstance(meta, dict) or meta.get("route") == "orchestration-worker" \
+            or meta.get("outcome") == "question":
+        return ""
+    try:
+        registry = _plugin_registry(_config_dir(run_dir=run_dir, config_dir=config_dir))
+        module = app_plugins.enabled_module(registry, "figma", "figma_design.py")
+        if module is None:
+            return ""
+        skill = Path(registry.enabled_root("figma")) / "skills" / "figma" / "SKILL.md"
+        line = module.hook_context(str(run_dir), text, str(skill) if skill.is_file() else None)
+        if line and meta.get("phase") == "build":
+            _flag_figma_links(module, run_dir, text)
+        return line
+    except Exception as exc:
+        return "[orc hook] Figma is unavailable; continue without it: " + str(exc)
+
+
+def _flag_figma_links(module, run_dir, text):
+    """A Build's linked frame is a check from the first turn that sees it, so
+    a frame the agent never read or measured reads "not finished" at Ship."""
+    import run_checks  # noqa: PLC0415
+    listed = {item.get("id") for item in run_checks.checks(str(run_dir))}
+    for link in module.run_links(str(run_dir)) + module.find_links(text):
+        check_id = module.CHECK_PREFIX + (link["slug"] or "")
+        if link["nodeId"] and check_id not in listed:
+            listed.add(check_id)
+            run_checks.report(str(run_dir), check_id, "running",
+                              label=module.check_label({"name": "%s, frame %s" % (
+                                  link["fileName"] or "Figma file", link["nodeId"])}),
+                              detail="Not read yet")
 
 
 def _startup_stores_context(meta, run_dir, *, config_dir=None):
@@ -163,7 +259,8 @@ def _startup_stores_context(meta, run_dir, *, config_dir=None):
             extra += vault_store.hook_context(cfg, runs, run_id)
     except Exception as exc:
         extra += "\n[orc hook] Vaults unavailable; continue without them: " + str(exc)
-    return extra
+    figma = figma_context(meta, run_dir, config_dir=cfg)
+    return extra + ("\n\n" + figma if figma else "")
 
 
 HEADLESS = ("This run is headless: every turn is a non-interactive process with no terminal and "
@@ -599,6 +696,9 @@ def turn_prompt(meta, text, policy=None, *, rescue_checkpoint=None, run_dir=None
         else:
             parts.append("This message invokes an Orc skill: read %s and follow it, with the "
                          "rest of the message as its arguments." % skill)
+    figma = figma_context(meta, run_dir, text, config_dir=cfg)
+    if figma:
+        parts.append(figma)
     if policy:
         parts.append(policy)
     return wrap("\n\n".join(parts), text)

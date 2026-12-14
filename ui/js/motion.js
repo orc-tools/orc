@@ -27,6 +27,20 @@ export const systemReducedMotion = () => systemReduced.matches;
 
 export const reducedMotion = () => animationsOff() || systemReducedMotion();
 
+// Hide/Show sidebar and Maximize/Restore side panel move a pane edge in one
+// quick ease-out, with no bounce, the same in either direction. The curve
+// is gentler than the shell's usual quint so the move fills its 140 ms
+// instead of landing in the first few frames.
+export const PANE_MOTION = { duration: 140, easing: 'cubic-bezier(.3, .7, .4, 1)' };
+
+// The transform that draws a box measured at `base` where `rect` is, for a
+// box gliding between two layouts (centre to centre, scaled by width).
+export function paneGlide(rect, base) {
+  const dx = rect.left + rect.width / 2 - (base.left + base.width / 2);
+  const dy = rect.top + rect.height / 2 - (base.top + base.height / 2);
+  return `translate(${dx}px, ${dy}px) scale(${base.width ? rect.width / base.width : 1})`;
+}
+
 export function onReducedMotionChange(listener, { signal } = {}) {
   systemReduced.addEventListener('change', listener, { signal });
   window.addEventListener(MOTION_CHANGED, listener, { signal });

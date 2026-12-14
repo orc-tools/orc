@@ -4,6 +4,7 @@ import json
 import os
 import tempfile
 import threading
+from datetime import datetime
 
 _LOCK = threading.Lock()
 # Another server on the same run store may write the file, so it is read again
@@ -57,7 +58,37 @@ def _key(kind, *identity):
     return kind + ":" + hashlib.sha256(data).hexdigest()[:24]
 
 
-def _actions(meta, status):
+FINISHED = ("complete", "merged", "merged-to-parent")
+RESULT = "result:"
+# Kept in a working run's marks, never shown: a result that appears after it
+# came back while Orc watched, where one already there was settled before.
+WORKING = "working"
+
+
+def working(meta, status):
+    return status in ("running", "merging", "merging-to-parent") or meta.get("sessionActivity") == "running"
+
+
+def result(meta, status):
+    """The finished run's latest result: what it came back with, keyed on the
+    user's last turn so a reply to a follow-up is a new result."""
+    if status not in FINISHED or meta.get("route") == "orchestration-worker":
+        return None
+    turn = meta.get("headlessTurn") or {}
+    return _key("result", turn.get("userTurn", turn.get("turn")))
+
+
+def _asked_after_merge(meta):
+    """The user's last turn started after the run merged: a follow-up."""
+    started = (meta.get("headlessTurn") or {}).get("userTurnAt")
+    try:
+        merged = datetime.fromisoformat(str(meta.get("mergedAt")).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return False
+    return isinstance(started, (int, float)) and started > merged
+
+
+def actions(meta, status):
     """Yield stable identities for outstanding actions and whether each is visible."""
     if status == "cancelled":
         return
@@ -81,32 +112,48 @@ def _actions(meta, status):
                    (meta.get("mergeConflict") or {}).get("detail")), idle
     elif status == "running" and not meta.get("mergeQueued"):
         turn = meta.get("headlessTurn") or {}
-        if turn.get("outcome") == "failed" and idle:
+        # A turn the user stopped by pausing the run is no surprise.
+        stopped = turn.get("outcome") == "interrupted" and (
+            meta.get("runPause") or (meta.get("focusQueue") or {}).get("paused"))
+        if turn.get("outcome") in ("failed", "interrupted", "unknown") and idle and not stopped:
             yield _key("turn", turn.get("turn"), turn["outcome"]), True
     if (meta.get("prReview") or {}).get("attention"):
         yield "pr-update", idle
     deploy = meta.get("deploy") or {}
     if status == "merged" and deploy.get("state") == "failed" and not deploy.get("dismissedAt"):
         yield _key("deploy", deploy.get("finishedAt")), idle
-    if status in ("complete", "merged", "merged-to-parent") and meta.get("manualSteps"):
+    if status in FINISHED and meta.get("manualSteps"):
         yield "manual-steps", idle
+    latest = result(meta, status)
+    if latest:
+        yield latest, idle
 
 
 def _project(row, previous, status, *, observing):
     meta = row["meta"]
     meta.pop("unread", None)
     meta.pop("unreadVersion", None)
-    actions = dict(_actions(meta, status))
+    outstanding = dict(actions(meta, status))
     # Older stores kept a single mark per run. Carry it forward only for an
     # outstanding action. A first scan of an already waiting run stays quiet.
     old = previous if isinstance(previous, dict) else {}
     new_unread = previous is not None and previous != "gate-working"
     marks = {}
-    for key, visible in actions.items():
+    busy = working(meta, status)
+    for key, visible in outstanding.items():
         unseen = new_unread or (previous is None and not visible)
+        if key.startswith(RESULT):
+            # A result counts once it came back while Orc watched: the run
+            # was working, or it is the reply to a follow-up on a run that had
+            # already finished. Merging is something you did, so a merged
+            # run's first result stays read, as does one an older Orc settled.
+            earlier = any(name.startswith(RESULT) for name in old)
+            unseen = earlier or (busy or WORKING in old if status == "complete" else _asked_after_merge(meta))
         marks[key] = old.get(key, unseen if observing else previous in ("working", "unread"))
+    if busy and observing:
+        marks[WORKING] = False
     paused = meta.get("runPause") or (meta.get("focusQueue") or {}).get("paused")
-    visible = sorted(key for key, show in actions.items() if not paused and show and marks[key])
+    visible = sorted(key for key, show in outstanding.items() if not paused and show and marks[key])
     if visible:
         meta["unread"] = True
         meta["unreadVersion"] = ",".join(visible)
@@ -116,13 +163,17 @@ def _project(row, previous, status, *, observing):
 def tracked_ids(path):
     """Run IDs currently holding unread/action state in ``path``."""
     with _LOCK:
-        return frozenset(_load(path).keys())
+        return frozenset(key for key, marks in _load(path).items()
+                         if not isinstance(marks, dict) or not marks or any(marks.values())
+                         or WORKING in marks or not any(name.startswith(RESULT) for name in marks))
 
 
-def observe(path, rows, raw_metas=None):
+def observe(path, rows, raw_metas=None, *, frozen=()):
     with _LOCK:
         held = _load(path)
-        runs = {}
+        # A frozen row keeps its read result so even a whole follow-up
+        # between scans can be compared with the last turn we saw.
+        runs = {key: marks for key, marks in held.items() if key in frozen}
         for row in rows:
             run_id = row["id"]
             meta = row["meta"]
@@ -137,13 +188,18 @@ def observe(path, rows, raw_metas=None):
                     and "unreadVersion" not in meta):
                 if status == "cancelled":
                     continue
-                if (not meta.get("pendingQuestion")
+                if (not meta.get("headlessTurn")
+                        and not meta.get("pendingQuestion")
                         and not meta.get("secretRequestIds")
                         and not meta.get("prReview")
                         and not meta.get("manualSteps")
                         and not (status == "merged" and meta.get("deploy"))):
                     continue
             marks = _project(row, previous, status, observing=True)
+            if status in FINISHED and not working(meta, status) and not any(marks.values()):
+                if meta.get("headlessTurn") and any(key.startswith(RESULT) for key in marks):
+                    runs[run_id] = marks
+                continue
             if marks or status in ("running", "awaiting-gate", "escalated") or meta.get("sessionActivity") == "running":
                 runs[run_id] = marks
         if runs != held:

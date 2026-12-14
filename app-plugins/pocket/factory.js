@@ -6,7 +6,12 @@
 // handheld, with a chip under a heat sink on it for a worker and a capacitor
 // for a subagent, kept by a sprite out of the game: the hero, a slime or a
 // ghost. The paths are the data bus, and finished jobs come home as
-// cartridges. app-plugins/README.md documents the parts.
+// cartridges. While the hero works the processor shows it: the fan spins up
+// and throws off pixels of heat for commands, a cartridge goes in the slot
+// and its data climbs the chip for reading, a soldering iron works along the
+// legs for editing and a "..." box blinks over the hero for thinking.
+// Finished work piles up as gold coins on a little board of their own.
+// app-plugins/README.md documents the parts.
 
 // A sprite from rows of letters, one pixel each, stood on its feet at 0,9.
 function sprite(rows, colours, unit = 2) {
@@ -117,6 +122,8 @@ export default {
       bookA: '#6fb6ff', bookB: '#f5f2fc', bookC: '#6fd3e8', sheet: '#ffffff', sheetShade: '#d9cffa', sheetLine: '#9d8cc8',
       busEdge: '#1d0b3c', bus: '#8a5fe0', busGap: '#2e1260', cart: '#cfcbe0', cartLabel: '#6fb6ff',
       post: '#d9cffa', crate: '#cfcbe0', blip: '#ffffff', ruin: '#2a1356', ruinEdge: '#5a3f96', off: '#2a1356',
+      heat: '#ffb36b', bit: '#6ee79a', led: '#6ee79a', spark: '#ffe66d', fume: '#cfcbe0',
+      coin: '#f2cf63', coinShade: '#b8902f', coinShine: '#fff4c2', mark: '#ff7a8a', markShade: '#b8384c',
     },
     light: {
       ground: '#ddd1f6', trace: '#cbbbee', via: '#b99548', viaHole: '#f5f2fc', shadow: 'rgba(70, 40, 150, 0.22)',
@@ -127,6 +134,8 @@ export default {
       bookA: '#1763c9', bookB: '#ffffff', bookC: '#3fc4d6', sheet: '#ffffff', sheetShade: '#e4dbf8', sheetLine: '#6f6090',
       busEdge: '#c9b9ee', bus: '#7c5bd6', busGap: '#ddd1f6', cart: '#fdfcff', cartLabel: '#1763c9',
       post: '#33264f', crate: '#fdfcff', blip: '#6a3fc0', ruin: '#d3c6f1', ruinEdge: '#9d8cc8', off: '#d3c6f1',
+      heat: '#e0702a', bit: '#197a3c', led: '#2fbf6a', spark: '#e0a400', fume: '#f5f2fc',
+      coin: '#e8bf4a', coinShade: '#a17f2c', coinShine: '#fff6d0', mark: '#c8283c', markShade: '#8a1828',
     },
   },
 
@@ -216,6 +225,76 @@ export default {
         + `<path d="M-8 11l7 -2.7M-8 15l7 -2.7M5 8.5l7 2.7M5 12.5l7 2.7" stroke="${p.sheetLine}" stroke-width="1"/>`,
       creature: [-6, -8], creatureScale: 1.35, lamp: [-31, -2], page: [46, 6], label: 50, rim: { rx: 46, ry: 22 },
     };
+  },
+
+  // The hero's work at the processor, whose fan turns at 12,-13 under the
+  // lid, with the cartridge slot below it and the gold legs along the front.
+  work(kit, kind) {
+    const p = kit.palette;
+    const at = (x, y, markup) => `<g transform="translate(${x} ${y})">${markup}</g>`;
+    const delay = (seconds, more = '') => `style="animation-delay: ${seconds}s${more}"`;
+    if (kind === 'run') {
+      // The fan at full speed, seen tipped back like the lid, and pixels of
+      // heat thrown off it.
+      const blades = [0, 60, 120].map(turn => `<ellipse rx="19" ry="4.6" transform="rotate(${turn})" fill="${p.sink}"/>`).join('');
+      return `<ellipse cx="12" cy="-13" rx="23" ry="12.5" fill="${p.slot}"/>`
+        + `<g transform="translate(12 -13) scale(1 .54)"><g class="ff-spin" style="animation-duration: .8s">${blades}</g></g>`
+        + `<ellipse cx="12" cy="-13" rx="4.6" ry="2.6" fill="${p.sinkShade}"/>`
+        + [[0, -24, 6, 0], [13, -28, 5, -0.52], [25, -23, 6, -1.04], [7, -31, 4.4, -1.56], [19, -30, 4.4, -2.08]]
+          .map(([x, y, size, d]) => at(x, y, `<rect class="ff-puff" x="${-size / 2}" y="${-size / 2}" width="${size}" height="${size}" fill="${p.heat}" ${delay(d)}/>`)).join('');
+    }
+    if (kind === 'read') {
+      // A cartridge pushed into the slot, its light blinking, and its data
+      // climbing the chip a pixel at a time.
+      const cart = `<rect x="0" y="13" width="26" height="12" rx="1.2" fill="${p.cart}"/><rect x="3" y="15" width="20" height="6.4" rx="1" fill="${p.cartLabel}"/>`
+        + `<rect x="0" y="22.6" width="26" height="2.4" fill="${p.sinkShade}"/>`
+        + `<rect class="ff-blink" x="20.4" y="16" width="1.8" height="1.8" fill="${p.led}"/>`;
+      const bits = [[4, 0], [9, -0.8], [14, -1.6], [19, -0.4], [24, -1.2], [-2, -2], [30, -2.1]]
+        .map(([x, d]) => at(x, 9, `<rect class="ff-rise" x="-1.7" y="-1.7" width="3.4" height="3.4" fill="${p.bit}" ${delay(d)}/>`)).join('');
+      return cart + bits;
+    }
+    if (kind === 'edit') {
+      // A soldering iron working along the front legs, sparks and a wisp of
+      // flux off its tip.
+      const iron = `<path d="M0 0L11 -16" stroke="${p.sink}" stroke-width="2.2" stroke-linecap="round"/>`
+        + `<path d="M11 -16L19 -29" stroke="${p.heroCap}" stroke-width="5.4" stroke-linecap="round"/>`
+        + `<path d="M19 -29C22 -33 27 -31 30 -35" stroke="${p.pixelDark}" stroke-width="1.2" fill="none" stroke-linecap="round"/>`
+        + `<circle r="1.6" fill="${p.gold}"/>`;
+      const spark = '<path d="M0 -3.4L0.9 -0.9L3.4 0L0.9 0.9L0 3.4L-0.9 0.9L-3.4 0L-0.9 -0.9Z"';
+      return at(10, 23, `<g class="ff-drift" style="animation-duration: 1.6s">${iron}</g>`)
+        + [[8, 20, 0], [15, 18, -0.35], [11, 15, -0.7]].map(([x, y, d]) => at(x, y, `${spark} class="ff-flick" fill="${p.spark}" ${delay(d)}/>`)).join('')
+        + at(12, 14, `<circle class="ff-puff" r="2.4" fill="${p.fume}" opacity=".7" ${delay(-0.5, '; animation-duration: 2s')}/>`);
+    }
+    // A box like the game's own over the hero's head, its "..." blinking.
+    const box = (pad, colour) => `<rect x="${-14 - pad}" y="${-7 + 2 - pad}" width="${28 + pad * 2}" height="${10 + pad * 2}" fill="${colour}"/>`
+      + `<rect x="${-12 - pad}" y="${-7 - pad}" width="${24 + pad * 2}" height="${14 + pad * 2}" fill="${colour}"/>`;
+    return at(-56, -32, box(1.6, p.pixelDark) + box(0, p.sheet)
+      + [-6, 0, 6].map((x, index) => `<rect class="ff-blink" x="${x - 1.6}" y="-1.6" width="3.2" height="3.2" fill="${p.pixelDark}" ${delay(-0.6 + index * 0.3)}/>`).join(''))
+      + `<rect x="-61" y="-21" width="3.4" height="3.4" fill="${p.sheet}" stroke="${p.pixelDark}" stroke-width="1"/>`
+      + `<rect x="-63.6" y="-16" width="2.2" height="2.2" fill="${p.sheet}" stroke="${p.pixelDark}" stroke-width=".8"/>`;
+  },
+
+  // A little board of its own, its silkscreen marking out where the coins
+  // go.
+  pile(kit) {
+    const p = kit.palette;
+    return {
+      svg: board(kit, { half: 28, end: 20, ry: 12, side: 5, top: p.mask, wall: p.maskSide })
+        + `<path d="M-28 -9.6H28A14 9.6 0 0 1 28 9.6H-28A14 9.6 0 0 1 -28 -9.6Z" fill="none" stroke="${p.silk}" stroke-dasharray="2 4" opacity=".55"/>`
+        + `<path d="M-39 3h9l4 4h8M39 3h-9l-4 4h-8" stroke="${p.silk}" stroke-width="1.2" fill="none"/>`
+        + `<path d="M-13 6H13" stroke="${p.gold}" stroke-width="4" stroke-dasharray="2 3" stroke-linecap="butt"/>`,
+      from: [12, -16], step: [11.2, 10],
+    };
+  },
+
+  piece(kit, failed) {
+    const p = kit.palette;
+    const [face, shade] = failed ? [p.mark, p.markShade] : [p.coin, p.coinShade];
+    return `<path d="M-3-10h6v1.7h2v6.6H3V0h-6v-1.7h-2v-6.6h2Z" fill="${shade}" stroke="${p.pixelDark}" stroke-width=".8"/>`
+      + `<path d="M-3-9.5h5v1.6h1.3v5.6H2v1.2h-5v-1.2h-1.4v-5.6H-3Z" fill="${face}"/>`
+      + (failed ? kit.failureMark({ x: -.5, fill: null })
+        : `<path d="M-3.5-5v-2.8H-2v-1.1H1" fill="none" stroke="${p.coinShine}" stroke-width="1.35" stroke-linecap="square"/>`
+          + `<path d="M-1-7H.5v4" stroke="${shade}" stroke-width="1.65" fill="none"/>`);
   },
 
   // A cartridge, its label up and its contacts down.

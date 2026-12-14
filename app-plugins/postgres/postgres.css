@@ -44,7 +44,8 @@
   color: var(--text); font: inherit; font-size: 14px;
 }
 .pg-field.pg-mono { font-size: 12.5px; }
-select.pg-field { height: 34px; }
+.pg-label orc-select { min-width: 0; }
+.pg-label orc-select::part(trigger) { min-height: 34px; }
 .pg-field::placeholder { color: var(--placeholder); }
 .pg-field:focus-visible { outline: 2px solid var(--focus, var(--accent)); outline-offset: -1px; }
 .pg-lead, .pg-hint, .pg-count, .pg-meta { color: var(--muted-strong); }

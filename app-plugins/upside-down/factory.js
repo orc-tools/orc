@@ -8,7 +8,12 @@
 // paths are bike trails, and a finished job comes home as a cardboard box on
 // the back of a bike. By day it is autumn, leaves on the dry grass; by night
 // it is the same street gone dark, the tree bare, vines over the house and
-// spores in the air. app-plugins/README.md documents the parts.
+// spores in the air. While the kid works the house shows it: the mast and
+// the walkie-talkie send out calls for commands, a string of lights runs
+// along the eaves for reading, a hammer boards up a window for editing and
+// a twenty-sided die turns over the kid's head for thinking. Finished work
+// piles up as pumpkins on a lot of its own. app-plugins/README.md documents
+// the parts.
 
 const line = (colour, width = 1.3) => `stroke="${colour}" stroke-width="${width}" stroke-linecap="round" stroke-linejoin="round" fill="none"`;
 
@@ -102,6 +107,8 @@ export default {
       crown: '#a98a5e', crownShade: '#8c6f48', trunk: '#5e4630', box: '#c9a36a', boxTape: '#8a6a3a', bike: '#3a2a20',
       bookA: '#9a5a48', bookB: '#23587f', bookC: '#c9a36a', sheet: '#fffaf0', sheetShade: '#eadfc4', sheetLine: '#74624c',
       page: '#fffaf0', pageEdge: '#74624c', post: '#3a2a20', crate: '#c9a36a', blip: '#23587f', ruin: '#ddd3b3', ruinEdge: '#a3956f', off: '#ddd3b3',
+      wave: '#23587f', spark: '#c9822f', die: '#b3202a', dieEdge: '#f6d8c8', glow: '#ffe9b8',
+      pumpkin: '#e08a2e', pumpkinRib: '#b5651f', stem: '#5a6b2e', mark: '#b3202a',
     },
     dark: {
       ground: '#0a101c', leafA: '#141c2c', leafB: '#141c2c', leafC: '#141c2c', spore: '#cfdcf5', vine: '#03060c', shadow: 'rgba(0, 0, 0, 0.45)',
@@ -114,6 +121,8 @@ export default {
       crown: '#05080f', crownShade: '#05080f', trunk: '#05080f', box: '#b89a6a', boxTape: '#7a6240', bike: '#93a8cc',
       bookA: '#8c5a6a', bookB: '#5a8fc0', bookC: '#b89a6a', sheet: '#f4f6fb', sheetShade: '#c3ccdc', sheetLine: '#7b88a3',
       page: '#f4f6fb', pageEdge: '#6fc3e0', post: '#93a8cc', crate: '#b89a6a', blip: '#6fc3e0', ruin: '#111a28', ruinEdge: '#34425c', off: '#111a28',
+      wave: '#6fc3e0', spark: '#fff3d2', die: '#d8444e', dieEdge: '#ffd6d6', glow: '#fff3d2',
+      pumpkin: '#c07434', pumpkinRib: '#8a4f26', stem: '#4d5a36', mark: '#ff6b6b',
     },
   },
 
@@ -222,6 +231,72 @@ export default {
         + `<path d="M-8 11l7 -2.7M-8 15l7 -2.7M5 8.5l7 2.7M5 12.5l7 2.7" stroke="${p.sheetLine}" stroke-width="1"/>`,
       creature: [-6, -8], creatureScale: 1.35, lamp: [-31, -2], page: [46, 6], label: 50, rim: { rx: 44, ry: 22 },
     };
+  },
+
+  // The kid's work at the house: the mast stands at 66, the right upstairs
+  // window at 21,-22 and the eaves along y -29; the kid stands at -56,18.
+  work(kit, kind) {
+    const p = kit.palette;
+    const at = (x, y, markup) => `<g transform="translate(${x} ${y})">${markup}</g>`;
+    const delay = (seconds, more = '') => `style="animation-delay: ${seconds}s${more}"`;
+    // A pair of arcs either side of a middle, `r` out.
+    const arcs = r => `M${kit.n(-r * 0.6)} ${kit.n(-r * 0.8)}A${r} ${r} 0 0 0 ${kit.n(-r * 0.6)} ${kit.n(r * 0.8)}M${kit.n(r * 0.6)} ${kit.n(-r * 0.8)}A${r} ${r} 0 0 1 ${kit.n(r * 0.6)} ${kit.n(r * 0.8)}`;
+    if (kind === 'run') {
+      // Calls going out from the mast, and the walkie-talkie answering.
+      return at(66, -48, [[5, -0.4], [9, -0.2], [13, 0]]
+        .map(([r, d]) => `<path class="ff-flick" d="${arcs(r)}" ${line(p.wave, 1.6)} ${delay(d)}/>`).join(''))
+        + at(-42, 4, [[3.4, -0.3], [6, 0]].map(([r, d]) => `<path class="ff-flick" d="${arcs(r)}" ${line(p.wave, 1.3)} ${delay(d, '; animation-duration: .9s')}/>`).join(''));
+    }
+    if (kind === 'read') {
+      // A string of lights along the eaves, a message running down it.
+      const xs = [-32, -23, -14, -5, 4, 13, 22, 31, 40];
+      // The string is pinned under the eaves between bulbs and sags to each.
+      const y = () => -25;
+      const keys = ['bulbA', 'bulbB', 'bulbC'];
+      return `<path d="M-36.5 -28.4${xs.map(x => `Q${x} -21.8 ${x + 4.5} -28.4`).join('')}" ${line(p.vine, 0.9)}/>`
+        + xs.map((x, index) => `<circle cx="${x}" cy="${y(x)}" r="1.9" fill="${p[keys[index % 3]]}" opacity=".55"/>`
+          + at(x, y(x), `<circle class="ff-flick" r="4" fill="${p[keys[index % 3]]}" opacity=".5" ${delay(kit.n(-1.1 + index * 0.12))}/>`)).join('');
+    }
+    if (kind === 'edit') {
+      // Boarding up the upstairs window: planks across it, a hammer at them
+      // and sparks off the nails.
+      const hammer = `<path d="M0 0V-13" ${line(p.bus, 2.4)}/><rect x="-5" y="-16.5" width="10" height="4.4" rx="1" fill="${p.tyre}"/><rect x="-5" y="-16.5" width="3" height="4.4" rx="1" fill="${p.steel}"/>`;
+      const spark = '<path d="M0 -3L0.8 -0.8L3 0L0.8 0.8L0 3L-0.8 0.8L-3 0L-0.8 -0.8Z"';
+      return `<path d="M19 -21.4L32 -15.4M19 -15.4L32 -21.4" ${line(p.woodDark, 2.6)}/>`
+        + at(35, -4, `<g class="ff-sway" style="animation-duration: .7s">${hammer}</g>`)
+        + [[31, -22, 0], [20, -14, -0.35], [27, -26, -0.7]].map(([x, y, d]) => at(x, y, `${spark} class="ff-flick" fill="${p.spark}" ${delay(d)}/>`)).join('');
+    }
+    // A twenty-sided die turning over the kid's head while they think.
+    const corner = turn => [kit.n(7 * Math.cos((turn - 90) * Math.PI / 180)), kit.n(7 * Math.sin((turn - 90) * Math.PI / 180))];
+    const hex = [0, 60, 120, 180, 240, 300].map(corner);
+    const face = [[0, -4], [3.5, 2.2], [-3.5, 2.2]];
+    const die = `<polygon points="${hex.map(c => c.join(',')).join(' ')}" fill="${p.die}" stroke="${p.dieEdge}" stroke-width=".9" stroke-linejoin="round"/>`
+      + `<polygon points="${face.map(c => c.join(',')).join(' ')}" fill="none" stroke="${p.dieEdge}" stroke-width=".9" stroke-linejoin="round"/>`
+      + `<path d="M0 -4L${hex[0].join(' ')}M3.5 2.2L${hex[2].join(' ')}M-3.5 2.2L${hex[4].join(' ')}M0 -4L${hex[1].join(' ')}M0 -4L${hex[5].join(' ')}M3.5 2.2L${hex[3].join(' ')}M-3.5 2.2L${hex[3].join(' ')}" stroke="${p.dieEdge}" stroke-width=".7" opacity=".8"/>`;
+    return at(-54, -17, `<circle class="ff-pulse" r="10" fill="${p.glow}" opacity=".3" style="animation-duration: 2.4s"/>`)
+      + at(-54, -17, `<g class="ff-spin" style="animation-duration: 4.5s">${die}</g>`)
+      + `<circle cx="-47" cy="-4" r="1.2" fill="${p.glow}"/><circle cx="-49.6" cy="-7.4" r="1.6" fill="${p.glow}"/>`;
+  },
+
+  // A lot of its own across the road, with straw down for the pumpkins.
+  pile(kit) {
+    const p = kit.palette;
+    return {
+      svg: lot(kit, { front: 48, back: 40, ry: 10, side: 5, top: p.lot, wall: p.kerb })
+        + tuft(p, -40, 8) + tuft(p, 42, 8)
+        + `<path d="M-30 6l6-1M-12 7l7 1M10 7l6-2M26 8l7-2M-20-8l6 1M18-9l6-1" ${line(p.lotMark, 1.1)}/>`
+        + vine(p, 'M-46 3Q-23 10-19 5C-16 1-25 1-23 5M45 2Q27 9 25 5C22 0 32 0 30 5'),
+      from: [4, -2], step: [11.35, 9.6],
+    };
+  },
+
+  piece(kit, failed) {
+    const p = kit.palette;
+    return `<path d="M0-7.8q-1-2.6 1.5-3" ${line(p.stem, 1.7)}/>`
+      + `<path d="M0-8Q5.2-10 5.2-4.6Q5.2.5 0-.5Q-5.2.5-5.2-4.6Q-5.2-10 0-8Z" fill="${p.pumpkin}" stroke="${p.woodDark}" stroke-width=".85"/>`
+      + (failed ? kit.failureMark({ y: -4.35 })
+        : `<ellipse cy="-4.3" rx="2.45" ry="3.95" fill="none" stroke="${p.pumpkinRib}" stroke-width="1.15"/>`
+          + `<path d="M-1-6.6l-.4 1.8" stroke="${p.window}" stroke-width=".85"/>`);
   },
 
   // A cardboard box on the back of a bike.

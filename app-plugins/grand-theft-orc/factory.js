@@ -5,7 +5,11 @@
 // workers get a service garage and subagents a roadside booth (a phone box,
 // an ice machine, a snack stand), each with an orc in shades. The paths are
 // driveways, and a finished job waits as a coral coupe ready to drive it to
-// the front desk. app-plugins/README.md documents the parts.
+// the front desk. While the main agent works, the motel shows it: the office
+// arrow's bulbs chase for commands, searchlights sweep for reading, a spray
+// can resprays the wing for edits and a record turns on the roof for thought.
+// Bundles of the take stack up on a loading apron beside it.
+// app-plugins/README.md documents the parts.
 
 // The apron's corners, going round from the left.
 const APRON = [[-34, -8], [-24, -18], [24, -18], [34, -8], [34, 8], [24, 18], [-24, 18], [-34, 8]];
@@ -93,6 +97,8 @@ export default {
       orc: '#7fba62', shades: '#2a2230', hair: '#2a2230', dot: '#fff3d6', straw: '#f0dca8', lilac: '#a78bd0', tee: '#fff9ee',
       asphalt: '#8f8596', roadEdge: '#faf1e2', lane: '#fff7e4',
       post: '#3c343e', crate: '#ef7f66', blip: '#fff9ee', seal: '#ef866c', ruin: '#e6d7c2', ruinSide: '#d3c4af', ruinEdge: '#a8998a', off: '#e0d2be',
+
+      bulb: '#fff3b8', beam: '#f2bf45', cash: '#86c47e', cashShade: '#5b9a5a', cashTop: '#b4e0a6', band: '#fff3d6', bandFail: '#e0453c',
     },
     dark: {
       ground: '#231c30', mark: '#34293f', shade: '#1b1526', puddleA: 'rgba(255, 111, 176, 0.13)', puddleB: 'rgba(121, 222, 216, 0.11)', shadow: 'rgba(0, 0, 0, 0.42)',
@@ -102,6 +108,8 @@ export default {
       orc: '#7fba62', shades: '#150f1d', hair: '#150f1d', dot: '#fff3d6', straw: '#f0dca8', lilac: '#b79ad6', tee: '#f1e8f4',
       asphalt: '#120d19', roadEdge: '#4a3d5c', lane: '#d7a8c8',
       post: '#c9b8d6', crate: '#ff8a70', blip: '#ffe9d0', seal: '#ff7fa6', ruin: '#2b2438', ruinSide: '#1d1727', ruinEdge: '#5d5063', off: '#2b2438',
+
+      bulb: '#fff6c8', beam: '#fff0b8', cash: '#7fcf8f', cashShade: '#4f9a63', cashTop: '#a6e6b0', band: '#fff3d6', bandFail: '#ff4f5e',
     },
   },
 
@@ -191,6 +199,75 @@ export default {
       front: kit.openBook(),
       creature: [-5, -8], creatureScale: 1.35, lamp: [-24, 12], page: [44, 6], label: 52, rim: { rx: 43, ry: 22 },
     };
+  },
+
+  // The main agent's work at the motel, drawn in the motel's own frame: the
+  // fin tower stands at 0..12 up to -54, the bay's roof at -32 and the wing
+  // runs 12..70 under its cornice at -28.
+  work(kit, kind) {
+    const p = kit.palette;
+    const n = kit.n;
+    const at = (x, y, markup) => `<g transform="translate(${x} ${y})">${markup}</g>`;
+    const style = (delay, duration) => `style="animation-delay: ${delay}s${duration ? `; animation-duration: ${duration}s` : ''}"`;
+    const motel = markup => `<g transform="translate(-4 4) scale(1.15)">${markup}</g>`;
+    if (kind === 'run') {
+      // The office arrow lights up on its post, its bulbs chasing to the tip.
+      const bulbs = [[44, -48.5], [39, -48.5], [34, -48.5], [29, -48.5], [24.6, -51], [19.6, -46], [16.4, -43], [19.6, -40], [24.6, -35], [29, -37.5], [34, -37.5], [39, -37.5], [44, -37.5]];
+      const order = [0, 1, 2, 3, 4, 5, 6, 5, 4, 3, 2, 1, 0];
+      return motel(`<path d="M37 -37v9" stroke="${p.interior}" stroke-width="2"/>`
+        + `<polygon points="47,-46 26,-46 26,-52 15,-43 26,-34 26,-40 47,-40" fill="${p.coral}" stroke="${p.coralDeep}" stroke-width="1.6" stroke-linejoin="round"/>`
+        + bulbs.map(([x, y], index) => at(x, y, `<circle class="ff-blink" r="1.2" fill="${p.bulb}" ${style(n(-0.12 * (6 - order[index])), 0.84)}/>`)).join(''));
+    }
+    if (kind === 'read') {
+      // Two searchlights on the wing's roof, sweeping the sky.
+      const beam = (x, delay, duration) => at(x, -29, `<g class="ff-sway" ${style(delay, duration)}><polygon points="0,0 -6.5,-29 6.5,-29" fill="${p.beam}" opacity=".55"/>`
+        + `<ellipse cy="-29" rx="6.5" ry="1.7" fill="${p.beam}" opacity=".75"/></g>`);
+      const lamp = x => `<rect x="${x - 3}" y="-31.5" width="6" height="4" rx="1" fill="${p.interior}"/><ellipse cx="${x}" cy="-31.5" rx="3" ry="1.2" fill="${p.beam}"/>`;
+      return motel(beam(50, 0, 2.6) + beam(63, -1.3, 2.2) + lamp(50) + lamp(63));
+    }
+    if (kind === 'edit') {
+      // A spray can rattling at the wing, respraying its stripe.
+      const can = `<rect x="-3.2" y="-13" width="6.4" height="13" rx="1.6" fill="${p.aqua}"/>`
+        + `<rect x="-3.2" y="-9" width="6.4" height="4" fill="${p.coral}"/>`
+        + `<rect x="-2.2" y="-16" width="4.4" height="3.4" rx="1" fill="${p.wall}"/>`
+        + `<rect x="-4" y="-17.2" width="3" height="1.8" rx=".6" fill="${p.interior}"/>`
+        + `<path d="M-1.6 -12v11" stroke="#fff" stroke-opacity=".5" stroke-width="1.1" stroke-linecap="round"/>`;
+      const mist = [[60, -19, 1.8, 0], [54, -16, 2.3, -0.3], [48, -13, 2.8, -0.6], [55, -11.5, 1.6, -0.45]]
+        .map(([x, y, r, delay]) => at(x, y, `<circle class="ff-flick" r="${r}" fill="${p.coral}" ${style(delay, 0.9)}/>`)).join('');
+      return motel(`<rect class="ff-glow" x="34" y="-10" width="28" height="4" rx="1" fill="${p.coral}"/>`
+        + mist + `<g transform="translate(68 -1) scale(1.25)"><g class="ff-sway" ${style(0, 0.45)}>${can}</g></g>`);
+    }
+    // Thinking: a record turning on the bay's roof, notes drifting up.
+    const grooves = [6.4, 4.8].map(r => `<circle r="${r}" fill="none" stroke="${p.wallShade}" stroke-width=".6"/>`).join('');
+    const record = `<circle r="8" fill="${p.interior}"/>${grooves}`
+      + `<path d="M-5.6 -5.6a8 8 0 0 1 7.8 -2.3" stroke="#fff" stroke-opacity=".45" stroke-width="1.2" fill="none" stroke-linecap="round"/>`
+      + `<circle r="2.8" fill="${p.coral}"/><circle cx="1.2" cy="-1.2" r=".7" fill="${p.wall}"/><circle r=".6" fill="${p.interior}"/>`;
+    const note = (x, y, colour, delay) => at(x, y, `<g class="ff-rise" ${style(delay, 3)}><ellipse cx="-1" rx="2" ry="1.5" fill="${colour}"/>`
+      + `<path d="M.8 0v-7l3 1.6" stroke="${colour}" stroke-width="1.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></g>`);
+    return motel(`<path d="M-24 -34v-2" stroke="${p.interior}" stroke-width="2.4"/><rect x="-29" y="-34" width="10" height="2.4" rx="1" fill="${p.aquaDeep}"/>`
+      + at(-24, -44, `<g class="ff-spin" ${style(0, 2.4)}>${record}</g>`)
+      + note(-12, -42, p.lilac, 0) + note(-35, -44, p.aquaDeep, -1.5));
+  },
+
+  // A loading apron beside the motel, where the take stacks up in bundles.
+  pile(kit) {
+    const p = kit.palette;
+    return {
+      svg: kit.shadow(51, 8, 10) + apron(kit, { sx: 1.45, sy: .65, side: 5, top: 'plaza', shadow: false })
+        + `<path d="M-44 4H-21L-18 7H18L21 4H44" stroke="${p.kerb}" stroke-width="1.5" fill="none"/>`
+        + `<path d="M-33 9h12m42 0h12" stroke="${p.courtLine}" stroke-width="2" stroke-dasharray="2 3"/>`,
+      from: [3, -2], step: [11.5, 7.8],
+    };
+  },
+
+  piece(kit, failed) {
+    const p = kit.palette;
+    const band = failed ? p.bandFail : p.band;
+    return `<path d="M-5.4-.4v-5.7l1.6-1.6H5.4v5.6L3.9-.4Z" fill="${p.cashShade}" stroke="${p.shades}" stroke-width=".65"/>`
+      + `<path d="M-5-6h9L5.4-7.5h-9Z" fill="${p.cashTop}"/><path d="M-5-6h9v5h-9Z" fill="${p.cash}"/>`
+      + `<path d="M-4.6-4.3h8M-4.6-2.6h8" stroke="${p.cashShade}" stroke-width=".8"/>`
+      + (failed ? `<path d="M-3.6-.5V-6l1.5-1.5h6L2.5-6v5.5Z" fill="${band}"/>` + kit.failureMark({ x: -.55, y: -3.45, fill: null })
+        : `<path d="M-2-.5V-6l1.5-1.5h3L1-6v5.5Z" fill="${band}"/>`);
   },
 
   // The coral coupe.

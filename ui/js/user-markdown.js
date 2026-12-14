@@ -1,4 +1,4 @@
-import { esc, inAppHash, linkHtml } from './core.js';
+import { esc, inAppHash, linkHtml, remoteLocalHref } from './core.js';
 import { runRefHtml, runRefsHtml } from './run-refs.js';
 
 // Tokenizer overrides for Markdown the user typed into a chat. People paste
@@ -89,23 +89,34 @@ export function replaceOutsideCode(text, pattern, replace) {
   });
 }
 
+// Notes accept explicit web links only. Preserve the source of other links
+// (including malformed URLs) so the reader still sees what was written.
+function replyLink({ raw, href, text }) {
+  if (!raw.startsWith('[') || !text.trim() || !/^https?:\/\/[^\s/]/i.test(href) || /[\s\\]/.test(href)) return esc(raw);
+  try { new URL(href); } catch { return esc(raw); }
+  return linkHtml(href, esc(text));
+}
+
 // Markdown that is not Orc's own: a bot's reply, a file from a checkout, a
 // flashcard built from Slack and Notion. Raw HTML stays text and only web and
 // mail links survive. A run id links to its run. An image becomes a link, so nothing loads from a page
 // the text names. Null when marked is missing or cannot parse the text.
 const OUTSIDE_HREF = /^(https?:|mailto:)/i;
 const outsideParsers = new Map();
-export function outsideMarkdownHtml(text, { breaks = false, user = false, newTab = false, tableClass = '' } = {}) {
+export function outsideMarkdownHtml(text, { breaks = false, user = false, newTab = false, tableClass = '', planReply = false } = {}) {
   const marked = globalThis.marked;
   if (!marked?.Marked) return null;
-  const options = `${breaks}|${user}|${newTab}|${tableClass}`;
+  const options = `${breaks}|${user}|${newTab}|${tableClass}|${planReply}`;
   let parser = outsideParsers.get(options);
   if (!parser) {
     const target = newTab ? ' target="_blank" rel="noopener noreferrer"' : '';
     const outsideHref = value => (OUTSIDE_HREF.test(String(value || '').trim()) ? String(value).trim() : null);
     const anchor = (href, label) => {
       if (!href) return label;
-      return inAppHash(href) ? linkHtml(href, label) : `<a href="${esc(href)}"${target}>${label}</a>`;
+      if (inAppHash(href)) return linkHtml(href, label);
+      const resolved = typeof remoteLocalHref === 'function' ? remoteLocalHref(href) : href;
+      if (resolved !== href) return linkHtml(href, label);
+      return `<a href="${esc(href)}"${target}>${label}</a>`;
     };
     let linkDepth = 0;
     const label = (renderer, tokens) => {
@@ -125,11 +136,18 @@ export function outsideMarkdownHtml(text, { breaks = false, user = false, newTab
         // Backticks the user typed mean exactly these characters.
         codespan(token) {
           const code = marked.Renderer.prototype.codespan.call(this, token);
-          return linkDepth || user ? code : runRefHtml(token.text) ?? code;
+          return linkDepth || user || planReply ? code : runRefHtml(token.text) ?? code;
         },
         image(token) { return anchor(outsideHref(token.href), esc(String(token.text || token.href || 'image'))); },
+        ...planReply && {
+          link: replyLink,
+          image(token) { return esc(token.raw); },
+        },
         ...tableClass && {
-          table(token) { return `<div class="${tableClass}">${marked.Renderer.prototype.table.call(this, token)}</div>`; },
+          table(token) {
+            const attrs = planReply ? ' tabindex="0" role="region" aria-label="Reply table"' : '';
+            return `<div class="${esc(tableClass)}"${attrs}>${marked.Renderer.prototype.table.call(this, token)}</div>`;
+          },
         },
       },
     });

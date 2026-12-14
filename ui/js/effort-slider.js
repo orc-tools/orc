@@ -1,13 +1,34 @@
+import { ControlTooltip } from './control-tooltip.js';
 import { effortControlState } from './launch-selection.js';
 
-const captions = {
-  low: 'Light lift',
-  medium: 'Steady pace',
-  high: 'Deep focus',
-  xhigh: 'Heavy lifting',
-  max: 'All in',
-  ultra: 'Maximum reasoning with delegation',
+// Codex model catalog, supported_reasoning_levels.
+const codexEffort = {
+  low: 'Fast responses with lighter reasoning',
+  medium: 'Balances speed and reasoning depth for everyday tasks',
+  high: 'Greater reasoning depth for complex problems',
+  xhigh: 'Extra high reasoning depth for complex problems',
+  max: 'Maximum reasoning depth for the hardest problems',
+  ultra: 'Maximum reasoning with automatic task delegation',
+  persistent: 'Keep working on long-running tasks',
 };
+
+// https://code.claude.com/docs/en/model-config
+const claudeEffort = {
+  low: 'Quick exchanges where you review each result, such as brainstorming, a first sketch, or a small change like a rename',
+  medium: 'The default on the Fable 5.2, Opus 5.5, Sonnet 5.5, and Haiku 5.5 models.',
+  high: 'Work where verification matters or edge cases are likely, such as fixing a bug in an existing codebase.',
+  xhigh: 'Deeper reasoning at higher token spend.',
+  max: 'Hard problems you want Claude to work through without you, such as finding security vulnerabilities.',
+};
+
+function effortDescription(agent, model, level) {
+  if (agent === 'codex') return codexEffort[level];
+  if (agent !== 'claude') return '';
+  if (level === 'medium' && ['claude-opus-5-5', 'claude-sonnet-5-5'].includes(model)) {
+    return 'On Opus 5.5 and Sonnet 5.5, it fits day-to-day engineering work with a clear scope, such as implementing a new feature.';
+  }
+  return claudeEffort[level];
+}
 
 class OrcEffortSlider extends HTMLElement {
   constructor() {
@@ -29,7 +50,14 @@ class OrcEffortSlider extends HTMLElement {
         .control.disabled output { color: var(--muted-strong); }
         .ultra output { color: var(--purple-text); }
         .face { width: 32px; height: 34px; flex: none; overflow: visible; }
-        .flames, .warpaint { display: none; }
+        .persistent .face {
+          --iron: color-mix(in srgb, var(--accent) 20%, black);
+          --steel: color-mix(in srgb, var(--accent) 60%, black);
+          --bronze: color-mix(in srgb, var(--yellow) 50%, black);
+          --shine: color-mix(in srgb, var(--yellow) 50%, white);
+        }
+        .flames, .warpaint, .helmet, .persistent .standard { display: none; }
+        .persistent .helmet { display: block; }
         .ultra .flames, .ultra .warpaint { display: block; }
         .brows { transform: translateY(var(--brow-y)); }
         .settings { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
@@ -97,6 +125,17 @@ class OrcEffortSlider extends HTMLElement {
               <stop offset=".72" stop-color="#9747ee"/>
               <stop offset="1" stop-color="#55218c"/>
             </linearGradient>
+            <linearGradient id="steel" x2="1" y2=".65">
+              <stop stop-color="var(--accent)"/>
+              <stop offset=".38" stop-color="var(--steel)"/>
+              <stop offset=".75" stop-color="var(--iron)"/>
+              <stop offset="1" stop-color="var(--steel)"/>
+            </linearGradient>
+            <linearGradient id="gold" x2=".2" y2="1">
+              <stop stop-color="var(--shine)"/>
+              <stop offset=".6" stop-color="var(--yellow)"/>
+              <stop offset="1" stop-color="var(--bronze)"/>
+            </linearGradient>
           </defs>
           <path d="m17 23-15-8 5 21 12 5m28-18 15-8-5 21-12 5" fill="url(#skin)"/>
           <path d="m14 26-8-5 4 12 6 3m34-10 8-5-4 12-6 3" fill="color-mix(in srgb, var(--green) 40%, black)"/>
@@ -110,7 +149,7 @@ class OrcEffortSlider extends HTMLElement {
           <path d="m16 32 12 3-3 9-9-4m32-8-12 3 3 9 9-4" fill="color-mix(in srgb, var(--green) 50%, black)"/>
           <path d="M18 43q14-9 28 0l-2 9q-12 11-24 0Z" fill="url(#jaw)"/>
           <path d="M20 45q12 5 24 0" stroke="color-mix(in srgb, var(--green) 20%, black)" stroke-width="3" stroke-linecap="round"/>
-          <path d="M20 49c-3-2-3-8-2-13l7 12m19 1c3-2 3-8 2-13l-7 12" fill="url(#ivory)"/>
+          <path class="standard" d="M20 49c-3-2-3-8-2-13l7 12m19 1c3-2 3-8 2-13l-7 12" fill="url(#ivory)"/>
           <path d="m29 29-3 11q6 4 12 0l-3-11" fill="url(#skin)"/>
           <path d="M29 40h1m4 0h1" stroke="color-mix(in srgb, var(--green) 30%, black)" stroke-width="2" stroke-linecap="round"/>
           <g class="warpaint" fill="#813fc8">
@@ -119,9 +158,22 @@ class OrcEffortSlider extends HTMLElement {
             <path d="m18 36 3 2-1 6-2-1Zm28 0-3 2 1 6 2-1Z" fill="#dbb2ff"/>
           </g>
           <path d="m19 29 8 2m10 0 8-2" stroke="color-mix(in srgb, var(--green) 20%, black)" stroke-width="7" stroke-linecap="round"/>
-          <path d="m20 30 5 1m14 0 5-1" stroke="url(#ivory)" stroke-width="3" stroke-linecap="round"/>
-          <path d="M23 30v2m18-2v2" stroke="color-mix(in srgb, var(--green) 15%, black)" stroke-width="2"/>
-          <path class="brows" d="m18 24 9 4m10 0 9-4" stroke="url(#skin)" stroke-width="5" stroke-linecap="round"/>
+          <g class="standard">
+            <path d="m20 30 5 1m14 0 5-1" stroke="url(#ivory)" stroke-width="3" stroke-linecap="round"/>
+            <path d="M23 30v2m18-2v2" stroke="color-mix(in srgb, var(--green) 15%, black)" stroke-width="2"/>
+            <path class="brows" d="m18 24 9 4m10 0 9-4" stroke="url(#skin)" stroke-width="5" stroke-linecap="round"/>
+          </g>
+          <g class="helmet" stroke-linejoin="round">
+            <path d="M19 50Q15 47 17 35L25 49Q22 51 19 50M45 50Q49 47 47 35L39 49Q42 51 45 50" fill="url(#ivory)"/>
+            <path d="m19 30 7 2m12 0 7-2" stroke="var(--shine)" stroke-width="3" stroke-linecap="round"/>
+            <path d="M18 24Q0 20 3 -2Q7 11 22 10M46 24Q64 20 61 -2Q57 11 42 10" fill="url(#gold)" stroke="var(--bronze)" stroke-width="1.5"/>
+            <path d="M4 2Q8 12 19 11L15 15Q8 13 4 2M60 2Q56 12 45 11L49 15Q56 13 60 2" fill="var(--shine)"/>
+            <path d="M11 25Q10 6 24 4L32 0L40 4Q54 6 53 25L52 39L47 44L48 24L32 30L16 24L17 44L12 39Z" fill="url(#steel)" stroke="var(--bronze)" stroke-width="2"/>
+            <path d="M13 19Q14 8 24 6L19 17ZM51 19Q50 8 40 6L45 17Z" fill="var(--accent)" opacity=".65"/>
+            <path d="M12 21L26 24L32 27L38 24L52 21L52 26L38 29L32 34L26 29L12 26Z" fill="var(--iron)"/>
+            <path d="M11 20L25 23L32 27L39 23L53 20L53 24L40 27L32 31L24 27L11 24Z" fill="url(#gold)"/>
+            <path d="M32 14C27 7 21 7 21 14S27 21 32 14S43 7 43 14S37 21 32 14Z" stroke="var(--shine)" stroke-width="3.8"/>
+          </g>
         </svg>
         <div class="settings">
           <div class="heading" part="heading"><label for="effort" part="label">Effort</label><output for="effort" part="output"></output></div>
@@ -143,7 +195,16 @@ class OrcEffortSlider extends HTMLElement {
       this.update();
       this.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
     });
+    const output = this.shadowRoot.querySelector('output');
+    this.tooltip = new ControlTooltip(this.shadowRoot, {
+      hover: output, focus: this.input, anchor: output, placement: 'above',
+    });
+    this.tooltip.sep.textContent = '·';
     this.value = effortControlState().value;
+  }
+
+  disconnectedCallback() {
+    this.tooltip.forget();
   }
 
   connectedCallback() {
@@ -181,16 +242,18 @@ class OrcEffortSlider extends HTMLElement {
 
   set ultraAvailable(available) {
     this.selection = {
-      effort: this.value, ultraAvailable: available, effortLevels: this.effortLevels,
+      agent: this.agent, model: this.model, effort: this.value, ultraAvailable: available, effortLevels: this.effortLevels,
       takesEffort: !this.input.disabled, fixedEffort: this.fixedEffort,
     };
   }
 
-  set selection({ effort, ultraAvailable, effortLevels = null, takesEffort = true, fixedEffort = null } = {}) {
+  set selection({ agent, model, effort, ultraAvailable, effortLevels = null, takesEffort = true, fixedEffort = null } = {}) {
     const disabled = !takesEffort && Boolean(fixedEffort);
     const shownEffort = disabled ? fixedEffort : effort;
     const state = effortControlState(shownEffort, !disabled && ultraAvailable, effortLevels);
     if (!state.options.length) return;
+    this.agent = agent;
+    this.model = model;
     this.effortLevels = effortLevels;
     this.fixedEffort = disabled ? fixedEffort : null;
     this.input.disabled = disabled;
@@ -208,15 +271,14 @@ class OrcEffortSlider extends HTMLElement {
     const index = Number(this.input.value);
     const [key, label] = this.options[index];
     const disabled = Boolean(this.input.disabled);
-    const caption = disabled ? 'Fixed by this model' : captions[key] || '';
-    const tip = caption ? `${label} · ${caption}` : label;
+    const caption = disabled ? 'Fixed by this model' : effortDescription(this.agent, this.model, key) || '';
     this.input.setAttribute('aria-valuetext', label);
-    this.input.title = tip;
     this.shadowRoot.querySelector('output').textContent = label.replace(' effort', '');
     this.shadowRoot.querySelector('.caption').textContent = caption;
     const control = this.shadowRoot.querySelector('.control');
-    control.title = tip;
-    control.classList.toggle('ultra', !disabled && this.value === 'ultra');
+    this.tooltip.set(label, caption);
+    control.classList.toggle('ultra', !disabled && key === 'ultra');
+    control.classList.toggle('persistent', !disabled && key === 'persistent');
     control.classList.toggle('disabled', disabled);
     control.style.setProperty('--fill', `${index / ((this.options.length - 1) || 1) * 100}%`);
     control.style.setProperty('--brow-y', `${2 - index}px`);

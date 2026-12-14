@@ -9,8 +9,9 @@
 // reach the run's session as one batch.
 import { CARD_FOLD_TIMING } from './chat-card.js';
 import { bindChatSkills } from './chat-skills.js';
-import { announce, esc, startWorkLabel, submitChord } from './core.js';
+import { announce, esc, showToast, startWorkLabel, submitChord } from './core.js';
 import { sessionModelBadge, sessionModelBadgeHtml } from './launch-options.js';
+import { expirePlanRevision, syncPlanRevision } from './plan-starts.js';
 import { reducedMotion } from './motion.js';
 import { ATTACH_ICON, IMAGE_ACCEPT, composerText, limitTrayImages, promptComposerHtml, trayImages } from './prompt-composer.js';
 import { readSessionDraft, saveSessionDraft } from './session-draft.js';
@@ -20,22 +21,23 @@ import {
   planNoteAnchor, planNoteBodyHtml, planNoteImagePath,
   planNoteImageUrl, planNoteImagesCount, planNoteLabel, planNoteQuote,
   planNotesChatHash, planNotesCount, planNotesElapsed, planNotesModel,
-  planNotesOutcomes, planNotesTurn, planPictureNotes, planRevisionTime,
-  planStateHtml, sentNotesHtml,
+  planNotesOutcomes, planNotesTurn, planPictureNotes, planQueuedSummary,
+  planReviseLabel, planRevisionTime, planStateHtml, sentNotesHtml,
 } from './plan-notes-model.js';
 export {
   NOTE_IMAGES_MAX, feedbackBatchModel, feedbackBatchPreview, noteImages,
   openNoteImages, planNoteAnchor, planNoteImagePath, planNoteImageUrl,
   planNoteImagesCount, planNoteQuote, planNotesChatHash, planNotesCount,
   planNotesElapsed, planNotesModel, planNotesOutcomes, planNotesTurn,
-  planPictureNotes, planRevisionTime, sentNotesHtml,
+  planPictureNotes, planQueuedSummary, planReviseLabel, planRevisionTime,
+  sentNotesHtml,
 };
 
 // The parts of a plan a note can name. A list item or cell holds its own
 // paragraphs, so the innermost one clicked is the part.
 const NOTE_BLOCKS = 'p, li, blockquote, pre, td, th, h2, h3, h4';
-const NOTE_REGIONS = '.plan-lede, .plan-doc';
-const NOT_A_PART = 'a, button, orc-button, orc-copy-button, summary, input, textarea, select, .plan-note-form, .plan-note-mark, .plan-note-pin';
+const NOTE_REGIONS = '.plan-lede, .plan-doc, .design-brief';
+const NOT_A_PART = 'a, button, orc-button, orc-copy-button, summary, input, textarea, select, .plan-note-form, .plan-note-mark, .plan-note-pin, .plan-section-notes-badge';
 const OPEN_TIP = 'Click to open · ← → between pictures';
 const OPEN_NOTE_TIP = 'Click to open, then turn on Annotate to leave a note on a spot';
 
@@ -47,15 +49,12 @@ const OPEN_NOTE_TIP = 'Click to open, then turn on Annotate to leave a note on a
 const FOLD_ICON = '<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const CHAT_ICON = '<svg width="11" height="11" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 3h4.5v4.5M9 3L3.5 8.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
-const MAXIMIZE_ICON = '<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M7 2h3v3M10 2L7 5M5 10H2V7M2 10l3-3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-const RESTORE_ICON = '<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M10 5H7V2M7 5l3-3M2 7h3v3M5 7l-3 3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const MINIMIZE_ICON = '<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M3.5 2.5L6 5l2.5-2.5M3.5 9.5L6 7l2.5 2.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
-// The button at the end of the box's first row that lifts the box's height
-// limit, so it grows with what it holds up to the plan column's height, and
-// puts the limit back.
-function maximizeHtml(maximized) {
-  const label = maximized ? 'Restore the revisions box' : 'Maximize the revisions box';
-  return `<button type="button" class="plan-notes-maximize" data-plan-notes-maximize aria-pressed="${maximized}" aria-label="${label}" title="${maximized ? 'Restore · Esc' : 'Maximize'}">${maximized ? RESTORE_ICON : MAXIMIZE_ICON}</button>`;
+// The button at the end of the box's first row that folds Earlier revisions,
+// every opened revision inside it, and Orc's answers to one-line headings.
+function minimizeHtml() {
+  return `<button type="button" class="plan-notes-minimize" data-plan-notes-minimize aria-label="Minimize all revisions" title="Minimize all">${MINIMIZE_ICON}</button>`;
 }
 
 const chatLink = (runId, sent) =>
@@ -68,7 +67,7 @@ const outcomesHtml = items => `${planNotesCount(items.length)} · ${
 // Every revision before the current one, folded to one line under Earlier
 // revisions until the reader opens it. Each opens to its notes and Orc's
 // answers, laid out as the current answers are.
-function earlierHtml(runId, earlier, open, opened, maximize = '') {
+function earlierHtml(runId, earlier, open, opened, minimize = '') {
   if (!earlier.length) return '';
   const rows = open ? `<ol class="plan-notes-revisions" aria-label="Earlier revisions">${earlier.map(revision => {
     const shown = opened.has(revision.chatBatchId);
@@ -82,7 +81,7 @@ function earlierHtml(runId, earlier, open, opened, maximize = '') {
   }).join('')}</ol>` : '';
   return `<section class="plan-notes-earlier">
       <div class="plan-notes-answers-head plan-notes-earlier-head">
-        <button type="button" class="plan-notes-fold" data-plan-notes-earlier aria-expanded="${open}"><span class="plan-notes-fold-icon" aria-hidden="true">${FOLD_ICON}</span><span class="plan-notes-subtitle">Earlier revisions</span><span class="plan-notes-fold-meta"> · ${earlier.length}</span></button>${maximize}
+        <button type="button" class="plan-notes-fold" data-plan-notes-earlier aria-expanded="${open}"><span class="plan-notes-fold-icon" aria-hidden="true">${FOLD_ICON}</span><span class="plan-notes-subtitle">Earlier revisions</span><span class="plan-notes-fold-meta"> · ${earlier.length}</span></button>${minimize}
       </div>${rows}
     </section>`;
 }
@@ -90,11 +89,11 @@ function earlierHtml(runId, earlier, open, opened, maximize = '') {
 // Orc's answers to the last batch. A click anywhere on their heading row folds
 // them to one line, the count and outcomes, so they stop covering the plan;
 // Open in Chat goes to the turn where Orc took the notes.
-function answersHtml(runId, sent, folded, maximize = '') {
+function answersHtml(runId, sent, folded, minimize = '') {
   const summary = folded ? `<span class="plan-notes-fold-meta"> · ${outcomesHtml(sent.items)}</span>` : '';
   return `<div class="plan-notes-answers-head" data-plan-notes-current>
       <button type="button" class="plan-notes-fold" data-plan-notes-fold aria-expanded="${!folded}"><span class="plan-notes-fold-icon" aria-hidden="true">${FOLD_ICON}</span><span class="plan-notes-subtitle">Orc's answers</span>${summary}</button>
-      ${chatLink(runId, sent)}${maximize}
+      ${chatLink(runId, sent)}${minimize}
     </div>${folded ? '' : `
     ${sentNotesHtml(runId, sent.items)}`}`;
 }
@@ -143,11 +142,11 @@ function animateAnswersFold(tray, { from, listFrom, gone }) {
   return stop;
 }
 
-// Whether the box offers its maximize button: on a plan that takes notes,
-// while it holds earlier revisions or Orc's answers. A build's Plan tab lays
-// the revisions out at full length in the page, so it has no button.
-export function planTrayMaximizable({ model, enabled }) {
-  return Boolean(enabled && (model.earlier?.length || model.sent?.stage === 'answered'));
+// Whether the box offers its minimize-all button: on a plan that takes notes,
+// while Earlier revisions or Orc's answers are open. A build's Plan tab lays
+// revisions out at full length in the page, so it has no button.
+export function planTrayMinimizable({ model, enabled, folded = false, earlierOpen = false }) {
+  return Boolean(enabled && ((model.earlier?.length && earlierOpen) || (model.sent?.stage === 'answered' && !folded)));
 }
 
 function trayHtml(notes) {
@@ -155,9 +154,21 @@ function trayHtml(notes) {
   const { drafts, sent, earlier = [] } = model;
   const adding = enabled && sent?.stage !== 'revising';
   const quote = (anchor, id) => (anchor?.spot || anchor?.exact
-    ? `<button type="button" class="plan-notes-quote" data-plan-note-jump="${esc(id)}">${esc(planNoteQuote(planNoteLabel(anchor)))}</button>`
+    ? `<button type="button" class="plan-notes-quote" data-plan-note-jump="${esc(id)}">${esc(planNoteQuote(notes.comparing && anchor.spot ? anchor.exact : planNoteLabel(anchor)))}</button>`
     : `<p class="plan-notes-quote">${esc(planNoteLabel(anchor))}</p>`);
-  const list = drafts.length ? `<ol class="plan-notes-list" aria-label="Notes to send">${drafts.map((draft, index) => `<li>
+  const reviewBar = adding && drafts.length ? `<div class="plan-review-bar" data-plan-review-bar>
+      <button type="button" class="plan-review-summary" data-plan-notes-toggle aria-expanded="${!notes.draftsFolded}">
+        <span class="plan-review-dot" aria-hidden="true"></span>
+        <span class="plan-review-count">${esc(planQueuedSummary(drafts.length))}</span>
+        ${notes.comparing ? '' : '<span class="plan-review-cue">· Click any line to add a note</span>'}
+      </button>
+      <div class="plan-review-actions">
+        <orc-button variant="ghost" size="compact" data-plan-notes-clear${busy ? ' disabled' : ''}>Clear</orc-button>
+        <orc-button variant="${notes.typed ? 'ghost' : 'primary'}" size="compact" data-plan-notes-revise${busy ? ' disabled' : ''}>${esc(planReviseLabel(drafts.length))}</orc-button>
+      </div>
+    </div>` : '';
+  const showDrafts = drafts.length && !(adding && notes.draftsFolded);
+  const list = showDrafts ? `<ol class="plan-notes-list" aria-label="Notes to send">${drafts.map((draft, index) => `<li>
       <span class="plan-note-number" aria-hidden="true">${index + 1}</span>
       <div class="plan-notes-item">${quote(draft.anchor, draft.id)}${planNoteBodyHtml(runId, draft)}</div>
       <button type="button" class="plan-notes-delete" data-plan-note-delete="${esc(draft.id)}" aria-label="Delete note ${index + 1}"${busy ? ' disabled' : ''}>
@@ -165,7 +176,7 @@ function trayHtml(notes) {
     </li>`).join('')}</ol>` : '';
   // Start work hands notes still in the tray to the build (ui/serve.py
   // plan_notes_for_build), so the reader knows they are not dropped.
-  const hint = drafts.length && sent?.stage !== 'revising'
+  const hint = !notes.comparing && showDrafts && sent?.stage !== 'revising'
     ? `<p class="plan-notes-hint">${adding ? `Send them and Orc revises the plan first, or ${startWorkLabel()} and the build takes them as they are.`
       : `${startWorkLabel()} hands these notes to the build.`}</p>` : '';
   // While Orc revises, the whole box opens Chat at the turn working on the
@@ -194,15 +205,14 @@ function trayHtml(notes) {
     : sent?.stage === 'unsent'
       ? `<p class="plan-notes-status is-error" role="status">Your ${planNotesCount(sent.items.length)} did not reach the plan's session.</p>
          <orc-button variant="ghost" size="compact" data-plan-notes-retry${busy ? ' disabled' : ''}>Send again</orc-button>` : '';
-  // The maximize button ends the box's first row, Earlier revisions or else
-  // Orc's answers, while the plan takes notes (planTrayMaximizable).
-  const maximizable = planTrayMaximizable(notes);
-  const maximize = maximizable ? maximizeHtml(notes.maximized) : '';
-  const answers = sent?.stage === 'answered' ? answersHtml(runId, sent, notes.folded, earlier.length ? '' : maximize) : '';
+  // The minimize button ends the box's first row, Earlier revisions or else
+  // Orc's answers, while any collapsible section is open (planTrayMinimizable).
+  const minimize = planTrayMinimizable(notes) ? minimizeHtml() : '';
+  const answers = sent?.stage === 'answered' ? answersHtml(runId, sent, notes.folded, earlier.length ? '' : minimize) : '';
   const failure = error ? `<p class="plan-notes-status is-error" role="alert">${esc(error)}</p>` : '';
-  if (!list && !hint && !status && !answers && !failure) return '';
+  if (!reviewBar && !list && !hint && !status && !answers && !failure) return '';
   // Earlier revisions head the box only while something of the current one shows.
-  return `${earlierHtml(runId, earlier, notes.earlierOpen, notes.openedRevisions, maximize)}${answers}${status}${list}${hint}${failure}`;
+  return `${earlierHtml(runId, earlier, notes.earlierOpen, notes.openedRevisions, minimize)}${answers}${status}${reviewBar}${list}${hint}${failure}`;
 }
 
 // The box takes images the way the chat box does (ATTACHMENTS_JS in
@@ -322,9 +332,8 @@ export function mountPlanNotes({ root, dock, runId, meta, source, changed }) {
   // Earlier revisions, and which of them, the reader opened. Both start
   // folded each time the plan opens.
   let earlierOpen = false;
+  let draftsFolded = false;
   const openedRevisions = new Set();
-  // The box free to grow to the plan column's height. Leaving the plan forgets it.
-  let maximized = false;
   // Stops the answers' fold motion, leaving the tray as last drawn.
   let stopFold = () => {};
   const form = document.createElement('form');
@@ -398,7 +407,7 @@ export function mountPlanNotes({ root, dock, runId, meta, source, changed }) {
   }
   const fullText = () => regions().map(region => region.textContent).join('');
   const headingPath = node => {
-    const title = node.closest('.plan-section')?.querySelector(':scope > h2')?.textContent.trim();
+    const title = node.closest('.plan-section, .design-brief')?.querySelector(':scope > h2')?.textContent.trim();
     return title ? [title] : [];
   };
   // Whether the chat box along the foot of the plan accepts messages (stays
@@ -484,12 +493,28 @@ export function mountPlanNotes({ root, dock, runId, meta, source, changed }) {
       || blocks.find(candidate => candidate.textContent.slice(0, QUOTE_LIMIT) === exact) || null;
   }
   // A note's box sits under the part it is on, inside a list item or cell.
-  const placeAt = block => node => (block.matches('li, td, th') ? block.append(node) : block.after(node));
+  const placeAt = block => node => (block.matches('li, td, th') ? block.append(node) : (block.closest('.design-option-head') || block).after(node));
 
-  // Marks each note not yet sent on the part it names, or, while Orc
-  // revises the plan, each note it is working on.
+  // A published picture keeps its pins when the reader revisits its round.
+  function priorDesignPins() {
+    if (!meta()?.designMode) return [];
+    const { sent, earlier } = notes.model;
+    const delivered = [...earlier, ...(sent?.stage === 'answered' ? [sent] : [])];
+    return delivered.flatMap(batch => batch.items.filter(item => item.anchor?.spot));
+  }
+
+  // Both the picture viewer and the document use these numbers.
+  function markedNotes() {
+    const { drafts, sent } = notes.model;
+    const working = sent?.stage === 'revising';
+    const active = working ? sent.items : drafts;
+    return [...active, ...priorDesignPins()].map((note, index) => ({
+      note, n: index + 1, working: working && index < active.length, historical: index >= active.length,
+    }));
+  }
+
   function paintMarks() {
-    root.querySelectorAll('.plan-note-mark, .plan-note-pin').forEach(node => node.remove());
+    root.querySelectorAll('.plan-note-mark, .plan-note-pin, .plan-section-notes-badge').forEach(node => node.remove());
     root.querySelectorAll('.plan-noted').forEach(node => node.classList.remove('plan-noted'));
     root.toggleAttribute('data-plan-notes', takes());
     const images = pictures();
@@ -500,30 +525,53 @@ export function mountPlanNotes({ root, dock, runId, meta, source, changed }) {
       image.dataset.planOpenTip = '';
     });
     const blocks = regions().flatMap(region => [...region.querySelectorAll(NOTE_BLOCKS)]);
-    const { drafts, sent } = notes.model;
-    const working = sent?.stage === 'revising';
-    root.toggleAttribute('data-plan-revising', working);
-    (working ? sent.items : drafts).forEach((draft, index) => {
+    root.toggleAttribute('data-plan-revising', notes.model.sent?.stage === 'revising');
+    root.querySelectorAll('[data-design-use]').forEach(button => {
+      button.toggleAttribute('disabled', !takes() || notes.busy);
+    });
+    const sections = [...root.querySelectorAll('.plan-section, .design-brief')];
+    const sectionCounts = new Map();
+    const recordSection = (section, anchor) => {
+      const target = section || (anchor.headingPath?.[0]
+        ? sections.find(candidate => candidate.querySelector(':scope > h2')?.textContent.trim() === anchor.headingPath[0])
+        : null);
+      if (target) sectionCounts.set(target, (sectionCounts.get(target) || 0) + 1);
+    };
+    markedNotes().forEach(({ note: draft, n, working, historical }) => {
       const anchor = draft.anchor || {};
       if (anchor.spot) {
         const image = pictureAt(anchor.spot.image);
+        if (!historical) recordSection(image?.closest('.plan-section, .design-brief'), anchor);
         if (!image) return;
-        const pin = Object.assign(pinHtml(anchor.spot, String(index + 1)), { id: `plan-note-${draft.id}` });
+        const pin = Object.assign(pinHtml(anchor.spot, String(n)), { id: `plan-note-${draft.id}` });
         pin.classList.toggle('is-working', working);
+        if (historical) pin.title = draft.body || '';
         frame(image).append(pin);
         return;
       }
       // A note on the whole plan quotes nothing, so it marks no part.
       const block = blockFor(anchor, blocks);
+      if (!historical && anchor.exact) recordSection(block?.closest('.plan-section, .design-brief'), anchor);
       if (!block) return;
       block.classList.add('plan-noted');
       const mark = document.createElement('span');
       mark.className = `plan-note-mark${working ? ' is-working' : ''}`;
       mark.id = `plan-note-${draft.id}`;
-      mark.dataset.n = String(index + 1);
+      mark.dataset.n = String(n);
       mark.setAttribute('aria-hidden', 'true');
       block.prepend(mark);
     });
+    for (const [section, count] of sectionCounts) {
+      const heading = section.querySelector(':scope > h2');
+      if (!heading) continue;
+      const badge = document.createElement('span');
+      badge.className = 'plan-section-notes-badge';
+      badge.dataset.count = String(count);
+      badge.dataset.label = planNotesCount(count);
+      badge.title = `${planNotesCount(count)} in this section`;
+      badge.setAttribute('aria-hidden', 'true');
+      heading.append(badge);
+    }
   }
 
   // The revising timer ticks each second while it is on the page, and polls
@@ -542,12 +590,14 @@ export function mountPlanNotes({ root, dock, runId, meta, source, changed }) {
 
   // The chat box stays active while Orc revises the plan so follow-up notes
   // can steer or queue behind the running revision.
+  let lastTyped = false;
   function paintComposer() {
     const open = canCompose();
     const revising = notes.model.sent?.stage === 'revising';
     composer.hidden = !open;
     const drafts = revising ? 0 : notes.model.drafts.length;
     const typed = Boolean(message.value.trim() || messageImages.attached().length);
+    lastTyped = typed;
     message.disabled = !open || notes.busy;
     message.placeholder = revising ? REVISING_PLACEHOLDER : COMPOSE_PLACEHOLDER;
     const badge = sessionModelBadge(meta());
@@ -559,6 +609,7 @@ export function mountPlanNotes({ root, dock, runId, meta, source, changed }) {
     modelBadge.title = badge.title;
     modelBadge.hidden = !badge.text;
     sendButton.textContent = planChatSendLabel(drafts, typed);
+    sendButton.setAttribute('variant', drafts > 0 && !revising && !typed ? 'ghost' : 'primary');
     sendButton.toggleAttribute('disabled', !open || notes.busy || (!typed && !drafts));
   }
 
@@ -566,11 +617,12 @@ export function mountPlanNotes({ root, dock, runId, meta, source, changed }) {
     if (!alive) return;
     const editable = canCompose();
     if (editable) restoreDraft();
+    if (!notes.model.drafts.length) draftsFolded = false;
     dock.classList.toggle('plan-history', !editable && notes.model.sent?.stage === 'answered');
     const folded = Boolean(foldedBatch) && foldedBatch === notes.model.sent?.id;
-    if (!planTrayMaximizable({ model: notes.model, enabled: editable })) maximized = false;
-    dock.classList.toggle('is-maximized', maximized);
-    const html = trayHtml({ ...notes, enabled: editable, error: editable ? notes.error : '', folded, earlierOpen, openedRevisions, maximized });
+    const comparing = !!root.querySelector('.design-compare');
+    const typed = Boolean(message.value.trim() || messageImages.attached().length);
+    const html = trayHtml({ ...notes, comparing, enabled: editable, error: editable ? notes.error : '', folded, earlierOpen, openedRevisions, typed, draftsFolded });
     if (tray.dataset.painted !== html) {
       const held = tray.contains(document.activeElement) ? document.activeElement : null;
       const key = held?.dataset.planNoteJump || held?.dataset.planNoteDelete;
@@ -583,9 +635,10 @@ export function mountPlanNotes({ root, dock, runId, meta, source, changed }) {
       // or the chat box when the list is empty.
       if (held) (key && tray.querySelector(`[data-plan-note-jump="${CSS.escape(key)}"]`)
         || (revision && tray.querySelector(`[data-plan-notes-revision="${CSS.escape(revision)}"]`))
+        || ('planNotesToggle' in held.dataset && tray.querySelector('[data-plan-notes-toggle]'))
         || ('planNotesEarlier' in held.dataset && tray.querySelector('[data-plan-notes-earlier]'))
         || ('planNotesFold' in held.dataset && tray.querySelector('[data-plan-notes-fold]'))
-        || ('planNotesMaximize' in held.dataset && tray.querySelector('[data-plan-notes-maximize]'))
+        || ('planNotesMinimize' in held.dataset && (tray.querySelector('[data-plan-notes-earlier]') || tray.querySelector('[data-plan-notes-fold]')))
         || tray.querySelector('button') || message)?.focus?.({ preventScroll: true });
     }
     placeSavedNote();
@@ -631,7 +684,9 @@ export function mountPlanNotes({ root, dock, runId, meta, source, changed }) {
         notes.model = planNotesModel(feedback, { historyOnly: !canCompose() });
         loadedAt = Date.now();
         paint();
-        if (revising !== (notes.model.sent?.stage === 'revising')) changed();
+        const active = notes.model.sent?.stage === 'revising';
+        if (canCompose()) syncPlanRevision(runId, active);
+        if (revising !== active) changed();
       } catch { /* The notes stay as they were; the next run update asks again. */ }
       finally { loading = null; }
     })();
@@ -697,7 +752,8 @@ export function mountPlanNotes({ root, dock, runId, meta, source, changed }) {
   // Where a picture sits in the plan, with the spot on it a note is about.
   function spotAnchor(image, spot) {
     const holder = image.closest('.before-after, p, li') || image;
-    return { ...planNoteAnchor(fullText(), offsetOf(holder), image.alt || spot.image.split('/').pop(), headingPath(image)), spot };
+    const title = image.closest('.design-option')?.querySelector('h2')?.textContent;
+    return { ...planNoteAnchor(fullText(), offsetOf(holder), title || image.alt || spot.image.split('/').pop(), headingPath(image)), spot };
   }
 
   // What the picture viewer needs to show and take notes on this plan's
@@ -708,11 +764,9 @@ export function mountPlanNotes({ root, dock, runId, meta, source, changed }) {
     get next() { return notes.model.drafts.length + 1; },
     path: src => planNoteImagePath(src, runId),
     list() {
-      const { drafts, sent } = notes.model;
-      const working = sent?.stage === 'revising';
-      return (working ? sent.items : drafts).map((note, index) => ({ note, n: index + 1 }))
+      return markedNotes()
         .filter(({ note }) => note.anchor?.spot)
-        .map(({ note, n }) => ({ id: note.id, n, working, body: note.body || '', ...note.anchor.spot }));
+        .map(({ note, n, working }) => ({ id: note.id, n, working, body: note.body || '', ...note.anchor.spot }));
     },
     // `spot` is { image, x, y }: the picture's path in the run and where on it, 0 to 1.
     async add(spot, body) {
@@ -787,6 +841,17 @@ export function mountPlanNotes({ root, dock, runId, meta, source, changed }) {
     if (refocus && alive && canCompose() && !message.disabled) message.focus({ preventScroll: true });
   }
 
+  async function clearDrafts() {
+    if (!takes() || notes.busy || !notes.model.drafts.length) return;
+    const count = notes.model.drafts.length;
+    const reply = await post('artifact-feedback-draft', { action: 'clear', artifactKey: NOTES_ARTIFACT });
+    if (!reply) return;
+    draftsFolded = false;
+    announce(`Cleared ${planNotesCount(count)}`);
+    await load({ force: true });
+    if (alive && canCompose() && !message.disabled) message.focus({ preventScroll: true });
+  }
+
   const onFormKey = event => {
     if (event.key === 'Escape') {
       event.preventDefault();
@@ -810,7 +875,12 @@ export function mountPlanNotes({ root, dock, runId, meta, source, changed }) {
     else if (event.target.closest('[data-plan-chat-send]:not([disabled])')) sendMessage();
   });
   // The shared image tray fires input when a box's images change, too.
-  message.addEventListener('input', () => { paintComposer(); saveDraft(); });
+  message.addEventListener('input', () => {
+    const typed = Boolean(message.value.trim() || messageImages.attached().length);
+    if (notes.model.drafts.length > 0 && typed !== lastTyped) paint();
+    else paintComposer();
+    saveDraft();
+  });
   field.addEventListener('input', saveDraft);
 
   // A click on a part of the plan starts a note on it. A drag selects text
@@ -820,7 +890,15 @@ export function mountPlanNotes({ root, dock, runId, meta, source, changed }) {
     if (!takes() || event.defaultPrevented || event.button !== 0
         || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     const target = event.target;
-    if (!(target instanceof Element) || target.tagName === 'IMG' || target.closest(NOT_A_PART) || !regionOf(target)) return;
+    if (!(target instanceof Element)) return;
+    const badge = target.closest('.plan-section-notes-badge');
+    if (badge) {
+      event.stopPropagation();
+      const section = badge.closest('.plan-section, .design-brief');
+      section?.querySelector('.plan-noted, .plan-note-pin')?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      return;
+    }
+    if (target.tagName === 'IMG' || target.closest(NOT_A_PART) || !regionOf(target)) return;
     if (!getSelection().isCollapsed) return;
     // An open form sits in the plan, and its words are not the plan's.
     closeForm();
@@ -838,7 +916,14 @@ export function mountPlanNotes({ root, dock, runId, meta, source, changed }) {
     const target = event.target instanceof Element ? event.target : null;
     if (!target) return;
     if (target.closest('.plan-notes-chat')) return;
-    if (target.closest('[data-plan-notes-maximize]')) return void setMaximized(!maximized);
+    if (target.closest('[data-plan-notes-minimize]')) return void minimizeAll();
+    if (target.closest('[data-plan-notes-toggle]')) {
+      draftsFolded = !draftsFolded;
+      paint();
+      return;
+    }
+    if (target.closest('[data-plan-notes-clear]:not([disabled])')) return void clearDrafts();
+    if (target.closest('[data-plan-notes-revise]:not([disabled])')) return void sendMessage();
     const toggle = target.closest('.plan-notes-earlier-head, .plan-notes-revision-head');
     if (toggle) {
       const revision = toggle.querySelector('[data-plan-notes-revision]')?.dataset.planNotesRevision;
@@ -892,30 +977,31 @@ export function mountPlanNotes({ root, dock, runId, meta, source, changed }) {
     }
   });
 
-  function setMaximized(next) {
-    if (maximized === next) return;
-    maximized = next;
+  function minimizeAll() {
+    const currentId = notes.model.sent?.stage === 'answered' ? notes.model.sent.id : null;
+    if (!earlierOpen && !openedRevisions.size && (!currentId || foldedBatch === currentId)) return;
+    earlierOpen = false;
+    openedRevisions.clear();
+    if (currentId) foldedBatch = currentId;
     stopFold();
     paint();
-    // The plan scrolls behind the box; the box itself opens at its top.
-    if (maximized) tray.scrollTop = 0;
+    tray.scrollTop = 0;
+    announce('Minimized all revisions');
   }
-  // Esc puts a maximized box back, unless something on top of the plan, such
-  // as the picture viewer or a run list in the chat box, took the key first.
-  const onKey = event => {
-    if (!maximized || event.key !== 'Escape' || event.defaultPrevented) return;
-    const target = event.target instanceof Element ? event.target : null;
-    if (target && target !== document.body && !dock.contains(target) && !root.contains(target)) return;
-    event.preventDefault();
-    const back = dock.contains(target);
-    setMaximized(false);
-    if (back) tray.querySelector('[data-plan-notes-maximize]')?.focus({ preventScroll: true });
-  };
-  document.addEventListener('keydown', onKey);
 
   return {
     // True while the plan run rewrites the plan, when nothing should start.
     get revising() { return notes.model.sent?.stage === 'revising'; },
+    async chooseDesign(round, option) {
+      if (!takes() || notes.busy || !/^\d+$/.test(round) || !/^[A-F]$/.test(option)) return;
+      if (message.value.trim() || messageImages.attached().length || notes.model.drafts.length || pending) {
+        showToast('Send or clear your notes before choosing a layout.');
+        message.focus();
+        return;
+      }
+      message.value = `Use ${option} from design round ${round} for the visual plan.`;
+      await sendMessage();
+    },
     paint,
     // `enabled` is whether this plan still takes notes; `key` changes when the
     // plan or its run's state does, which is when the server may hold more.
@@ -939,9 +1025,9 @@ export function mountPlanNotes({ root, dock, runId, meta, source, changed }) {
       fieldRuns.dispose();
       messageRuns.dispose();
       alive = false;
+      expirePlanRevision(runId);
       clearInterval(timer);
       root.removeEventListener('click', onClick);
-      document.removeEventListener('keydown', onKey);
       planPictureNotes.delete(root);
     },
   };

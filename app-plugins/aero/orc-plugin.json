@@ -1,0 +1,31 @@
+{
+  "apiVersion": 3,
+  "id": "aero",
+  "name": "Vista Aero",
+  "icon": "icon.png",
+  "version": "1.0.0",
+  "description": "Windows Vista glass, a blue-green aurora and winged orcs.",
+  "contributes": {
+    "frontend": "frontend.js",
+    "theme": {
+      "id": "aero",
+      "label": "Vista Aero",
+      "description": "Glass windows and winged orcs under the aurora.",
+      "css": "theme.css",
+      "icon": "dock-icon.png",
+      "gary": "gary.png",
+      "sheila": "sheila.png",
+      "favicon": "icon.png",
+      "scene": "scene.bundle.js",
+      "radio": {
+        "style": "Airy mid-2000s ambient electronica",
+        "leads": ["glass marimba", "soft electric piano", "bell-like synth", "breathy flute"],
+        "scenes": ["a green aurora crossing a blue sky", "morning dew on glass", "a glider above the clouds"],
+        "textures": ["a quiet breakbeat", "a shimmer of chimes", "soft strings", "ripples of filtered delay"]
+      }
+    }
+  },
+  "build": {
+    "scene": "scene.js"
+  }
+}

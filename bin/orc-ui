@@ -171,23 +171,28 @@ fi
 # runs. Preview exports a state dir under the real ~/.orc that headless turns
 # inherit, so a test that only swaps HOME and port is not enough.
 if [ -n "${ORC_TEST_REAL_HOME:-}" ]; then
-  real_orc="$(canonical "$ORC_TEST_REAL_HOME/.orc")"
-  if [ "$(canonical "$HOME")" = "$(canonical "$ORC_TEST_REAL_HOME")" ]; then
-    echo "orc-ui: refusing to run under the test suite with the real HOME ($HOME); give the test its own HOME and ORC_UI_PORT" >&2
-    exit 64
-  fi
   if [ "$PORT" = 4173 ] && [ "${1:-open}" != preview ]; then
     echo "orc-ui: refusing to run under the test suite against the live viewer on port 4173; give the test its own HOME and ORC_UI_PORT" >&2
     exit 64
   fi
-  for dir in "$STATE_DIR" ${ORC_RUNS_DIR:+"$ORC_RUNS_DIR"}; do
-    case "$(canonical "$dir")/" in
-      "$real_orc"/*)
-        echo "orc-ui: refusing to run under the test suite with $dir, inside the real $ORC_TEST_REAL_HOME/.orc; unset ORC_UI_STATE_DIR and ORC_RUNS_DIR or point them at the test's own HOME" >&2
-        exit 64
-        ;;
-    esac
-  done
+  # A gate invokes the launcher twice. Resolve all the paths in one interpreter.
+  python3 -I -S - "$ORC_TEST_REAL_HOME" "$HOME" "$STATE_DIR" ${ORC_RUNS_DIR:+"$ORC_RUNS_DIR"} <<'PY'
+import os
+import sys
+
+def refuse(reason):
+    print("orc-ui: refusing to run under the test suite with " + reason, file=sys.stderr)
+    sys.exit(64)
+
+real_home, home, *paths = sys.argv[1:]
+if os.path.realpath(home) == os.path.realpath(real_home):
+    refuse(f"the real HOME ({home}); give the test its own HOME and ORC_UI_PORT")
+real_orc = os.path.realpath(os.path.join(real_home, ".orc"))
+for path in paths:
+    if os.path.commonpath((real_orc, os.path.realpath(path))) == real_orc:
+        refuse(f"{path}, inside the real {real_home}/.orc; unset ORC_UI_STATE_DIR and "
+               "ORC_RUNS_DIR or point them at the test's own HOME")
+PY
 fi
 PIDFILE="$STATE_DIR/ui.pid"
 LOGFILE="$STATE_DIR/ui.log"

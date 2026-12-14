@@ -163,6 +163,8 @@ def main():
     commands.add_parser('list')
     rules = commands.add_parser('repository-rules', help='list enabled plugin rule files for a Git checkout')
     rules.add_argument('--repo', required=True, type=Path)
+    build = commands.add_parser('build-guides', help='list enabled plugin advice for a Git checkout')
+    build.add_argument('--repo', required=True, type=Path)
     guides = commands.add_parser('verification-guides', help='list enabled plugin guides to verifying changes in a Git checkout')
     guides.add_argument('--repo', required=True, type=Path)
     install = commands.add_parser('install')
@@ -196,9 +198,10 @@ def main():
         commands.add_parser(action, help=text).add_argument('id')
     git_check = commands.add_parser('git-check', help='check Git plugins\' branches: update the ones that follow')
     git_check.add_argument('id', nargs='?')
-    commands.add_parser('adopt', help='enable, once, bundled packages that took over core behaviour since setup')
+    commands.add_parser('adopt', help='enable new public themes and packages that took over core behaviour')
     setup = commands.add_parser('setup')
     setup.add_argument('--plugins', default='', help='comma-separated optional bundled ids; empty means required only')
+    setup.add_argument('--include-themes', action='store_true', help='include all public themes on first install')
     args = parser.parse_args()
     if args.action == 'check':
         report = theme_surface.check_package(args.path)
@@ -214,6 +217,8 @@ def main():
             result = registry.list()
         elif args.action == 'repository-rules':
             result = [str(path) for path in registry.repository_rules(args.repo)]
+        elif args.action == 'build-guides':
+            result = [str(row['path']) for row in registry.build_guides(args.repo)]
         elif args.action == 'verification-guides':
             result = [str(row['path']) for row in registry.verification_guides(args.repo)]
         elif args.action == 'new':
@@ -256,7 +261,8 @@ def main():
         elif args.action == 'adopt':
             result = registry.adopt_upgrades()
         else:
-            result = registry.setup([item for item in args.plugins.split(',') if item], revision)
+            result = registry.setup([item for item in args.plugins.split(',') if item], revision,
+                                    include_themes=args.include_themes)
         print(json.dumps(result, indent=2))
     except (PluginError, OSError) as error:
         parser.exit(1, 'orc-app-plugin: ' + str(error) + '\n')

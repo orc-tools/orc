@@ -7,8 +7,8 @@ import { driveAway, openEnvelope } from './send-offs.js';
 const look = { ...swamp.look, words: { ...swamp.look.words, pr: '', yeet: '' } };
 
 export default {
-  ...swamp,
   look,
   pr: openEnvelope, yeet: driveAway,
+  plan: openEnvelope, clear: driveAway,
   factory: (container, options) => createFactory(container, motorCourt, options),
 };

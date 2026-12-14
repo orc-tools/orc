@@ -50,7 +50,7 @@ export function createFactoryChart(stage, nodeHtml, onViewChange, candidateHref 
         button.innerHTML = html;
         button._nodeHtml = html;
       }
-      button.dataset.state = agent.state;
+      if (button.dataset.state !== agent.state) button.dataset.state = agent.state;
       if (id === focused) button.focus({ preventScroll: true });
     }
   }

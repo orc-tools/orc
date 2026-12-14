@@ -1,12 +1,11 @@
 """Claude Code, Codex and Gemini accounts, as each CLI reports its own sign-in.
 
 One row per config folder: every Claude login from ``claude_accounts``, the
-one Codex home, and Gemini's while agy is signed in. Claude Code and Codex are
+one Codex home, and Gemini's one agy login. Claude Code and Codex are
 asked who is signed in (``claude auth status --json`` and ``codex login
-status``). Gemini's row comes from ``harnesses.signed_in``, which only asks
-whether agy's Keychain item exists; no token is read from the Keychain, and
-the only token file read is the Codex ID token ``provider_usage`` already
-decodes. Orc does not sign Gemini in or out: agy has no command for it.
+status``). Gemini's row comes from ``harnesses.signed_in``. Orc asks agy
+itself to sign in (``agy login``, Google in the browser) and to clear its
+saved sign-in, and never reads its token.
 
 stdlib-only, like the rest of ui/.
 """
@@ -53,6 +52,8 @@ def label(provider, account):
     """"Claude" for ~/.claude, "Claude 2" for ~/.claude-two, "Codex"."""
     if provider == "codex":
         return "Codex"
+    if provider == "gemini":
+        return "Gemini"
     if account == claude_accounts.DEFAULT:
         return "Claude"
     suffix = account[len(".claude-"):]
@@ -105,7 +106,20 @@ INSTALL = {
                "guide": "https://code.claude.com/docs/en/setup"},
     "codex": {"command": "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
               "guide": "https://github.com/openai/codex#quickstart"},
+    # Antigravity CLI publishes no one-line installer, only its guide.
+    "gemini": {"guide": "https://antigravity.google/docs/install?tab=cli"},
 }
+GEMINI = ("gemini", ".gemini")
+GEMINI_DETAIL = {
+    "signin": "Sign in with Google through Antigravity CLI to run Gemini models in Orc.",
+    "missing": "Gemini runs through Antigravity CLI (agy), which is not on this computer.",
+    "unfinished": "Sign-in ended, but agy still says it is signed out. Select Sign in to try again.",
+}
+
+
+def _gemini_forced():
+    """A fixture's ORC_GEMINI_SIGNED_IN answers for agy, which then never runs."""
+    return os.environ.get("ORC_GEMINI_SIGNED_IN") in ("0", "1")
 
 
 def _missing(provider, account):
@@ -216,6 +230,9 @@ class Accounts:
         self.refreshing = False
         self.pending = set()
         self.signing_in = {}
+        # An agy login that ended while agy still said signed out, shown on
+        # Gemini's card until the next sign-in starts.
+        self.gemini_unfinished = False
         self._codex_access = None
         self._codex_at = -1.0
         self._codex_checking = False
@@ -362,7 +379,29 @@ class Accounts:
             extra = sorted(name for name in self.pending if name not in names)
         return [("claude", name) for name in names + extra] + [("codex", ".codex")]
 
+    def gemini_row(self, refresh=False, probe=True):
+        """Gemini's one login: signed in, signed out, or agy not installed.
+        It is never cached or saved, as harnesses keeps its sign-in."""
+        signed = (harnesses.signed_in("gemini", refresh=refresh) if probe
+                  else harnesses.last_sign_in("gemini", unknown=None))
+        if signed:
+            state = "ready"
+        elif signed is None:
+            state = "checking"
+        elif not _gemini_forced() and not self.which(harnesses.builtin("gemini").BINARY):
+            state = "missing"
+        else:
+            state = "signin"
+        with self.lock:
+            unfinished = self.gemini_unfinished and state == "signin"
+        extra = {"detail": GEMINI_DETAIL.get("unfinished" if unfinished else state)}
+        if state == "missing":
+            extra["install"] = dict(INSTALL["gemini"])
+        return _row(*GEMINI, state, builtin=True, **extra)
+
     def probe(self, provider, account):
+        if (provider, account) == GEMINI:
+            return self.gemini_row(refresh=True)
         if provider == "codex":
             return probe_codex(self.run, self.which)
         return probe_claude(account, self._home(), self.run, self.which)
@@ -498,11 +537,9 @@ class Accounts:
 
         rows = [dict(row, signingIn=(row.get("provider"), row.get("account")) in signing,
                      **named(row.get("provider"), row.get("account"))) for row in rows]
-        # Gemini's row has no folder Orc manages, so rename, sign-in and the
-        # other actions, which accept only folders(), refuse it.
-        if harnesses.signed_in("gemini", refresh=refresh) if probe else harnesses.last_sign_in("gemini"):
-            rows.append({"provider": "gemini", "account": ".gemini", "state": "ready", "builtin": True,
-                         "label": "Gemini", "defaultLabel": "Gemini", "renamed": False, "signingIn": False})
+        # Gemini is a CLI login, never a folder Orc manages, names or saves.
+        rows.append(dict(self.gemini_row(refresh=refresh, probe=probe), signingIn=GEMINI in signing,
+                         defaultLabel="Gemini", renamed=False))
         listed = {account for provider, account in folders if provider == "claude"}
         removed = [{"provider": "claude", "account": account, "label": named("claude", account)["label"]}
                    for account in claude_accounts.available(self._home(), include_removed=True)
@@ -512,6 +549,9 @@ class Accounts:
 
     def _command(self, provider, account):
         """The login command and the whole environment it runs with."""
+        if provider == "gemini":
+            binary = self.which(harnesses.builtin("gemini").BINARY)
+            return ([binary, "login"] if binary else None), dict(os.environ)
         if provider == "codex":
             binary = self.which("codex")
             return ([binary, "login"] if binary else None), dict(os.environ)
@@ -520,9 +560,10 @@ class Accounts:
 
     def _launch(self, provider, account, command, env):
         """Starts the login and returns a call that is true once it has ended."""
-        # Codex finishes its login through the browser on its own. Claude Code
-        # may ask to paste a code back, so it runs where the user can type.
-        if (provider == "codex" or self.platform != "darwin") and not windows_host.WSL:
+        # Codex and agy finish their logins through the browser on their own.
+        # Claude Code may ask to paste a code back, so it runs where the user
+        # can type.
+        if (provider in ("codex", "gemini") or self.platform != "darwin") and not windows_host.WSL:
             process = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL,
                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
             return lambda: process.poll() is not None
@@ -549,6 +590,10 @@ class Accounts:
     def _sign_in(self, provider, account):
         if provider == "codex":
             account = ".codex"
+        elif provider == "gemini":
+            account = GEMINI[1]
+            if _gemini_forced():
+                raise AccountError("Cannot sign in to a simulated Gemini login.")
         elif provider != "claude" or not (
                 account in [name for kind, name in self.folders() if kind == "claude"]
                 or self._unused_folder(account)):
@@ -558,6 +603,8 @@ class Accounts:
             if self.signing_in.get(key, 0) > _now():
                 return started
             self.signing_in[key] = _now() + SIGN_IN_WAIT
+            if key == GEMINI:
+                self.gemini_unfinished = False
             rows = self.rows
         # The CLI reports a reconnected login as signed in from the start, so
         # only the end of the login process shows that it finished.
@@ -566,7 +613,8 @@ class Accounts:
         try:
             command, env = self._command(provider, account)
             if not command:
-                raise AccountError("Install the %s CLI first." % ("Codex" if provider == "codex" else "Claude Code"))
+                raise AccountError("Install the %s first." % {
+                    "codex": "Codex CLI", "gemini": "Antigravity CLI (agy)"}.get(provider, "Claude Code CLI"))
             if provider == "claude" and account != claude_accounts.DEFAULT:
                 with self.lock:
                     self.pending.add(account)
@@ -598,8 +646,31 @@ class Accounts:
         if result.returncode:
             raise AccountError("Could not disconnect. Sign out through the agent CLI and try again.")
 
+    def _sign_out_agy(self):
+        # A fixture's forced login must never reach the host's real CLI.
+        if _gemini_forced():
+            raise AccountError("Cannot sign out of a simulated Gemini login.")
+        binary = self.which("agy")
+        if not binary or not harnesses.signed_in("gemini", refresh=True):
+            raise AccountError("No agy login found. Select Check everything again.")
+        env = dict(os.environ)
+        # Older versions can interpret an unknown command as a prompt.
+        help_result = _run([binary, "--help"], env, self.run)
+        if getattr(help_result, "returncode", None) != 0:
+            raise AccountError("Could not check agy. Select Check everything again.")
+        if not re.search(r"(?m)^\s*logout\s", help_result.stdout + help_result.stderr):
+            raise AccountError("Could not find agy logout. Update agy and select Check everything again.")
+        result = _run([binary, "logout"], env, self.run)
+        provider_usage.invalidate("agy")
+        if getattr(result, "returncode", None) != 0:
+            raise AccountError("Could not sign out of agy. Select Check everything again before retrying.")
+        if harnesses.signed_in("gemini", refresh=True):
+            raise AccountError("Orc could not confirm that agy signed out. Select Check everything again.")
+
     def disconnect(self, provider, account):
         with self.actions:
+            if (provider, account) == GEMINI:
+                return self._sign_out_agy()
             self._action_target(provider, account)
             self._logout(provider, account)
             with self.lock:
@@ -672,6 +743,15 @@ class Accounts:
             time.sleep(SIGN_IN_POLL)
             gone = bool(ended and ended())
             row = self.probe(provider, account)
+            if (provider, account) == GEMINI:
+                done = gone or row["state"] == "ready"
+                if done:
+                    with self.lock:
+                        self.signing_in.pop(GEMINI, None)
+                        self.gemini_unfinished = row["state"] == "signin"
+                    provider_usage.invalidate("agy")
+                    return
+                continue
             with self.lock:
                 rows = list(self.rows or [])
                 rows = [row if (item["provider"], item["account"]) == (provider, account) else item for item in rows]

@@ -1,5 +1,5 @@
 """Orc usage stats. Validated events wait in a small in-memory buffer that a
-background thread uploads to the user's Orc Worker (cloud/project-memory),
+background thread uploads to the user's Orc Worker,
 and the Activity Usage tab reads the combined counts of every installation
 that shares the Worker's token back from it. Nothing is written to disk: an
 unconfigured, offline or failed upload drops its events."""

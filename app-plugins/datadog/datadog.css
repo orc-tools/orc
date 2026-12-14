@@ -1,0 +1,90 @@
+#datadog-view { flex: 1; min-height: 0; min-width: 0; overflow: auto; background: var(--bg); color: var(--text); font-size: 14px; line-height: 1.55; }
+#datadog-view :where(h1, h2, h3, p, figure) { margin: 0; }
+#datadog-view :where(h1, h2, h3, strong, b) { color: var(--heading); font-weight: 600; }
+#datadog-view header { padding: 16px 22px; border-bottom: 1px solid var(--border); }
+#dd-title { display: flex; align-items: center; gap: 9px; outline: none; font-size: 18px; line-height: 1.4; }
+#dd-title img { width: 24px; height: 24px; }
+#datadog-view h2 { font-size: 18px; }
+#datadog-view h3 { font-size: 15px; }
+#datadog-view :where(code, pre) { font: 12.5px/1.55 var(--orc-font-mono); }
+#datadog-view code { color: var(--muted-strong); }
+#datadog-view p { margin-top: 6px; }
+#datadog-view a { color: var(--accent-text); text-underline-offset: 3px; }
+#datadog-view :is(a, input):focus-visible, .dd-banner:focus-visible { outline: 2px solid var(--focus, var(--accent)); outline-offset: -1px; }
+.dd-content { max-width: 1120px; margin: 0 auto; padding: 24px clamp(16px, 3vw, 36px) 36px; overflow-wrap: anywhere; }
+.dd-spread, .dd-actions, .dd-banner { display: flex; align-items: center; gap: 10px 16px; }
+.dd-spread, .dd-actions { flex-wrap: wrap; }
+.dd-spread { justify-content: space-between; }
+.dd-banner { padding: 10px 14px; color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: 8px; font-size: 13px; overflow-wrap: anywhere; }
+.dd-banner strong { color: var(--accent-text); }
+.dd-banner::before { content: ''; width: 20px; height: 20px; flex: none; background: var(--dd-icon) center / contain no-repeat; }
+.dd-summary { margin-bottom: 16px; }
+.dd-summary strong { font-size: 16px; }
+.dd-summary p, .dd-footer, #dd-form p, .dd-time, #dd-pick p, .dd-sources p { color: var(--muted-strong); font-size: 13px; }
+.dd-sources { margin: 0 0 14px; font-size: 13px; }
+.dd-sources summary { color: var(--accent-text); cursor: var(--orc-cursor-pointer, pointer); }
+.dd-watch { display: grid; grid-template-columns: minmax(195px, 28%) minmax(0, 1fr); background: var(--panel); border: 1px solid var(--border); border-radius: 10px; }
+.dd-watch nav { padding: 18px 12px; max-height: 69vh; overflow-y: auto; border-right: 1px solid var(--border); }
+.dd-watch nav h3 { margin: 0 12px 10px; }
+#datadog-view nav a { display: grid; gap: 2px; margin-top: 6px; padding: 11px 12px; text-decoration: none; border: 1px solid transparent; border-radius: 8px; }
+#datadog-view nav a:hover { background: var(--bg); }
+#datadog-view nav a[aria-current] { background: color-mix(in srgb, var(--accent) 10%, transparent); border-color: var(--accent-text); }
+.dd-status { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--muted-strong); }
+.dd-status::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.dd-alert, #dd-message { color: var(--red-text); }
+.dd-checking, .dd-idle { color: var(--yellow-text); }
+.dd-recovered { color: var(--green-text); }
+#dd-message:not(:empty), #dd-body > .dd-alert { margin-bottom: 14px; }
+#dd-detail { min-width: 0; padding: 22px clamp(16px, 2.6vw, 36px) 28px; }
+#dd-detail .dd-actions { margin-top: 20px; }
+#dd-detail figure { margin: 20px 0; padding: 18px 0; border-block: 1px solid var(--border); font-variant-numeric: tabular-nums; }
+.dd-plots { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px; }
+.dd-plots p { color: var(--muted-strong); font-size: 13px; }
+.dd-plots b { font-size: 18px; margin-right: 5px; }
+.dd-plots svg { display: block; width: 100%; margin-top: 12px; fill: var(--border); }
+.dd-plots .dd-fail { fill: var(--red-text); }
+#dd-detail figcaption { display: flex; align-items: center; gap: 6px 14px; flex-wrap: wrap; margin-top: 14px; color: var(--muted-strong); font-size: 12px; }
+#dd-detail figcaption span::before { display: inline-block; content: ''; width: 8px; height: 8px; margin-right: 6px; background: var(--border); }
+#dd-detail figcaption span:last-child::before { background: var(--red-text); }
+.dd-footer { margin-top: 14px; }
+.dd-footer label { display: flex; align-items: center; gap: 6px; }
+.dd-footer input { accent-color: var(--accent); }
+:is(#dd-inspect, #dd-activity) h3 { margin-top: 18px; }
+#datadog-view pre { padding: 12px; white-space: pre-wrap; max-height: 280px; overflow: auto; border: 1px solid var(--border); background: var(--bg); border-radius: 6px; }
+#dd-form, #dd-pick { max-width: 540px; margin: 14px auto; }
+#dd-form fieldset { padding: 0; margin: 0; border: 0; min-width: 0; }
+#dd-form fieldset[hidden] { display: none; }
+.dd-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin: 22px 0 12px; }
+:is(#dd-form, #dd-pick) label { display: grid; gap: 5px; color: var(--heading); }
+#dd-form label.dd-option { display: flex; align-items: center; gap: 8px; }
+.dd-option input { margin: 0; accent-color: var(--accent); }
+#dd-form > label, #dd-form fieldset > label, #dd-form .dd-actions, #dd-pick label, #dd-pick orc-button { margin-top: 18px; }
+:is(#dd-form, #dd-pick) orc-select { min-width: 0; }
+:is(#dd-form, #dd-pick) orc-select::part(trigger) { min-height: 36px; }
+:is(#dd-form, #dd-pick) input:not([type=checkbox]) { padding: 7px 10px; height: 36px; min-width: 0; box-sizing: border-box; color: var(--text); font: inherit; background: var(--panel); border: 1px solid var(--border); border-radius: 6px; }
+
+@media (max-width: 1000px) {
+  .dd-watch { display: block; }
+  .dd-watch nav { padding: 10px; display: flex; gap: 6px; border-right: 0; border-bottom: 1px solid var(--border); overflow: auto; }
+  .dd-watch nav h3 { display: none; }
+  #datadog-view nav a { flex: 0 0 232px; margin-top: 0; }
+}
+@media (max-width: 600px) {
+  .dd-content { padding: 16px 12px 28px; }
+  .dd-fields { grid-template-columns: minmax(0, 1fr); }
+  .dd-watch nav { display: block; max-height: 168px; padding: 6px; }
+  #datadog-view nav a { display: flex; align-items: center; gap: 8px; padding: 7px 8px; font-size: 13px; }
+  .dd-watch nav strong { min-width: 0; flex: 1; }
+  .dd-watch nav .dd-status { order: 1; }
+  .dd-watch nav code { display: none; }
+  .dd-plots { gap: 14px; }
+  .dd-plots b { display: block; }
+  .dd-plots p, #dd-detail figcaption { font-size: 12px; }
+  #dd-detail figcaption { column-gap: 10px; }
+  .dd-plots .dd-spread { flex-direction: column; align-items: start; }
+  :is(#dd-form, #dd-pick) input { font-size: 16px; }
+  #dd-detail { padding: 14px; }
+  #dd-detail figure { margin: 14px 0; padding: 12px 0; }
+  .dd-actions { gap: 6px; }
+  #dd-detail .dd-spread { gap: 3px 10px; }
+}

@@ -26,7 +26,7 @@ body {
 #run-sidebar {
   position: relative; display: flex; flex: none; flex-direction: column; gap: 10px;
   width: 226px; padding: 14px 10px 0; overflow: hidden;
-  background: var(--sidebar-bg, var(--panel));
+  background: var(--sidebar-bg, var(--sidebar-surface, var(--panel)));
   border-right: var(--sidebar-border-width, 1px) solid var(--sidebar-border-color, var(--border));
 }
 #sidebar-head h1 { display: flex; align-items: center; margin: 0 4px; font-size: 13px; }

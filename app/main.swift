@@ -11,6 +11,86 @@ protocol DesktopMicrophoneHandling: AnyObject {
     func shutdown()
 }
 
+// The on-device speech setup that dictation and feedback recordings share:
+// the transcriber, its model and the audio format it takes.
+@available(macOS 26.0, *)
+struct SpeechPipeline {
+    enum Failure: Error { case unavailable, unsupportedLocale, downloadFailed }
+
+    let transcriber: SpeechTranscriber
+    let format: AVAudioFormat
+
+    // Runs `authorize` once the language is known to be supported, and calls
+    // `downloading` before a missing speech model is fetched.
+    @MainActor
+    static func prepare(
+        localeID: String, preset: SpeechTranscriber.Preset,
+        authorize: @MainActor () async throws -> Void = {}, downloading: @MainActor () -> Void = {}
+    ) async throws -> SpeechPipeline {
+        guard SpeechTranscriber.isAvailable else { throw Failure.unavailable }
+        guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: localeID)) else {
+            throw Failure.unsupportedLocale
+        }
+        try Task.checkCancellation()
+        try await authorize()
+        try Task.checkCancellation()
+        let transcriber = SpeechTranscriber(locale: locale, preset: preset)
+        if let installation = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
+            try Task.checkCancellation()
+            downloading()
+            do { try await installation.downloadAndInstall() }
+            catch { throw Failure.downloadFailed }
+        }
+        try Task.checkCancellation()
+        guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]) else {
+            throw Failure.unsupportedLocale
+        }
+        return SpeechPipeline(transcriber: transcriber, format: format)
+    }
+
+    // nil inside when no conversion is needed; nil outside when none is possible.
+    static func converter(from source: AVAudioFormat, to target: AVAudioFormat) -> AVAudioConverter?? {
+        if source == target { return .some(nil) }
+        guard let converter = AVAudioConverter(from: source, to: target) else { return nil }
+        return .some(converter)
+    }
+
+    // The tap runs on the audio thread, so its block must not inherit main-actor isolation.
+    nonisolated static func deliver(
+        to input: AsyncStream<AnalyzerInput>.Continuation, as format: AVAudioFormat, converting converter: AVAudioConverter?
+    ) -> AVAudioNodeTapBlock {
+        return { buffer, _ in yield(buffer, to: input, as: format, converting: converter) }
+    }
+
+    // Converts one microphone buffer to the analyzer's format and hands it on.
+    nonisolated static func yield(
+        _ buffer: AVAudioPCMBuffer, to input: AsyncStream<AnalyzerInput>.Continuation, as format: AVAudioFormat,
+        converting converter: AVAudioConverter?, startingAt start: CMTime? = nil
+    ) {
+        guard let converter else {
+            input.yield(AnalyzerInput(buffer: buffer, bufferStartTime: start))
+            return
+        }
+        let ratio = format.sampleRate / buffer.format.sampleRate
+        let capacity = AVAudioFrameCount((Double(buffer.frameLength) * ratio).rounded(.up))
+        guard capacity > 0, let converted = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else { return }
+        nonisolated(unsafe) var pending: AVAudioPCMBuffer? = buffer
+        let status = converter.convert(to: converted, error: nil) { _, inputStatus in
+            guard let next = pending else {
+                // Not end of stream: the converter keeps resampler state for the next buffer.
+                inputStatus.pointee = .noDataNow
+                return nil
+            }
+            pending = nil
+            inputStatus.pointee = .haveData
+            return next
+        }
+        if status != .error, converted.frameLength > 0 {
+            input.yield(AnalyzerInput(buffer: converted, bufferStartTime: start))
+        }
+    }
+}
+
 @available(macOS 26.0, *)
 @MainActor
 final class DesktopDictation: DesktopMicrophoneHandling {
@@ -73,37 +153,28 @@ final class DesktopDictation: DesktopMicrophoneHandling {
         emit(current, state: "preparing")
         current.task = Task {
             do {
-                guard SpeechTranscriber.isAvailable else {
-                    throw Failure("On-device dictation is unavailable on this Mac.")
-                }
-                guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: localeID)) else {
-                    throw Failure("Dictation does not support your current language (\(localeID)).")
-                }
-                try Task.checkCancellation()
-                guard await AVCaptureDevice.requestAccess(for: .audio) else {
-                    throw Failure("Allow Orc to use the microphone in System Settings > Privacy & Security > Microphone.")
-                }
-                try Task.checkCancellation()
                 // The progressive preset reports volatile guesses while the user speaks, so words reach the draft live.
-                let transcriber = SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
-                if let installation = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
-                    try Task.checkCancellation()
-                    emit(current, state: "downloading")
-                    do { try await installation.downloadAndInstall() }
-                    catch { throw Failure("The speech model could not be downloaded. Check your connection and try again.") }
+                let speech: SpeechPipeline
+                do {
+                    speech = try await SpeechPipeline.prepare(
+                        localeID: localeID, preset: .progressiveTranscription,
+                        authorize: {
+                            guard await AVCaptureDevice.requestAccess(for: .audio) else {
+                                throw Failure("Allow Orc to use the microphone in System Settings > Privacy & Security > Microphone.")
+                            }
+                        },
+                        downloading: { emit(current, state: "downloading") }
+                    )
+                } catch let failure as SpeechPipeline.Failure {
+                    throw Failure(Self.message(for: failure, localeID: localeID))
                 }
-                try Task.checkCancellation()
-                guard let analyzerFormat = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]) else {
-                    throw Failure("Dictation does not support your current language (\(localeID)).")
-                }
+                let transcriber = speech.transcriber
+                let analyzerFormat = speech.format
                 try Task.checkCancellation()
                 let engine = AVAudioEngine()
                 let microphoneFormat = engine.inputNode.outputFormat(forBus: 0)
-                guard microphoneFormat.sampleRate > 0, microphoneFormat.channelCount > 0 else {
-                    throw Failure("Could not record from the microphone. Check your input device and try again.")
-                }
-                let converter = microphoneFormat == analyzerFormat ? nil : AVAudioConverter(from: microphoneFormat, to: analyzerFormat)
-                if microphoneFormat != analyzerFormat, converter == nil {
+                guard microphoneFormat.sampleRate > 0, microphoneFormat.channelCount > 0,
+                      let converter = SpeechPipeline.converter(from: microphoneFormat, to: analyzerFormat) else {
                     throw Failure("Could not record from the microphone. Check your input device and try again.")
                 }
                 let (audio, input) = AsyncStream.makeStream(of: AnalyzerInput.self)
@@ -126,7 +197,7 @@ final class DesktopDictation: DesktopMicrophoneHandling {
                 try await analyzer.start(inputSequence: audio)
                 try Task.checkCancellation()
                 engine.inputNode.installTap(onBus: 0, bufferSize: 4096, format: microphoneFormat,
-                                            block: Self.deliver(to: input, as: analyzerFormat, converting: converter))
+                                            block: SpeechPipeline.deliver(to: input, as: analyzerFormat, converting: converter))
                 current.interruption = NotificationCenter.default.addObserver(
                     forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
                 ) { [weak self] _ in
@@ -152,30 +223,11 @@ final class DesktopDictation: DesktopMicrophoneHandling {
         }
     }
 
-    // The tap runs on the audio thread, so its block must not inherit main-actor isolation.
-    private nonisolated static func deliver(
-        to input: AsyncStream<AnalyzerInput>.Continuation, as format: AVAudioFormat, converting converter: AVAudioConverter?
-    ) -> AVAudioNodeTapBlock {
-        return { buffer, _ in
-            guard let converter else {
-                input.yield(AnalyzerInput(buffer: buffer))
-                return
-            }
-            let ratio = format.sampleRate / buffer.format.sampleRate
-            let capacity = AVAudioFrameCount((Double(buffer.frameLength) * ratio).rounded(.up))
-            guard capacity > 0, let converted = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else { return }
-            nonisolated(unsafe) var pending: AVAudioPCMBuffer? = buffer
-            let status = converter.convert(to: converted, error: nil) { _, inputStatus in
-                guard let next = pending else {
-                    // Not end of stream: the converter keeps resampler state for the next buffer.
-                    inputStatus.pointee = .noDataNow
-                    return nil
-                }
-                pending = nil
-                inputStatus.pointee = .haveData
-                return next
-            }
-            if status != .error, converted.frameLength > 0 { input.yield(AnalyzerInput(buffer: converted)) }
+    private static func message(for failure: SpeechPipeline.Failure, localeID: String) -> String {
+        switch failure {
+        case .unavailable: return "On-device dictation is unavailable on this Mac."
+        case .unsupportedLocale: return "Dictation does not support your current language (\(localeID))."
+        case .downloadFailed: return "The speech model could not be downloaded. Check your connection and try again."
         }
     }
 
@@ -481,6 +533,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var webView: WKWebView!
     private var themeColorObservation: NSKeyValueObservation?
     private var dictation: DesktopMicrophoneHandling?
+#if ORC_FEEDBACK_RECORDING
+    private var feedbackRecorder: FeedbackRecorder?
+#endif
     // Add project's folder picker, while it is showing; one at a time.
     private var folderPanel: NSOpenPanel?
     // Menu items whose keys follow Settings → Keyboard shortcuts, by the ids
@@ -531,6 +586,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         startDockIconWatch()
         ensureDaemonRunning()
         buildMainMenu()
+#if ORC_FEEDBACK_RECORDING
+        // Only the instance that owns the window may call a recording cut short.
+        FeedbackStorage.markInterruptedSessions()
+        feedbackRecorder = FeedbackRecorder { [weak self] payload in
+            self?.sendPageEvent(FeedbackRecorder.eventName, payload)
+        }
+#endif
         buildWindow()
 
         sseClient = SSEClient(baseURL: baseURL, appDelegate: self)
@@ -575,6 +637,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         dictation?.shutdown()
+#if ORC_FEEDBACK_RECORDING
+        feedbackRecorder?.shutdown()
+#endif
         closeQAWindowsForTermination()
     }
 
@@ -840,6 +905,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // index.html reads this UA marker to skip the browser→app link handoff
         config.applicationNameForUserAgent = "OrcApp"
         config.userContentController.add(self, name: "orcDictation")
+#if ORC_FEEDBACK_RECORDING
+        config.userContentController.add(self, name: FeedbackRecorder.messageName)
+#endif
         config.userContentController.add(self, name: AppDelegate.shortcutsMessageName)
         config.userContentController.add(self, name: AppDelegate.dockBadgeMessageName)
         config.userContentController.add(self, name: AppDelegate.pickFolderMessageName)
@@ -1302,6 +1370,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let viewMenu = NSMenu(title: "View")
         viewMenuItem.submenu = viewMenu
         viewMenu.addItem(withTitle: "Reload", action: #selector(AppDelegate.reloadKeyWindow(_:)), keyEquivalent: "r")
+        let inspectElement = viewMenu.addItem(withTitle: "Inspect Element", action: #selector(AppDelegate.inspectElementInKeyWindow(_:)), keyEquivalent: "c")
+        inspectElement.keyEquivalentModifierMask = [.command, .shift]
         viewMenu.addItem(withTitle: "Toggle Terminal", action: #selector(AppDelegate.toggleTerminal(_:)), keyEquivalent: "j")
         viewMenu.addItem(withTitle: "Toggle Side Panel", action: #selector(AppDelegate.toggleDiff(_:)), keyEquivalent: "b")
         viewMenu.addItem(withTitle: "Toggle Dictation", action: #selector(AppDelegate.toggleDictation(_:)), keyEquivalent: "d")
@@ -1401,6 +1471,16 @@ extension AppDelegate: WKScriptMessageHandler {
             }
             return
         }
+#if ORC_FEEDBACK_RECORDING
+        if message.name == FeedbackRecorder.messageName {
+            let origin = message.frameInfo.securityOrigin
+            guard message.frameInfo.isMainFrame, message.webView === webView,
+                  origin.protocol == baseURL.scheme, origin.host == baseURL.host, origin.port == port,
+                  let path = message.frameInfo.request.url?.path, ["/", "/index.html"].contains(path) else { return }
+            feedbackRecorder?.receive(body, fromBadge: false)
+            return
+        }
+#endif
         if message.name == AppDelegate.shortcutsMessageName {
             let origin = message.frameInfo.securityOrigin
             guard message.frameInfo.isMainFrame, message.webView === webView,
@@ -1862,9 +1942,14 @@ struct QACutout: Equatable {
     var rect: CGRect
     var radius: CGFloat
     var paint: Bool = true
+    /// False for a label that only shows through, such as the inspector's
+    /// tip or a measuring pill: the pointer stays on the page beneath it, so
+    /// the page never loses the hover that put the label there.
+    var hit: Bool = true
 }
 
-let qaMaximumCutouts = 8
+// Pins and labels the element inspector places over the pane are cutouts too.
+let qaMaximumCutouts = 40
 
 /// Cutouts from the page, in CSS px with the origin top left like the
 /// viewport. Bad numbers and empty rects are skipped; a missing list clears.
@@ -1887,7 +1972,8 @@ func qaPaneCutouts(_ body: [String: Any]) -> [QACutout] {
         cutouts.append(QACutout(
             rect: CGRect(x: x, y: y, width: width, height: height),
             radius: min(max(radius, 0), min(width, height) / 2),
-            paint: item["paint"] as? Bool != false
+            paint: item["paint"] as? Bool != false,
+            hit: item["hit"] as? Bool != false
         ))
     }
     return cutouts
@@ -1906,7 +1992,7 @@ func qaPaneLocalCutouts(_ cutouts: [QACutout], paneFrame: CGRect, contentHeight:
             : contentHeight - rect.maxY - paneFrame.minY
         let local = CGRect(x: rect.minX - paneFrame.minX, y: y, width: rect.width, height: rect.height)
         guard local.intersects(bounds) else { return nil }
-        return QACutout(rect: local, radius: cutout.radius, paint: cutout.paint)
+        return QACutout(rect: local, radius: cutout.radius, paint: cutout.paint, hit: cutout.hit)
     }
 }
 
@@ -1915,7 +2001,7 @@ func qaCutoutPath(_ cutout: QACutout) -> CGPath {
 }
 
 func qaCutoutsContain(_ cutouts: [QACutout], _ point: CGPoint) -> Bool {
-    cutouts.contains { qaCutoutPath($0).contains(point) }
+    cutouts.contains { $0.hit && qaCutoutPath($0).contains(point) }
 }
 
 /// What the pane still paints: its bounds less every painting cutout, filled
@@ -1937,7 +2023,7 @@ func qaPaneMaskPath(bounds: CGRect, cutouts: [QACutout]) -> CGPath {
 /// app draws his face over it; until his face has loaded, or when it never
 /// does, he keeps a hole and the page's own Greg shows through it.
 func qaPaneCutoutsDrawn(_ cutouts: [QACutout], faceShown: Bool) -> [QACutout] {
-    faceShown ? cutouts : cutouts.map { QACutout(rect: $0.rect, radius: $0.radius) }
+    faceShown ? cutouts : cutouts.map { QACutout(rect: $0.rect, radius: $0.radius, hit: $0.hit) }
 }
 
 /// Greg as the app draws him over the pane: where he sits, in CSS px with
@@ -2067,6 +2153,162 @@ func qaSnapshotPixelSize(width: Int, height: Int, maximumSide: Int = 2000) -> (w
     return (max(1, Int((Double(width) * scale).rounded())), max(1, Int((Double(height) * scale).rounded())))
 }
 
+// MARK: Element inspector
+
+// The QA page's element inspector has an agent in the pane: a script the
+// page hands the app, run in a content world of its own with the one message
+// handler the pane has, so the tested page's scripts neither see it nor
+// reach the app through it. The agent's messages go to the QA page as
+// `inspector` events; the highlight it asks for is drawn by the app over the
+// pane, as Greg is.
+
+let qaInspectorMessageName = "orcQaInspector"
+let qaInspectorMaximumShapes = 64
+
+/// The agent's source from an `inspector-script` message: at most 1 MB. An
+/// empty source removes the agent from pages loaded later.
+func qaInspectorScript(_ body: [String: Any]) -> String? {
+    guard let source = body["source"] as? String, source.utf8.count <= 1_048_576 else { return nil }
+    return source
+}
+
+/// An agent message as the QA page hears it: the agent's own keys with
+/// `type` set to `inspector`. Nil for anything but a JSON object with an
+/// `event` string that serialises to at most 2 MB.
+func qaInspectorEvent(_ body: Any) -> [String: Any]? {
+    guard var detail = body as? [String: Any], detail["event"] is String,
+          JSONSerialization.isValidJSONObject(detail),
+          let data = try? JSONSerialization.data(withJSONObject: detail),
+          data.count <= 2_097_152 else { return nil }
+    detail["type"] = "inspector"
+    return detail
+}
+
+/// A rectangle in CSS px from the page, or nil when a number is missing or
+/// not finite or the rectangle is empty.
+func qaInspectorRect(_ value: Any?) -> CGRect? {
+    guard let item = value as? [String: Any],
+          let x = item["x"] as? Double, let y = item["y"] as? Double,
+          let width = item["width"] as? Double, let height = item["height"] as? Double,
+          [x, y, width, height].allSatisfy({ $0.isFinite }), width > 0, height > 0 else { return nil }
+    return CGRect(x: x, y: y, width: width, height: height)
+}
+
+/// A `#rrggbb` or `#rrggbbaa` colour, or nil.
+func qaHexColor(_ value: Any?) -> CGColor? {
+    guard let text = value as? String, text.count == 7 || text.count == 9, text.hasPrefix("#"),
+          text.dropFirst().allSatisfy({ $0.isHexDigit }),
+          let number = UInt32(text.dropFirst(), radix: 16) else { return nil }
+    let rgba = text.count == 7 ? number << 8 | 0xff : number
+    let part = { (shift: UInt32) in CGFloat((rgba >> shift) & 0xff) / 255 }
+    return CGColor(srgbRed: part(24), green: part(16), blue: part(8), alpha: part(0))
+}
+
+let qaInspectorPaletteDefaults: [String: String] = [
+    "content": "#78a9c26b",
+    "padding": "#77b8b157",
+    "border": "#e0e5e238",
+    "margin": "#707a7329",
+    "outline": "#78a9c2ff",
+    "line": "#78a9c2ff",
+]
+
+/// The highlight's colours from an `inspector-palette` message's `colors`:
+/// every name in the defaults, each the page's colour when it is a valid hex
+/// colour and the default otherwise.
+func qaInspectorPalette(_ value: Any?) -> [String: CGColor] {
+    let colors = value as? [String: Any] ?? [:]
+    return qaInspectorPaletteDefaults.reduce(into: [:]) { palette, entry in
+        palette[entry.key] = qaHexColor(colors[entry.key]) ?? qaHexColor(entry.value)
+    }
+}
+
+/// One mark of the highlight, in CSS px in the pane's viewport with the
+/// origin top left.
+enum QAInspectorShape: Equatable {
+    /// Filled in the palette colour named `fill`: content, padding, border or margin.
+    case box(CGRect, fill: String, radius: CGFloat)
+    case outline(CGRect, dashed: Bool, radius: CGFloat)
+    /// A measurement between two points, with a tick across each end.
+    case line(CGPoint, CGPoint)
+}
+
+/// The shapes of an `overlay` message, in order. Unknown kinds, missing or
+/// non-finite numbers and negative sizes are skipped; at most 64 are kept,
+/// and a missing list clears the highlight.
+func qaInspectorShapes(_ body: [String: Any]) -> [QAInspectorShape] {
+    guard let items = body["shapes"] as? [Any] else { return [] }
+    func numbers(_ item: [String: Any], _ keys: [String]) -> [Double]? {
+        let values = keys.compactMap { item[$0] as? Double }
+        guard values.count == keys.count, values.allSatisfy({ $0.isFinite }) else { return nil }
+        return values
+    }
+    func box(_ item: [String: Any]) -> (CGRect, CGFloat)? {
+        guard let v = numbers(item, ["x", "y", "width", "height"]), v[2] >= 0, v[3] >= 0 else { return nil }
+        let radius: Double
+        if item["radius"] == nil {
+            radius = 0
+        } else if let value = item["radius"] as? Double, value.isFinite {
+            radius = value
+        } else {
+            return nil
+        }
+        return (CGRect(x: v[0], y: v[1], width: v[2], height: v[3]), min(max(radius, 0), min(v[2], v[3]) / 2))
+    }
+    var shapes: [QAInspectorShape] = []
+    for case let item as [String: Any] in items {
+        guard shapes.count < qaInspectorMaximumShapes else { break }
+        switch item["kind"] as? String {
+        case "box":
+            guard let fill = item["fill"] as? String, ["content", "padding", "border", "margin"].contains(fill),
+                  let found = box(item) else { continue }
+            shapes.append(.box(found.0, fill: fill, radius: found.1))
+        case "outline":
+            guard let found = box(item) else { continue }
+            shapes.append(.outline(found.0, dashed: item["dashed"] as? Bool == true, radius: found.1))
+        case "line":
+            guard let v = numbers(item, ["x1", "y1", "x2", "y2"]) else { continue }
+            shapes.append(.line(CGPoint(x: v[0], y: v[1]), CGPoint(x: v[2], y: v[3])))
+        default:
+            continue
+        }
+    }
+    return shapes
+}
+
+/// A measurement line with a 7 px tick across each end. A line with no
+/// length gets level ticks.
+func qaInspectorLinePath(_ start: CGPoint, _ end: CGPoint) -> CGPath {
+    let dx = end.x - start.x, dy = end.y - start.y
+    let length = (dx * dx + dy * dy).squareRoot()
+    // Unit normal, scaled to half a tick.
+    let normal = length > 0 ? CGPoint(x: -dy / length * 3.5, y: dx / length * 3.5) : CGPoint(x: 3.5, y: 0)
+    let path = CGMutablePath()
+    path.move(to: start)
+    path.addLine(to: end)
+    for point in [start, end] {
+        path.move(to: CGPoint(x: point.x - normal.x, y: point.y - normal.y))
+        path.addLine(to: CGPoint(x: point.x + normal.x, y: point.y + normal.y))
+    }
+    return path
+}
+
+/// What a command's reply carries: the agent's answer as `result`, or an
+/// `error`. `undefined` arrives as a nil inside `Any`, which bridges to null.
+func qaInspectorReply(_ outcome: Result<Any, Error>) -> [String: Any] {
+    switch outcome {
+    case .success(let value):
+        let result = value as AnyObject
+        guard JSONSerialization.isValidJSONObject([result]) else {
+            return ["error": "The inspector answered with something that is not JSON."]
+        }
+        return ["result": result]
+    case .failure(let error):
+        let exception = (error as NSError).userInfo["WKJavaScriptExceptionMessage"] as? String
+        return ["error": exception ?? error.localizedDescription]
+    }
+}
+
 extension AppDelegate {
     /// Every orcQa message: main frame on Orc's own origin, from the main web
     /// view or a QA window's page. The pane never registers the handler.
@@ -2087,6 +2329,10 @@ extension AppDelegate {
         case "open-external":
             guard let raw = body["url"] as? String, let url = qaPaneURL(raw) else { return }
             openExternalURL(url, serverPort: port)
+        case "swap":
+            // Only a QA window swaps itself for another run's.
+            guard let current = qaWindow, let runId = body["runId"] as? String else { return }
+            swapQAWindow(current, to: runId)
         default:
             // The pane's actions come only from that QA window's own page.
             qaWindow?.receive(action: action, body: body)
@@ -2110,6 +2356,23 @@ extension AppDelegate {
         }
         qaWindows[runId] = controller
         controller.window.makeKeyAndOrderFront(nil)
+    }
+
+    /// The QA window's switcher: another run's QA takes this window's place
+    /// and size, and this one closes. A run whose window is already open
+    /// comes forward instead, and this one stays.
+    func swapQAWindow(_ current: QAWindowController, to runId: String) {
+        guard runId != current.runId, qaPageURL(runId: runId, serverPort: port) != nil else { return }
+        if let existing = qaWindows[runId] {
+            NSApp.activate(ignoringOtherApps: true)
+            existing.window.makeKeyAndOrderFront(nil)
+            return
+        }
+        let frame = current.window.frame
+        openQAWindow(runId: runId)
+        qaWindows[runId]?.window.setFrame(frame, display: true)
+        // After this message returns: closing tears down the web view that sent it.
+        DispatchQueue.main.async { current.window.close() }
     }
 
     func openRunInMainWindow(hash: String) {
@@ -2140,6 +2403,16 @@ extension AppDelegate {
         reloadUI(sender)
     }
 
+    var keyQAWindow: QAWindowController? {
+        NSApp.keyWindow.flatMap { key in qaWindows.values.first { $0.window === key } }
+    }
+
+    // ⌘⇧C picks an element in the key QA window's browser. It is enabled
+    // only there, so anywhere else the keys reach the page as before.
+    @objc func inspectElementInKeyWindow(_ sender: Any?) {
+        keyQAWindow?.inspectFromMenu()
+    }
+
     func closeQAWindowsForTermination() {
         // The app exits right after this, so give the chat closes a moment
         // to leave; the server is local and answers fast.
@@ -2148,6 +2421,14 @@ extension AppDelegate {
         _ = closing.wait(timeout: .now() + 0.5)
         qaWindows.removeAll()
         webView?.configuration.userContentController.removeScriptMessageHandler(forName: qaMessageName)
+    }
+}
+
+extension AppDelegate: NSMenuItemValidation {
+    // Every other item stays enabled, as it was before this existed.
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(inspectElementInKeyWindow(_:)) { return keyQAWindow != nil }
+        return true
     }
 }
 
@@ -2185,22 +2466,28 @@ final class QAPaneHostView: NSView {
     }
 
     private func applyMask() {
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        defer { CATransaction.commit() }
-        guard cutouts.contains(where: \.paint) else {
-            layer?.mask = nil
-            return
-        }
-        wantsLayer = true
-        guard let layer else { return }
-        let mask = layer.mask as? CAShapeLayer ?? CAShapeLayer()
-        mask.frame = layer.bounds
-        mask.isGeometryFlipped = false
-        mask.fillRule = .evenOdd
-        mask.path = qaPaneMaskPath(bounds: bounds, cutouts: cutouts)
-        layer.mask = mask
+        qaApplyCutoutMask(self, cutouts)
     }
+}
+
+/// Masks a view's layer to `qaPaneMaskPath`: it paints everywhere but the
+/// painting cutouts, given in the view's own bottom-left coordinates.
+func qaApplyCutoutMask(_ view: NSView, _ cutouts: [QACutout]) {
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    defer { CATransaction.commit() }
+    guard cutouts.contains(where: \.paint) else {
+        view.layer?.mask = nil
+        return
+    }
+    view.wantsLayer = true
+    guard let layer = view.layer else { return }
+    let mask = layer.mask as? CAShapeLayer ?? CAShapeLayer()
+    mask.frame = layer.bounds
+    mask.isGeometryFlipped = false
+    mask.fillRule = .evenOdd
+    mask.path = qaPaneMaskPath(bounds: view.bounds, cutouts: cutouts)
+    layer.mask = mask
 }
 
 final class QAPaneWebView: WKWebView {
@@ -2271,6 +2558,99 @@ final class QAGregOverlay: NSView {
     }
 }
 
+/// The element inspector's highlight, drawn by the app over the pane where
+/// the agent in it asks. It covers the pane exactly, never takes the mouse,
+/// and sits under Greg. It counts from the bottom left like the pane's host,
+/// so it is masked by the same cutouts and the QA page's pins and labels
+/// stay on top; the shapes, in CSS px from the top left, are flipped onto it.
+final class QAInspectorOverlay: NSView {
+    private var shapes: [QAInspectorShape] = []
+    private var palette = qaInspectorPalette(nil)
+    private var shapeLayers: [CAShapeLayer] = []
+    // Overlay-local, in this view's bottom-left coordinates.
+    var cutouts: [QACutout] = [] {
+        didSet { if cutouts != oldValue { qaApplyCutoutMask(self, cutouts) } }
+    }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.masksToBounds = true
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        if !cutouts.isEmpty { qaApplyCutoutMask(self, cutouts) }
+        // The flip counts from the top, so a new height moves every shape.
+        if !shapes.isEmpty { redraw() }
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        if !shapes.isEmpty { redraw() }
+    }
+
+    func show(_ shapes: [QAInspectorShape]) {
+        guard shapes != self.shapes else { return }
+        self.shapes = shapes
+        redraw()
+    }
+
+    func clear() { show([]) }
+
+    func setPalette(_ palette: [String: CGColor]) {
+        self.palette = palette
+        if !shapes.isEmpty { redraw() }
+    }
+
+    private func redraw() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        shapeLayers.forEach { $0.removeFromSuperlayer() }
+        shapeLayers.removeAll()
+        guard let layer else { return }
+        var flip = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: bounds.height)
+        for shape in shapes {
+            let mark = CAShapeLayer()
+            mark.frame = layer.bounds
+            mark.contentsScale = window?.backingScaleFactor ?? 2
+            mark.fillColor = nil
+            switch shape {
+            case .box(let rect, let fill, let radius):
+                mark.path = CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: &flip)
+                mark.fillColor = palette[fill]
+            case .outline(let rect, let dashed, let radius):
+                mark.path = CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: &flip)
+                mark.strokeColor = palette["outline"]
+                mark.lineWidth = 1.5
+                mark.lineDashPattern = dashed ? [4, 3] : nil
+            case .line(let start, let end):
+                mark.path = qaInspectorLinePath(start, end).copy(using: &flip)
+                mark.strokeColor = palette["line"]
+                mark.lineWidth = 1
+            }
+            layer.addSublayer(mark)
+            shapeLayers.append(mark)
+        }
+    }
+}
+
+/// Hands the inspector agent's messages to its window. The panes' content
+/// controllers keep their handler alive; this keeps them from keeping the
+/// window alive as well.
+final class QAInspectorMessageProxy: NSObject, WKScriptMessageHandler {
+    weak var controller: QAWindowController?
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        controller?.receiveInspector(message)
+    }
+}
+
 final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate {
     static let autosaveName = "OrcQAWindow"
     private static let qaTabID = "qa"
@@ -2305,6 +2685,12 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
     // tested page's scripts can neither see nor call them.
     static let pluginWorld = WKContentWorld.world(name: "orc-qa-plugins")
     private var pageScripts: [String] = []
+    // The element inspector's agent runs in a world of its own too, the only
+    // one where the pane has a message handler.
+    static let inspectorWorld = WKContentWorld.world(name: "orc-qa-inspector")
+    private var inspectorScript = ""
+    private let inspectorHandler = QAInspectorMessageProxy()
+    private let inspectorOverlay = QAInspectorOverlay(frame: .zero)
 
     init(
         runId: String,
@@ -2344,6 +2730,7 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
 
         window.contentView = container
         window.delegate = self
+        inspectorHandler.controller = self
         webView.navigationDelegate = self
         webView.uiDelegate = self
         titleObservation = webView.observe(\.title, options: [.initial, .new]) { [weak self] webView, _ in
@@ -2406,8 +2793,88 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
         case "plugin-button":
             guard let press = qaPluginPress(body) else { return }
             pressPluginButton(press)
+        case "inspector-script":
+            guard let source = qaInspectorScript(body), source != inspectorScript else { return }
+            inspectorScript = source
+            for pane in browserTabs.values {
+                installPageScripts(pane.configuration.userContentController)
+                // A page already loaded gets the agent now, without a reload.
+                if !source.isEmpty, pane.url != nil {
+                    pane.evaluateJavaScript(source, in: nil, in: Self.inspectorWorld, completionHandler: nil)
+                }
+            }
+        case "inspector":
+            guard let command = body["command"] as? [String: Any] else { return }
+            runInspectorCommand(command)
+        case "inspector-palette":
+            inspectorOverlay.setPalette(qaInspectorPalette(body["colors"]))
+        case "element-snapshot":
+            guard let requestId = body["requestId"] as? String else { return }
+            guard let rect = qaInspectorRect(body["rect"]) else {
+                send(["type": "element-snapshot", "requestId": requestId,
+                      "error": "The element has no area to capture."])
+                return
+            }
+            snapshot(requestId: requestId, type: "element-snapshot", rect: rect, maximumSide: 1200)
         default: break
         }
+    }
+
+    // ⌘⇧C: the QA page starts or stops picking an element.
+    func inspectFromMenu() {
+        send(["type": "inspector-shortcut"])
+    }
+
+    // MARK: Element inspector
+
+    /// An agent message from the page showing in the browser goes to the QA
+    /// page; an `overlay` one is drawn over the pane as well. Its good shapes
+    /// are drawn even when a NaN keeps the message itself from the page.
+    func receiveInspector(_ message: WKScriptMessage) {
+        guard !closed, let pane = visiblePane, message.webView === pane, message.frameInfo.isMainFrame,
+              let body = message.body as? [String: Any], let event = body["event"] as? String else { return }
+        if event == "overlay" {
+            inspectorOverlay.show(qaInspectorShapes(body))
+        }
+        // Annotate's click landed in the pane, which took the keyboard; the
+        // note box it opens is the QA page's, so the typing goes there.
+        if event == "annotate" { window.makeFirstResponder(webView) }
+        if var detail = qaInspectorEvent(body) {
+            detail["tabId"] = selectedBrowserTabID
+            send(detail)
+        }
+    }
+
+    // A command with an id gets exactly one reply: the agent's answer, or an
+    // error when there is no page, the agent throws or answers with non-JSON.
+    private func runInspectorCommand(_ command: [String: Any]) {
+        let id = command["id"] as? String
+        let reply = { [weak self] (outcome: [String: Any]) -> Void in
+            guard let self, let id else { return }
+            var detail = outcome
+            detail["type"] = "inspector"
+            detail["event"] = "reply"
+            detail["id"] = id
+            self.send(detail)
+        }
+        guard let pane = visiblePane, pane.url != nil else {
+            reply(["error": "No page is showing in the browser."])
+            return
+        }
+        pane.callAsyncJavaScript(
+            "return globalThis.__orcInspector ? globalThis.__orcInspector.command(command) : null",
+            arguments: ["command": command],
+            in: nil,
+            in: Self.inspectorWorld
+        ) { result in
+            MainActor.assumeIsolated { reply(qaInspectorReply(result)) }
+        }
+    }
+
+    // The pane's one message handler, in the inspector's world only: the
+    // tested page's own scripts can neither see nor call it.
+    private func attachInspector(_ controller: WKUserContentController) {
+        controller.add(inspectorHandler, contentWorld: Self.inspectorWorld, name: qaInspectorMessageName)
     }
 
     func reloadFromMenu() {
@@ -2445,6 +2912,7 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
         // page, and must not reach the app.
         config.websiteDataStore = .default()
         installPageScripts(config.userContentController)
+        attachInspector(config.userContentController)
         let pane = QAPaneWebView(frame: .zero, configuration: config)
         pane.allowWebInspector()
         pane.allowsBackForwardNavigationGestures = true
@@ -2472,11 +2940,17 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
         return pane
     }
 
+    // Plugin scripts and the inspector's agent, rebuilt together: a content
+    // controller can only drop every user script at once.
     private func installPageScripts(_ controller: WKUserContentController) {
         controller.removeAllUserScripts()
         for source in pageScripts {
             controller.addUserScript(WKUserScript(
                 source: source, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: Self.pluginWorld))
+        }
+        if !inspectorScript.isEmpty {
+            controller.addUserScript(WKUserScript(
+                source: inspectorScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: Self.inspectorWorld))
         }
     }
 
@@ -2518,6 +2992,12 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
         }
         gregOverlay.frame = paneFrame
         gregOverlay.isHidden = false
+        // The highlight goes over the pane and under Greg.
+        if inspectorOverlay.superview == nil {
+            window.contentView?.addSubview(inspectorOverlay, positioned: .below, relativeTo: gregOverlay)
+        }
+        inspectorOverlay.frame = paneFrame
+        inspectorOverlay.isHidden = false
         applyCutouts()
     }
 
@@ -2528,6 +3008,9 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
         pane.host.isHidden = true
         gregOverlay.isHidden = true
         gregOverlay.removeFromSuperview()
+        inspectorOverlay.clear()
+        inspectorOverlay.isHidden = true
+        inspectorOverlay.removeFromSuperview()
     }
 
     // Cutouts follow the page, so they move into pane coordinates each time
@@ -2545,11 +3028,19 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
             ).first?.rect
         }
         let shownFace = greg?.face == faceURL ? face : nil
+        let drawn = qaPaneCutoutsDrawn(cutouts, faceShown: spot != nil && shownFace != nil)
         pane.host.cutouts = qaPaneLocalCutouts(
-            qaPaneCutoutsDrawn(cutouts, faceShown: spot != nil && shownFace != nil),
+            drawn,
             paneFrame: pane.host.frame,
             contentHeight: contentHeight,
             flipped: pane.host.isFlipped
+        )
+        // The QA page's pins and labels show through the highlight as well.
+        inspectorOverlay.cutouts = qaPaneLocalCutouts(
+            drawn,
+            paneFrame: inspectorOverlay.frame,
+            contentHeight: contentHeight,
+            flipped: inspectorOverlay.isFlipped
         )
         gregOverlay.show(
             rect: spot,
@@ -2613,17 +3104,18 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
         webView.evaluateJavaScript(script, completionHandler: nil)
     }
 
-    // Every request gets exactly one answer, an image or an error.
-    private func snapshot(requestId: String) {
-        capturePane { [weak self] image, error in
+    // Every request gets exactly one answer, an image or an error. An element
+    // snapshot crops to the element's rect and answers as `element-snapshot`.
+    private func snapshot(requestId: String, type: String = "snapshot", rect: CGRect? = nil, maximumSide: Int = 2000) {
+        capturePane(rect: rect) { [weak self] image, error in
             guard let self else { return }
-            guard let image, let png = Self.snapshotPNG(image) else {
-                self.send(["type": "snapshot", "requestId": requestId,
+            guard let image, let png = Self.snapshotPNG(image, maximumSide: maximumSide) else {
+                self.send(["type": type, "requestId": requestId,
                            "error": error ?? "The page could not be captured."])
                 return
             }
             self.send([
-                "type": "snapshot",
+                "type": type,
                 "requestId": requestId,
                 "dataUrl": "data:image/png;base64," + png.base64EncodedString(),
             ])
@@ -2647,12 +3139,24 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
         }
     }
 
-    private func capturePane(_ completion: @escaping (NSImage?, String?) -> Void) {
+    // `rect` is in CSS px from the pane's top left, which is the web view's
+    // own (flipped) coordinates; the part outside the pane is left out.
+    private func capturePane(rect: CGRect? = nil, _ completion: @escaping (NSImage?, String?) -> Void) {
         guard let pane = visiblePane, pane.url != nil else {
             completion(nil, "No page is showing in the browser.")
             return
         }
-        pane.takeSnapshot(with: nil) { [weak self, weak pane] image, error in
+        var configuration: WKSnapshotConfiguration?
+        if let rect {
+            let shown = rect.intersection(pane.bounds)
+            guard !shown.isNull, shown.width >= 1, shown.height >= 1 else {
+                completion(nil, "The element is outside the browser's view.")
+                return
+            }
+            configuration = WKSnapshotConfiguration()
+            configuration?.rect = shown
+        }
+        pane.takeSnapshot(with: configuration) { [weak self, weak pane] image, error in
             guard let self, !self.closed else { return }
             guard let pane, pane === self.visiblePane else {
                 completion(nil, "The browser tab changed before the page could be captured.")
@@ -2662,9 +3166,9 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
         }
     }
 
-    private static func snapshotPNG(_ image: NSImage) -> Data? {
+    private static func snapshotPNG(_ image: NSImage, maximumSide: Int = 2000) -> Data? {
         guard let source = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
-        let size = qaSnapshotPixelSize(width: source.width, height: source.height)
+        let size = qaSnapshotPixelSize(width: source.width, height: source.height, maximumSide: maximumSide)
         var output = source
         if size.width != source.width || size.height != source.height {
             guard let context = CGContext(
@@ -2698,6 +3202,8 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
         browserTabs.values.forEach(removePane)
         browserTabs.removeAll()
         gregOverlay.removeFromSuperview()
+        inspectorOverlay.clear()
+        inspectorOverlay.removeFromSuperview()
         webView.stopLoading()
         webView.configuration.userContentController.removeScriptMessageHandler(forName: qaMessageName)
         webView.navigationDelegate = nil
@@ -2705,6 +3211,9 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
     }
 
     private func removePane(_ pane: QAPaneWebView) {
+        // Added in the inspector's world, so only removed by naming it.
+        pane.configuration.userContentController.removeScriptMessageHandler(
+            forName: qaInspectorMessageName, contentWorld: Self.inspectorWorld)
         pane.closeWebInspector()
         pane.observations.forEach { $0.invalidate() }
         pane.observations.removeAll()
@@ -2752,6 +3261,10 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
         decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
     ) {
         if webView is QAPaneWebView {
+            // The highlight belongs to the page that is going.
+            if navigationAction.targetFrame?.isMainFrame == true, webView === visiblePane {
+                inspectorOverlay.clear()
+            }
             guard navigationAction.targetFrame == nil else {
                 decisionHandler(navigationAction.shouldPerformDownload ? .cancel : .allow)
                 return
@@ -2783,6 +3296,10 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
     ) {
         // Downloads are not handled here; a file the pane cannot show is dropped.
         decisionHandler(navigationResponse.canShowMIMEType ? .allow : .cancel)
+    }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        if webView === visiblePane { inspectorOverlay.clear() }
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {

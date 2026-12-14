@@ -475,6 +475,9 @@ def card_model(run_dir, meta):
 # ---------- posting ----------
 
 def gh(args, stdin=""):
+    from github_provider import enabled
+    if not enabled():
+        raise DraftError("Enable the GitHub plugin to post a review.")
     executable = shutil.which("gh")
     if not executable:
         raise DraftError("gh is not installed")

@@ -1,7 +1,9 @@
 """QA window, step actions, terminal and per-window chat routes."""
 import contextlib
+import datetime
 import json
 import os
+from pathlib import Path
 import re
 from urllib.parse import parse_qs, urlsplit
 
@@ -10,13 +12,21 @@ import keychain_secrets
 import local_review
 import project_settings
 import mcp_inspect
+import qa_access
 import qa_chat
+import qa_copies
+import qa_recordings
+import qa_reports
+import qa_reproduction
+import qa_sharing
 import qa_greg_actions
 import qa_hub
 import qa_linked
 import qa_sandbox
+import qa_sessions
 import qa_setup_fix
 import qa_steps
+from review_context import github_origin
 import run_diff
 import run_mcp
 import run_terminal
@@ -33,6 +43,24 @@ def is_qa_run(meta):
 
 
 REVIEWED_PR_URL = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)/?")
+
+
+def is_reproduction(meta):
+    return is_qa_run(meta) and meta.get("source") == "reproduction"
+
+
+FRESH_SOURCE = "fresh"
+
+
+def is_fresh_session(meta):
+    """A QA session Open QA browser started on a project's main checkout:
+    no agent, no worktree, steps only if the person adds them."""
+    return is_qa_run(meta) and meta.get("source") == FRESH_SOURCE
+
+
+def fresh_tool(meta):
+    fresh = (meta.get("qa") or {}).get("fresh") if isinstance(meta.get("qa"), dict) else None
+    return fresh.get("tool") if isinstance(fresh, dict) else None
 
 
 def reviewed_pull_request(meta):
@@ -62,6 +90,71 @@ def qa_pull_request(meta):
 class Service:
     def __init__(self, runtime):
         self.runtime = runtime
+        self.reproductions = qa_copies.Sessions(runtime)
+        self.access = qa_access.Manager(runtime.get("RUNS"))
+
+    def reproduce(self, handler):
+        data = handler.read_json_object(18 * 1024 * 1024) or {}
+        report, images = data.get("report"), data.get("images", [])
+        if (not isinstance(report, str) or not report.strip() or len(report) > qa_reports.MAX_REPORT
+                or not isinstance(images, list) or len(images) > qa_reports.MAX_IMAGES
+                or not all(isinstance(item, str) for item in images)):
+            return handler.json_error(400, "Use a report up to 128K characters and up to three screenshots.")
+        project = self.runtime["configured_repo_cwd"](data.get("repo"))
+        if not project:
+            return handler.json_error(400, "Choose a configured project to reproduce this issue.")
+        return self.start_reproduction(handler, project, intake=(report, images))
+
+    def start_reproduction(self, handler, project, **inputs):
+        # The generic launch stub also saves its prompt and derives the run ID
+        # from it. Neither that prompt nor any agent ever gets the pasted report.
+        run_id, _ = self.runtime["precreate_run_stub"](project, None, "orc", "Reproduce in QA")
+        if not run_id:
+            return handler.json_error(500, "Orc couldn't create the QA run.")
+        meta = self.runtime["run_meta"](run_id)
+        meta.pop("titlePending", None)
+        meta.update(source="reproduction", route=QA_ROUTE, phase=QA_PHASE, status="awaiting-gate")
+        if not self.runtime["_write_run_meta"](run_id, meta):
+            return handler.json_error(500, "Orc couldn't save the QA run.")
+        self.reproductions.start(run_id, project, **inputs)
+        return handler.send_body(json.dumps({"runId": run_id}).encode(), "application/json")
+
+    def open_shared(self, handler, run_id, meta):
+        pr = qa_pull_request(meta)
+        project = self.runtime["configured_repo_cwd"](meta.get("mainRepoPath"))
+        if not project or not pr or github_origin(project) != pr["repo"].lower():
+            return handler.json_error(409, qa_reproduction.UNSUPPORTED)
+        try:
+            shared = qa_sharing.shared_recipe(Path(self.runtime["RUNS"]) / run_id)
+            recipe = qa_sharing.checked(shared, project, self.runtime["APP_PLUGINS"])
+        except qa_reproduction.Blocked as error:
+            return handler.json_error(409, str(error))
+        return self.start_reproduction(handler, project, shared=recipe, preferred=local_review.review_branch(pr["url"]))
+
+    def reproduction_action(self, handler, run_id, meta, data):
+        action = data.get("action")
+        try:
+            if action == "finish":
+                if not self.reproductions.stop(run_id):
+                    return handler.json_error(409, "Orc couldn't discard every copy. Check the plugin.")
+                self.runtime["settle_qa_run"](run_id, True)
+            elif action == "reopen":
+                project = self.runtime["configured_repo_cwd"](meta.get("mainRepoPath"))
+                self.reproductions.start(run_id, project)
+                self.runtime["settle_qa_run"](run_id, False)
+            elif action in ("open", "reset"):
+                self.reproductions.switch(run_id, reset=action == "reset")
+            elif action == "compare-branches":
+                project = self.runtime["configured_repo_cwd"](meta.get("mainRepoPath"))
+                self.reproductions.compare(run_id, project, data.get("branch"))
+            elif action == "playback":
+                films = qa_recordings.load(Path(self.runtime["RUNS"]) / run_id, data.get("name"), data.get("id"))
+                return handler.send_body(json.dumps({"films": films}).encode(), "application/json")
+            else:
+                return handler.json_error(400, "Unknown reproduction action.")
+        except qa_reproduction.Blocked as error:
+            return handler.json_error(409, str(error))
+        return handler.send_body(json.dumps(self.qa_payload(run_id)).encode(), "application/json")
 
     def _qa_review_state(self, run_id, meta):
         """The code review beside the QA: a code review run itself, or the review
@@ -69,7 +162,7 @@ class Service:
         is and what it found."""
         if reviewed_pull_request(meta):
             return self._qa_review_summary(run_id, meta)
-        if not is_qa_run(meta):
+        if not is_qa_run(meta) or is_fresh_session(meta):
             return None
         try:
             with open(os.path.join(self.runtime["RUNS"], run_id, QA_REVIEW), encoding="utf-8") as handle:
@@ -100,9 +193,8 @@ class Service:
         published = isinstance(result, dict) and bool(review.get("resultDigest"))
         if published and (child.get("status") == "awaiting-gate" or child.get("status") in ("complete", "merged")):
             state = "done"
-            summary = "No findings" if not found else "%d finding%s, %s" % (
-                len(found), "" if len(found) == 1 else "s",
-                "none block" if not blocking else "%d block%s" % (blocking, "s" if blocking == 1 else ""))
+            summary = "No findings" if not found else "%d finding%s, %d blocking" % (
+                len(found), "" if len(found) == 1 else "s", blocking)
         elif child.get("status") in ("cancelled", "complete", "merged"):
             state, summary = "stopped", "The review stopped before it finished."
         else:
@@ -123,22 +215,58 @@ class Service:
         them while it reviews."""
         return meta.get("status") == "running" and (is_qa_run(meta) or bool(reviewed_pull_request(meta)))
 
-    def qa_payload(self, run_id, *, terminal_allowed=True):
-        run_dir = os.path.join(self.runtime["RUNS"], run_id)
-        meta = self.runtime["run_meta"](run_id)
+    def directory(self, run_id):
+        return qa_sessions.directory(self.runtime, run_id)
+
+    def meta(self, run_id):
+        return qa_sessions.meta(self.runtime, run_id)
+
+    def qa_payload(self, run_id, *, access_action=None):
+        with qa_hub.run_lock(run_id):
+            run_dir = self.directory(run_id)
+            meta = self.meta(run_id)
+            if meta.get("temporary") and run_dir.parent == qa_sessions.root(self.runtime):
+                qa_sessions.visit(run_dir)
+        if is_reproduction(meta):
+            return {"run": self._qa_run_view(run_id, meta),
+                    "reproduction": self.reproductions.view(run_id, meta.get("status") == "complete")}
         document = qa_steps.steps_for(run_dir, meta)
         linked = self.runtime["qa_linked_view"](run_id, meta)
         mcp = self.runtime["qa_linked_mcp"](run_id, meta, linked=linked["linked"] or {})
         has_mcp_tab = bool(mcp or run_mcp.servers(run_id, meta))
         review = self._qa_review_state(run_id, meta)
         writing = self.steps_writing(meta)
+        fresh = is_fresh_session(meta)
+        app, main = self.qa_app_and_main(run_id, meta)
+        run = self._qa_run_view(run_id, meta)
+        if fresh:
+            run["fresh"] = {"tool": fresh_tool(meta)}
+            if meta.get("temporary"):
+                run["temporary"] = True
         payload = qa_hub.payload(
-            run_dir, run_id, document, run=self._qa_run_view(run_id, meta), app=self.runtime["_qa_app_state"](run_id, meta),
-            main=self.runtime["_qa_main_state"](meta), review=review, writing=writing,
+            run_dir, run_id, document, run=run,
+            app=app, main=main, review=review, writing=writing,
             mcp_server=mcp["name"] if mcp else self.qa_mcp_server_name(run_id, meta),
             mcp_hash="%s/%s" % (run_id, "__mcp__") if has_mcp_tab else None, meta=meta,
             delivery=self.runtime["qa_failure_delivery"](run_id, meta))
-        payload["shell"] = self.runtime["_qa_shell_status"](meta, terminal_allowed)
+        if fresh and qa_sessions.SESSION.fullmatch(run_id):
+            payload["findings"] = qa_hub.findings(run_dir, run_id)
+        if fresh and not payload["finishedAt"] and meta.get("status") == "complete":
+            # A session with no steps has no results file to say when Finish
+            # QA was pressed: settling the run last wrote its meta.
+            payload["finishedAt"] = self._meta_written_at(run_dir)
+        job = qa_access.target(self.runtime, run_id, meta, payload["app"], payload["steps"])
+        access = self.access.access(run_id, job, payload["finishedAt"], access_action,
+                                    lambda: self.qa_chat_diff(run_id, meta))
+        if access:
+            payload["access"] = access
+        payload["shell"] = self.runtime["_qa_shell_status"](meta)
+        if qa_pull_request(meta):
+            try:
+                if qa_sharing.shared_recipe(run_dir):
+                    payload["sharedReproduction"] = {"available": True}
+            except qa_reproduction.Blocked as error:
+                payload["sharedReproduction"] = {"reason": str(error)}
         payload["linked"], payload["linkOptions"] = linked["linked"], linked["options"]
         payload["linkedApps"] = self.runtime["_qa_linked_apps"](run_id, meta)
         if payload["linkedApps"]:
@@ -150,6 +278,47 @@ class Service:
                 if participant is not None:
                     view["mcp"]["server"] = qa_linked.project_name(participant)
         return payload
+
+    def qa_app_and_main(self, run_id, meta):
+        """(the run's own app, the project's main app) as the QA window shows
+        them. A fresh session's own app is the main app it runs on."""
+        main = self.runtime["_qa_main_state"](meta)
+        if is_fresh_session(meta):
+            return self.fresh_app(run_id, main), main
+        return self.runtime["_qa_app_state"](run_id, meta), main
+
+    def app_target(self, run_id, meta, url):
+        """(scheme, port, path) of `url` when it is on one of the apps this
+        run's QA window shows (its own, main's, a linked pull request's),
+        else None. A linked laptop's QA window reaches only these, through
+        the link's tunnel."""
+        wanted = qa_access.local_origin(url)
+        if not wanted:
+            return None
+        app, main = self.qa_app_and_main(run_id, meta)
+        shown = [app.get("url"), main.get("url"),
+                 *(linked.get("url") for linked in self.runtime["_qa_linked_apps"](run_id, meta))]
+        if wanted not in {qa_access.local_origin(found) for found in shown if found}:
+            return None
+        parts = urlsplit(url)
+        path = (parts.path or "/") + ("?" + parts.query if parts.query else "")
+        return parts.scheme, parts.port or (443 if parts.scheme == "https" else 80), path
+
+    @staticmethod
+    def fresh_app(run_id, main):
+        """A fresh session's own app: the project's main app it runs on, in the
+        shape of the run's app (`_qa_app_state`), so Start starts main."""
+        return {"blocked": None, **main, "label": "main",
+                "startAction": "start" if main.get("canStart") else None,
+                "problems": [], "setupFix": qa_setup_fix.view(run_id)}
+
+    @staticmethod
+    def _meta_written_at(run_dir):
+        try:
+            stamp = os.stat(os.path.join(run_dir, "meta.json")).st_mtime
+        except OSError:
+            return qa_hub.now_iso()
+        return datetime.datetime.fromtimestamp(stamp, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
 
     def linked_mcp_servers(self, run_id, meta):
         """The linked run's MCP server as an extra entry for the run's MCP
@@ -166,7 +335,7 @@ class Service:
         base = (meta.get("review") or {}).get("baseRef") if isinstance(meta.get("review"), dict) else None
         if is_qa_run(meta):
             try:
-                with open(os.path.join(self.runtime["RUNS"], run_id, QA_BRIEF), encoding="utf-8") as handle:
+                with open(self.directory(run_id) / QA_BRIEF, encoding="utf-8") as handle:
                     brief = json.load(handle)
             except (OSError, ValueError):
                 brief = None
@@ -175,7 +344,7 @@ class Service:
             patch = qa_chat.pull_request_diff(self.runtime["run_checkout_dir"](meta), base)
         if patch is None:
             with contextlib.suppress(Exception):
-                patch = run_diff.read_diff(os.path.join(self.runtime["RUNS"], run_id), meta, scope="branch").patch
+                patch = run_diff.read_diff(self.directory(run_id), meta, scope="branch").patch
         return patch or None
 
     def qa_mcp_servers(self, run_id, meta, step):
@@ -197,7 +366,7 @@ class Service:
             # The linked MCP server reads this branch's app; nothing like it
             # runs against main, so the step calls this side alone.
             return {"pr": linked, "main": {"label": "main", "error": "The linked MCP server reads this branch only."}}
-        app, main = self.runtime["_qa_app_state"](run_id, meta), self.runtime["_qa_main_state"](meta)
+        app, main = self.qa_app_and_main(run_id, meta)
         found = run_mcp.run_server(run_id, meta)
         if found is not None:
             name, entry = found
@@ -229,7 +398,7 @@ class Service:
 
     def qa_command_urls(self, run_id, meta):
         """Non-empty QA app URLs injected into a sandboxed command or terminal."""
-        app, main = self.runtime["_qa_app_state"](run_id, meta), self.runtime["_qa_main_state"](meta)
+        app, main = self.qa_app_and_main(run_id, meta)
         urls = {}
         for name, side in (("ORC_QA_APP_URL", app), ("ORC_QA_MAIN_URL", main)):
             if side["url"]:
@@ -239,22 +408,20 @@ class Service:
     def serve_qa_terminal(self, handler, run_id):
         """A sandboxed PTY for a QA command step or a window-owned tab, or
         (`?fix=1`) the terminal of the setup fix the person started with Run it."""
-        if handler._on_lan():
-            return handler.json_error(403, "QA runs on the computer Orc runs on.", False)
         origin = handler.headers.get("Origin")
         if origin not in self.runtime["_page_origins"](handler.headers):
             return handler.json_error(403, "the terminal only opens from this Orc page", False)
         key = handler.headers.get("Sec-WebSocket-Key")
         if (handler.headers.get("Upgrade") or "").lower() != "websocket" or not key:
             return handler.json_error(400, "expected a WebSocket upgrade", False)
-        run_dir = os.path.join(self.runtime["RUNS"], run_id)
-        if not os.path.isfile(os.path.join(run_dir, "meta.json")):
+        run_dir = self.directory(run_id)
+        meta = self.meta(run_id)
+        if not meta:
             return handler.json_error(404, "run not found", False)
         query = parse_qs(urlsplit(handler.path).query, keep_blank_values=True)
         step_id = (query.get("step") or [""])[0]
         tabs = query.get("tab")
         tab_id = None
-        meta = self.runtime["run_meta"](run_id)
         fix_run = None
         if "fix" in query:
             fix_run = qa_setup_fix.get(run_id)
@@ -312,24 +479,48 @@ class Service:
     def post_run_qa(self, handler, run_id):
         """One action from the QA window on one of the run's QA steps, answered
         with the window's fresh payload."""
-        # A paired phone or browser reads Orc; it does not start commands on
-        # this computer. A linked laptop is the person's own Mac acting as this
-        # one, as it does for the run terminal, so it is not refused here.
-        if handler._on_lan():
-            return handler.json_error(403, "QA runs on the computer Orc runs on.")
-        run_dir = os.path.join(self.runtime["RUNS"], run_id)
-        if not os.path.isfile(os.path.join(run_dir, "meta.json")):
-            return handler.json_error(404, "run not found", False)
         data = handler.read_json_object(qa_hub.MAX_SHOT_BYTES * 2)
         if data is None:
             return handler.json_error(400, "expected a JSON object")
-        meta = self.runtime["run_meta"](run_id)
+        if qa_sessions.SESSION.fullmatch(run_id):
+            # Resolve the folder under the same lock that moves it on Create run.
+            with qa_hub.run_lock(run_id):
+                return self._action(handler, run_id, data)
+        return self._action(handler, run_id, data)
+
+    def _action(self, handler, run_id, data):
+        run_dir = self.directory(run_id)
+        meta = self.meta(run_id)
+        if not meta:
+            return handler.json_error(404, "run not found", False)
+        if is_reproduction(meta):
+            if meta.get("status") == "cancelled":
+                return handler.json_error(409, "This QA run was cancelled.")
+            return self.reproduction_action(handler, run_id, meta, data)
+        if data.get("action") == "open-reproduction":
+            return self.open_shared(handler, run_id, meta)
         document = qa_steps.steps_for(run_dir, meta)
         action, step = data.get("action"), data.get("step")
         # The step as the window showed it. Run must have it: the command is
         # someone else's text, and only the text the person read may start.
         seen = data.get("hash") if isinstance(data.get("hash"), str) else None
         try:
+            if meta.get("temporary") and action in ("finish", "reopen", "linked", "send-failures", "setup-fix"):
+                raise qa_hub.ActionError(409, "Create a run first.")
+            if action == "create-run":
+                if not is_fresh_session(meta) or not qa_sessions.SESSION.fullmatch(run_id):
+                    raise qa_hub.ActionError(409, "This is not a temporary QA session.")
+                if meta.get("temporary"):
+                    if qa_hub.has_running_command(run_id):
+                        raise qa_hub.ActionError(409, "Wait for the running step to finish and try again.")
+                    qa_sessions.publish(self.runtime, run_id, meta)
+                return handler.send_body(json.dumps(self.qa_payload(run_id)).encode(), "application/json")
+            if step == qa_hub.FINDINGS["id"] and qa_sessions.SESSION.fullmatch(run_id) and action in (
+                    "note", "screenshot", "remove-screenshot"):
+                document = {"steps": [qa_hub.FINDINGS]}
+            if action == "access":
+                payload = self.qa_payload(run_id, access_action=data)
+                return handler.send_body(json.dumps(payload).encode(), "application/json")
             if action == "verdict":
                 qa_hub.set_verdict(run_dir, run_id, document, step, data.get("verdict"), seen, data.get("page"))
             elif action == "send-failures":
@@ -342,6 +533,12 @@ class Service:
                 qa_hub.add_screenshot(run_dir, run_id, document, step, data.get("image"), seen)
             elif action == "remove-screenshot":
                 qa_hub.remove_screenshot(run_dir, run_id, document, step, data.get("path"))
+            elif action == "element-note":
+                qa_hub.add_element_note(run_dir, run_id, document, step, data, seen)
+            elif action == "element-note-text":
+                qa_hub.set_element_note_text(run_dir, run_id, document, step, data.get("id"), data.get("note"))
+            elif action == "remove-element-note":
+                qa_hub.remove_element_note(run_dir, run_id, document, step, data.get("id"))
             elif action == "run":
                 if seen is None:
                     raise qa_hub.ActionError(400, "Run needs the step as the QA window showed it.")
@@ -365,11 +562,17 @@ class Service:
                         client_info={"name": "orc", "title": "Orc", "version": self.runtime["orc_version"]() or "0.0.0"}),
                     seen)
             elif action == "app":
-                self.runtime["qa_app_action"](run_id, meta, data.get("target"), data.get("do"))
+                target = data.get("target")
+                # A fresh session's own app is the project's main app.
+                target = "main" if target == "pr" and is_fresh_session(meta) else target
+                self.runtime["qa_app_action"](run_id, meta, target, data.get("do"))
             elif action == "linked":
                 self.runtime["qa_linked_action"](run_id, meta, data.get("do"), data.get("run"))
             elif action == "setup-fix":
                 self.runtime["qa_setup_fix_action"](run_id, meta, data.get("do"), data.get("fix"))
+            elif action in ("finish", "reopen") and document is None and is_fresh_session(meta):
+                # Nothing recorded results to finish: the session itself closes.
+                self.runtime["settle_qa_run"](run_id, action == "finish")
             elif action in ("finish", "reopen"):
                 if document is None:
                     raise qa_hub.ActionError(409, "This run has no QA steps yet.")
@@ -413,15 +616,17 @@ class Service:
         """One action on Greg's chat from a QA window: send, stop, model,
         do, undo, leave or close. Every action but leave and close answers
         with the chat."""
-        # As post_run_qa: a turn is a process on this computer.
-        if handler._on_lan():
-            return handler.json_error(403, "QA runs on the computer Orc runs on.")
-        if not os.path.isfile(os.path.join(self.runtime["RUNS"], run_id, "meta.json")):
+        meta = self.meta(run_id)
+        if not meta:
             return handler.json_error(404, "run not found", False)
         data = handler.read_json_object(64 * 1024)
         if data is None:
             return handler.json_error(400, "expected a JSON object")
         action, session = data.get("action"), data.get("session")
+        if action in ("leave", "close") and qa_sessions.SESSION.fullmatch(run_id):
+            with qa_hub.run_lock(run_id):
+                if self.meta(run_id).get("temporary"):
+                    qa_sessions.visit(self.directory(run_id), leaving=True)
         defaults = qa_chat.settings(self.runtime["read_config"]()[0])
         host = self.greg_host(run_id)
         try:
@@ -432,7 +637,6 @@ class Service:
                 qa_chat.leave(self.runtime["QA_CHAT_DIR"], run_id, session)
                 return handler.send_body(b'{"ok": true}', "application/json")
             if action == "send":
-                meta = self.runtime["run_meta"](run_id)
                 chat = qa_chat.send(
                     self.runtime["QA_CHAT_DIR"], run_id, session, data.get("text"), qa=self.qa_payload(run_id),
                     where={"step": data.get("step"), "page": data.get("page")},
@@ -458,9 +662,7 @@ class Service:
     def get_run_qa_chat(self, handler, run_id):
         """GET /api/runs/<id>/qa/chat?session=<window>: Greg's chat as that QA
         window left it."""
-        if handler._on_lan():
-            return handler.json_error(403, "QA runs on the computer Orc runs on.")
-        if not os.path.isfile(os.path.join(self.runtime["RUNS"], run_id, "meta.json")):
+        if not self.meta(run_id):
             return handler.json_error(404, "run not found", False)
         session = parse_qs(handler.path.partition("?")[2]).get("session", [None])[0]
         try:
@@ -483,19 +685,17 @@ class Service:
         return api_client.catalog(self.runtime["run_checkout_dir"](meta), self._api_project(meta), saved)
 
     def _api_bases(self, run_id, meta):
-        app, main = self.runtime["_qa_app_state"](run_id, meta), self.runtime["_qa_main_state"](meta)
+        app, main = self.qa_app_and_main(run_id, meta)
         return {"pr": app.get("url"), "main": main.get("url")}
 
     def get_run_qa_api(self, handler, run_id):
         """GET /api/runs/<id>/qa/api: every request the API tab lists."""
-        if handler._on_lan():
-            return handler.json_error(403, "QA runs on the computer Orc runs on.")
-        meta = self.runtime["run_meta"](run_id)
+        meta = self.meta(run_id)
         body = dict(self._api_catalog(meta), targets=self._api_targets(run_id, meta))
         return handler._respond(200, json.dumps(body).encode(), "application/json", {"Cache-Control": "no-store"})
 
     def _api_targets(self, run_id, meta):
-        app, main = self.runtime["_qa_app_state"](run_id, meta), self.runtime["_qa_main_state"](meta)
+        app, main = self.qa_app_and_main(run_id, meta)
         # The address the toolbar shows: scheme and host only, never a path
         # or anything after it.
         def origin(url):
@@ -528,14 +728,12 @@ class Service:
         """POST /runs/<id>/qa/api: send a request, draft one from words, name
         the project's collections folder, or copy a key from a collection's
         .env into Orc's Secrets."""
-        if handler._on_lan():
-            return handler.json_error(403, "QA runs on the computer Orc runs on.")
-        if not os.path.isfile(os.path.join(self.runtime["RUNS"], run_id, "meta.json")):
+        meta = self.meta(run_id)
+        if not meta:
             return handler.json_error(404, "run not found", False)
         data = handler.read_json_object(api_client.MAX_BODY_BYTES + 64 * 1024)
         if data is None:
             return handler.json_error(400, "expected a JSON object")
-        meta = self.runtime["run_meta"](run_id)
         action = data.get("action")
         try:
             if action == "send":
@@ -579,19 +777,22 @@ class Service:
                     handler.send_error(400)
                 elif suffix == "/qa/chat":
                     self.get_run_qa_chat(handler, run_id)
-                elif not os.path.isdir(os.path.join(self.runtime["RUNS"], run_id)):
+                elif not os.path.isdir(self.directory(run_id)):
                     handler.send_error(404)
                 elif suffix == "/qa/terminal":
                     self.serve_qa_terminal(handler, run_id)
                 elif suffix == "/qa/api":
                     self.get_run_qa_api(handler, run_id)
                 else:
-                    payload = self.qa_payload(run_id, terminal_allowed=not handler._on_lan())
+                    payload = self.qa_payload(run_id)
                     handler.send_body(json.dumps(payload).encode(), "application/json")
                 return True
         return False
 
     def post(self, handler, path):
+        if path == "/api/reproduce":
+            self.reproduce(handler)
+            return True
         chat = re.fullmatch(r"/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/qa/chat", path)
         if chat:
             self.post_run_qa_chat(handler, chat[1])
@@ -613,18 +814,23 @@ class GregHost:
 
     def __init__(self, service, run_id):
         self.service, self.run_id = service, run_id
-        self.run_dir = os.path.join(service.runtime["RUNS"], run_id)
+
+    @property
+    def run_dir(self):
+        return self.service.directory(self.run_id)
 
     def _meta(self):
-        return self.service.runtime["run_meta"](self.run_id)
+        return self.service.meta(self.run_id)
 
     def apply_step(self, action):
-        meta = self._meta()
-        return qa_greg_actions.apply_step_action(self.run_dir, self.run_id, meta, action,
-                                                 writing=self.service.steps_writing(meta))
+        with qa_hub.run_lock(self.run_id):
+            meta = self._meta()
+            return qa_greg_actions.apply_step_action(self.run_dir, self.run_id, meta, action,
+                                                     writing=self.service.steps_writing(meta))
 
     def undo_step(self, action):
-        return qa_greg_actions.undo_step_action(self.run_dir, self.run_id, self._meta(), action)
+        with qa_hub.run_lock(self.run_id):
+            return qa_greg_actions.undo_step_action(self.run_dir, self.run_id, self._meta(), action)
 
     def checkout(self):
         return self.service.runtime["run_checkout_dir"](self._meta())

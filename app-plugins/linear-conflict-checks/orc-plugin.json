@@ -1,0 +1,12 @@
+{
+  "apiVersion": 3,
+  "id": "linear-conflict-checks",
+  "name": "Linear conflict checks",
+  "version": "1.0.0",
+  "description": "During each Build the agent compares the change with your Linear tickets and flags conflicts, and runs and pull requests show the Linear tickets they belong to.",
+  "icon": "icon.png",
+  "contributes": {
+    "frontend": "frontend.js",
+    "backend": "backend.py"
+  }
+}

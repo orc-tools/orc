@@ -6,7 +6,11 @@
 // worker; a pod, a cubesat or a probe for a subagent) and an astronaut or a
 // service drone beside it, and the paths are plotted approach courses. Every
 // hull is a flat fill with its edges inked over it: cyan line on navy by
-// night, ink on paper by day. app-plugins/README.md documents the parts.
+// night, ink on paper by day. While the main agent works, the station fires
+// its thrusters for commands, takes a signal into its dish for reading,
+// swings a robot arm welding the core for editing and plots a little orbit
+// for thinking; finished work stands as cubesats on a cargo pad.
+// app-plugins/README.md documents the parts.
 
 const inked = (p, width = 1.2) => `stroke="${p.line}" stroke-width="${width}" stroke-linejoin="round" stroke-linecap="round"`;
 
@@ -102,6 +106,7 @@ export default {
       bookA: '#d98a78', bookB: '#62a8d6', bookC: '#b9a2ff', sheet: '#f3f6ff', sheetShade: '#c6d2ee', sheetLine: '#7486b0',
       corridor: '#16224a', course: '#62d6e8', page: '#f3f6ff', pageEdge: '#62d6e8',
       post: '#62d6e8', crate: '#e8efff', blip: '#dff6fb', ruin: '#0a1022', ruinEdge: '#34446e', off: '#0f1730',
+      plume: '#dff6fb', spark: '#ffc14d', moon: '#b9a2ff', mark: '#ff7a6b',
     },
     light: {
       ground: '#efe6d0', grid: 'rgba(42, 38, 32, 0.09)', gridMark: 'rgba(42, 38, 32, 0.4)', star: '#6b6150',
@@ -112,6 +117,7 @@ export default {
       bookA: '#b8654f', bookB: '#1f5f7a', bookC: '#6b3fa0', sheet: '#fffaf0', sheetShade: '#e6dcc4', sheetLine: '#6b6150',
       corridor: '#e3d8be', course: '#2a2620', page: '#fffaf0', pageEdge: '#2a2620',
       post: '#2a2620', crate: '#fffaf0', blip: '#1f5f7a', ruin: '#e9dfc8', ruinEdge: '#a3977b', off: '#e9dfc8',
+      plume: '#ffffff', spark: '#c77a1a', moon: '#6b3fa0', mark: '#b3261e',
     },
   },
 
@@ -211,6 +217,77 @@ export default {
       front: openBook(p),
       creature: [-6, -8], creatureScale: 1.35, lamp: [-31, -2], page: [46, 6], label: 50, rim: { rx: 46, ry: 23 },
     };
+  },
+
+  // The main agent's work about the station: its rim, its dish (at 6,-49)
+  // and its core (22 either side of the middle, its top at -34).
+  work(kit, kind) {
+    const p = kit.palette;
+    const n = kit.n;
+    const at = (x, y, markup) => `<g transform="translate(${x} ${y})">${markup}</g>`;
+    const time = (duration, delay) => `style="animation-duration: ${duration}s; animation-delay: ${delay}s"`;
+    if (kind === 'run') {
+      // Thrusters round the rim firing in turn, each a puff of cold gas.
+      const jets = [[-95, 5, -1, 0, 0], [95, 5, 1, 0, -0.55], [36, 51, 0, 1, -0.3], [-64, 43, 0, 1, -0.8]];
+      return jets.map(([x, y, dx, dy, delay]) => {
+        const [ax, ay] = [-dy, dx];
+        const nozzle = `<path d="M${n(-ax * 2.4)} ${n(-ay * 2.4)}L${n(dx * 3 - ax * 3.4)} ${n(dy * 3 - ay * 3.4)}L${n(dx * 3 + ax * 3.4)} ${n(dy * 3 + ay * 3.4)}L${n(ax * 2.4)} ${n(ay * 2.4)}Z" fill="${p.hullLit}" ${inked(p, 1)}/>`;
+        const plume = `<path class="ff-flick" ${time(0.9, delay)} d="M${n(dx * 4 - ax * 3.6)} ${n(dy * 4 - ay * 3.6)}L${n(dx * 17)} ${n(dy * 17)}L${n(dx * 4 + ax * 3.6)} ${n(dy * 4 + ay * 3.6)}Z" fill="${p.plume}" ${inked(p, 0.8)}/>`;
+        return at(x, y, nozzle + plume);
+      }).join('');
+    }
+    if (kind === 'read') {
+      // A signal coming in to the dish, ring after ring.
+      const arc = r => {
+        const point = degrees => [n(Math.cos(degrees * Math.PI / 180) * r), n(Math.sin(degrees * Math.PI / 180) * r)];
+        const [[x1, y1], [x2, y2]] = [point(-62), point(8)];
+        return `M${x1} ${y1}A${r} ${r} 0 0 1 ${x2} ${y2}`;
+      };
+      return at(10.8, -58.6, [[14, 0], [10, 0.3], [6, 0.6]].map(([r, delay]) => `<path class="ff-blink" ${time(1.2, delay)} d="${arc(r)}" fill="none" stroke="${p.line}" stroke-width="1.8" stroke-linecap="round"/>`).join(''))
+        + `<circle class="ff-glow" cx="10.8" cy="-58.6" r="3.2" fill="${p.window}"/>`;
+    }
+    if (kind === 'edit') {
+      // A robot arm on the ring, swinging about its mount to weld the
+      // core's rim, sparks flying.
+      const limb = d => `<path d="${d}" stroke="${p.line}" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="${d}" stroke="${p.hullLit}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>`;
+      // An unpainted point to the right balances the arm's box, so it swings
+      // about the mount.
+      const arm = `<g class="ff-sway" ${time(1.4, 0)}>${limb('M50 -22L45 -46L28 -35')}`
+        + `<circle cx="45" cy="-46" r="2.6" fill="${p.hull}" ${inked(p, 1)}/>`
+        + `<path d="M28 -35l-3.4 2.4M28 -35l-1 3.8" ${inked(p, 1.4)}/><rect x="72" y="-23" width="1" height="1" fill="none"/></g>`;
+      const sparks = [[25, -31, 0], [21, -35, -0.35], [27, -27, -0.7]].map(([x, y, delay]) => at(x, y,
+        `<path class="ff-flick" ${time(0.8, delay)} d="M0 -4.6L1 -1L4.6 0L1 1L0 4.6L-1 1L-4.6 0L-1 -1Z" fill="${p.spark}"/>`)).join('');
+      return `<ellipse cx="50" cy="-21" rx="5.6" ry="2.8" fill="${p.hullSide}" ${inked(p, 1.2)}/>` + arm + sparks;
+    }
+    // A little orbit plotted beside the dish: a world and two moons going
+    // round it at their own speeds.
+    const orbit = (r, speed, delay, size) => `<g class="ff-spin" ${time(speed, delay)}>`
+      + `<circle r="${r}" fill="none" stroke="${p.line}" stroke-width=".9" stroke-dasharray="2 2.4" opacity=".8"/>`
+      + `<circle r="${n(r + size)}" fill="none"/><circle cx="${r}" r="${size}" fill="${p.moon}" ${inked(p, 0.8)}/></g>`;
+    return at(-36, -57, orbit(11.5, 9, -2, 2) + orbit(6.5, 5, 0, 1.5)
+      + `<circle r="3.4" fill="${p.hullLit}" ${inked(p, 1)}/>`);
+  },
+
+  // A cargo pad of its own, where cubesats of finished work stand in rows.
+  pile(kit) {
+    const p = kit.palette;
+    return {
+      svg: pad(kit, { rx: 49, ry: 11, side: 5, top: p.padTop, left: p.hullFront, front: p.hull, right: p.hullSide, edge: p.line })
+        + `<path d="M-38 0H38M-30-6H30" stroke="${p.padMark}" stroke-dasharray="3 4" opacity=".45"/>`
+        + `<path d="M-33 3L-22 8H-7M33 3L22 8H7M-17 13.5H17" stroke="${p.padMark}" stroke-width="1.4" fill="none"/>`
+        + `<path d="M-5 5l5 2 5-2" fill="none" stroke="${p.trim}" stroke-width="2"/>`
+        + [-48, 48].map(x => `<circle cx="${x}" r="1.9" fill="${p.padLight}"/>`).join(''),
+      from: [0, -34], step: [11.5, 10],
+    };
+  },
+
+  piece(kit, failed) {
+    const p = kit.palette;
+    return `<path d="M0-8v-2" ${inked(p, 1)}/><circle cy="-10.3" r="1.05" fill="${p.trim}"/>`
+      + `<path d="M-5.3-7H5.3v5H-5.3Z" fill="${p.panel}" ${inked(p, .8)}/><path d="M-5-4.5H5" stroke="${p.line}" stroke-width=".7"/>`
+      + `<rect x="-3.1" y="-8.6" width="6.2" height="8.2" rx="1" fill="${failed ? p.mark : p.hull}" ${inked(p, .9)}/>`
+      + (failed ? kit.failureMark({ y: -4.5, fill: null })
+        : `<circle cy="-4.6" r="1.95" fill="${p.glass}"/><circle cx="-.45" cy="-5" r=".85" fill="${p.window}"/>`);
   },
 
   // A cargo canister.

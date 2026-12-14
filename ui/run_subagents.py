@@ -29,7 +29,7 @@ def _gemini_transcript():
 
 def effort_level(value):
     return value if isinstance(value, str) and value in (
-        "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra") else None
+        "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent") else None
 
 
 def _real_model(value):
@@ -507,7 +507,7 @@ def codex_children(owner):
     return []
 
 
-def snapshot(harness, path, summary, reader_for, locate, active, billed=None):
+def snapshot(harness, path, summary, reader_for, locate, active, billed=None, read_all=False):
     """The subagents ``summary``'s transcript started, each with what its own
     transcript adds. ``billed`` collects each one's model calls by its id."""
     rows = {}
@@ -541,7 +541,7 @@ def snapshot(harness, path, summary, reader_for, locate, active, billed=None):
             continue
         child = reader_for(harness, child_path)
         with child.lock:
-            available = child.poll()
+            available = child.poll(budget=None) if read_all else child.poll()
             stats = child.summary
             if stats.id != ident:
                 continue

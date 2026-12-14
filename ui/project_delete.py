@@ -5,10 +5,14 @@ import fcntl
 import hashlib
 import json
 import os
+from pathlib import Path
 import re
 import shutil
 import tempfile
 from urllib.parse import parse_qs, quote
+
+import project_setup
+import run_relationships
 
 
 class ProjectDeleteAuthorityError(Exception):
@@ -18,6 +22,15 @@ class ProjectDeleteAuthorityError(Exception):
 def project_slug(project):
     name = os.path.basename(os.path.normpath(os.path.expanduser(project)))
     return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "project"
+
+
+def local_memory_path(config_dir, repo):
+    """Find existing local memory data for permanent project deletion."""
+    path = Path(repo).expanduser().resolve()
+    if (path / ".git").is_file():
+        path = project_setup.canonical_repo(path)
+    key = hashlib.sha256(str(path).encode()).hexdigest()
+    return Path(config_dir) / "context" / "memory" / (key + ".sqlite3")
 
 
 def normalize_journal(journal):
@@ -82,7 +95,7 @@ def valid_journal(journal, project):
                 or not isinstance(worktree, dict)
                 or path is not None and not isinstance(path, str)):
             return False
-    if set(targets["private"]) != {"glossary"}:
+    if set(targets["private"]) not in ({"glossary"}, {"glossary", "memory"}):
         return False
     private_targets = {value for value in targets["private"].values()
                        if isinstance(value, str)}
@@ -167,7 +180,9 @@ class Service:
 
     def private_paths(self, project):
         """Resolve only Orc-private, deterministic project state."""
+        memory = local_memory_path(self._config_dir(), project)
         return {
+            **({"memory": str(memory)} if memory.exists() else {}),
             "glossary": os.path.join(
                 self._config_dir(), "context", project_slug(project) + ".md"),
         }
@@ -198,7 +213,7 @@ class Service:
         if not isinstance(wt, dict) or not wt.get("enabled"):
             return None
         path = wt.get("path")
-        if not wt.get("managedByOrc"):
+        if wt.get("managedByOrc") is not True or wt.get("handedTo"):
             return "worktree was not created by Orc"
         if not isinstance(path, str) or not path.strip():
             return "managed worktree has no path"
@@ -206,7 +221,7 @@ class Service:
         resolved = os.path.realpath(os.path.expanduser(path))
         if not (resolved + os.sep).startswith(root + os.sep):
             return "worktree path is outside the managed root"
-        if wt.get("adapter") not in (None, "generic", "rails"):
+        if wt.get("adapter") not in (None, "generic", "devd"):
             return "worktree adapter is not recognized"
         return self._worktree_dirty_error(resolved)
 
@@ -229,6 +244,7 @@ class Service:
             names = []
         except OSError as exc:
             raise ProjectDeleteAuthorityError("could not inventory local runs") from exc
+        question_projects = None
         for name in names:
             run_dir = os.path.join(runs_dir, name)
             if name.startswith(".") or not os.path.isdir(run_dir):
@@ -244,6 +260,16 @@ class Service:
             if meta.get("noProject") is True:
                 continue
             repo = meta.get("mainRepoPath") or meta.get("repoPath")
+            if not repo and meta.get("outcome") == "question":
+                if question_projects is None:
+                    try:
+                        store = run_relationships.read_store(self._config_dir())
+                    except run_relationships.RelationshipStoreError as exc:
+                        raise ProjectDeleteAuthorityError("question ownership is unreadable") from exc
+                    question_projects = run_relationships.question_projects_by_run(store)
+                if name not in question_projects:
+                    continue
+                repo = run_relationships.question_project_from_rows(question_projects[name])
             if not isinstance(repo, str) or not repo.strip():
                 raise ProjectDeleteAuthorityError(
                     "local run %s has no project identity" % name)

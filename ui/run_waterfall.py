@@ -17,6 +17,7 @@ Nothing here reads a file: ``build`` takes the chat items a Reader already
 parsed and the model calls its Summary recorded."""
 import bisect
 import datetime
+import heapq
 
 import token_usage
 
@@ -53,6 +54,15 @@ TEXT_LIMIT = 120
 WORKER_STATUS = {"queued": "queued", "launching": "queued", "running": "running", "waiting": "running",
                  "completed": "done", "failed": "error", "cancelled": "interrupted", "interrupted": "interrupted"}
 WORKER_ACTIVE = ("queued", "launching", "running", "waiting")
+# What the main agent is doing now, by the chat tool category of the call it
+# has open, for the Factory's hall: thinking when no call is open.
+NOW_KIND = {"read": "read", "search": "search", "web": "search", "edit": "edit", "command": "command",
+            "mcp": "tool", "skill": "tool", "other": "tool", "agent": "agent", "question": "question"}
+ACTIVITY_KIND = {"explore": "read", "edit": "edit", "run": "command", "agent": "agent", "ask": "question"}
+# The Factory's pile beside the hall gains a piece for every PILE_BATCH tool
+# calls the main agent finishes, up to PILE_PIECES pieces.
+PILE_BATCH = 10
+PILE_PIECES = 30
 
 
 def _seconds(stamp):
@@ -153,6 +163,7 @@ def _segments(start, timed, end_of_turn):
         activity = CATEGORY_ACTIVITY.get(item.get("category"), "think") if tool else "think"
         events.append((at, ended, activity, tool, item))
     events.sort(key=lambda event: event[0])
+    event_times = [event[0] for event in events]
     segments, cursor = [], start
 
     def cover(until, activity):
@@ -171,7 +182,8 @@ def _segments(start, timed, end_of_turn):
             continue
         if ended is None:
             # No result was recorded: it ran until the next thing happened.
-            later = next((other[0] for other in events[index + 1:] if other[0] > at), None)
+            nxt = bisect.bisect_right(event_times, at, index + 1)
+            later = event_times[nxt] if nxt < len(event_times) else None
             ended = later if later is not None else (end_of_turn if item.get("status") == "running" else at)
         cover(ended, activity)
     if end_of_turn is not None:
@@ -201,21 +213,67 @@ def _steps(segments, floor):
         # Thinking that leads nowhere else is the reply being written.
         groups.append(pending)
     merged = []
+    working_activities = ACTIVITIES[1:]
     for group in groups:
-        if merged and _primary(merged[-1]) == _primary(group):
-            merged[-1] = merged[-1] + group
+        spent = dict.fromkeys(working_activities, 0.0)
+        for start, end, activity in group:
+            if activity != "think":
+                spent[activity] += end - start
+        prim = max(working_activities, key=spent.get) if any(spent.values()) else "think"
+        if merged and merged[-1][1] == prim:
+            merged[-1][0].extend(group)
+            m_spent = merged[-1][2]
+            for activity in working_activities:
+                m_spent[activity] += spent[activity]
+            merged[-1][1] = max(working_activities, key=m_spent.get) if any(m_spent.values()) else "think"
         else:
-            merged.append(group)
-    length = lambda group: group[-1][1] - group[0][0]
-    while len(merged) > 1:
-        shortest = min(range(len(merged)), key=lambda index: length(merged[index]))
-        if len(merged) <= MAX_STEPS_PER_TURN and length(merged[shortest]) >= floor:
+            merged.append([list(group), prim, spent])
+    n = len(merged)
+    if n <= 1:
+        return [entry[0] for entry in merged]
+    starts = [entry[0][0][0] for entry in merged]
+    ends = [entry[0][-1][1] for entry in merged]
+    chunks = [[entry[0]] for entry in merged]
+    prev = [index - 1 for index in range(n)]
+    nxt = [index + 1 if index + 1 < n else -1 for index in range(n)]
+    alive = [True] * n
+    version = [0] * n
+    heap = [(ends[index] - starts[index], index, 0) for index in range(n)]
+    heapq.heapify(heap)
+    count = n
+    while count > 1:
+        while True:
+            length, index, ver = heapq.heappop(heap)
+            if alive[index] and version[index] == ver:
+                break
+        if count <= MAX_STEPS_PER_TURN and length >= floor:
             break
-        neighbours = [index for index in (shortest - 1, shortest + 1) if 0 <= index < len(merged)]
-        other = min(neighbours, key=lambda index: length(merged[index]))
-        low, high = sorted((shortest, other))
-        merged[low:high + 1] = [merged[low] + merged[high]]
-    return merged
+        left, right = prev[index], nxt[index]
+        if left != -1 and right != -1:
+            other = left if (ends[left] - starts[left]) <= (ends[right] - starts[right]) else right
+        else:
+            other = left if left != -1 else right
+        low, high = (index, other) if index < other else (other, index)
+        ends[low] = ends[high]
+        chunks[low].extend(chunks[high])
+        chunks[high] = None
+        alive[high] = False
+        after = nxt[high]
+        nxt[low] = after
+        if after != -1:
+            prev[after] = low
+        version[low] += 1
+        heapq.heappush(heap, (ends[low] - starts[low], low, version[low]))
+        count -= 1
+    out = []
+    cursor = next(index for index in range(n) if alive[index] and prev[index] == -1)
+    while cursor != -1:
+        flat = []
+        for part in chunks[cursor]:
+            flat.extend(part)
+        out.append(flat)
+        cursor = nxt[cursor]
+    return out
 
 
 def _step_label(counts, spent, wrote):
@@ -245,6 +303,52 @@ def _highlights(tools):
         if len(picked) == HIGHLIGHTS:
             break
     return picked
+
+
+def _work(turns, live, items=()):
+    """The main agent's own work across the run, for the Factory: how many
+    commands it ran (and how many failed), files it read and edited and
+    searches it made; the pile its finished tool calls build, PILE_BATCH to a
+    piece, each piece marked when a call in it failed; context compactions;
+    and, while it works, the kind of work under way and when that stretch of
+    it began."""
+    counts = dict.fromkeys(("command", "read", "edit", "search"), 0)
+    edited, failed, finished, now = set(), 0, [], None
+    compactions = sum(1 for item in items if item.get("kind") == "compaction")
+    for turn in turns:
+        for at, ended, _activity, tool, item in turn["events"]:
+            if not tool:
+                continue
+            kind = NOW_KIND.get(item.get("category"))
+            erred = item.get("status") == "error"
+            if kind == "edit":
+                edited.add(item.get("title"))
+            elif kind in counts:
+                counts[kind] += 1
+            if kind == "command" and erred:
+                failed += 1
+            if item.get("status") != "running":
+                end = ended if ended is not None else at
+                finished.append((end if end is not None else turn["wallEnd"], erred))
+    counts["edit"] = len(edited)
+    finished.sort(key=lambda entry: entry[0])
+    batches = len(finished) // PILE_BATCH
+    marks = [any(erred for _, erred in finished[index * PILE_BATCH:(index + 1) * PILE_BATCH])
+             for index in range(batches)]
+    if live and turns:
+        last = turns[-1]
+        start, _end, activity = last["segments"][-1]
+        kind = "think"
+        if activity != "think":
+            # The newest call still open names it; one with no result yet counts as open.
+            open_calls = [item for _at, _ended, _activity, tool, item in last["events"]
+                          if tool and item.get("status") == "running"]
+            kind = (NOW_KIND.get(open_calls[-1].get("category"), "tool") if open_calls
+                    else ACTIVITY_KIND.get(activity, "tool"))
+        now = {"kind": kind, "since": _iso(start)}
+    return {"counts": counts, "failed": {"command": failed}, "finished": len(finished), "batches": batches,
+            "pile": marks[:PILE_PIECES], "lastFailed": bool(marks and marks[-1]),
+            "compactions": compactions, "now": now}
 
 
 def _crew_key(kind, role, model):
@@ -528,4 +632,5 @@ def build(items, calls, subagents, billed, price, live=False, now=None, workers=
         "tokens": view["tokens"], "cost": view["cost"], "models": view["models"], "unpriced": view["unpriced"],
         "crew": _crew(main_steps, main_bill, helpers, main, price),
         "turns": out,
+        "work": _work(turns, live, items),
     }

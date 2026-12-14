@@ -165,12 +165,14 @@ class Service:
         self.context = context
         self.store = vault_store.Store(context["home"] / ".orc")
         self.builder = vault_build.Builder(self.store, meetings=context.get("calendar_meetings"),
-                                           read_config=context.get("read_config_full"))
+                                           read_config=context.get("read_config_full"),
+                                           notify=context.get("notify_vault"))
         config_dir = context.get("config_dir")
         self.sync = vault_sync.Sync(self.store, config_dir() if callable(config_dir) else context["home"] / ".orc",
                                     building=self.builder.building)
         self._stop = threading.Event()
         self._threads = []
+        self.builder.managed = lambda: bool(context.get("automation_provider", lambda _: None)("automations"))
         may_run = context.get("run_schedules")
         if may_run is not None:
             self._start("vault-automations", self.builder.watch, lambda: bool(may_run()) and context["is_enabled"]())
@@ -342,13 +344,13 @@ class Service:
             return 200, {"proposal": proposal, **self.detail(match[1])}
         match = AUTOMATION.fullmatch(path)
         if match:
-            only(data, "enabled", "delete", "run")
+            only(data, "enabled", "delete", "run", "notify")
             if data.get("run") is True:
                 self.builder.run_automation(match[1], match[2])
             elif data.get("delete") is True:
                 store.set_automation(match[1], match[2], delete=True)
             else:
-                store.set_automation(match[1], match[2], enabled=data.get("enabled"))
+                store.set_automation(match[1], match[2], enabled=data.get("enabled"), notify=data.get("notify"))
             return 200, self.detail(match[1])
         match = NOTE.fullmatch(path)
         if match:

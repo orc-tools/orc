@@ -7,7 +7,6 @@ section, linked to the worktree pages it recorded. Review in Orc seeds the file
 from the pull request's QA section at launch (`seeded_document`), so the window
 has steps before the review agent types them. Results live beside them in
 `qa/results.json`, which only the server writes."""
-import difflib
 import hashlib
 import json
 import os
@@ -55,7 +54,9 @@ MAX_ROW_TEXT = 2000
 # Above this, two answers are not compared line by line: the comparison is
 # quadratic, and its rows ride on every poll of the QA window.
 MAX_COMPARE_BYTES = 512 * 1024
-SHOT_PATH = re.compile(r"qa/shots/[a-z0-9][a-z0-9-]{0,31}-\d{1,3}\.(?:png|jpg)")
+# A step's screenshots are <step id>-<n>, the pictures of the elements its
+# notes point at <step id>-el-<n> (qa_hub.add_element_note).
+SHOT_PATH = re.compile(r"qa/shots/[a-z0-9][a-z0-9-]{0,31}(?:-el)?-\d{1,3}\.(?:png|jpg)")
 
 
 class QaError(ValueError):
@@ -70,19 +71,29 @@ def plain(text):
     return text if len(text) <= MAX_TEXT else text[:MAX_TEXT - 1] + "…"
 
 
+def qa_bounds(markdown):
+    """Start and end offsets of the first QA section, excluding its heading."""
+    start = None
+    offset = 0
+    for line in markdown.splitlines(keepends=True):
+        heading = HEADING.match(line.rstrip())
+        if heading:
+            if start is not None:
+                return start, offset
+            if heading[1].strip().casefold() in QA_HEADINGS:
+                start = offset + len(line)
+        offset += len(line)
+    return (start, offset) if start is not None else (0, 0)
+
+
 def section_steps(markdown):
     """The QA section's list items as plain text, in order. Indented lines
     continue the step above; tables and images inside the section are not
     steps."""
-    steps, inside = [], False
-    for line in markdown.splitlines():
-        heading = HEADING.match(line)
-        if heading:
-            if inside:
-                break
-            inside = heading.group(1).strip().casefold() in QA_HEADINGS
-            continue
-        if not inside or not line.strip():
+    start, end = qa_bounds(markdown)
+    steps = []
+    for line in markdown[start:end].splitlines():
+        if not line.strip():
             continue
         step = STEP.match(line.strip())
         if step and len(line) - len(line.lstrip()) < 2:
@@ -475,6 +486,13 @@ def _key(parent, key):
     return "%s.%s" % (parent, key) if parent else str(key)
 
 
+def _opcodes(before, after):
+    """How to turn one list into the other, as difflib's opcodes. difflib is
+    imported here, not at the top, so Orc's server starts without it."""
+    import difflib
+    return difflib.SequenceMatcher(None, before, after, autojunk=False).get_opcodes()
+
+
 def _differences(main, pr, path, found):
     if main == pr:
         return
@@ -490,7 +508,7 @@ def _differences(main, pr, path, found):
     if isinstance(main, list) and isinstance(pr, list):
         before = [json.dumps(item, sort_keys=True) for item in main]
         after = [json.dumps(item, sort_keys=True) for item in pr]
-        for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, before, after, autojunk=False).get_opcodes():
+        for tag, i1, i2, j1, j2 in _opcodes(before, after):
             if tag == "equal":
                 continue
             paired = min(i2 - i1, j2 - j1) if tag == "replace" else 0
@@ -540,7 +558,7 @@ def diff_rows(main, pr):
         return [{"kind": "same" if main == pr else "changed", "main": note, "pr": note}]
     left, right = [_row_text(line) for line in pretty(main)], [_row_text(line) for line in pretty(pr)]
     rows = []
-    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, left, right, autojunk=False).get_opcodes():
+    for tag, i1, i2, j1, j2 in _opcodes(left, right):
         if tag == "equal":
             rows += [{"kind": "same", "main": line, "pr": line} for line in left[i1:i2]]
             continue

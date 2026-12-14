@@ -7,7 +7,7 @@ next version and its changelog entry inside each merge commit; the git hooks in
 hooks/git and the merge drivers installed by install.sh keep two machines from
 publishing different code under one number.
 
-Every new number is claimed from the Worker in cloud/project-memory when this
+Every new number is claimed from the Worker when this
 machine is set up for it, so two machines releasing from the same version get
 different numbers. A machine that cannot reach the Worker numbers locally.
 

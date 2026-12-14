@@ -17,13 +17,16 @@ sys.path.insert(0, str(BIN.parent / "ui"))
 from delivery_record import DeliveryError, meta_lock, now, read_meta, settle
 from run_lifecycle import SHIP_GATE_PHASES, write_meta
 from delivery_status import github_repo
+import build_progress
 import github_cli
+from github_provider import component
 import merge_target
 from ship_when_done import choice_enabled
 from linked_pr import cli_delivery_supported, linked_pr_url, query_open_pr
 from pr_body_images import local_paths
 import pr_body_sync
 import pr_updates
+import qa_sharing
 import pushed_history
 from review_context import HOOK_GIT_ENV, PR_URL
 from run_relationships import valid_run_id
@@ -32,6 +35,10 @@ from app_plugins import valid_review_request
 
 
 def command(args, cwd, *, stdin=None):
+    if args and args[0] == "gh":
+        from github_provider import enabled
+        if not enabled():
+            raise DeliveryError("Enable the GitHub plugin to deliver a pull request.")
     try:
         result = subprocess.run(args, cwd=cwd, input=stdin, capture_output=True, text=True,
                                 timeout=90, env=dict(os.environ, GIT_TERMINAL_PROMPT="0",
@@ -80,7 +87,14 @@ def pr_body(run_dir, repo):
     if manifest.is_file():
         lint.extend(["--shots", manifest])
     command(lint, repo)
-    images = local_paths(body.read_text(encoding="utf-8"), body)
+    text = body.read_text(encoding="utf-8")
+    # The author can edit the body between Ship review and publication.
+    if qa_sharing.FENCE in text:
+        try:
+            qa_sharing.checked(qa_sharing.read_recipe(text), repo)
+        except ValueError as error:
+            raise DeliveryError(str(error)) from None
+    images = local_paths(text, body)
     for image in images:
         path = image.resolve()
         if (not any(path.is_relative_to(run_dir / folder) for folder in ("shots", "attachments"))
@@ -88,33 +102,6 @@ def pr_body(run_dir, repo):
                 or path.suffix.lower() not in {".gif", ".png", ".jpg", ".jpeg", ".webp", ".mp4", ".mov"}):
             raise DeliveryError(f"invalid run screenshot: {image}")
     return body, images
-
-
-def create_pr(repo, slug, base, branch, title, body, images):
-    """Open the PR. Returns its URL and whether its body is pr-body.md whole:
-    an old gh leaves the Screenshots section out."""
-    args = ["gh", "pr", "create", "--repo", slug, "--base", base, "--head", branch,
-            "--title", title]
-    if images and "--attach" not in command(["gh", "pr", "create", "--help"], repo):
-        text = re.sub(r"(?ims)^#{2,3} Screenshots[ \t]*$.*?(?=^#{1,3} |\Z)", "",
-                      body.read_text(encoding="utf-8")).strip()
-        if local_paths(text, body):
-            raise DeliveryError("GitHub CLI 2.99 or newer is required for images outside Screenshots")
-        print("Screenshots skipped (gh < 2.99).", file=sys.stderr)
-        return command([*args, "--body-file", "-"], repo, stdin=text + "\n"), False
-    for image in images:
-        args.extend(["--attach", image])
-    return command([*args, "--body-file", body], repo), True
-
-
-def edit_body(repo, url, body, images):
-    """Replace the PR's body with pr-body.md, uploading its screenshots."""
-    args = ["gh", "pr", "edit", url, "--body-file", body]
-    if images and "--attach" not in command(["gh", "pr", "edit", "--help"], repo):
-        raise DeliveryError("GitHub CLI 2.99 or newer is required to update a PR body with screenshots")
-    for image in images:
-        args.extend(["--attach", image])
-    command(args, repo)
 
 
 def contains(repo, ancestor, descendant):
@@ -292,6 +279,7 @@ def deliver_feedback(run_dir, meta, expected, action, post_replies, request=None
         if replaced:
             raise DeliveryError("Nothing was pushed. " + pushed_history.refusal(branch, replaced, expected))
         push_commit(repo, branch, expected)
+        build_progress.note(run_dir, repo, branch, expected, pr=int(url.rsplit("/", 1)[-1]))
         verify_delivery(repo, url, branch, expected)
         publish_body_with_push(run_dir, repo, url)
         feedback.update(state="pushed", pushedAt=now())
@@ -336,7 +324,7 @@ def publish_body(run_dir, repo, url, current):
     """Put pr-body.md, whose digest is `current`, and its screenshots on the
     PR at `url`, and note it as what the PR shows."""
     body, images = pr_body(run_dir, repo)
-    edit_body(repo, url, body, images)
+    component("ship").edit_body(command, repo, url, body, images)
     # GitHub CLI updates the body even when an attachment upload fails.
     shown = json.loads(command(["gh", "pr", "view", url, "--json", "body"], repo)).get("body") or ""
     if local_paths(shown, body):
@@ -399,6 +387,8 @@ def deliver(run_dir, args):
             meta["prUrls"] = [existing]
             write_meta(path, meta, caller="orc-pr")
             raise DeliveryError(f"Found an open PR for this branch: {existing}. Review it and choose Push to PR.")
+        # The author may have compared the approved tip while Ship was open.
+        qa_sharing.prepare_body(run_dir, meta, head)
         if not existing:
             body, images = pr_body(run_dir, repo)
         if pushed_elsewhere:
@@ -408,8 +398,9 @@ def deliver(run_dir, args):
             push_commit(repo, branch, head)
         created = not existing
         if created:
-            url, whole = create_pr(repo, slug, base, branch, meta["title"], body, images)
+            url, whole = component("ship").create_pr(command, repo, slug, base, branch, meta["title"], body, images)
             existing = check_pr(url, slug)
+        build_progress.note(run_dir, repo, branch, head, pr=int(existing.rsplit("/", 1)[-1]))
         verify_delivery(repo, existing, branch, head, body if created and images else None,
                         pushed_elsewhere=pushed_elsewhere)
         # A body opened without its screenshots is not up to date, so its
@@ -469,6 +460,9 @@ def main():
     runs = Path(os.environ.get("ORC_RUNS_DIR", home / "runs")).expanduser().resolve()
     run_dir = runs / args.run_id
     try:
+        from github_provider import enabled
+        if not enabled():
+            raise DeliveryError("Enable the GitHub plugin to deliver a pull request.")
         if run_dir.is_symlink():
             raise DeliveryError("invalid run directory")
         print(update_body(run_dir, args.update_body) if args.update_body is not None

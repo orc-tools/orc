@@ -711,7 +711,7 @@ trap 'on_error $LINENO' ERR
 
 # Skills invoke these helpers through PATH; missing links encourage agents to
 # invent replacements. tests/test_installer_bins.py binds this list to skills/.
-BINS=(orc-app-plugin orc-browser-failures orc-ui orc-init orc-why orc-record-model orc-phase-handoff orc-run-project orc-publish-question orc-publish-diagram orc-qa-steps orc-secret orc-skills orc-push-setup orc-manual-step orc-check orc-verification-guides orc-cloud orc-settings-backup orc-setting orc-merge-main orc-merge-watch orc-sync-main orc-worktree orc-validate-shots orc-shots-stale orc-mockup-scaffold orc-design-check orc-plan-lint orc-plan-ready orc-plan-start orc-start-run orc-sibling orc-note orc-pr orc-pr-body-lint orc-pr-replies orc-pr-review orc-test-select orc-ticket-evidence orc-local-review orc-bring-to-main orc-hook-policy orc-delivery-authority orc-split-children orc-decision orc-record-delivery orc-ship-hold orc-escalate orc-clarification-done orc-complete-parent orc-evals-report orc-theme orc-agent-browser orc-task orc-orchestrator orc-routes)
+BINS=(orc-app-plugin orc-browser-failures orc-ui orc-init orc-why orc-record-model orc-phase-handoff orc-run-project orc-publish-question orc-publish-diagram orc-qa-steps orc-secret orc-skills orc-push-setup orc-manual-step orc-watch-deployment orc-check orc-verification-guides orc-cloud orc-settings-backup orc-setting orc-merge-main orc-merge-watch orc-sync-main orc-worktree orc-validate-shots orc-shots-stale orc-mockup-scaffold orc-design-check orc-plan-lint orc-plan-ready orc-plan-start orc-start-run orc-sibling orc-note orc-pr orc-pr-body-lint orc-pr-replies orc-pr-review orc-test-select orc-ticket-evidence orc-local-review orc-bring-to-main orc-hook-policy orc-delivery-authority orc-split-children orc-decision orc-record-delivery orc-ship-hold orc-escalate orc-clarification-done orc-complete-parent orc-evals-report orc-theme orc-agent-browser orc-task orc-orchestrator orc-routes)
 available_bins=()
 for b in "${BINS[@]}"; do
   [ ! -f "$REPO_DIR/bin/$b" ] || available_bins+=("$b")
@@ -795,10 +795,10 @@ prune_removed_bins() {
     [ -L "$link" ] && [ ! -e "$link" ] || continue
     b="${link##*/}"
     if [ "$MODE" = install ] && [ "$b" = orc-mcp ]; then continue; fi
-    if [ "$(readlink "$link")" = "$REPO_DIR/bin/$b" ]; then
-      rm "$link"
-      item "removed stale ~/.local/bin/$b"
-    fi
+    case "$(readlink "$link")" in
+      "$REPO_DIR/bin/$b"|"$ORC_HOME/runtime/current/bin/$b"|"$ORC_HOME/runtime/releases/"*/bin/"$b")
+        rm "$link"; item "removed stale ~/.local/bin/$b" ;;
+    esac
   done
 }
 
@@ -1464,13 +1464,17 @@ fi
 # sources instead. The cache lives in the mutable $RUNTIME_HOME, never inside a
 # release, which is sealed read-only.
 APP_CACHE_DIR="$RUNTIME_HOME/appcache"
-APP_SOURCE_FILES=(app/main.swift app/Info.plist app/build.sh assets/orc-desktop-icon-1024.png)
+APP_SOURCE_FILES=(app/main.swift private/native-sources.txt app/Info.plist app/build.sh assets/orc-desktop-icon-1024.png)
 app_key=""
 
 app_cache_key() {
   local root="$1" rel manifest key
   manifest="$(mktemp)"
-  for rel in "${APP_SOURCE_FILES[@]}"; do
+  local inputs=("${APP_SOURCE_FILES[@]}") flag
+  if [ -f "$root/private/native-sources.txt" ]; then
+    while read -r flag rel; do inputs+=("$rel"); done < "$root/private/native-sources.txt"
+  fi
+  for rel in "${inputs[@]}"; do
     if [ -f "$root/$rel" ]; then
       printf '%s %s\n' "$rel" "$(file_sha256 "$root/$rel")" >>"$manifest"
     else
@@ -1923,7 +1927,7 @@ sys.path.insert(0, str(Path(sys.argv[1]) / 'ui'))
 from app_plugins import Registry
 registry = Registry()
 registry.setup([item for item, (_, data) in registry.catalog().items()
-                if data.get('adoptOnUpgrade') or 'theme' in data.get('contributes', {})])
+                if data.get('adoptOnUpgrade')], include_themes=True)
 print('Preserved previously available application plugins; manage them in Settings.')
 PY
 elif [ -z "$AUTOMATIC_INSTALL" ] && [ ! -f "$ORC_HOME/app-plugins.json" ]; then
@@ -1948,27 +1952,6 @@ registry.adopt_upgrades()
 for line in registry.refresh_from_release():
     print(line)
 registry.reconcile_links()
-PY
-  # -B: bytecode in the sealed release would make the registry refuse the radio
-  # package. A failed download never fails the install; the radio retries it.
-  python3 -B - "$CURRENT_LINK" "$HOME" <<'PY' | rail_pipe || true
-import sys
-from pathlib import Path
-release = Path(sys.argv[1])
-sys.path[:0] = [str(release / 'ui'), str(release)]
-try:
-    from app_plugins import Registry, load_package_module
-    registry = Registry()
-    row = next((row for row in registry.list()['plugins']
-                if row['id'] == 'radio' and row['enabled'] and not row['error']), None)
-    line = None
-    if row:
-        module = load_package_module('orc_radio_install', Path(row['root']), 'radio_mirror.py')
-        line = module.install_step(registry, sys.argv[2])
-except Exception as error:
-    line = 'Radio music did not download: %s' % error
-if line:
-    print(line)
 PY
   setup_plugins
 fi

@@ -1,6 +1,6 @@
 """The everyday Orc settings a chat may change when the user plainly asks.
 
-The assistant's chat and every run's Chat name a change ("factoryVisuals off"); Orc
+A run's Chat names a change ("factoryVisuals off"); Orc
 makes it here, so it works the same for every agent. Only the public core
 settings in ``SETTINGS`` (and enabled public themes) can change: projects,
 accounts, keys, plugins, unlisted features, permissions, LAN
@@ -40,12 +40,13 @@ import secrets
 import tempfile
 from datetime import datetime, timezone
 
+import project_settings
+
 LOG_FILE = "setting-changes.json"
 PREFS_FILE = "ui-prefs.json"
 LOCK_FILE = ".setting-changes.lock"
 KEEP = 200
 RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,200}\Z")
-TOPIC_ID = re.compile(r"[a-f0-9]{32}\Z")
 CHANGE_ID = re.compile(r"[a-f0-9]{16}\Z")
 THEME_ID = re.compile(r"[a-z][a-z0-9-]{0,31}\Z")
 ON = {"on", "true", "yes", "1", "enable", "enabled", "show", "shown", "visible"}
@@ -329,13 +330,10 @@ def _to_raw(stores, key, value):
 
 def _source(value):
     if not isinstance(value, dict):
-        raise SettingError("Name who asked: {kind: run, runId} or {kind: assistant}.")
+        raise SettingError("Name the run that requested this change.")
     if value.get("kind") == "run" and isinstance(value.get("runId"), str) and RUN_ID.fullmatch(value["runId"]):
         return {"kind": "run", "runId": value["runId"]}
-    if value.get("kind") == "assistant":
-        topic = value.get("topic")
-        return {"kind": "assistant", **({"topic": topic} if isinstance(topic, str) and TOPIC_ID.fullmatch(topic) else {})}
-    raise SettingError("Name who asked: {kind: run, runId} or {kind: assistant}.")
+    raise SettingError("Name the run that requested this change.")
 
 
 def _public(entry):
@@ -347,6 +345,8 @@ def _public(entry):
         out.update(_server_detail(entry.get("to")))
     elif entry.get("key") == DEPLOY_COMMAND:
         out["command"] = entry.get("to")
+    elif entry.get("key") == LIVE_DEPLOYMENT:
+        out.update(_live_deployment_detail(entry.get("to")))
     return out
 
 
@@ -407,7 +407,9 @@ def undo(stores, change_id):
             raise SettingError("No setting change has that id.", 404)
         if entry.get("undoneAt"):
             raise SettingError("That change was already undone.", 409)
-        if entry["key"] in PROJECT_FIELDS:
+        if entry["key"] == LIVE_DEPLOYMENT:
+            _store_live_deployment(stores, entry.get("project"), entry.get("from"))
+        elif entry["key"] in PROJECT_FIELDS:
             _store_project_field(stores, entry.get("project"), PROJECT_FIELDS[entry["key"]], entry.get("from"))
         else:
             _store(stores, entry["key"], entry.get("from"))
@@ -420,7 +422,8 @@ def undo(stores, change_id):
 
 DEV_SERVER = "devServer"
 DEPLOY_COMMAND = "deployCommand"
-PROJECT_FIELDS = {DEV_SERVER: "worktreeServer", DEPLOY_COMMAND: "deployCommand"}
+LIVE_DEPLOYMENT = "liveDeployment"
+PROJECT_FIELDS = {DEV_SERVER: "worktreeServer", DEPLOY_COMMAND: "deployCommand", LIVE_DEPLOYMENT: "liveDeployment"}
 TEXT_LIMIT = 1000
 
 
@@ -477,6 +480,41 @@ def _current_deploy_command(entry):
         return None
     command = value.strip()
     return command or None
+
+
+def _current_live_deployment(entry):
+    url = project_settings.live_url(entry)
+    env = project_settings.deploy_environment(entry)
+    if not url and not env:
+        return None
+    out = {}
+    if url:
+        out["liveUrl"] = url
+    if env:
+        out["deployEnvironment"] = env
+    return out
+
+
+def _live_deployment_detail(value):
+    value = value if isinstance(value, dict) else {}
+    return {"liveUrl": value.get("liveUrl") or None, "deployEnvironment": value.get("deployEnvironment") or None}
+
+
+def _store_live_deployment(stores, project, value):
+    values = value if isinstance(value, dict) else {}
+    def transform(config):
+        repos = config.get("repos") if isinstance(config.get("repos"), dict) else {}
+        entry = repos.get(project)
+        if not isinstance(entry, dict):
+            raise SettingError("Orc no longer has that project.", 409)
+        for field in ("liveUrl", "deployEnvironment"):
+            item = values.get(field)
+            if item:
+                entry[field] = item
+            else:
+                entry.pop(field, None)
+        return config
+    stores.write_config(transform)
 
 
 def _store_project_field(stores, project, field, value):
@@ -584,16 +622,74 @@ def save_deploy_command(stores, project, command, source, *, replace=False):
     return {"changed": True, "change": _public(change_entry)}
 
 
-def changes(config_dir, *, run_id=None, topic=None, limit=50):
-    """The logged changes one run (or the assistant's chat) made, oldest first."""
+def save_live_deployment(stores, project, values, source, *, replace=False):
+    """Save ``project``'s Live URL and/or GitHub production environment, as
+    Settings saves them, and log the change with Undo."""
+    source = _source(source)
+    if not isinstance(values, dict):
+        raise SettingError("Send live deployment settings as {liveUrl, deployEnvironment}.")
+    has_url = "liveUrl" in values and values["liveUrl"] is not None
+    has_env = "deployEnvironment" in values and values["deployEnvironment"] is not None
+    if not has_url and not has_env:
+        raise SettingError("Give a Live URL, a GitHub environment, or both.")
+    parsed_url = None
+    if has_url:
+        raw_url = _one_line_text(values["liveUrl"], "Live URL")
+        if raw_url:
+            parsed_url = project_settings.live_url({"liveUrl": raw_url})
+            if not parsed_url:
+                raise SettingError("Give the Live URL as an http:// or https:// address with no credentials.")
+        else:
+            parsed_url = ""
+    parsed_env = None
+    if has_env:
+        raw_env = _one_line_text(values["deployEnvironment"], "GitHub environment")
+        if len(raw_env) > project_settings.MAX_DEPLOY_ENVIRONMENT:
+            raise SettingError("Keep the GitHub environment to at most %d characters." % project_settings.MAX_DEPLOY_ENVIRONMENT)
+        parsed_env = raw_env
+    with _locked(stores.config_dir):
+        config = stores.read_config() or {}
+        key = _repo_key(config, project)
+        entry = config["repos"][key]
+        if not isinstance(entry, dict):
+            raise SettingError("Orc has no project at %r. Name it as Settings lists it." % project, 404)
+        before = _current_live_deployment(entry)
+        after = dict(before or {})
+        if parsed_url is not None:
+            if parsed_url:
+                after["liveUrl"] = parsed_url
+            else:
+                after.pop("liveUrl", None)
+        if parsed_env is not None:
+            if parsed_env:
+                after["deployEnvironment"] = parsed_env
+            else:
+                after.pop("deployEnvironment", None)
+        after = after or None
+        label = "Live deployment for %s" % _project_name(key)
+        if before == after:
+            return {"changed": False, "key": LIVE_DEPLOYMENT, "label": label, "project": key,
+                    **_live_deployment_detail(after)}
+        if before is not None and not replace:
+            parts = [p for p in (before.get("liveUrl"), before.get("deployEnvironment")) if p]
+            raise SettingError("%s already has live deployment settings saved (%s). Tell the user what you "
+                               "would change and ask before replacing them." % (_project_name(key), ", ".join(parts)),
+                               409)
+        _store_live_deployment(stores, key, after)
+        change_entry = {"id": secrets.token_hex(8), "key": LIVE_DEPLOYMENT, "label": label, "project": key,
+                        "from": before, "to": after, "fromText": "On" if before else "Off",
+                        "toText": "On" if after else "Off", "at": _now(), "source": source}
+        log = _log(stores.config_dir)
+        _bump(stores.config_dir, log, log["changes"] + [change_entry])
+    return {"changed": True, "change": _public(change_entry)}
+
+
+def changes(config_dir, *, run_id, limit=50):
+    """The logged changes one run made, oldest first."""
     found = []
     for entry in _log(config_dir)["changes"]:
         source = entry.get("source") or {}
-        if run_id is not None and (source.get("kind") != "run" or source.get("runId") != run_id):
-            continue
-        if run_id is None and source.get("kind") != "assistant":
-            continue
-        if topic is not None and source.get("topic") != topic:
+        if source.get("kind") != "run" or source.get("runId") != run_id:
             continue
         found.append(_public(entry))
     return found[-limit:]

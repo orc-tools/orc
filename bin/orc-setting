@@ -107,6 +107,28 @@ def save_deploy_command(args):
           "you saved." % (entry["label"], entry["command"]))
 
 
+def save_live_deployment(args):
+    run_dir, _status = run_dir_args.resolve(args, TOOL)
+    payload = {"project": args.project, "replace": args.replace, "source": {"kind": "run", "runId": run_dir.name}}
+    if args.url is not None:
+        payload["liveUrl"] = args.url
+    if args.environment is not None:
+        payload["deployEnvironment"] = args.environment
+    result = call("/api/chat-settings/live-deployment", payload)
+    if not result.get("changed"):
+        print("%s already has those live deployment settings saved; nothing changed. Tell the user in one line." % result["label"])
+        return
+    entry = result["change"]
+    saved = []
+    if entry.get("liveUrl"):
+        saved.append("Live URL %s" % entry["liveUrl"])
+    if entry.get("deployEnvironment"):
+        saved.append("GitHub environment %s" % entry["deployEnvironment"])
+    summary = "; ".join(saved) if saved else "cleared"
+    print("Saved %s: %s. This run's Chat shows it with Edit and Undo; tell the user in one line what you "
+          "saved." % (entry["label"], summary))
+
+
 def main():
     parser = argparse.ArgumentParser(prog=TOOL, description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
@@ -138,6 +160,14 @@ def main():
                         help="replace a deploy command already saved, only after the user agreed")
     run_dir_args.add_arguments(deploy)
     deploy.set_defaults(func=save_deploy_command)
+    live = commands.add_parser("live-deployment", help="save a project's Live URL or GitHub production environment")
+    live.add_argument("--project", required=True, help="the project's folder, as Settings lists it")
+    live.add_argument("--url", help="the custom production URL the live badge and Deployed card link to ('' clears it)")
+    live.add_argument("--environment", help="the GitHub deployment environment name for production ('' clears it)")
+    live.add_argument("--replace", action="store_true",
+                      help="replace live deployment settings already saved, only after the user agreed")
+    run_dir_args.add_arguments(live)
+    live.set_defaults(func=save_live_deployment)
     args = parser.parse_args()
     args.func(args)
 

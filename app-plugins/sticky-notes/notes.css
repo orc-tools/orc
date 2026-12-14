@@ -64,8 +64,8 @@
   background: color-mix(in srgb, var(--red) 10%, var(--panel)); color: var(--red-text); font-size: 12.5px;
 }
 .nc-notes-broken[hidden] { display: none; }
-/* The Evals candidates take the board's place while the composer builds one. */
-#new-view[data-evals] :is(.nc-notes, .nc-note-tools) { display: none; }
+/* Evals and Design panels take the board's place while the composer builds one. */
+#new-view:is([data-evals], [data-design]) :is(.nc-notes, .nc-note-tools) { display: none; }
 /* On a wide screen the handout has the bottom left corner, so the link takes
    the right one. */
 .nc-offline-link {
@@ -78,6 +78,8 @@
 @media (display-mode: standalone), (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   .nc-offline-link { display: inline-block; }
 }
+/* While Orc answers and nothing waits on this device, the link is hidden. */
+.nc-offline-link[hidden] { display: none; }
 
 /* ---------- A note ---------- */
 

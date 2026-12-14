@@ -1,8 +1,7 @@
 // Keeps the new-run composer's start bar on one line on a desktop. Each
 // launch toggle that is on keeps its name while the row fits; when it does
-// not, names give way one at a time from the right (Evals, then Auto merge,
-// permissions and Fast) and a toggle without its name keeps its round icon
-// (launch-icon-toggle.js). If the row still wraps with every name gone, it
+// not, names give way one at a time from the right. A toggle without its name
+// keeps its round icon (launch-icon-toggle.js). If the row still wraps with every name gone, it
 // turns `data-tight`: the effort track narrows, then the model's name
 // (project-home.css). The fit is measured from what the row holds, so a
 // longer model name or a new package toggle cannot bring the wrap back.

@@ -1,5 +1,5 @@
 """Optional sync of vaults between the user's machines, through their own
-Cloudflare Worker (cloud/project-memory, the /v1/vaults routes).
+Cloudflare Worker and its /v1/vaults routes.
 
 A vault syncs once the user turns it on in its cog. Its soul, page brief,
 notes and page files go to the Worker, and every machine signed in to the
@@ -46,12 +46,11 @@ PUSH_BYTES = 5_000_000
 STATE_FILE = "sync.json"
 BASES = "sync-base"
 MERGED = (".md", ".txt")
-# What the Worker refuses in a name or a path (cloud/project-memory/src/vaults.js).
+# What the Worker refuses in a name or a path.
 CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 WIRE_NAME_MAX = 60
 WIRE_PATH_MAX = 300
-REDEPLOY = ("Your Worker has no vault sync yet. Run its schema again and redeploy it, as "
-            "cloud/project-memory/README.md says under Vault sync.")
+REDEPLOY = "Your Worker has no vault sync yet. Apply its current database schema and redeploy it."
 
 
 def _now():

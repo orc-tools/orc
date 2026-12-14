@@ -16,6 +16,10 @@ you to it.
 
 ## Entry
 
+Check the adopted run's meta. Only when `designMode` is true, follow [design.md](design.md)
+for the optional interview, visual rounds and feedback in place of the ordinary plan.
+Keep the same planning boundaries and explicit Start work requirement.
+
 `--launch-run <id>` adopts `~/.orc/runs/<id>`: its `route`, `phase=planning`,
 `planning` and `planReveal` are already recorded. `--quoted-prompt` carries
 the request, or names the `.md` or `.txt` file that holds it. Read
@@ -67,6 +71,9 @@ repository its own steps and name it by folder in brackets after the name,
 as `**Export worker** (`serverless`).`, and write `Waits on step N.` in a
 step that must wait for another: the plan page's Start then opens one run per step in
 its repository, and Orc starts a waiting step when that run reaches Ship.
+When a step needs a new local repository, begin its description with
+`Create the project.` after its repository name. Start creates it beside the
+source repository. Use this wording only when the request calls for creation.
 In a plan of one repository, `Waits on step N.` matters to Split,
 which does the same and stacks the waiting step on that step's branch.
 

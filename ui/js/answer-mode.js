@@ -3,6 +3,8 @@ import { $, announce, esc, holdInert, runs, showToast } from './core.js';
 import { ASSET_ICONS, clipUrl, clockTime } from './assets-state.js';
 import { clipError, clipPlayback, onClipChange, onClipTime, playClips, setClipsPaused, stopClips } from './clip-player.js';
 import { attachmentUrl } from './chat-timeline.js';
+import { ensureLaunchControls } from './secondary-screens.js';
+import { ncAgents } from './launch-options.js';
 import { knownHarness } from './harnesses.js';
 import { ATTACH_ICON, IMAGE_ACCEPT, limitTrayImages, trayImages } from './prompt-composer.js';
 import { prRoundCardPending, syncPrRoundCard } from './pr-round-card.js';
@@ -97,7 +99,7 @@ function amDraftFirstHtml(question, title) {
 // take to listen to, or a set that can only be copied still opens Answer mode.
 function amInlineSet(set) {
   const question = set.questions[0];
-  return amSingleSet(set) && !amReviewSet(set) && set.sendable && !set.readOnly
+  return !set.design && amSingleSet(set) && !amReviewSet(set) && set.sendable && !set.readOnly
     && question.type !== 'text' && question.options.length > 0 && !(question.clips || []).length;
 }
 
@@ -368,7 +370,7 @@ function amSaveDraft() {
   if (!am || am.set.readOnly) return;
   try {
     sessionStorage.setItem(amDraftKey(am.runId, am.set), JSON.stringify({
-      answers: am.answers, picked: [...am.picked], step: am.step, notes: am.notes, notesImages: am.notesImages,
+      designModel: am.designModel, answers: am.answers, picked: [...am.picked], step: am.step, notes: am.notes, notesImages: am.notesImages,
     }));
   } catch {}
 }
@@ -560,6 +562,7 @@ function amNewState(runId, set, draft, opener, answerId = null) {
   return {
     runId, set, answerId, key: run ? amQuestionsKey(run) : null, phase: run?.meta?.phase ?? null, opener: opener || document.activeElement,
     title: run?.meta?.title || runId, agent: amAgentName(run?.meta),
+    designModel: set.design ? draft?.designModel || set.design.model : null,
     answers: set.readOnly ? {} : amMergeAnswers(amBlankAnswers(set), draft?.answers),
     picked: new Set(draft?.picked || draft?.touched || []),
     step: Math.min(Math.max(0, draft?.step || 0), amMaxStep(set)),
@@ -783,6 +786,30 @@ function amDraftHtml(question, id) {
     ${am.updated.has(question.id) ? '<p class="am-draft-updated" role="status">Comment updated</p>' : ''}</div>`;
 }
 
+function designQuestionHeading(question) {
+  const title = question.header ? ` · ${esc(question.header)}` : '';
+  const picker = am.set.design.canPick && am.set.sendable
+    ? '<span class="am-design-picker">Design model <orc-model-picker aria-label="Design model" floating></orc-model-picker></span>' : '';
+  return `<div class="am-design-head"><p class="am-eyebrow">Question ${question.number} of ${am.set.questions.length}${title}</p>${picker}</div>`;
+}
+
+function bindDesignPicker(host) {
+  const picker = host.querySelector('.am-design-picker orc-model-picker');
+  if (!picker) return;
+  const current = am;
+  const agent = am.set.design.agent;
+  const sync = () => {
+    picker.selection = { agent, model: current.designModel, hidden: ncAgents().filter(id => id !== agent) };
+  };
+  ensureLaunchControls().then(sync).catch(() => picker.parentElement.hidden = true);
+  picker.addEventListener('change', () => {
+    if (am !== current || !picker.choice?.model) return;
+    current.designModel = picker.choice.model;
+    amSaveDraft();
+    sync();
+  });
+}
+
 function amQuestionHtml(question, position, batch) {
   const answer = am.answers[question.id] || {};
   const id = `am-q-${question.number}`;
@@ -795,6 +822,8 @@ function amQuestionHtml(question, position, batch) {
     ? `<p class="am-eyebrow">${noun} ${question.number}${question.header ? ` · ${esc(question.header)}` : ''}</p>${amCommentHtml(question, id)}`
     : batch
       ? `<p class="am-sub">${noun} ${question.number}</p><h3 class="am-q" id="${id}">${esc(question.prompt)}?</h3>`
+      : am.set.design && !am.set.readOnly
+      ? `${designQuestionHeading(question)}<h3 class="am-q" id="${id}">${esc(question.prompt)}?</h3>`
       : `<p class="am-eyebrow">${noun} ${question.number}${question.header ? ` · ${esc(question.header)}` : ''}</p><h3 class="am-q" id="${id}">${esc(question.prompt)}?</h3>`;
   let control;
   if (am.set.readOnly) {
@@ -860,7 +889,7 @@ function amStepHtml() {
       <div class="am-actions">${amActionsStart(amBackButton())}${last ? '<button type="button" class="am-btn primary" data-am="close">Back to chat</button>' : '<button type="button" class="am-btn primary" data-am="next">Next question</button>'}</div></section>`;
   }
   const optional = questions.filter(question => !amMustAnswer(question)).length;
-  const skipLabel = single ? 'Skip question' : optional < questions.length ? 'Skip optional questions'
+  const skipLabel = am.set.design ? 'Skip interview' : single ? 'Skip question' : optional < questions.length ? 'Skip optional questions'
     : optional === 2 ? 'Skip both for now' : 'Skip for now';
   const skip = optional ? `<button type="button" class="am-btn ghost" data-am="skip"${am.sending ? ' disabled' : ''}>${skipLabel}</button>` : '';
   const direct = single || (amDraftSet(am.set) && last);
@@ -984,6 +1013,7 @@ function amRender({ focus = false } = {}) {
     ${review ? '' : amKeysHtml(questions, batch)}
     ${amTakesImages() ? '<p class="am-images-hint">Paste or drop an image into any box, or use its paperclip</p>' : ''}
   </div>${amTakesImages() ? `<input type="file" accept="${IMAGE_ACCEPT}" multiple hidden data-am-file>` : ''}`;
+  if (am.set.design) bindDesignPicker(host);
   const askInput = host.querySelector('#am-ask-input');
   if (askInput) askInput.value = askValue;
   amRestoreImages(host);
@@ -1056,6 +1086,11 @@ function amSkip() {
   if (am.step >= am.set.steps.length) return;
   const questions = amStepQuestions(am.step);
   if (questions.every(amMustAnswer)) return;
+  if (am.set.design) {
+    if (amImagesUploading()) return amSend();
+    if (am.set.sendable) return amSendNow(am, true);
+    return amCopy(true);
+  }
   for (const question of questions) {
     if (question.type !== 'text' && !am.picked.has(question.id)) am.answers[question.id].picked = [];
   }
@@ -1118,10 +1153,11 @@ function amPickByKey(key) {
   return true;
 }
 
-async function amSubmit(runId, set, answers, notes, notesImages, delivery, submissionId) {
+async function amSubmit(runId, set, answers, notes, notesImages, delivery, submissionId, designModel) {
   const response = await fetch(`/runs/${encodeURIComponent(runId)}/question-set-submit`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ kind: set.kind, generation: set.generation, answers: amPayloadAnswers(set, answers), notes, delivery,
+      ...(designModel && designModel !== set.design?.model ? { designModel } : {}),
       ...(set.notes && notesImages?.length ? { notesImages } : {}),
       ...(submissionId ? { chatSubmission: submissionId } : {}) }),
   });
@@ -1194,7 +1230,7 @@ async function amSaveReview() {
   refresh({ force: true });
 }
 
-async function amCopy() {
+async function amCopy(skip = false) {
   const runId = am.runId;
   const single = amSingle();
   am.sending = true;
@@ -1202,7 +1238,7 @@ async function amCopy() {
   amRender();
   let body;
   try {
-    body = await amSubmit(runId, am.set, am.answers, am.notes, am.notesImages, 'copy');
+    body = await amSubmit(runId, am.set, skip ? {} : am.answers, skip ? '' : am.notes, skip ? [] : am.notesImages, 'copy');
   } catch (error) {
     if (am?.runId !== runId) return;
     am.sending = false;
@@ -1221,7 +1257,7 @@ async function amCopy() {
 
 // The server can hold a send for seconds while the agent's turn settles, so
 // nothing here waits for its reply. A refused send reopens the answers.
-async function amSendNow(sending = am) {
+async function amSendNow(sending = am, skip = false) {
   const { runId, set } = sending;
   const gateAnswers = set.kind === 'clarification' && {
     label: set.label, runId,
@@ -1234,7 +1270,8 @@ async function amSendNow(sending = am) {
   const pending = gateAnswers ? showSendingAnswers(runId, gateAnswers) : null;
   const sent = markSentQuestions(runId);
   try {
-    const receipt = await amSubmit(runId, set, sending.answers, sending.notes, sending.notesImages, 'send', pending?.id);
+    const receipt = await amSubmit(runId, set, skip ? {} : sending.answers, skip ? '' : sending.notes,
+      skip ? [] : sending.notesImages, 'send', pending?.id, sending.designModel);
     pending?.finish(!receipt.idempotent || receipt.chatSubmission === pending.id);
   } catch (error) {
     pending?.finish(false);
@@ -1555,6 +1592,7 @@ document.addEventListener('keydown', event => {
   if (!am || event.defaultPrevented || event.isComposing) return;
   const host = $('answer-mode');
   if (!host.contains(event.target) && event.target !== document.body) return;
+  if (event.target.closest?.('.am-design-picker')) return;
   const review = !amSingle() && am.step >= am.set.steps.length;
   if (event.key === 'Escape') {
     event.preventDefault();

@@ -136,6 +136,12 @@ function runShotManifest(run) {
   return entry;
 }
 
+// Pictures a question's answer shows live in the run's media/ folder. They are
+// run files, so Assets lists them for a viewer on another machine too.
+const runAnswerPictures = run => (run?.files || [])
+  .filter(file => typeof file?.path === 'string' && file.path.startsWith('media/') && mediaKind(file.path) === 'image')
+  .map(file => ({ path: file.path, media: 'image', runFolder: true }));
+
 const runMockups = run => {
   const own = (run?.files || [])
     .filter(file => file.path.startsWith('shots/mockup/') && mediaKind(file.path) === 'image')
@@ -183,11 +189,14 @@ export const assetsTab = {
   run: null,
   picked: new Map(),      // runId -> the path last picked or played
   durations: new Map(),   // `${runId}:${path}` -> seconds
+  resolutions: new Map(), // `${runId}:${path}` -> { width, height }
+  streams: new Map(),     // runId -> live stream catalog & active session state
   linked: new Map(),      // runId -> Map(path -> asset) opened from a chat/doc link
   forcedOpen: new Set(),  // runId explicitly opened via a chat/doc link
   imageErrors: new Map(), // `${runId}:${path}` -> error text
   probing: false,
   scrubbing: false,
+  videoFullscreen: false,
 };
 
 // What the Assets tab's menu renamed or deleted, by the path it had:
@@ -234,7 +243,7 @@ export const runAssets = run => {
   const prShots = runPrShots(run, mockupBuiltPaths);
   const linked = [...(assetsTab.linked.get(run?.id)?.values() || [])];
   const ordered = [...media.filter(file => !file.removed), ...runFolderClips(run?.files),
-    ...prShots, ...mockups, ...media.filter(file => file.removed), ...linked];
+    ...runAnswerPictures(run), ...prShots, ...mockups, ...media.filter(file => file.removed), ...linked];
   const byPath = new Map();
   for (const asset of ordered) {
     if (!byPath.has(asset.path)) byPath.set(asset.path, asset);
@@ -242,10 +251,12 @@ export const runAssets = run => {
   return movedAssets(run, [...byPath.values()]);
 };
 
+export const hasStreamCatalog = run => Boolean(run?.meta?.hasStreamCatalog);
+
 export function hasAssets(run, { playableOnly = false } = {}) {
   const assets = runAssets(run);
   if (playableOnly) return assets.some(asset => (isClip(asset) && !asset.removed) || (assetsTab.forcedOpen.has(run?.id) && asset.linked));
-  return assets.length > 0;
+  return assets.length > 0 || hasStreamCatalog(run);
 }
 
 const ASSET_ICON = (body, size = 16) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
@@ -291,4 +302,81 @@ export function assetPathOnDisk(run, rawPath) {
     return `${runsDir}/${run.id}/${rel}`;
   }
   return run ? checkoutPathOnDisk(run, rel) : null;
+}
+
+function runFolderRef(run, normalized) {
+  const runsDir = window.ORC_INSTANCE?.runsDir?.replace(/\/+$/, '');
+  if (runsDir && normalized.startsWith(`${runsDir}/`)) {
+    const rest = normalized.slice(runsDir.length + 1);
+    const slash = rest.indexOf('/');
+    if (slash > 0 && slash < rest.length - 1) {
+      return { ownerId: rest.slice(0, slash), rel: rest.slice(slash + 1) };
+    }
+  }
+  const homeRun = /^~\/\.orc\/runs\/([^/]+)\/(.+)$/.exec(normalized);
+  if (homeRun) return { ownerId: homeRun[1], rel: homeRun[2] };
+  return null;
+}
+
+function checkoutRootsOf(run) {
+  return [
+    run?.meta?.worktree?.path,
+    run?.meta?.repoPath,
+    run?.meta?.mainRepoPath,
+    ...(Array.isArray(run?.meta?.repositories)
+      ? run.meta.repositories.flatMap(repo => [repo?.worktree?.path, repo?.repoPath, repo?.mainRepoPath])
+      : []),
+  ].filter(root => typeof root === 'string' && root.trim()).map(root => root.replace(/\\/g, '/').replace(/\/+$/, ''));
+}
+
+export function resolveRunAsset(run, rawPath, existing, sourceRun = null) {
+  const normalized = unwrapMediaPath(rawPath);
+  if (!normalized) return null;
+  const media = mediaKind(normalized);
+  if (!media) return null;
+  let target = null;
+  if (sourceRun) {
+    const rel = normalized.replace(/^\/+/, '');
+    if (sourceRun === run.id) {
+      target = existing.find(asset => asset.runFolder && (asset.path === rel || asset.listedPath === rel || (asset.prShot && (asset.before?.path === rel || asset.after?.path === rel))));
+    } else {
+      target = existing.find(asset => (asset.sourceRun === sourceRun || asset.planRun === sourceRun)
+        && (asset.path === rel || asset.listedPath === rel));
+    }
+    if (!target) {
+      target = { path: rel, media, runFolder: true, ...(sourceRun !== run.id ? { sourceRun } : {}), linked: true };
+    }
+  } else {
+    const runMatch = runFolderRef(run, normalized);
+    if (runMatch) {
+      const { ownerId, rel } = runMatch;
+      if (ownerId === run.id) {
+        target = existing.find(asset => asset.runFolder && (asset.path === rel || asset.listedPath === rel || (asset.prShot && (asset.before?.path === rel || asset.after?.path === rel))))
+          || { path: rel, media, runFolder: true, linked: true };
+      } else {
+        target = existing.find(asset => (asset.sourceRun === ownerId || asset.planRun === ownerId)
+          && (asset.path === rel || asset.listedPath === rel))
+          || { path: rel, media, runFolder: true, sourceRun: ownerId, linked: true };
+      }
+    } else {
+      const checkoutRoot = checkoutRootsOf(run).find(root => normalized.startsWith(`${root}/`));
+      if (checkoutRoot) {
+        const rel = normalized.slice(checkoutRoot.length + 1);
+        target = existing.find(asset => !asset.runFolder && !asset.sourceRun && !asset.planRun
+          && (asset.path === rel || asset.listedPath === rel))
+          || { path: rel, media, linked: true };
+      } else if (!normalized.startsWith('/') && !normalized.startsWith('~/')) {
+        const rel = normalized.replace(/^\.\//, '');
+        target = existing.find(asset => asset.path === rel || asset.listedPath === rel || (asset.prShot && (asset.before?.path === rel || asset.after?.path === rel)));
+        if (!target) {
+          const inRun = (run.files || []).some(file => file.path === rel);
+          target = { path: rel, media, ...(inRun ? { runFolder: true } : {}), linked: true };
+        }
+      } else {
+        target = existing.find(asset => asset.path === normalized)
+          || { path: normalized, media, external: true, diskPath: normalized, linked: true };
+      }
+    }
+  }
+  return target;
 }

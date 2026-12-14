@@ -1,7 +1,7 @@
 // orc-ui: records the first view of a finished planning session and opens its plan.
 
-import { PLANNING_PAGE, announce } from './core.js';
-import { isPlanRevealPending, isPlanTabHidden, opensOnPlan } from './run-presentation.js';
+import { PLANNING_PAGE, announce, runById } from './core.js';
+import { isPlanRevealPending, isPlanUnseen, opensOnPlan } from './run-presentation.js';
 
 // Reveals recorded in this window, so a failed record or a poll that predates
 // it never hides the tab again.
@@ -10,7 +10,7 @@ const revealedHere = new Map();
 export function revealedMeta(run) {
   const meta = run.meta || {};
   const revealedAt = revealedHere.get(run.id);
-  return revealedAt && isPlanTabHidden(meta)
+  return revealedAt && isPlanUnseen(meta)
     ? { ...meta, planReveal: { ...meta.planReveal, revealedAt } } : meta;
 }
 
@@ -44,3 +44,22 @@ export const planUnseen = run => !!run && isPlanRevealPending(revealedMeta(run))
 export function landingTab(run) {
   return run && opensOnPlan(revealedMeta(run)) ? PLANNING_PAGE : null;
 }
+
+// A link to the run already open at its bare address changes no hash, so the
+// browser fires no hashchange and the run would stay on Chat. Open its plan
+// here instead, as a fresh open of the run would.
+export function openSameRunPlan(id) {
+  if (!id || location.hash !== '#' + encodeURIComponent(id)) return false;
+  const run = runById(id);
+  if (landingTab(run) !== PLANNING_PAGE) return false;
+  revealPlan(run);
+  return true;
+}
+
+// Run links in Chat replies are plain anchors.
+document.addEventListener('click', event => {
+  const link = event.target instanceof Element ? event.target.closest('a[data-run-ref]') : null;
+  if (!link || event.defaultPrevented || event.button !== 0
+    || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  if (openSameRunPlan(link.dataset.runRef)) event.preventDefault();
+});

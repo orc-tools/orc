@@ -1,8 +1,6 @@
 # Shared: runtime self-verification
 
-After targeted tests pass, prove the changed behavior against the real runnable
-boundary before Ship. Reading your own diff catches syntax, not broken runtime
-wiring; running the checkout catches what PR bots and static review cannot.
+Only when Orc's turn context says Linear conflict checks is on, run [linear-review.md](linear-review.md) alongside the first Build check per commit. After targeted tests pass, prove the change against the real runnable boundary before Ship. Keep Linear findings out of PR text and proof.
 
 ## 1. Follow the repository's verification contract first
 
@@ -39,12 +37,13 @@ If a runtime boundary genuinely cannot run locally (missing credentials,
 external service, or hardware), do not pretend you ran it; record the exact
 reason as a limitation.
 
-## 3. Short blast-radius check (shared boundaries only)
+Review database costs using [database-review.md](database-review.md) on every Build, even without a deployment adapter.
 
+## 3. Short blast-radius check (shared boundaries only)
 Run this check **only** when the diff touches a shared boundary: DB columns or
 migrations, serialized state or files on disk, API or MCP contracts,
 permissions or gates, feature flags, or concurrency/locking. Skip it for
-isolated changes.
+isolated changes. Inspect the automatic deployment simulation in `orc-check list`, propose the smallest fix and carry untested risks to Ship. Rerun `orc-check deployment` after fixture edits.
 
 1. **Name 1–2 invariants** safety depends on (for example: UI controls match
    server guards, older saved payloads still deserialize, or retries stay
@@ -65,18 +64,19 @@ beside the PR at Ship. Commit first, then run each command check through
 orc-check run tests --run-dir "$RUN_DIR" --label "Targeted tests" -- bin/test --changed --reuse
 orc-check start live-flow --run-dir "$RUN_DIR" --label "Sign-in from a new device"
 orc-check pass live-flow --run-dir "$RUN_DIR" --detail "Stops at the security-key step"
-orc-check skip --run-dir "$RUN_DIR" --batch '[{"id": "blast-radius", "label": "Blast-radius check", "detail": "No shared boundary"}]'
 ```
 
-- **What to report:** targeted tests, type checks and linters, each live flow,
-  the edge cases as one row ("Edge cases (2)"), the blast-radius check, and
-  screenshots (`--artifact shots/after/<label>.jpg` links one from the row).
+- **What to report:** tests, type checks, linters, live flows, the edge cases
+  as one row ("Edge cases (2)"), a blast-radius check that ran, and screenshots
+  (`--artifact shots/after/<label>.jpg`). Aim for about 8 rows; 20 is a hard
+  limit. Label split parts "Targeted tests 2/5" and give WebKit captures
+  `webkit-` ids: each set shows as one row. No row for the split command.
 - **How:** `run` each command (`--cwd <dir>` elsewhere) as its final pass, never
-  raw first and then again, with the repository's reuse flag when it has one
-  (`bin/test --reuse`). Do a hand check with `start`, then `pass` or `fail`.
-  Record the checks you leave out in one `skip --batch` call, each with why, never one call per lane.
+  raw first and then again, with the repo's reuse flag (`bin/test --reuse`). Do
+  a hand check with `start`, then `pass` or `fail`. A lane that does not apply
+  gets one line in `pr-body.md`, never a skipped row.
 - **Stay honest:** report only what you ran, and a failure as `fail`. No check
-  holds Ship, so a tick that is not true gains nothing.
+  holds Ship. `skip` a check that applies but could not run, with why.
 - **Fix what you broke before Ship:** fix a failure your change caused, then
   report the same id again. Leave one only when it fails at `buildBaseCommit`
   too (swap the changed files back to base, or `orc-browser-failures check`):

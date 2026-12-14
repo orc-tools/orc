@@ -34,6 +34,11 @@ ROLES = {
     "design": ("works out how something should look or fit together, such as a UI layout, visual "
                "variants, mockups or an architecture. Declare files for mockups or variants it "
                "should commit; with none it is read-only and returns a written proposal"),
+    "images": ("makes or edits pictures with its agent's own picture tool: Nano Banana on Gemini, "
+               "GPT Image on Codex. Declare files for pictures it should commit; with none it is "
+               "read-only in the repository, saves them in its own run folder and returns their "
+               "paths. When the user asks for Nano "
+               "Banana and no route sends images to Gemini, pass target.providerInstanceId gemini"),
     "test": "writes and runs checks, in the files you declare",
     "general": "takes any task the other roles do not cover, in the files you declare",
 }

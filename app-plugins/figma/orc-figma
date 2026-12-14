@@ -1,0 +1,278 @@
+#!/usr/bin/env python3
+"""Keep a run's Figma frames and check the built page against them.
+
+  orc-figma record --run-dir <run> --url <figma link>
+                   [--metadata <file>] [--image <file>] [--comments <file>]
+  orc-figma check --run-dir <run> --frame <link|node id> --page <url> --map <map.json>
+                  [--viewport <width>x<height>] [--wait-for <css>]
+  orc-figma answer --run-dir <run> --frame <link|node id> --comment <id>
+                   --state done|not-met|needs-you --note <text>
+  orc-figma needs-sign-in --run-dir <run> [--reason <text>]
+  orc-figma status --run-dir <run>
+
+record keeps what Figma's tools told the agent about a frame. Its layers come
+from Figma's get_metadata answer in the run's turn log, and its picture from
+get_screenshot's, so the numbers are Figma's own; --metadata and --image are
+for an agent whose answers Orc cannot read (the frame is then marked as
+supplied by the agent). Comments come from --comments: Figma's get_comments
+answer saved as JSON. Recording a frame lists its check as not finished.
+
+check opens the page, measures the elements the map matches to the frame's
+layers and compares each gap, padding and size with Figma's, to the pixel.
+The map is {"root": "<frame's node id>", "layers": {"<node id>": "<css>"},
+"skip": {"<node id>": "<why the page has no element>"}}. It reports the check
+as passed or failed, with every difference and every layer left out.
+
+answer records the answer to one open comment: done, not met (the check
+fails) or needs you.
+"""
+import argparse
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+import urllib.request
+
+# Orc refuses packages that hold bytecode caches.
+sys.dont_write_bytecode = True
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import figma_design as design  # noqa: E402
+
+
+def orc_root():
+    """The Orc checkout or release this package came with, else the
+    installed runtime: run_checks and the Playwright harness live there."""
+    for root in (HERE.parent.parent, pathlib.Path(os.environ.get("ORC_HOME", "~/.orc")).expanduser()
+                 / "runtime" / "current"):
+        if (root / "ui" / "run_checks.py").is_file():
+            return root
+    raise design.FigmaError("Orc's own files were not found beside this plugin.")
+
+
+def run_checks():
+    sys.path.insert(0, str(orc_root() / "ui"))
+    import run_checks as module  # noqa: PLC0415
+    return module
+
+
+def run_dir(value):
+    folder = pathlib.Path(value).expanduser().resolve()
+    if not (folder / "meta.json").is_file():
+        raise design.FigmaError("--run-dir must be a run's folder, which holds its meta.json.")
+    return folder
+
+
+def report(folder, slug):
+    frame = design.read_json(design.folder(folder, slug) / "frame.json", {})
+    status, detail = design.summarize(folder, slug)
+    built = design.folder(folder, slug) / "built.png"
+    run_checks().report(str(folder), design.CHECK_PREFIX + slug, status, label=design.check_label(frame),
+                        detail=detail, artifact="%s/%s/built.png" % (design.FOLDER, slug) if built.is_file() else "")
+    return status, detail
+
+
+def fetch_image(url, path):
+    if not str(url).startswith("https://"):
+        return False
+    with urllib.request.urlopen(url, timeout=20) as response:  # noqa: S310 - Figma's own image address
+        data = response.read(20 * 1024 * 1024)
+    pathlib.Path(path).write_bytes(data)
+    return True
+
+
+def forget_measurement(base):
+    for name in ("check.json", "measured.json", "built.png"):
+        (base / name).unlink(missing_ok=True)
+
+
+def record(args):
+    folder = run_dir(args.run_dir)
+    link = design.parse_link(args.url)
+    if not link:
+        raise design.FigmaError("%s is not a Figma design link." % args.url)
+    if not link["nodeId"]:
+        raise design.FigmaError("This link names a whole Figma file. Ask which frame to build, then "
+                                "record that frame's link, which carries ?node-id=.")
+    node, slug = link["nodeId"], link["slug"]
+    base = design.folder(folder, slug)
+    answer = design.turn_log_answer(folder, "get_metadata", node, link["fileKey"])
+    tree = None
+    if answer is not None:
+        try:
+            tree, source = design.parse_metadata(design.answer_text(answer)), "figma"
+        except design.FigmaError:
+            if not args.metadata:
+                raise
+    if tree is None and args.metadata:
+        tree, source = design.parse_metadata(pathlib.Path(args.metadata).read_text(encoding="utf-8")), "agent"
+    if tree is None:
+        raise design.FigmaError("Read the frame with Figma's get_metadata tool for node %s first, or pass "
+                                "--metadata with its answer." % node)
+    frame = design.find_layer(tree, node) or tree
+    base.mkdir(parents=True, exist_ok=True)
+    # A new reading makes the last measurement stale: check again against it.
+    forget_measurement(base)
+    image = design.turn_log_answer(folder, "get_screenshot", node, link["fileKey"])
+    picture = base / "frame.png"
+    data = design.answer_image(image) if image else None
+    if data:
+        picture.write_bytes(data)
+    elif image and design.answer_text(image).strip().startswith("https://"):
+        try:
+            fetch_image(design.answer_text(image).strip().split()[0], picture)
+        except OSError:
+            pass
+    elif args.image:
+        picture.write_bytes(pathlib.Path(args.image).read_bytes())
+    if args.comments:
+        raw = json.loads(pathlib.Path(args.comments).read_text(encoding="utf-8"))
+        threads = design.normalize_comments(raw)
+        layer_ids = {layer["id"] for layer, _parent, _at in design._walk(frame)}
+        # Only the linked frame counts: comments on the file or other frames stay out.
+        pinned = [thread for thread in threads if thread["nodeId"] in layer_ids]
+        design.write_json(base / "comments.json", pinned)
+    design.write_json(base / "frame.json", {
+        "url": link["url"], "fileKey": link["fileKey"], "nodeId": node, "fileName": link["fileName"],
+        "name": frame["name"], "width": frame["width"], "height": frame["height"], "layers": frame,
+        "source": source, "readAt": design.now()})
+    sign_in = design.folder(folder) / design.SIGN_IN
+    if sign_in.is_file():
+        design.write_json(sign_in, {"cleared": True, "at": design.now()})
+    status, detail = report(folder, slug)
+    print(json.dumps({"ok": True, "frame": slug, "name": frame["name"], "layers": design.count_layers(frame),
+                      "source": source, "picture": picture.is_file(),
+                      "openComments": len(design.open_comments(folder, slug)), "check": status, "detail": detail}))
+
+
+def run_measure(page, map_path, out, viewport, shot, wait_for):
+    root = orc_root()
+    command = ["node", str(HERE / "measure.cjs"), "--url", page, "--map", str(map_path), "--out", str(out),
+               "--viewport", viewport, "--shot", str(shot)]
+    if wait_for:
+        command += ["--wait-for", wait_for]
+    script = ('source "$1/assets/playwright/node-path.sh"; '
+              'orc_playwright_node_path "$1" "$1/assets/playwright/preflight.sh" '
+              '|| { echo "$ORC_PLAYWRIGHT_ERROR" >&2; exit 3; }; shift; exec "$@"')
+    done = subprocess.run(["bash", "-c", script, "measure", str(root), *command], cwd=str(root),
+                          capture_output=True, text=True, timeout=180)
+    if done.returncode:
+        raise design.FigmaError("The page could not be measured: %s"
+                                % (done.stderr.strip().splitlines() or ["no reason given"])[-1])
+
+
+def check(args):
+    folder = run_dir(args.run_dir)
+    slug = design.resolve_frame(folder, args.frame)
+    base = design.folder(folder, slug)
+    frame = design.read_json(base / "frame.json", {})
+    mapping = json.loads(pathlib.Path(args.map).read_text(encoding="utf-8"))
+    layers = {design.node_id(key) or key: str(value) for key, value in (mapping.get("layers") or {}).items()}
+    skip = {design.node_id(key) or key: str(value) for key, value in (mapping.get("skip") or {}).items()}
+    tree = frame["layers"]
+    root = design.node_id(mapping.get("root")) or tree["id"]
+    if root != tree["id"]:
+        raise design.FigmaError("The map's root is %s, but this frame is layer %s." % (root, tree["id"]))
+    if not layers.get(tree["id"]):
+        raise design.FigmaError("The map's layers must name the frame's own element, layer %s." % tree["id"])
+    unknown = sorted(key for key in layers if not design.find_layer(tree, key))
+    if unknown:
+        raise design.FigmaError("The map names layers this frame does not have: %s." % ", ".join(unknown))
+    viewport = args.viewport or "%dx%d" % (round(frame.get("width") or 1280), max(round(frame.get("height") or 800), 400))
+    with tempfile.TemporaryDirectory() as scratch:
+        map_path = pathlib.Path(scratch) / "map.json"
+        map_path.write_text(json.dumps({"root": tree["id"], "layers": layers}))
+        try:
+            run_measure(args.page, map_path, base / "measured.json", viewport, base / "built.png", args.wait_for)
+        except (design.FigmaError, OSError, subprocess.SubprocessError):
+            # A failed measurement leaves no earlier pass standing.
+            forget_measurement(base)
+            report(folder, slug)
+            raise
+    measured = design.read_json(base / "measured.json", {})
+    result = design.compare(tree, layers, measured, skip)
+    design.write_json(base / "map.json", {"root": tree["id"], "layers": layers, "skip": skip})
+    design.write_json(base / "check.json", {**result, "page": args.page, "viewport": viewport,
+                                            "checkedAt": design.now()})
+    status, detail = report(folder, slug)
+    print(json.dumps({"ok": True, "frame": slug, "check": status, "detail": detail,
+                      "differences": [row for row in result["rows"] if not row["match"]],
+                      "missing": result["missing"]}, indent=2))
+
+
+def answer(args):
+    folder = run_dir(args.run_dir)
+    slug = design.resolve_frame(folder, args.frame)
+    comments = {comment["id"]: comment for comment in design.open_comments(folder, slug)}
+    if args.comment not in comments:
+        raise design.FigmaError("Comment %s is not an open comment on this frame. Open ones: %s."
+                                % (args.comment, ", ".join(comments) or "none"))
+    note = " ".join(args.note.split())
+    if not note:
+        raise design.FigmaError("--note says what was done, or why not.")
+    path = design.folder(folder, slug) / "answers.json"
+    answers = design.read_json(path, {}) or {}
+    answers[args.comment] = {"state": args.state, "note": note[:300], "at": design.now()}
+    design.write_json(path, answers)
+    status, detail = report(folder, slug)
+    print(json.dumps({"ok": True, "frame": slug, "check": status, "detail": detail}))
+
+
+def needs_sign_in(args):
+    folder = run_dir(args.run_dir)
+    reason = " ".join((args.reason or "").split())[:200]
+    design.write_json(design.folder(folder) / design.SIGN_IN, {"at": design.now(), "reason": reason})
+    print(json.dumps({"ok": True, "next": "End your turn: Chat offers Connect Figma, and the user's reply "
+                                          "says when to carry on."}))
+
+
+def status(args):
+    folder = run_dir(args.run_dir)
+    print(json.dumps(design.card(folder), indent=2))
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="orc-figma", description=__doc__.split("\n\n")[0])
+    commands = parser.add_subparsers(dest="command", required=True)
+    one = commands.add_parser("record")
+    one.add_argument("--run-dir", required=True)
+    one.add_argument("--url", required=True)
+    one.add_argument("--metadata")
+    one.add_argument("--image")
+    one.add_argument("--comments")
+    one.set_defaults(func=record)
+    one = commands.add_parser("check")
+    one.add_argument("--run-dir", required=True)
+    one.add_argument("--frame", required=True)
+    one.add_argument("--page", required=True)
+    one.add_argument("--map", required=True)
+    one.add_argument("--viewport")
+    one.add_argument("--wait-for")
+    one.set_defaults(func=check)
+    one = commands.add_parser("answer")
+    one.add_argument("--run-dir", required=True)
+    one.add_argument("--frame", required=True)
+    one.add_argument("--comment", required=True)
+    one.add_argument("--state", required=True, choices=design.ANSWER_STATES)
+    one.add_argument("--note", required=True)
+    one.set_defaults(func=answer)
+    one = commands.add_parser("needs-sign-in")
+    one.add_argument("--run-dir", required=True)
+    one.add_argument("--reason")
+    one.set_defaults(func=needs_sign_in)
+    one = commands.add_parser("status")
+    one.add_argument("--run-dir", required=True)
+    one.set_defaults(func=status)
+    args = parser.parse_args(argv)
+    try:
+        args.func(args)
+    except (design.FigmaError, OSError, ValueError, KeyError) as error:
+        print("orc-figma: %s" % error, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

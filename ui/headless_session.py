@@ -905,6 +905,15 @@ def settle_replied_turn(run_dir, state, now, *, meta=None, pending_question=None
     return interrupt(run_dir, expect=(state["turn"], state["pid"]), settled=closing) == "stopped"
 
 
+def _steerable(state):
+    """Why a turn in ``state`` takes no steer on stdin, or None."""
+    if not state or not state.get("warmWorker"):
+        return "the turn is not on a warm worker"
+    if state.get("status") != "running" or "cleanupMembers" in state or not isinstance(state.get("turn"), int):
+        return "the Orc turn had already finished"
+    return None
+
+
 def steer_turn(run_dir, text, item):
     """Hand ``text`` to the run's running turn now, when that turn is on a
     warm Claude worker this process owns, and return True. Otherwise send
@@ -913,11 +922,18 @@ def steer_turn(run_dir, text, item):
     message goes back to the queue as if the worker never takes it."""
     with _locked(run_dir, ".turn.lock"), _locked(run_dir):
         state = _read_state(run_dir)
-        if (not state or not state.get("warmWorker") or state.get("status") != "running"
-                or "cleanupMembers" in state or not isinstance(state.get("turn"), int)):
+        if _steerable(state):
             return False
         return claude_warm_worker.steer(run_dir, turn=state["turn"], pid=state.get("pid"),
                                         text=text, item=item)
+
+
+def steer_refusal(run_dir):
+    """Why ``steer_turn`` would refuse a message now, or None."""
+    with _locked(run_dir, ".turn.lock"), _locked(run_dir):
+        state = _read_state(run_dir)
+        return _steerable(state) or claude_warm_worker.steer_refusal(
+            run_dir, turn=state["turn"], pid=state.get("pid"))
 
 
 def start_turn(run_dir, *, agent, argv, prompt, cwd, env, popen=subprocess.Popen, turn_base=None,
@@ -1110,6 +1126,17 @@ def _cache_idle_turn(run_dir, signature, result):
             _IDLE_TURNS_SWEEP_AT = max(64, 2 * len(_IDLE_TURNS))
 
 
+def _user_turn_fields(state):
+    """The last turn the user started, which Unread and alerts key a reply on.
+    A turn Orc starts on its own carries that turn on, so it is not a reply."""
+    fields = {}
+    if isinstance(state.get("userTurn"), int) and not isinstance(state.get("userTurn"), bool):
+        fields["userTurn"] = state["userTurn"]
+    if isinstance(state.get("userTurnAt"), (int, float)) and not isinstance(state.get("userTurnAt"), bool):
+        fields["userTurnAt"] = state["userTurnAt"]
+    return fields
+
+
 def turn_state(run_dir, *, meta=None, pending_question=None):
     """Process activity and independent provider outcome for the latest turn."""
     cached = _cached_idle_turn(run_dir)
@@ -1134,7 +1161,7 @@ def turn_state(run_dir, *, meta=None, pending_question=None):
                 and _turn_process_alive(state, reuse_match=True)):
             running = {"state": "running", "outcome": "running", "turn": turn,
                        "exitCode": None, "providerOutcome": None, "error": None,
-                       "cause": None, "continuation": None}
+                       "cause": None, "continuation": None, **_user_turn_fields(state)}
             if isinstance(state.get("idleAt"), str) and state.get("idleAt"):
                 running["idleAt"] = state["idleAt"]
             tasks = (replied_background_tasks(_path(run_dir, _turn_name(turn, "jsonl")))
@@ -1184,7 +1211,8 @@ def turn_state(run_dir, *, meta=None, pending_question=None):
         result = {"state": "idle", "outcome": outcome, "turn": turn,
                   "exitCode": code, "providerOutcome": provider, "error": error,
                   "cause": cause,
-                  "continuation": "Send a message in Chat to continue the conversation."}
+                  "continuation": "Send a message in Chat to continue the conversation.",
+                  **_user_turn_fields(state)}
         idle_at = state.get("endedAt") or state.get("idleAt")
         if isinstance(idle_at, str) and idle_at:
             result["idleAt"] = idle_at

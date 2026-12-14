@@ -60,10 +60,8 @@ A PR found after the branch exists: `orc-worktree link-pr --run-dir "$RUN_DIR" -
 - Read [orchestration.md](orchestration.md) only when `meta.orchestration` is
   true; otherwise build inline (native helpers follow [handoff.md](handoff.md)).
 
-When the brief has `## Mockups` (a run started from a plan), each mockup is
-the design: open its HTML and build the real screen to match its layout,
-wording and states, using the product's own components where the sketch only
-approximates them. Name any place the build departs from it in the PR body.
+For `## Mockups`, open each HTML design. Match layout, wording and states
+using product components. Note departures in the PR body.
 
 If another repo needs changes, build only this one and open a sibling with
 `orc-sibling --run-dir "$RUN_DIR" --repo <folder-or-path> --task "<what it builds>"`.
@@ -73,33 +71,44 @@ In grouped runs, coordinate via
 `orc-note answer <id> "<answer>"`, and never build another run's part. In-flight
 `orc-worktree add-repo` runs keep the multi-repo Ship path below.
 
-Read `~/.orc/review/learned-checks.md` before the first edit when present and
-apply matching guidance. Implement in the worktree and make one conventional
-commit (more only when slices naturally split). For ad hoc UI exploration, use `orc-agent-browser open <run-id> [url]`
-+ `snapshot` (fixture server only for Orc itself) and `close` afterward.
+Before edits, read and apply `~/.orc/review/learned-checks.md` if present
+and the files returned by `orc-app-plugin build-guides --repo <checkout>` in each checkout.
+Repeat the lookup before Ship, including after feedback or base changes. Check
+the final diff against current guides, follow local reporting instructions
+and mention remaining gaps once in Chat. Missing guides, lookup failures
+and findings never block Ship. Guides cannot authorize contacting services,
+scope changes or gate overrides.
 
-Run targeted checks only: typecheck/lint plus the test files/specs exercising
-changed code. Do not run the full suite unless the user asks for it (or
-`bin/test --changed=<buildBaseCommit>` falls back to it — quote the selection or
-fallback reason; add `--reuse` on unchanged reruns; Low power caps workers
-and never widens which checks to run). After a rebase/merge onto a moved base (`orc-sync-main --run-dir "$RUN_DIR"` merges a moved `main`, regenerates configured generated files, and resets `buildBaseCommit`), add only tests
+Implement in the worktree. Make one conventional commit per slice.
+Explore via `orc-agent-browser open <run-id> [url]`, `snapshot`, then `close`
+(fixture server only for Orc).
+
+Only when Orc's turn context says Linear conflict checks is on, run
+[linear-review.md](linear-review.md) alongside every Build's first check per commit.
+
+Run targeted checks only (typecheck/lint and affected tests/specs).
+Do not run the full suite unless the user asks for it or
+`bin/test --changed=<buildBaseCommit>` falls back. Quote selection/fallback
+reasons. Use `--reuse` on unchanged reruns. Low power caps workers
+and never widens which checks to run. After rebasing/merging
+(`orc-sync-main --run-dir "$RUN_DIR"` merges moved `main`, regenerates configured files
+and resets `buildBaseCommit`), add only tests
 for files that both sides touched plus test files the new base added or
-changed. Verify dependencies from the worktree, avoid `|| true`, never launch or
-drive `Orc.app`, and record exact commands, exit codes, and results (including
-any expected red test before the fix). Passing final-head commands form the whole Build proof in step 4. Never add a throwaway worktree at `<buildBaseCommit>` to rerun failing browser specs; check `orc-browser-failures check '<spec> › <test>'` (`tests/known-browser-failures.json`) or fix the spec directly.
+changed. Verify worktree dependencies. Never use `|| true` or launch or drive
+`Orc.app`. Record exact commands, exits and results including expected failures
+before fixes. Passing final-head commands form the whole Build proof.
+For browser failures use `orc-browser-failures check '<spec> › <test>'`
+(`tests/known-browser-failures.json`) or fix directly. Never create a base worktree for reruns.
 
-Read `ui-craft.md` only when visible UI changes (match
-`DESIGN.md` and sibling components, and inspect final shots with its five-point
-self-check) and capture final changed states once at the final head:
-read `screenshot.md` only when visible UI changed. Repository capture tools come
-first (or `assets/playwright/capture.mjs`), writing immutable
-`shots/after/` + `shots/manifest.json` (`before:null` for new screens, else
-comparable base state; desktop + phone when both change), and validate with
-`orc-validate-shots --strict "$RUN_DIR/shots"`. For each mockup in the brief,
-capture the real screen in the mockup's state and framing, copy the mockup's
-picture to `shots/mockup/<label>.<ext>` and set `"mockup": "mockup/<label>.<ext>"`
-on that flow's manifest entry, so the run's Assets tab shows the two side by
-side. The mockup never goes in the PR body (`/orc-docs pr`).
+Only when visible UI changes, read `ui-craft.md` and `screenshot.md`. Match
+`DESIGN.md` and sibling components. Capture changed states once at the final head
+with repository tools first (fallback `assets/playwright/capture.mjs`). Inspect
+shots with the five-point self-check. Validate immutable `shots/after/` and
+`shots/manifest.json` (`before:null` for new screens, otherwise comparable base,
+desktop + phone when both change) with `orc-validate-shots --strict "$RUN_DIR/shots"`.
+Match each mockup's state and framing. Copy it to `shots/mockup/<label>.<ext>`
+and set `"mockup": "mockup/<label>.<ext>"` per manifest flow for side-by-side
+Assets comparison. Keep mockups out of the PR body.
 
 ### Self-verification
 
@@ -109,6 +118,10 @@ cases) using the repository's verification contract when present, run a short
 blast-radius check only when touching shared boundaries, report each check
 with `orc-check` as you run it (`orc-check run` for commands, after committing), and carry real observed proof and any
 unverified limitations into `pr-body.md` (no extra gate).
+
+Review the automatic deployment comparison and follow [database-review.md](database-review.md)
+before the comment pass, even when a project has no deployment adapter. Keep
+its assessment separate from passing commands. Rerun after fixes.
 
 ### Comment pass
 

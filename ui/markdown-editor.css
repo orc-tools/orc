@@ -116,12 +116,8 @@
    block is the first child that is neither. */
 .md-editor .milkdown .ProseMirror > :nth-child(1 of :not(.ProseMirror-widget, .prosemirror-virtual-cursor)) { margin-top: 0; }
 .ticket-editor-fallback { padding-left: 40px; }
-/* The bar is opaque so a dimmed button never shows the body scrolling under it. */
-.pr-delivery-bar { position: sticky; top: 0; z-index: 2; background: var(--panel); }
-.pr-delivery { display: block; width: 100%; border: 0; min-height: 64px; }
-/* While the run merges its Merging… button sits where the frame's buttons do,
-   inset like the frame's own bar. */
-.pr-delivery-bar:has(> .ship-merging) { padding: 12px 16px; border-bottom: 1px solid var(--border); }
+/* Delivery inside the Pull request footer stays sized to its contents without clipping focus outlines. */
+.pr-delivery { display: block; width: 100%; height: 36px; min-height: 36px; border: 0; }
 .pr-delivery[hidden], .chat-delivery iframe[hidden] { display: none; }
 /* Unsaved PR body: dimmed and inert, but kept in place so nothing jumps. */
 .pr-delivery, .chat-delivery iframe { transition: opacity 200ms ease; }

@@ -1,4 +1,4 @@
-import { esc } from './core.js';
+import { esc } from './dom-text.js';
 
 // marked treats indented lines inside a raw-HTML block (charm-kit components)
 // as indented code — swap each column-0 <div>…</div>

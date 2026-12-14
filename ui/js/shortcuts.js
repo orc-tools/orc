@@ -8,26 +8,39 @@ export const SHORTCUT_IS_MAC = /mac|iphone|ipad/i.test(
 
 // `menu` names the Orc.app menu item that carries the same command, so the
 // native menu can follow a change instead of claiming the old key first.
-export const SHORTCUT_COMMANDS = [
-  { id: 'command-palette', label: 'Open the command palette', keys: ['Meta+K', 'Ctrl+K'], menu: 'commandPalette' },
-  { id: 'new-conversation', label: 'Start a new conversation', keys: ['Meta+N', 'Ctrl+N'], menu: 'newConversation' },
-  { id: 'search', label: 'Search runs', keys: ['/'] },
-  { id: 'next-run', label: 'Open the next run in the sidebar', keys: ['Mod+Alt+ArrowDown'] },
-  { id: 'previous-run', label: 'Open the previous run in the sidebar', keys: ['Mod+Alt+ArrowUp'] },
-  { id: 'settings', label: 'Open or close Settings', keys: ['Meta+,', 'Ctrl+,'], menu: 'settings' },
-  { id: 'project-settings', label: 'Open or close the project’s settings', note: 'Opens Settings for the run or project in view, or Settings itself when there is none.', keys: ['Shift+Meta+,', 'Ctrl+Shift+,'], menu: 'projectSettings' },
-  { id: 'terminal', label: 'Show or hide the terminal', note: 'Outside a run it opens the project’s root.', keys: ['Meta+J', 'Ctrl+J'], menu: 'terminal' },
-  { id: 'switch-project', label: 'Switch project', keys: ['Mod+P'], menu: 'switchProject' },
-  { id: 'side-panel', label: 'Show or hide the side panel', keys: ['Mod+B'], menu: 'sidePanel', scope: 'run' },
-  { id: 'dictation', label: 'Start or stop dictation', keys: ['Mod+D'], menu: 'dictation' },
-  { id: 'stop-agent', label: 'Stop the agent', note: 'Stops the turn of the run in view and keeps your draft.', keys: ['Mod+.'], menu: 'stopAgent' },
-  { id: 'model-picker', label: 'Choose a model', keys: ['Mod+M'], menu: 'modelPicker' },
-  { id: 'build-mode', label: 'Switch between Plan and Build', note: 'Works in the composer.', keys: ['Mod+B'], scope: 'composer' },
-  { id: 'fast-mode', label: 'Turn Fast mode on or off', note: 'Works in the composer.', keys: ['Shift+Mod+F'], menu: 'fastMode' },
-  { id: 'effort-down', label: 'Lower the effort', note: 'Works in the composer.', keys: ['Mod+['] },
-  { id: 'effort-up', label: 'Raise the effort', note: 'Works in the composer.', keys: ['Mod+]'] },
-  { id: 'auto-merge', label: 'Turn Ship when done on or off', note: 'Works in the new-run composer and a run’s Chat while Offer Ship when done is on.', keys: ['Mod+S'] },
-];
+export const SHORTCUT_GROUPS = {
+  Navigation: [
+    { id: 'command-palette', label: 'Open the command palette', keys: ['Meta+K', 'Ctrl+K'], menu: 'commandPalette' },
+    { id: 'new-conversation', label: 'Start a new conversation', keys: ['Meta+N', 'Ctrl+N'], menu: 'newConversation' },
+    { id: 'search', label: 'Search runs', keys: ['/'] },
+    { id: 'next-run', label: 'Open the next run in the sidebar', keys: ['Mod+Alt+ArrowDown'] },
+    { id: 'previous-run', label: 'Open the previous run in the sidebar', keys: ['Mod+Alt+ArrowUp'] },
+  ],
+  Workspace: [
+    { id: 'settings', label: 'Open or close Settings', keys: ['Meta+,', 'Ctrl+,'], menu: 'settings' },
+    { id: 'project-settings', label: 'Open or close the project’s settings', note: 'Opens Settings for the run or project in view, or Settings itself when there is none.', keys: ['Shift+Meta+,', 'Ctrl+Shift+,'], menu: 'projectSettings' },
+    { id: 'terminal', label: 'Show or hide the terminal', note: 'Outside a run it opens the project’s root.', keys: ['Meta+J', 'Ctrl+J'], menu: 'terminal' },
+    { id: 'switch-project', label: 'Switch project', keys: ['Mod+P'], menu: 'switchProject' },
+    { id: 'side-panel', label: 'Show or hide the side panel', note: 'Works when a run is open.', keys: ['Mod+B'], menu: 'sidePanel', scope: 'run' },
+  ],
+  Chat: [
+    { id: 'dictation', label: 'Start or stop dictation', keys: ['Mod+D'], menu: 'dictation' },
+    { id: 'stop-agent', label: 'Stop the agent', note: 'Stops the turn of the run in view and keeps your draft.', keys: ['Mod+.'], menu: 'stopAgent' },
+    { id: 'model-picker', label: 'Choose a model', keys: ['Mod+M'], menu: 'modelPicker' },
+  ],
+  Composer: [
+    { id: 'build-mode', label: 'Switch between Plan and Build', keys: ['Mod+B'], scope: 'composer' },
+    { id: 'fast-mode', label: 'Turn Fast mode on or off', keys: ['Shift+Mod+F'], menu: 'fastMode' },
+    { id: 'effort-down', label: 'Lower the effort', keys: ['Mod+['] },
+    { id: 'effort-up', label: 'Raise the effort', keys: ['Mod+]'] },
+    { id: 'auto-merge', label: 'Turn Ship when done on or off', note: 'Works in the new-run composer and a run’s Chat while Offer Ship when done is on.', keys: ['Mod+S'] },
+  ],
+};
+
+const globalCommands = (globalThis.ORC_APP_PLUGINS?.plugins || []).flatMap(plugin => plugin.catalogShortcuts || []);
+if (globalCommands.length) SHORTCUT_GROUPS['Any app'] = globalCommands;
+
+export const SHORTCUT_COMMANDS = Object.values(SHORTCUT_GROUPS).flat();
 
 // Keys Orc.app, the terminal or text editing already own. A shortcut on one of
 // these would either never arrive or take the key away from something else.
@@ -190,6 +203,13 @@ export function shortcutFromEvent(event) {
   });
 }
 
+export function globalShortcutCode(key) {
+  if (/^[A-Z]$/i.test(key)) return `Key${key.toUpperCase()}`;
+  if (/^\d$/.test(key)) return `Digit${key}`;
+  if (/^F([1-9]|1[0-2])$/.test(key) || key === 'Space') return key;
+  return null;
+}
+
 // Why `text` cannot become `id`'s shortcut, or '' when it can.
 export function shortcutProblem(id, text) {
   const combo = parseShortcut(text);
@@ -202,8 +222,11 @@ export function shortcutProblem(id, text) {
     return `Add ${SHORTCUT_IS_MAC ? '⌘, ⌃ or ⌥' : 'Ctrl or Alt'}: ${label} on its own would fire while you type.`;
   }
   const current = shortcutCommand(id);
+  if (current?.scope === 'global' && !globalShortcutCode(combo.key)) {
+    return 'Use a letter, number, Space or F1–F12 for a global shortcut.';
+  }
   const clash = SHORTCUT_COMMANDS.find(command => command.id !== id
-    && (!current?.scope || !command.scope || current.scope === command.scope)
+    && (!current?.scope || !command.scope || current.scope === 'global' || command.scope === 'global' || current.scope === command.scope)
     && shortcutKeys(command.id).includes(canonical));
   return clash ? `${label} is already used by ${clash.label}.` : '';
 }
@@ -259,6 +282,8 @@ export function shortcutOverridesForConfig(saved) {
   return Object.keys(next).length ? next : undefined;
 }
 
+export const shortcutRecordingActive = () => shortcutRecording;
+
 export function setShortcutRecording(on) {
   shortcutRecording = Boolean(on);
   syncNativeShortcuts();
@@ -277,7 +302,10 @@ function shortcutNativeItem(id) {
 }
 
 // An Orc.app built before this bridge has no handler and keeps its own keys.
+// `orc:shortcuts-changed` tells the rest of the page, such as the Feedback
+// recording plugin's global shortcut, and fires while a row records keys too.
 export function syncNativeShortcuts() {
+  globalThis.window?.dispatchEvent?.(new Event('orc:shortcuts-changed'));
   const bridge = globalThis.window?.webkit?.messageHandlers?.orcShortcuts;
   if (!bridge) return;
   const items = {};

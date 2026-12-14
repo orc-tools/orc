@@ -9,6 +9,7 @@ import base64
 import json
 import os
 import re
+import secrets
 import shutil
 import signal
 import subprocess
@@ -24,9 +25,17 @@ from keyed_locks import KeyedLocks
 
 OUTPUT_DIR = "qa/output"
 SHOTS_DIR = "qa/shots"
+# Outside the step id alphabet, so editing the checklist can't replace findings.
+FINDINGS = {"id": "@session", "title": "Session notes"}
 TAIL_BYTES = 16 * 1024
 MAX_SHOT_BYTES = 8 * 1024 * 1024
 MAX_SHOTS_PER_STEP = 6
+# Notes pinned to elements of the tested page, per step, and how long what
+# names the element may be.
+MAX_ELEMENT_NOTES = 12
+MAX_SELECTOR = 500
+MAX_LABEL = 200
+ELEMENT_NOTE_ID = re.compile(r"en-[0-9a-f]{8}")
 MAX_BODY_BYTES = 256 * 1024
 STOP_GRACE_SECONDS = 5
 OUTPUT_DRAIN_SECONDS = 2
@@ -142,42 +151,61 @@ def set_note(run_dir, run_id, document, step_id, note, seen=None):
     _change(run_dir, run_id, document, step_id, lambda entry: entry.update(note=note or None), seen=seen)
 
 
-def add_screenshot(run_dir, run_id, document, step_id, image, seen=None):
-    """Saves a picture the window took of the app as PNG or JPEG. The name is
-    ours and the bytes are checked, so the file can only ever be served as
-    the image it is."""
+def _decode_image(image, what="screenshot"):
+    """A data URL the window sent as (bytes, extension), only ever a PNG or
+    JPEG whose bytes say so. `what` names the picture in the refusal."""
     match = re.fullmatch(r"data:(image/(?:png|jpeg));base64,([A-Za-z0-9+/=\s]+)", image) \
         if isinstance(image, str) else None
     if not match:
-        raise ActionError(400, "A screenshot is a PNG or JPEG image.")
+        raise ActionError(400, "A %s is a PNG or JPEG image." % what)
     magic, extension = IMAGE_TYPES[match[1]]
     try:
         data = base64.b64decode(match[2], validate=False)
     except ValueError:
-        raise ActionError(400, "The screenshot could not be read.") from None
+        raise ActionError(400, "The %s could not be read." % what) from None
     if not data.startswith(magic):
-        raise ActionError(400, "A screenshot is a PNG or JPEG image.")
+        raise ActionError(400, "A %s is a PNG or JPEG image." % what)
     if len(data) > MAX_SHOT_BYTES:
-        raise ActionError(413, "The screenshot is larger than 8 MB.")
+        raise ActionError(413, "The %s is larger than 8 MB." % what)
+    return data, extension
+
+
+def _save_picture(run_dir, entry, stem, data, extension):
+    """Writes a picture into qa/shots as `<stem>-<n>.<ext>`, n the first number
+    no file there and no picture the step names has. Returns its path in the
+    run. Numbered across both image types, so a step's pictures keep their
+    order."""
+    folder = os.path.join(run_dir, SHOTS_DIR)
+    os.makedirs(folder, exist_ok=True)
+    shots = entry.get("shots")
+    named = [shot for shot in shots if isinstance(shot, str)] if isinstance(shots, list) else []
+    named += [note["shot"] for note in _element_notes(entry) if note["shot"]]
+    taken = {name.rsplit(".", 1)[0] for name in os.listdir(folder)} | {
+        os.path.basename(shot).rsplit(".", 1)[0] for shot in named}
+    number = 1
+    while "%s-%d" % (stem, number) in taken:
+        number += 1
+    name = "%s-%d.%s" % (stem, number, extension)
+    with open(os.path.join(folder, name), "wb") as handle:
+        handle.write(data)
+    return "%s/%s" % (SHOTS_DIR, name)
+
+
+def add_screenshot(run_dir, run_id, document, step_id, image, seen=None):
+    """Saves a picture the window took of the app as PNG or JPEG. The name is
+    ours and the bytes are checked, so the file can only ever be served as
+    the image it is."""
+    data, extension = _decode_image(image)
     step = _step(document, step_id, seen=seen)
     with run_lock(run_id):
         results = qa_steps.read_results(run_dir)
         entry = qa_steps.entry_for(results, step)
         shots = entry.setdefault("shots", [])
         if len(shots) >= MAX_SHOTS_PER_STEP:
-            raise ActionError(409, "This step already has %d screenshots. Remove one first." % MAX_SHOTS_PER_STEP)
-        folder = os.path.join(run_dir, SHOTS_DIR)
-        os.makedirs(folder, exist_ok=True)
-        # Numbered across both image types, so a step's pictures keep their order.
-        taken = {name.rsplit(".", 1)[0] for name in os.listdir(folder)} | {
-            os.path.basename(shot).rsplit(".", 1)[0] for shot in shots}
-        number = 1
-        while "%s-%d" % (step_id, number) in taken:
-            number += 1
-        name = "%s-%d.%s" % (step_id, number, extension)
-        with open(os.path.join(folder, name), "wb") as handle:
-            handle.write(data)
-        shots.append("%s/%s" % (SHOTS_DIR, name))
+            holder = "Session notes" if step is FINDINGS else "This step"
+            raise ActionError(409, "%s can hold up to %d screenshots. Remove one first." % (holder, MAX_SHOTS_PER_STEP))
+        stem = "session" if step is FINDINGS else step_id
+        shots.append(_save_picture(run_dir, entry, stem, data, extension))
         qa_steps.write_results(run_dir, results)
 
 
@@ -197,6 +225,115 @@ def remove_screenshot(run_dir, run_id, document, step_id, path):
             os.unlink(os.path.join(run_dir, path))
         except OSError:
             pass
+
+
+# ---------- notes on elements ----------
+
+def _element_notes(stored):
+    """The notes on elements a result holds, read with care: results.json
+    sits in a folder the run's agent can write. Each is {id, n, note,
+    selector, label, page, shot, sent}, `n` its number on the step as the
+    window shows it, `shot` a path this module could have made or None, and
+    `sent` where it went or None."""
+    notes = stored.get("elementNotes") if isinstance(stored, dict) else None
+    found = []
+    for raw in notes if isinstance(notes, list) else []:
+        if not (isinstance(raw, dict) and isinstance(raw.get("id"), str) and ELEMENT_NOTE_ID.fullmatch(raw["id"])
+                and isinstance(raw.get("note"), str)
+                and isinstance(raw.get("selector"), str)):
+            continue
+        label, page, shot = raw.get("label"), raw.get("page"), raw.get("shot")
+        found.append({"id": raw["id"], "n": len(found) + 1, "note": raw["note"], "selector": raw["selector"],
+                      "label": label if isinstance(label, str) and label else None,
+                      "page": page if _page_path(page) else None,
+                      "shot": shot if isinstance(shot, str) and qa_steps.SHOT_PATH.fullmatch(shot) else None,
+                      "sent": _sent(raw)})
+    return found
+
+
+def _element_note_text(note):
+    if not isinstance(note, str) or len(note) > qa_steps.MAX_NOTE:
+        raise ActionError(400, "A note is text of at most %d characters." % qa_steps.MAX_NOTE)
+    note = note.strip()
+    if not note:
+        raise ActionError(400, "Write what you noticed about this element.")
+    return note
+
+
+def _stored_element_note(entry, note_id):
+    """The note `note_id` as stored on a step, to change or remove."""
+    notes = entry.get("elementNotes")
+    for raw in notes if isinstance(notes, list) else []:
+        if isinstance(raw, dict) and isinstance(note_id, str) and raw.get("id") == note_id:
+            return raw
+    raise ActionError(404, "That note is no longer on this step.")
+
+
+def add_element_note(run_dir, run_id, document, step_id, data, seen=None):
+    """Pins a note to an element of the tested page: `data` holds the note,
+    the element's CSS selector, its label (its text or accessible name), the
+    page it is on and a picture of it, the last three optional. Returns the
+    note's id."""
+    data = data if isinstance(data, dict) else {}
+    note = _element_note_text(data.get("note"))
+    selector = data.get("selector")
+    if not isinstance(selector, str) or not selector.strip() or len(selector) > MAX_SELECTOR:
+        raise ActionError(400, "An element is named by a CSS selector of at most %d characters." % MAX_SELECTOR)
+    label = data.get("label")
+    if label is not None and (not isinstance(label, str) or len(label) > MAX_LABEL):
+        raise ActionError(400, "An element's label is text of at most %d characters." % MAX_LABEL)
+    page = data.get("page")
+    if page is not None and page != "" and not _page_path(page):
+        raise ActionError(400, "That page is not one of the app's.")
+    image = data.get("image")
+    picture = _decode_image(image, "picture") if image is not None and image != "" else None
+    step = _step(document, step_id, seen=seen)
+    with run_lock(run_id):
+        results = qa_steps.read_results(run_dir)
+        entry = qa_steps.entry_for(results, step)
+        if len(_element_notes(entry)) >= MAX_ELEMENT_NOTES:
+            raise ActionError(409, "This step already has %d notes on elements. Remove one first." % MAX_ELEMENT_NOTES)
+        if not isinstance(entry.get("elementNotes"), list):
+            entry["elementNotes"] = []
+        stored = {"id": "en-" + secrets.token_hex(4), "note": note, "selector": selector.strip(),
+                  "label": " ".join((label or "").split()) or None, "page": page or None,
+                  "shot": _save_picture(run_dir, entry, step_id + "-el", *picture) if picture else None,
+                  "at": now_iso()}
+        entry["elementNotes"].append(stored)
+        qa_steps.write_results(run_dir, results)
+    return stored["id"]
+
+
+def set_element_note_text(run_dir, run_id, document, step_id, note_id, note):
+    """Rewrites a note on an element that has not been sent."""
+    note = _element_note_text(note)
+    step = _step(document, step_id)
+    with run_lock(run_id):
+        results = qa_steps.read_results(run_dir)
+        stored = _stored_element_note(qa_steps.entry_for(results, step), note_id)
+        if _sent(stored):
+            raise ActionError(409, "That note was already sent.")
+        stored["note"] = note
+        qa_steps.write_results(run_dir, results)
+
+
+def remove_element_note(run_dir, run_id, document, step_id, note_id):
+    """Takes a note off an element, sent or not, with its picture."""
+    step = _step(document, step_id)
+    with run_lock(run_id):
+        results = qa_steps.read_results(run_dir)
+        entry = qa_steps.entry_for(results, step)
+        stored = _stored_element_note(entry, note_id)
+        entry["elementNotes"].remove(stored)
+        qa_steps.write_results(run_dir, results)
+        shot = stored.get("shot")
+        # Only a picture this module could have made for this step's notes.
+        if isinstance(shot, str) and qa_steps.SHOT_PATH.fullmatch(shot) \
+                and re.fullmatch(re.escape(step_id) + r"-el-\d+\.(?:png|jpg)", os.path.basename(shot)):
+            try:
+                os.unlink(os.path.join(run_dir, shot))
+            except OSError:
+                pass
 
 
 def set_finished(run_dir, run_id, finished):
@@ -259,6 +396,17 @@ def unsent_failures(document, results):
     return found
 
 
+def unsent_note_steps(document, results):
+    """(number, step, stored result) for each step with notes on elements not
+    sent yet, whatever its verdict."""
+    found = []
+    for number, step in enumerate((document or {}).get("steps", []), 1):
+        stored = qa_steps.result_for(results, step)
+        if any(not note["sent"] for note in _element_notes(stored)):
+            found.append((number, step, stored))
+    return found
+
+
 def shot_files(run_dir, shots):
     """The screenshots a result names that this module could have made and
     that still sit in the run's qa/shots folder, as full paths. results.json
@@ -275,10 +423,23 @@ def shot_files(run_dir, shots):
     return found
 
 
-def failure(run_dir, number, step, stored):
+def failure(run_dir, number, step, stored, failed=True, note_ids=None):
     """What one failed step carries: its words, your note and screenshots, the
     page it failed on, and a command's last lines of output or an MCP call's
-    differences."""
+    differences, then the notes on elements that go with it: every unsent one,
+    or those `note_ids` name. A step that did not fail (`failed` False) carries
+    only its words and those notes."""
+    notes = [{"id": note["id"], "n": note["n"], "note": note["note"], "selector": note["selector"], "label": note["label"],
+              "page": note["page"], "shot": (shot_files(run_dir, [note["shot"]]) or [None])[0]}
+             for note in _element_notes(stored)
+             if not note["sent"] and (note_ids is None or note["id"] in note_ids)]
+    if not failed:
+        return {"id": step["id"], "number": number, "kind": step["kind"], "title": step["title"],
+                "expect": step.get("expect"), "command": step.get("command"),
+                "tool": step["mcp"]["tool"] if step["kind"] == "mcp" else None,
+                "request": "%s %s" % (step["api"]["method"], step["api"]["path"]) if step["kind"] == "api" else None,
+                "note": None, "page": None, "tail": None, "differences": [], "shots": [],
+                "failed": False, "elementNotes": notes}
     tail = None
     if step["kind"] == "command" and isinstance(stored.get("command"), dict):
         lines = output_tail(run_dir, step["id"]).splitlines()[-FAILURE_TAIL_LINES:]
@@ -294,7 +455,14 @@ def failure(run_dir, number, step, stored):
             "tool": step["mcp"]["tool"] if step["kind"] == "mcp" else None,
             "request": "%s %s" % (step["api"]["method"], step["api"]["path"]) if step["kind"] == "api" else None,
             "note": note.strip()[:qa_steps.MAX_NOTE] or None, "page": page, "tail": tail,
-            "differences": differences, "shots": shot_files(run_dir, stored.get("shots"))}
+            "differences": differences, "shots": shot_files(run_dir, stored.get("shots")),
+            "failed": True, "elementNotes": notes}
+
+
+def item_pictures(item):
+    """The pictures one sent item carries, as full paths: the step's
+    screenshots, then those of the elements its notes point at."""
+    return list(item["shots"]) + [note["shot"] for note in item.get("elementNotes") or [] if note.get("shot")]
 
 
 def stage_shots(files, target_run_dir):
@@ -354,59 +522,127 @@ def _evidence(item, saw_label):
     return lines
 
 
+def _note_lines(item):
+    """One line for each note on an element an item carries."""
+    lines = []
+    for note in item.get("elementNotes") or []:
+        where = "Note %d on %s" % (note["n"], _code(note["selector"]))
+        if note.get("label"):
+            where += ' ("%s")' % note["label"]
+        if note.get("page"):
+            where += " at %s" % _code(note["page"])
+        lines.append("%s: %s" % (where, note["note"]))
+    return lines
+
+
+def _notes_count(count):
+    return "1 note on an element" if count == 1 else "%d notes on elements" % count
+
+
 def review_comment(item, images):
     """A failure as a comment in your drafted review: your note first, as if
-    you typed it, then what the step expected and where it failed. The step's
-    title is the comment's header, which the review prints above it."""
-    body = "\n".join([item["note"] or "This didn't work when I tested it.", ""] + _evidence(item, None)).strip()
+    you typed it, then what the step expected and where it failed, then your
+    notes on its elements. The step's title is the comment's header, which the
+    review prints above it. A step that did not fail goes as its notes on
+    elements alone, under an id of its own: a comment with a step's id would
+    replace that step's failure, and a later batch of notes the earlier one."""
+    notes = _note_lines(item)
+    if not item.get("failed", True):
+        first = item["elementNotes"][0]
+        return {"id": "qa-%s-%s" % (item["id"], first["id"]), "header": item["title"],
+                "finding": "Notes on step %d in your QA." % item["number"], "body": "\n".join(notes),
+                "images": images}
+    lines = [item["note"] or "This didn't work when I tested it.", ""] + _evidence(item, None)
+    body = "\n".join(lines + ([""] + notes if notes else [])).strip()
     return {"id": "qa-" + item["id"], "header": item["title"],
             "finding": "Step %d failed in your QA." % item["number"], "body": body, "images": images}
 
 
 def agent_message(items, attachments):
-    """The failures as one Chat message to the run's agent. `attachments`
-    holds each failure's screenshots as full paths, by step id, which Chat
-    shows as pictures and the agent can open."""
-    count = len(items)
-    parts = ["I tested this in the QA window and %s failed. Fix %s, then commit." % (
-        "1 step" if count == 1 else "%d steps" % count, "it" if count == 1 else "each one")]
-    pictures = []
+    """The failures and notes on elements as one Chat message to the run's
+    agent. `attachments` holds each item's pictures as full paths, by step id:
+    its screenshots, then the pictures of its elements (item_pictures). Chat
+    shows them as pictures and the agent can open them."""
+    failed = sum(1 for item in items if item.get("failed", True))
+    noted = sum(len(item.get("elementNotes") or []) for item in items)
+    if not noted:
+        opening = "I tested this in the QA window and %s failed. Fix %s, then commit." % (
+            "1 step" if failed == 1 else "%d steps" % failed, "it" if failed == 1 else "each one")
+    elif failed:
+        opening = "I tested this in the QA window: %s failed and I left %s. Fix each one, then commit." % (
+            "1 step" if failed == 1 else "%d steps" % failed, _notes_count(noted))
+    else:
+        opening = ("I left %s while testing this in the QA window. Look at %s, fix what needs fixing, "
+                   "then commit.") % (_notes_count(noted), "it" if noted == 1 else "each one")
+    parts, pictures = [opening], []
     for item in items:
         shots = attachments.get(item["id"]) or []
-        lines = ["Step %d: %s" % (item["number"], item["title"])] + _evidence(item, "What I saw")
-        if shots:
-            lines.append("Screenshots: %d, attached below." % len(shots) if len(shots) > 1
+        drawn = min(len(shots), sum(1 for note in item.get("elementNotes") or [] if note.get("shot")))
+        screens = len(shots) - drawn
+        lines = ["Step %d: %s" % (item["number"], item["title"])]
+        if item.get("failed", True):
+            lines += _evidence(item, "What I saw")
+        lines += _note_lines(item)
+        if screens:
+            lines.append("Screenshots: %d, attached below." % screens if screens > 1
                          else "Screenshot: attached below.")
+        if drawn:
+            lines.append("Pictures of the elements: %d, attached below." % drawn if drawn > 1
+                         else "Picture of the element: attached below.")
         parts.append("\n".join(lines))
         pictures += ["[Image attachment: %s]" % path for path in shots]
     return "\n\n".join(parts + (["\n".join(pictures)] if pictures else []))
 
 
 def send_failures(run_dir, run_id, document, shown, to, deliver, commit=None):
-    """Sends the failed steps the window showed, `shown` as [{id, hash}], to
-    `to`. `deliver(failures)` takes them to your review or the run's agent
+    """Sends the steps the window showed, `shown` as [{id, hash, notes}], to
+    `to`. An unsent failure goes whole, with every unsent note on its
+    elements; any other step goes as the unsent notes on elements its `notes`
+    ids name. `deliver(items)` takes them to your review or the run's agent
     and raises ActionError when it cannot; only after it returns are they
-    marked sent, so a failure that did not go is offered again. One the window
-    showed that is no longer an unsent failure, or whose words changed, is
-    refused: only what you read goes. Returns how many went."""
+    marked sent, so what did not go is offered again. A step the window
+    showed that is neither, a note that is not an unsent one on it, or a step
+    whose words changed, is refused: only what you read goes. Returns how many
+    steps went."""
     if to not in TARGETS:
         raise ActionError(400, "Failures go to your review or to the agent.")
     if not isinstance(shown, list) or not shown or len(shown) > qa_steps.MAX_STEPS:
         raise ActionError(400, "Name the failed steps the window showed.")
+    changed = ActionError(409, "Your failed steps changed since you looked. Check them again.")
     with run_lock(run_id):
         results = qa_steps.read_results(run_dir)
         unsent = {step["id"]: (number, step, stored) for number, step, stored in unsent_failures(document, results)}
-        picked = []
+        noted = {step["id"]: (number, step, stored) for number, step, stored in unsent_note_steps(document, results)}
+        # By step id: [found, failed, the note ids that go or None for all].
+        picked = {}
         for item in shown:
-            found = unsent.get(item.get("id")) if isinstance(item, dict) else None
+            step_id = item.get("id") if isinstance(item, dict) else None
+            found = unsent.get(step_id) or noted.get(step_id) if isinstance(step_id, str) else None
             if found is None or item.get("hash") != qa_steps.step_hash(found[1]):
-                raise ActionError(409, "Your failed steps changed since you looked. Check them again.")
-            if found not in picked:
-                picked.append(found)
-        deliver([failure(run_dir, *found) for found in picked])
-        sent = {"to": to, "at": now_iso(), **({"commit": commit} if commit else {})}
-        for _number, step, _stored in picked:
-            qa_steps.entry_for(results, step)["sent"] = dict(sent)
+                raise changed
+            if step_id in unsent:
+                picked[step_id] = [found, True, None]
+                continue
+            ids = item.get("notes")
+            open_ids = {note["id"] for note in _element_notes(found[2]) if not note["sent"]}
+            if not isinstance(ids, list) or not ids or not all(isinstance(one, str) and one in open_ids
+                                                                 for one in ids):
+                raise changed
+            picked.setdefault(step_id, [found, False, set()])[2].update(ids)
+        items = [failure(run_dir, *found, failed=failed, note_ids=ids) for found, failed, ids in picked.values()]
+        went = {step_id: {note["id"] for note in _element_notes(found[2]) if not note["sent"]
+                          and (ids is None or note["id"] in ids)}
+                for step_id, (found, _failed, ids) in picked.items()}
+        deliver(items)
+        at = now_iso()
+        sent = {"to": to, "at": at, **({"commit": commit} if commit else {})}
+        for step_id, (found, failed, _ids) in picked.items():
+            entry = qa_steps.entry_for(results, found[1])
+            if failed:
+                entry["sent"] = dict(sent)
+            for raw in entry.get("elementNotes") or []:
+                if isinstance(raw, dict) and raw.get("id") in went[step_id]:
+                    raw["sent"] = {"to": to, "at": at}
         qa_steps.write_results(run_dir, results)
     return len(picked)
 
@@ -418,10 +654,17 @@ def retest(run_dir, run_id, document, step_id, seen=None):
         if entry.get("verdict") != "fail" or not _sent(entry):
             raise ActionError(409, "Only a failure you sent can be tested again.")
         entry["previous"] = {key: entry.get(key) for key in ("verdict", "note", "checkedAt", "page", "shots", "sent")}
+        entry["previous"]["elementNotes"] = entry.get("elementNotes") or []
         for key in ("verdict", "note", "checkedAt", "page", "sent"):
             entry.pop(key, None)
         entry["shots"] = []
+        entry["elementNotes"] = []
     _change(run_dir, run_id, document, step_id, change, seen=seen)
+
+
+def has_running_command(run_id):
+    with _running_guard:
+        return any(key == run_id for key, _ in _running)
 
 
 def command_running(run_id, step_id):
@@ -758,6 +1001,18 @@ def _shot_views(run_id, shots):
         if isinstance(shots, list) else []
 
 
+def findings(run_dir, run_id):
+    entry = qa_steps.result_for(qa_steps.read_results(run_dir), FINDINGS)
+    return {"note": entry.get("note"), "shots": _shot_views(run_id, entry.get("shots"))}
+
+
+def _element_note_views(run_id, stored):
+    return [{"id": note["id"], "n": note["n"], "note": note["note"], "selector": note["selector"],
+             "label": note["label"], "page": note["page"],
+             "shot": (_shot_views(run_id, [note["shot"]]) or [None])[0] if note["shot"] else None,
+             "sent": bool(note["sent"])} for note in _element_notes(stored)]
+
+
 def _sent_view(stored, head):
     """Where a failure went, and for one sent to the agent whether the run has
     a new commit since, so it is worth testing again. A checkout whose head is
@@ -779,7 +1034,8 @@ def _previous_view(run_id, stored):
     note = previous.get("note")
     return {"verdict": previous["verdict"], "note": note if isinstance(note, str) else None,
             "checkedAt": previous.get("checkedAt") if isinstance(previous.get("checkedAt"), str) else None,
-            "shots": _shot_views(run_id, previous.get("shots"))}
+            "shots": _shot_views(run_id, previous.get("shots")),
+            "elementNotes": _element_note_views(run_id, previous)}
 
 
 def payload(run_dir, run_id, document, *, run, app, main, review, writing, mcp_server=None, mcp_hash=None,
@@ -826,6 +1082,7 @@ def payload(run_dir, run_id, document, *, run, app, main, review, writing, mcp_s
         view["result"] = {
             "verdict": verdict, "note": stored.get("note"), "checkedAt": stored.get("checkedAt"),
             "shots": _shot_views(run_id, stored.get("shots")),
+            "elementNotes": _element_note_views(run_id, stored),
             "command": _command_view(run_dir, run_id, step, stored) if step["kind"] == "command" else None,
             "mcp": _mcp_view(stored) if step["kind"] == "mcp" else None,
             "sent": _sent_view(stored, head), "previous": _previous_view(run_id, stored)}
@@ -833,7 +1090,9 @@ def payload(run_dir, run_id, document, *, run, app, main, review, writing, mcp_s
     failures = None
     if delivery and delivery.get("target") in TARGETS and steps:
         failures = {"target": delivery["target"], "state": delivery.get("state") or "none",
-                    "count": len(unsent_failures(document, results))}
+                    "count": len(unsent_failures(document, results)),
+                    "notes": sum(1 for step in (document or {}).get("steps", [])
+                                 for note in _element_notes(qa_steps.result_for(results, step)) if not note["sent"])}
     return {"run": run, "app": app, "main": main, "review": review,
             "source": (document or {}).get("source"), "writing": bool(writing and not steps),
             # The pull request's own QA items, which the review has not typed yet.

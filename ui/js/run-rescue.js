@@ -96,7 +96,7 @@ export async function bindRunRescue(run, root, refresh) {
         refreshedStatus.textContent = 'Replacement started. Continue in Chat.';
       }
     } catch (error) {
-      status.textContent = error.message || 'Could not reach Orc. Refresh Run Control to check whether the session changed.';
+      status.textContent = error.message || 'Could not reach Orc. Refresh Run settings to check whether the session changed.';
       status.classList.add('control-error');
       busy = false;
       form.querySelectorAll('input, textarea, orc-select, button').forEach(control => { control.disabled = false; });
@@ -113,7 +113,7 @@ export async function bindRunRescue(run, root, refresh) {
     account.syncCustomSelect?.();
     accountsReady = names.length > 0;
   } catch {
-    account.replaceChildren(new Option('Accounts unavailable. Reopen Run Control to retry.', '', true, true));
+    account.replaceChildren(new Option('Accounts unavailable. Reopen Run settings to retry.', '', true, true));
     account.syncCustomSelect?.();
   }
   updateAccount();

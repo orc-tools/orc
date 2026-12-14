@@ -100,9 +100,24 @@ export function workLabel(item, live = false) {
     case 'advisor': return { verb: verb('Asking', 'Asked'), subject: 'the advisor', mono: false };
     case 'skill': return { verb: verb('Loading skill', 'Loaded skill'), subject, mono: true };
     case 'todo': return { verb: 'Updated the task list', subject: '', mono: false };
-    case 'plan': return { verb: 'Proposed a plan', subject: '', mono: false };
+    case 'plan': return { verb: 'Planned', subject: planSummary(item.detail), mono: false };
     default: return { verb: verb('Using', 'Used'), subject: subject || item.name || 'a tool', mono: false };
   }
+}
+
+// A plan the agent wrote for itself (Claude's or Gemini's exit-plan-mode
+// call) is its own next steps, not a request to the person: Orc only runs
+// agents in auto or bypass mode, so nothing waits on it. It is one step line
+// named by its first sentence, with the whole plan behind the line's toggle.
+export function planSummary(text) {
+  const plain = String(text || '')
+    .replace(/```[\s\S]*?(```|$)/g, ' ')
+    .split(/\n/).map(line => line.replace(/^\s*(#{1,6}\s+|[-*+]\s+|\d+[.)]\s+|>\s*)/, '')).join(' ')
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/[`*~]+/g, '')
+    .replace(/\s+/g, ' ').trim();
+  const sentence = plain.match(/^.+?[.!?](?=\s|$)/)?.[0] || plain;
+  return sentence.length > 240 ? `${sentence.slice(0, 239).trimEnd()}…` : sentence;
 }
 
 // A message that reached the agent mid-turn (steer) joins that turn.
@@ -273,17 +288,24 @@ export function runFolderClips(runFiles) {
     .filter(isClip);
 }
 
+export function filePathParts(path) {
+  const start = path.lastIndexOf('/') + 1;
+  return { dir: path.slice(0, start), base: path.slice(start) };
+}
+
 const FILES_SHOWN = 8;
 
 // `folderClips` are the run folder's own clips, which play after the
 // changed ones; a path the change already has plays once, from the change.
 function filesRow(id, files, { expanded, fromDiff, hasDiff, folderClips = [] }) {
+  const dir = files.length > 1 ? filePathParts(files[0].path).dir : '';
+  const sharedFolder = dir && files.every(file => filePathParts(file.path).dir === dir) ? dir : '';
   const moreId = `${id}:more`;
   const shown = expanded.has(moreId) ? files : files.slice(0, FILES_SHOWN);
   const changed = madeClips(files);
   const runFolder = folderClips.map(clip => clip.path).filter(path => !changed.includes(path));
   return {
-    kind: 'files', id, files: shown, count: files.length,
+    kind: 'files', id, files: shown, count: files.length, sharedFolder,
     additions: files.reduce((sum, file) => sum + file.additions, 0),
     deletions: files.reduce((sum, file) => sum + file.deletions, 0),
     more: files.length - shown.length, moreId, collapsible: files.length > FILES_SHOWN, fromDiff, hasDiff,
@@ -332,7 +354,7 @@ function pausedTurns(turns, pauses) {
 const staysVisible = (item, terminal) => item === terminal || item.kind === 'user' || (item.kind !== 'tool' && item.images?.length > 0)
   || item.kind === 'compaction' || item.kind === 'interrupt' || item.kind === 'auto-merge'
   || (item.kind === 'notice' && item.tone !== 'info')
-  || (item.kind === 'tool' && item.category === 'plan');
+  || (item.kind === 'tool' && item.category === 'handoff');
 
 // A live turn's group lists its finished steps one line each, so a step that
 // finishes adds a line rather than rewriting the one above it. Past this
@@ -597,7 +619,16 @@ export function groupRows(items, { live = false, afterNotice = null, switchedAft
   const rows = [];
   let group = null;
   for (const item of items) {
-    if ((item.kind === 'tool' && item.category !== 'plan') || item.kind === 'thinking') {
+    // Work handed to another model stands out of the steps as a badge, and
+    // hand-offs side by side share one row.
+    if (item.kind === 'tool' && item.category === 'handoff') {
+      group = null;
+      const last = rows.at(-1);
+      if (last?.kind === 'handoff') last.items.push(item);
+      else rows.push({ kind: 'handoff', id: `handoff:${item.id}`, item, items: [item] });
+      continue;
+    }
+    if (item.kind === 'tool' || item.kind === 'thinking') {
       if (!group) {
         group = { kind: 'work', id: `work:${item.id}`, items: [], log: live };
         rows.push(group);
@@ -608,7 +639,6 @@ export function groupRows(items, { live = false, afterNotice = null, switchedAft
     group = null;
     if (item.kind === 'assistant') rows.push({ kind: 'assistant', id: item.id, item });
     else if (item.kind === 'user') rows.push(...userRows(item));
-    else if (item.kind === 'tool') rows.push({ kind: 'plan', id: item.id, item });
     else if (item.kind === 'notice') {
       const showQuotaAction = isQuotaNotice(item) && !switchedAfterNotice?.has(item.id);
       rows.push({ kind: 'notice', id: item.id, item, ...(showQuotaAction && { quota: true }) });
@@ -659,9 +689,9 @@ export function chatRows(items, {
   queued = [], outbox = [], supported = true, transcriptState = 'ready',
   agentName = 'The agent', hasDiff = false, diffFiles = null, folderClips = [], waitingOnYou = false,
   queueStranded = false, queueError = null, answer = null, turnFailure = null,
-  permissionFallback = null, detailed = true, now = Date.now(), prUpdates = [], settingChanges = [],
+  permissionFallback = null, detailed = true, now = Date.now(), prUpdates = [], settingChanges = [], pluginIntro = {},
   autoMergeChanges = [], mergeConfirmation = null, background = null,
-  deploy = null, pauses = [], cache = null,
+  deploy = null, buildProgress = [], pauses = [], cache = null,
 } = {}) {
   let turns;
   if (cache && cache.items === items) {
@@ -752,7 +782,7 @@ export function chatRows(items, {
     const start = rows.length;
     const body = inside.filter(item => item.kind !== 'turn-end');
     if (active) {
-      const steps = body.filter(item => item.kind === 'tool' && item.category !== 'plan').length;
+      const steps = body.filter(item => item.kind === 'tool').length;
       // A question it asked stops the clock: the turn is waiting on a person.
       rows.push(waitingOnYou
         ? { kind: 'working', id: `working:${id}`, since: null, label: `${agentName} is waiting on you`, steps, detailed }
@@ -798,7 +828,8 @@ export function chatRows(items, {
       const ended = pausedBy ? pausedLabel(pausedBy) : 'Stopped';
       const verb = interrupted ? `${ended} after` : 'Worked for';
       rows.push({ kind: 'fold', id: foldId, expanded: open, at: foldAt, workIds,
-                  label: ms === null ? (interrupted ? ended : 'Worked') : `${verb} ${formatDuration(ms)}` });
+                  label: ms === null ? (interrupted ? ended : 'Worked') : `${verb} ${formatDuration(ms)}`,
+                  ...(ms !== null && { ms, verb }) });
     }
     const turnRows = foldable.length && !open
       ? allGrouped.flatMap(row => {
@@ -844,6 +875,7 @@ export function chatRows(items, {
     });
   });
   pushUpdatesBefore(null);
+  for (const build of buildProgress) rows.push({ kind: 'build-progress', id: 'build-' + build.id, build });
   if (deploy?.state) rows.push({ kind: 'deploy', id: 'deploy', deploy });
   // With nothing readable, say why rather than show a start that never ends.
   // A fresh session records its id before its first transcript write, so a
@@ -889,6 +921,12 @@ export function chatRows(items, {
   if (queued.length && queueError) {
     rows.push({ kind: 'notice', id: 'queue-error', item: { id: 'queue-error', kind: 'notice', tone: 'error',
       text: `Couldn't send the queued messages: ${queueError}. Orc tries again every 15 seconds.` } });
+  }
+  const intro = Object.entries(pluginIntro);
+  if (intro.length) {
+    const first = rows.findIndex(row => row.kind === 'user');
+    if (first >= 0) rows.splice(first + 1, 0, ...intro.map(([plugin, data]) =>
+      ({ id: `plugin-intro:${plugin}`, kind: 'plugin-intro', plugin, data })));
   }
   if (!rows.some(row => row.id !== 'permission-fallback')) {
     // Before the session's first transcript write, a spinner stands in for
@@ -977,12 +1015,53 @@ export function chatTabAvailable(run) {
   return false;
 }
 
+// The instruction Orc sends to hand a batch of notes on an artifact to the
+// session (ui/artifact_feedback.py delivery_text), naming the run and batch.
+// It is paths and helper commands for the agent, so Chat shows it as Orc's
+// badge, which opens to the notes themselves (notesHandoffHtml in chat.js).
+export const FEEDBACK_HANDOFF = /^Process Orc artifact feedback for run `([^`\n]+)`, batch `([^`\n]+)`\. Adopt this existing run and its immutable batch\. [\s\S]+ Feedback grants no gate approval or delivery consent\.$/;
+
+// The watcher instruction a queued merge sends, the notice serve.py's
+// announce_merge_to_pane sends once it lands (not when it parked a stash,
+// which the user must see), the Ship action conflict_resolution_text sends
+// when that merge conflicts, with or without the instructions it adds for
+// the agent, and its review_refresh_text.
+export function mergeBadgeLabel(text) {
+  if (/^Merge queued for Orc run ([\w.-]+)\. Run `[^`\n]+\/orc-merge-watch \1` and report the result in chat when it exits\. The merge is already authorized and runs in the background; do not merge again or show Ready to ship after it lands\.$/.test(text)) return 'Merge queued';
+  if (/^Orc run [\w.-]+ merged \S+ to main \([0-9a-f]{7,}\) in the background\. Report this result in chat so the earlier Ready to ship message is no longer the last status\. Do not merge again\. Log: [^\n]+\/merge-main\.log$/.test(text)) return 'Merged to main';
+  if (/^\w+ action \([\w.-]+\): resolve merge conflicts(?:\. This merge is already approved, [^\n]*)?$/.test(text)) return 'Resolving merge conflicts';
+  if (/^Ship action \([\w.-]+\): refresh the Build review\. [^\n]*$/.test(text)) return 'Refreshing the Build review';
+  return '';
+}
+
 export const TURN_OUTLINE_MIN = 3;
 
+// The prompt Orc builds a plan's Start work from (whole_plan_build_prompt in
+// ui/serve.py).
+const PLAN_BUILD_PROMPT = /^Build what the planning session settled in planning\/planning\.mdx \(run [\w.-]+\)\. /;
+
+// What the Turns list calls a message Orc sent rather than the person's own
+// words: `label` names a step the person took (Merge queued, their notes,
+// Start work), and `auto` marks one Orc sent by itself (a note from another
+// run, Merged to main, an `[Orc]` nudge or reminder), whose work belongs to
+// the turn before it. null for the person's own message.
+export function orcPrompt(item) {
+  if (!item) return null;
+  if (item.note) return { auto: true };
+  if (item.promptFile?.body || item.gateAnswers || item.attachments?.length || item.imageCount) return null;
+  const text = (item.text || '').trim();
+  const merge = mergeBadgeLabel(text);
+  if (merge) return { label: merge, auto: merge === 'Merged to main' };
+  const handoff = FEEDBACK_HANDOFF.exec(text);
+  if (handoff) return { label: 'Orc sent your notes', notes: { runId: handoff[1], batchId: handoff[2] } };
+  if (PLAN_BUILD_PROMPT.test(text)) return { label: 'Start work', detail: 'build the plan' };
+  if (text.startsWith('[Orc] ')) return { auto: true };
+  return null;
+}
+
+// The person's words for a turn, as Chat shows that message: a context or
+// follow-up prompt by its request, gate answers by their page.
 function turnPromptSnippet(item) {
-  const { text, attachments } = splitAttachments(item?.text || '');
-  const collapsed = text.replace(/\s+/g, ' ').trim();
-  if (collapsed) return collapsed;
   if (item?.promptFile?.body) {
     const [first, ...rest] = item.promptFile.body.trim().split('\n');
     const parent = /^#\s+(?:Context child|Follow-up):\s+(.+)$/.exec(first)?.[1];
@@ -992,29 +1071,37 @@ function turnPromptSnippet(item) {
     if (snippet) return snippet;
   }
   if (item?.gateAnswers?.label) return `${item.gateAnswers.label} answers`;
+  const { text, attachments } = splitAttachments(item?.text || '');
+  const collapsed = text.replace(/\s+/g, ' ').trim();
+  if (collapsed) return collapsed;
   const mediaCount = (attachments?.length || 0) + (Number(item?.imageCount) || 0);
   if (mediaCount > 0) return `${mediaCount} attachment${mediaCount === 1 ? '' : 's'}`;
   return 'Message';
 }
 
-function compactFoldDuration(label) {
-  if (!label) return '';
-  return String(label).replace(/^Worked for\s+/, 'Worked ');
-}
+const foldVerb = verb => (verb === 'Worked for' ? 'Worked' : verb);
 
-// Summarizes each user-initiated turn in rendered chat rows for the turn outline.
-export function chatTurnOutline(rows, { working = false, shipReady = false, checksPassed = false } = {}) {
+// Summarizes each turn the person started in rendered chat rows for the turn
+// outline. A turn Orc started by itself adds its time and files to the turn
+// before. `orcLabel(item, orc)` may name an Orc message more exactly than
+// orcPrompt can on its own, such as how many notes a handoff carried.
+export function chatTurnOutline(rows, { working = false, shipReady = false, checksPassed = false, orcLabel = null } = {}) {
   const turns = [];
+  const worked = new Map();
   let current = null;
   (rows || []).forEach((row, rowIndex) => {
     if (!row) return;
     if (row.kind === 'user' && !row.item?.steer) {
+      const orc = orcPrompt(row.item);
+      if (orc?.auto && current) return;
       current = {
         index: turns.length + 1,
         rowIndex,
         rowId: row.id,
         messageId: row.item?.id || null,
-        prompt: turnPromptSnippet(row.item),
+        prompt: orc?.label ? (orcLabel?.(row.item, orc) || orc.label) : turnPromptSnippet(row.item),
+        orc: Boolean(orc?.label),
+        detail: orc?.detail || '',
         at: row.item?.at || null,
         duration: '',
         files: null,
@@ -1026,7 +1113,14 @@ export function chatTurnOutline(rows, { working = false, shipReady = false, chec
     if (!current) return;
     if (row.kind === 'fold') {
       if (!current.at && row.at) current.at = row.at;
-      if (!current.duration && row.label) current.duration = compactFoldDuration(row.label);
+      const sum = worked.get(current);
+      if (Number.isFinite(row.ms) && (sum || !current.duration)) {
+        const next = { verb: sum?.verb || foldVerb(row.verb), ms: (sum?.ms || 0) + row.ms };
+        worked.set(current, next);
+        current.duration = `${next.verb} ${formatDuration(next.ms)}`;
+      } else if (!current.duration && row.label) {
+        current.duration = String(row.label).replace(/^Worked for\s+/, 'Worked ');
+      }
     } else if (row.kind === 'assistant' && !current.at && row.item?.at) {
       current.at = row.item.at;
     } else if (row.kind === 'files' && row.count > 0) {

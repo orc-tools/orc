@@ -81,6 +81,30 @@ function nudgedLabels(source) {
   return source;
 }
 
+// Overlap filled split buttons by 1px at the join so WebKit and Chromium do not
+// bleed the background through a fractional-pixel seam under zoom or display
+// scaling, and let consumers dim a disabled split button once on the host.
+function seamlessSplitButton(source) {
+  if (!source.includes('["orc-button",')) return source;
+  const edits = [
+    [
+      String.raw`    button:disabled {\n      opacity: 0.5;\n      cursor: not-allowed;\n    }`,
+      String.raw`    button:disabled {\n      opacity: var(--orc-button-disabled-opacity, 0.5);\n      cursor: not-allowed;\n    }`,
+    ],
+    [
+      String.raw`    orc-menu {\n      display: flex;\n      flex: none;\n    }`,
+      String.raw`    orc-menu {\n      display: flex;\n      flex: none;\n    }\n\n    :host(:not([variant=\"ghost\"])) orc-menu {\n      margin-inline-start: var(--orc-split-button-overlap, -1px);\n    }`,
+    ],
+  ];
+  for (const [before, after] of edits) {
+    if (source.split(before).length !== 2) {
+      throw new Error(`orc-ds.build.mjs expected one design-system snippet: ${JSON.stringify(before.slice(0, 80))}`);
+    }
+    source = source.replace(before, () => after);
+  }
+  return source;
+}
+
 // Expose named shadow parts and dialog shape tokens so themes can style
 // design-system controls through promised ::part(...) hooks and --dialog-* tokens.
 function exposeThemeHooks(source) {
@@ -139,7 +163,7 @@ const result = await build({
     name: 'orc-animated-controls',
     setup(builder) {
       builder.onLoad({ filter: /orc-design-system\/.*\.js$/ }, async ({ path: file }) => ({
-        contents: exposeThemeHooks(themedPointer(animatedStyles(nudgedLabels(await readFile(file, 'utf8'))))),
+        contents: exposeThemeHooks(themedPointer(animatedStyles(nudgedLabels(seamlessSplitButton(await readFile(file, 'utf8')))))),
         loader: 'js',
       }));
     },

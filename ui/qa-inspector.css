@@ -1,0 +1,191 @@
+/* The QA browser's element inspector (js/qa-inspector.js): the Inspect glyph
+   and Annotate switch in the browser toolbar, the Elements panel docked under
+   the page, and the labels, pins and note box over the page. In Orc.app the
+   pieces over the page show through cutouts in the native browser, so each one
+   is opaque and sits in its own box. */
+
+.qa-page-view {
+  /* The highlight's tints, which the app also draws with (inspector-palette). */
+  --qai-content: color-mix(in srgb, var(--accent) 42%, transparent);
+  --qai-padding: color-mix(in srgb, var(--cyan) 34%, transparent);
+  --qai-border: color-mix(in srgb, var(--heading) 22%, transparent);
+  --qai-margin: color-mix(in srgb, var(--muted) 16%, transparent);
+  --qai-outline: var(--accent);
+}
+
+/* ---------- toolbar ---------- */
+
+.qa-page-view .qa-toolbar .qai-inspect.on { background: color-mix(in srgb, var(--accent) 18%, var(--chip)); color: var(--accent-text); }
+
+/* The Annotate switch, as the picture viewer draws it (run-content.css). */
+.qai-switch { display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 8px 0 6px; flex: none;
+  border: 0; border-radius: 8px; background: none; color: var(--muted-strong); font: 600 12px/1 var(--orc-font-sans); white-space: nowrap; }
+.qai-switch:hover:enabled { color: var(--heading); background: var(--chip); }
+.qai-switch:disabled { opacity: .45; }
+.qai-switch[aria-checked="true"] { color: var(--heading); }
+.qai-track { position: relative; width: 30px; height: 18px; flex: none; border-radius: 999px; background: var(--chip);
+  border: 1px solid var(--border); transition: background-color .15s, border-color .15s; }
+.qai-track::after { content: ""; position: absolute; left: 1px; top: 1px; width: 14px; height: 14px; border-radius: 50%;
+  background: var(--muted-strong); transition: transform .15s; }
+.qai-switch[aria-checked="true"] .qai-track { background: var(--green); border-color: var(--green); }
+.qai-switch[aria-checked="true"] .qai-track::after { background: var(--bg); transform: translateX(12px); }
+
+/* ---------- the Elements panel ---------- */
+
+.qai-panel { position: relative; flex: none; display: flex; flex-direction: column; min-height: 0;
+  background: var(--panel); border-top: 1px solid var(--border); color: var(--text); }
+.qai-panel[hidden] { display: none; }
+/* Its top hairline is the edge you drag. */
+.qai-resize { position: absolute; left: 0; right: 0; top: -4px; height: 8px; z-index: 2; cursor: ns-resize; }
+.qai-resize:hover, .qai-panel.is-resizing .qai-resize { background: color-mix(in srgb, var(--accent) 30%, transparent); }
+.qai-resize:focus-visible { outline: 2px solid var(--green); outline-offset: -2px; }
+.qai-panel.is-resizing { user-select: none; }
+
+.qai-head { height: 37px; flex: none; display: flex; align-items: center; gap: 4px; padding: 0 8px 0 12px; border-bottom: 1px solid var(--border); }
+.qai-title { margin: 0 auto 0 0; font-size: 12px; font-weight: 600; color: var(--heading); }
+.qai-status { font-size: 12px; color: var(--muted-strong); }
+.qai-head .qa-btn { height: 26px; font-size: 12px; font-weight: 450; padding: 0 8px; }
+.qai-head .qai-close { width: 26px; padding: 0; justify-content: center; }
+.qai-head .qa-btn:disabled { opacity: .45; }
+
+.qai-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 470px); grid-template-rows: minmax(0, 1fr); }
+
+.qai-left { min-width: 0; min-height: 0; display: flex; flex-direction: column; border-right: 1px solid var(--border); background: var(--bg); }
+.qai-tree { flex: 1; min-height: 0; overflow: auto; padding: 6px 0; font: 12px/20px var(--orc-font-mono); color: var(--muted-strong); }
+.qai-tree:focus-visible { outline: 2px solid var(--green); outline-offset: -2px; }
+.qai-row { display: flex; align-items: center; width: max-content; min-width: 100%; white-space: nowrap; cursor: default;
+  padding: 0 12px 0 calc(8px + var(--d, 0) * 14px); }
+.qai-row[data-node]:hover { background: color-mix(in srgb, var(--accent) 9%, transparent); }
+.qai-row.sel, .qai-row.sel:hover { background: color-mix(in srgb, var(--accent) 20%, transparent); }
+.qai-tw { width: 14px; flex: none; display: inline-grid; place-content: center; color: var(--muted); }
+.qai-tw:not(:empty) { cursor: var(--orc-cursor-pointer, pointer); }
+.qai-t { color: var(--orc-cyan-text); }
+.qai-a { color: var(--muted-strong); }
+.qai-v { color: var(--heading); }
+.qai-txt { color: var(--text); }
+.qai-p { color: var(--muted); }
+.qai-empty { margin: 0; padding: 10px 14px; font: 12px/1.5 var(--orc-font-sans); color: var(--muted-strong); white-space: normal; }
+
+.qai-crumbs { flex: none; height: 30px; display: flex; align-items: center; gap: 2px; padding: 0 10px; border-top: 1px solid var(--border);
+  background: var(--panel); font: 12px var(--orc-font-mono); color: var(--muted-strong); white-space: nowrap; overflow-x: auto; scrollbar-width: none; }
+.qai-crumbs:empty { display: none; }
+.qai-crumbs svg { color: var(--muted); flex: none; }
+.qai-crumb { flex: none; padding: 2px 5px; border: 0; border-radius: 4px; background: none; color: inherit; font: inherit; }
+.qai-crumb:hover { color: var(--heading); }
+.qai-crumb.now { color: var(--heading); background: var(--chip); }
+
+.qai-side { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.qai-tabs { flex: none; display: flex; gap: 4px; padding: 5px 8px; border-bottom: 1px solid var(--border); }
+.qai-tabs button { padding: 3px 9px; border: 0; border-radius: 6px; background: none; color: var(--muted-strong); font-size: 12px; font-weight: 500; }
+.qai-tabs button:hover { color: var(--heading); }
+.qai-tabs button[aria-selected="true"] { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent-text); font-weight: 600; }
+.qai-side-body { flex: 1; min-height: 0; overflow: auto; font: 12px/19px var(--orc-font-mono); color: var(--text); }
+.qai-rule { padding: 4px 12px 5px; border-bottom: 1px solid var(--qa-line); }
+.qai-rule-head { display: flex; justify-content: space-between; gap: 12px; }
+.qai-sel { color: var(--heading); overflow-wrap: anywhere; }
+.qai-src { flex: none; color: var(--muted-strong); font-family: var(--orc-font-sans); font-size: 12px; }
+.qai-decl { padding-left: 16px; overflow-wrap: anywhere; }
+.qai-k { color: var(--orc-cyan-text); }
+.qai-decl.over { text-decoration: line-through; color: var(--muted-strong); }
+.qai-decl.over .qai-k { color: var(--muted-strong); }
+.qai-note { margin: 0; padding: 8px 12px; font: 12px/1.5 var(--orc-font-sans); color: var(--muted-strong); }
+.qai-computed { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0 14px; margin: 0; padding: 6px 12px; }
+.qai-computed dd { margin: 0; color: var(--heading); overflow-wrap: anywhere; }
+.qai-swatch { display: inline-block; width: 10px; height: 10px; margin-right: 5px; border-radius: 4px; vertical-align: -1px; border: 1px solid var(--qa-line); }
+
+/* The box model: margin, border, padding and content, each a quiet tint. */
+.qai-box { --bm-margin: color-mix(in srgb, var(--muted) 8%, transparent); --bm-border: color-mix(in srgb, var(--heading) 7%, transparent);
+  --bm-padding: color-mix(in srgb, var(--cyan) 16%, transparent); --bm-content: color-mix(in srgb, var(--accent) 22%, transparent);
+  flex: none; padding: 9px 12px 10px; border-top: 1px solid var(--border); font: 12px/1 var(--orc-font-mono); color: var(--heading); }
+.qai-box[hidden] { display: none; }
+.qai-bm { position: relative; max-width: 318px; margin: 0 auto; padding: 15px 26px; border: 1px dashed var(--border); background: var(--bm-margin); text-align: center; }
+.qai-bm > .qai-bm { max-width: none; border-style: solid; }
+.qai-bm.br { background: var(--bm-border); border-color: var(--muted); }
+.qai-bm.pd { background: var(--bm-padding); border-color: color-mix(in srgb, var(--cyan) 60%, transparent); }
+.qai-bm.ct { background: var(--bm-content); border-color: color-mix(in srgb, var(--accent) 60%, transparent); padding: 6px 10px; }
+.qai-lbl { position: absolute; left: 5px; top: 4px; font: 11px/1 var(--orc-font-sans); color: var(--text); }
+.qai-n { position: absolute; font-size: 11px; color: var(--heading); }
+.qai-n.t { top: 4px; left: 50%; transform: translateX(-50%); }
+.qai-n.b { bottom: 4px; left: 50%; transform: translateX(-50%); }
+.qai-n.l { left: 9px; top: 50%; transform: translateY(-50%); }
+.qai-n.r { right: 9px; top: 50%; transform: translateY(-50%); }
+
+/* ---------- over the page ---------- */
+
+.qai-layer, .qai-overlay { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.qai-layer { z-index: 3; }
+.qai-overlay { z-index: 2; }
+.qai-layer > * { position: absolute; pointer-events: auto; }
+
+/* The label beside a hovered element. */
+.qai-tip { width: 268px; padding: 8px 10px 9px; border-radius: 8px; background: var(--panel); border: 1px solid var(--border);
+  color: var(--text); font-size: 12px; line-height: 1.5; pointer-events: none; }
+.qai-tip-head { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 4px; }
+.qai-tip-sel { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--orc-cyan-text); font-weight: 600; }
+.qai-tip-size { flex: none; color: var(--muted-strong); }
+.qai-tip dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 1px 12px; margin: 0; }
+.qai-tip dt { color: var(--muted-strong); }
+.qai-tip dd { margin: 0; color: var(--heading); text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qai-tip dd.qai-bad { color: var(--orc-red-text); }
+.qai-tip .qai-none { color: var(--muted-strong); }
+.qai-tip-sep { grid-column: 1 / -1; height: 1px; background: var(--qa-line); margin: 4px 0; }
+
+/* Measuring: the size of the picked element and each gap, as in Figma. */
+.qai-pill { height: 16px; padding: 0 4px; border-radius: 4px; background: var(--accent); color: var(--bg);
+  font: 600 11px/16px var(--orc-font-mono); white-space: nowrap; pointer-events: none; }
+.qai-pill.size { transform: translateY(-50%); }
+.qai-pill.gap.v { transform: translate(6px, -50%); }
+.qai-pill.gap.h { transform: translate(-50%, calc(-100% - 4px)); }
+
+/* A note's pin sits on its element's top-right corner. */
+.qai-pin { width: 24px; height: 24px; margin: -12px 0 0 -12px; padding: 0; display: grid; place-items: center; border-radius: 50%;
+  border: 2px solid var(--bg); background: var(--accent); color: var(--bg); font: 700 13px/1 var(--orc-font-sans); }
+.qai-pin:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
+.qai-pin.new { box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 35%, transparent); pointer-events: none; }
+
+.qai-notebox { width: 340px; padding: 10px; border-radius: 10px; background: var(--panel);
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--border)); box-shadow: var(--float-shadow); }
+.qai-note-what { display: flex; gap: 8px; align-items: baseline; margin: 0 2px 8px; font-size: 12px; color: var(--muted-strong); white-space: nowrap; overflow: hidden; }
+.qai-note-what > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.qai-note-sel { flex: none; max-width: 60%; color: var(--orc-cyan-text); }
+.qai-notebox textarea { display: block; box-sizing: border-box; width: 100%; height: 66px; resize: none; padding: 8px 10px; border-radius: 8px;
+  border: 1px solid var(--border); background: var(--code); color: var(--heading); font: 13px/1.5 var(--orc-font-sans); }
+.qai-notebox textarea:focus { outline: none; border-color: var(--green); }
+.qai-note-error { margin: 6px 2px 0; font-size: 12px; color: var(--orc-red-text); }
+.qai-note-actions { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.qai-note-actions .qa-btn { padding: 5px 12px; }
+.qai-note-hint { margin-left: auto; color: var(--muted-strong); font-size: 12px; }
+
+/* The highlight, where this page draws it (a frame of its own origin). */
+.qai-fill, .qai-outline, .qai-line { position: absolute; display: block; }
+.qai-fill.content { background: var(--qai-content); }
+.qai-fill.padding { background: var(--qai-padding); }
+.qai-fill.border { background: var(--qai-border); }
+.qai-fill.margin { background: var(--qai-margin); }
+.qai-outline { outline: 1.5px solid var(--qai-outline); outline-offset: -1px; }
+.qai-outline.dashed { outline-style: dashed; }
+.qai-line.v { width: 0; border-left: 1px solid var(--qai-outline); }
+.qai-line.h { height: 0; border-top: 1px solid var(--qai-outline); }
+.qai-line::before, .qai-line::after { content: ""; position: absolute; background: var(--qai-outline); }
+.qai-line.v::before, .qai-line.v::after { left: -4px; width: 7px; height: 1px; }
+.qai-line.v::before { top: 0; }
+.qai-line.v::after { bottom: 0; }
+.qai-line.h::before, .qai-line.h::after { top: -4px; width: 1px; height: 7px; }
+.qai-line.h::before { left: 0; }
+.qai-line.h::after { right: 0; }
+
+/* ---------- the rail: a step's notes on elements ---------- */
+
+.qa-enotes { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 6px; }
+.qa-enote { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; gap: 8px; align-items: start; padding: 6px 6px 6px 4px; border-radius: 8px; }
+.qa-enote.is-pointed { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.qa-enote-n { width: 20px; height: 20px; display: grid; place-items: center; border-radius: 50%; background: var(--accent); color: var(--bg);
+  font: 700 11px/1 var(--orc-font-sans); }
+.qa-enote-body { min-width: 0; font-size: 12.5px; line-height: 1.45; color: var(--text); }
+.qa-enote-what { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--muted-strong); }
+.qa-enote-what code { font: 12px var(--orc-font-mono); color: var(--orc-cyan-text); }
+.qa-enote-text { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--heading); }
+.qa-enote-shot { display: block; margin-top: 4px; max-width: 160px; max-height: 64px; border-radius: 4px; border: 1px solid var(--qa-line); }
+.qa-enote-sent { font-size: 12px; color: var(--muted-strong); }
+.qa-enote-remove { width: 22px; height: 22px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--muted-strong); font-size: 15px; line-height: 1; }
+.qa-enote-remove:hover:enabled { color: var(--heading); background: var(--chip); }

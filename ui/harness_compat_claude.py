@@ -8,6 +8,7 @@ import queue
 import shlex
 import signal
 import subprocess
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -613,12 +614,15 @@ def warm_steer_failures(claude):
             prompt=prompt, cwd=str(claude.work), env=claude.env, warm="force", session_id=session_id)
 
     def steer():
+        """None once the worker takes the message, else why it last refused."""
         deadline = time.monotonic() + COMMAND_SECONDS
-        while time.monotonic() < deadline:
+        while True:
             if headless_session.steer_turn(str(run_dir), STEER, item):
-                return True
+                return None
+            why = headless_session.steer_refusal(str(run_dir)) or "it was busy"
+            if time.monotonic() >= deadline:
+                return why
             time.sleep(0.05)
-        return False
 
     def wait_idle():
         deadline = time.monotonic() + COMMAND_SECONDS
@@ -628,6 +632,20 @@ def warm_steer_failures(claude):
                 return state
             time.sleep(0.05)
         return headless_session.turn_state(str(run_dir)) or {}
+
+    def enqueued():
+        """Whether Claude Code recorded the steered message as queued."""
+        deadline = time.monotonic() + COMMAND_SECONDS
+        while time.monotonic() < deadline:
+            path = claude.transcript(session_id)
+            for line in (path.read_text(errors="replace").splitlines() if path and path.is_file() else ()):
+                with contextlib.suppress(ValueError):
+                    record = json.loads(line)
+                    if (isinstance(record, dict) and record.get("type") == "queue-operation"
+                            and record.get("operation") == "enqueue" and STEER in str(record.get("content"))):
+                        return True
+            time.sleep(0.05)
+        return False
 
     def results(number):
         log = run_dir / headless_session.STATE_DIR / headless_session._turn_name(number, "jsonl")
@@ -643,7 +661,7 @@ def warm_steer_failures(claude):
                                                    "description": "Wait"}))
         claude.server.script.put(("text", "Steered."))
         turn("Run the wait.", resume=False)
-        if not steer():
+        if steer():
             return ["A warm Claude worker never echoed its prompt, so Orc cannot hand it a Chat message "
                     "on stdin (--replay-user-messages)"]
         failed = turn_failure("A warm Claude turn steered on stdin", wait_idle())
@@ -661,12 +679,33 @@ def warm_steer_failures(claude):
                     "worker's stdin"]
 
         # Sent while the turn's last model request runs: Claude answers it in
-        # a turn of its own, and the Orc turn must end after that one.
+        # a turn of its own, and the Orc turn must end after that one. The
+        # request waits until Claude Code has queued the message, so a slow
+        # or sleeping Mac cannot let the turn end first.
         claude.reset()
-        claude.server.answer = lambda body: (time.sleep(2.0), ("text", "Slow."))[1]
+        first_pid = claude_warm_worker.active_worker_pid(str(run_dir))
+        asked, steered = threading.Event(), threading.Event()
+
+        def slow(body):
+            asked.set()
+            steered.wait(2 * COMMAND_SECONDS)
+            return ("text", "Slow.")
+
+        claude.server.answer = slow
         turn("Reply slowly.", resume=True)
-        if not steer():
-            return ["A reused warm Claude worker refused a Chat message mid-turn"]
+        if not asked.wait(COMMAND_SECONDS):
+            steered.set()
+            return ["A reused warm Claude turn never asked the model for its reply"]
+        reused = first_pid is not None and claude_warm_worker.active_worker_pid(str(run_dir)) == first_pid
+        why = steer()
+        queued = why is None and enqueued()
+        steered.set()
+        if why:
+            return ["%s refused a Chat message mid-turn: %s" % (
+                "A reused warm Claude worker" if reused else "A warm Claude worker that was not reused", why)]
+        if not queued:
+            return ["Claude Code never queued a Chat message written to a busy warm worker's stdin "
+                    "(no queue-operation record in its transcript)"]
         failed = turn_failure("A warm Claude turn steered after its last tool call", wait_idle())
         claude.server.answer = None
         if failed:

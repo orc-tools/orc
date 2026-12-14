@@ -161,7 +161,7 @@ const ORC_CONTROLS = new Set([
   'orc-button', 'orc-icon-button', 'orc-split-button', 'orc-checkbox', 'orc-switch', 'orc-select',
   'orc-input', 'orc-textarea', 'orc-combobox', 'orc-segmented', 'orc-tabs', 'orc-menu',
   'orc-copy-button', 'orc-theme-toggle', 'orc-model-picker', 'orc-effort-slider', 'orc-fast-toggle', 'orc-permission-toggle',
-  'orc-evals-toggle', 'orc-auto-merge-toggle', 'orc-account-toggle',
+  'orc-auto-merge-toggle', 'orc-account-toggle',
 ]);
 // Items inside these hosts' shadow roots are the real choice; a string replaces
 // item text that can carry user content (run titles, project names).
@@ -170,7 +170,7 @@ const ITEM_ROLES = new Set(['tab', 'radio', 'option', 'menuitem', 'menuitemradio
 const TEXT_HOSTS = new Set(['orc-input', 'orc-textarea', 'orc-combobox']);
 const TEXT_INPUTS = new Set(['', 'text', 'search', 'url', 'email', 'tel', 'password', 'number', 'date',
   'datetime-local', 'month', 'week', 'time']);
-const CHECKED_HOSTS = new Set(['orc-checkbox', 'orc-switch', 'orc-fast-toggle', 'orc-permission-toggle', 'orc-evals-toggle', 'orc-auto-merge-toggle']);
+const CHECKED_HOSTS = new Set(['orc-checkbox', 'orc-switch', 'orc-fast-toggle', 'orc-permission-toggle', 'orc-auto-merge-toggle']);
 const VALUE_HOSTS = new Set(['orc-segmented', 'orc-select', 'orc-model-picker', 'orc-effort-slider']);
 const capitalize = text => text.charAt(0).toUpperCase() + text.slice(1);
 
@@ -182,7 +182,6 @@ const STABLE_LABELS = [
   ['orc-effort-slider', 'Effort'],
   ['orc-fast-toggle', 'Fast mode'],
   ['orc-permission-toggle', 'Skip permission checks'],
-  ['orc-evals-toggle', 'Evals'],
   ['orc-auto-merge-toggle', 'Ship when done'],
   ['orc-account-toggle', 'Claude account'],
   ['.settle-run', 'Settle run'],

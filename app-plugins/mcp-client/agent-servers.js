@@ -2,7 +2,7 @@
 // that adds a server to every ticked agent or edits it on them, the question
 // Remove asks first, and Sync. The plugin's changes.py writes each agent's
 // config; this only asks it to.
-import { esc } from '/js/core.js';
+import { esc, openSignIn } from '/js/core.js';
 import { mcpFetchJson } from '/js/mcp-tab.js';
 
 const API = '/api/mcp-client';
@@ -130,12 +130,12 @@ function holders(server) {
 // one, with `url` already pasted, or on Command when `kind` says so.
 // `done(reply, verb, project)` gets the project's new view once Orc has
 // changed the agents.
-export function openAgentEditor(dialog, { project, agents, server = null, url = '', kind = 'url', taken = [], done }) {
+export function openAgentEditor(dialog, { project, agents, server = null, url = '', kind = 'url', taken = [], titleId = 'mcpc-agent-editor-title', done }) {
   const command = server ? server.transport === 'command' : kind === 'command';
   const state = { kind: command ? 'command' : 'url', named: Boolean(server), project };
   const targets = server ? holders(server) : agents;
   dialog.innerHTML = `<form method="dialog" class="mcpc-editor" novalidate>
-    <h2 id="mcpc-agent-editor-title">${server ? `Edit ${esc(server.name)}` : `Add a server to ${esc(project.name)}`}</h2>
+    <h2 id="${esc(titleId)}">${server ? `Edit ${esc(server.name)}` : `Add a server to ${esc(project.name)}`}</h2>
     ${server ? '' : `<orc-segmented class="mcpc-agent-kind" label="How the server runs" value="${state.kind}"><button type="button" value="url">URL</button><button type="button" value="command">Command</button></orc-segmented>`}
     <label class="mcpc-field" data-kind="url"><span>URL</span>
       <input type="url" name="url" value="${esc(command ? '' : (server?.url || url))}" placeholder="https://example.com/mcp" autocomplete="off" spellcheck="false"></label>
@@ -170,6 +170,7 @@ export function openAgentEditor(dialog, { project, agents, server = null, url = 
     const path = server ? `${API}/agent-servers/${server.id}` : `${API}/agent-servers`;
     const { response, data: reply } = await mcpFetchJson(path + query(state.project.key), json(body));
     if (!response?.ok) return showError(dialog, errorOf(response, reply, 'Orc could not save the server.'));
+    if (!dialog.open) return;
     dialog.close();
     done(reply, server ? 'Saved on' : 'Added to', state.project);
   };
@@ -249,4 +250,61 @@ export async function syncServers(project, serverId = '') {
   const path = serverId ? `${API}/agent-servers/${serverId}/sync` : `${API}/sync`;
   const { response, data: reply } = await mcpFetchJson(path + query(project.key), json());
   return response?.ok ? { reply } : { error: errorOf(response, reply, 'Orc could not sync the servers.') };
+}
+
+// A plugin starts setup from its own screen. Keep the client's normal
+// review of the agents and files that would change, even for a known URL.
+function confirmServer(options, base, signals) {
+  const style = document.createElement('link');
+  style.rel = 'stylesheet';
+  style.href = base + 'mcp-client.css';
+  document.head.append(style);
+  const dialog = document.createElement('dialog');
+  dialog.className = 'mcpc-dialog';
+  const titleId = 'mcpc-setup-' + crypto.getRandomValues(new Uint32Array(1))[0];
+  dialog.setAttribute('aria-labelledby', titleId);
+  document.body.append(dialog);
+  const cancel = () => dialog.close();
+  return new Promise(resolve => {
+    dialog.addEventListener('close', () => resolve(false), { once: true });
+    for (const signal of signals) signal.addEventListener('abort', cancel, { once: true });
+    openAgentEditor(dialog, { ...options, titleId, done: () => resolve(true) });
+  }).finally(() => {
+    for (const signal of signals) signal.removeEventListener('abort', cancel);
+    dialog.remove();
+    style.remove();
+  });
+}
+
+export async function setupServer({ project, urls, checkOnly = false, signIn = false, signal }, base, lifetime) {
+  const signals = [signal, lifetime].filter(Boolean);
+  const cancelled = () => signals.some(item => item.aborted);
+  async function post(path, body) {
+    const { response, data } = await mcpFetchJson(API + path, { ...json(body), signal });
+    if (!response?.ok) throw new Error(errorOf(response, data, 'Could not set up the MCP server.'));
+    return data;
+  }
+  if (cancelled()) return { status: 'cancelled' };
+  const options = await post('/setup', { project, urls });
+  if (cancelled()) return { status: 'cancelled' };
+  const { matches, canManage } = options;
+  if (matches.length > 1 || (!matches.length && urls.length > 1)) return { status: 'choose', matches };
+  let [match] = matches;
+  if (checkOnly || (match?.signIn.signedIn && !signIn)) {
+    return match ? { status: 'configured', ...match } : { status: 'missing' };
+  }
+  if (!canManage) return { status: 'local-only' };
+  if (!match) {
+    const added = await confirmServer({ ...options, url: urls[0] }, base, signals);
+    if (!added || cancelled()) return { status: 'cancelled' };
+    // The person could have changed the address or chosen a command.
+    [match] = (await post('/setup', { project, urls })).matches;
+    if (!match) return { status: 'missing' };
+  }
+  if (cancelled()) return { status: 'cancelled' };
+  const reply = await post('/servers/' + match.server + '/sign-in' + query(match.project));
+  if (cancelled()) return { status: 'cancelled' };
+  if (typeof reply.url !== 'string') throw new Error('Could not start sign-in.');
+  openSignIn(reply.url);
+  return { status: 'signing-in', ...match };
 }

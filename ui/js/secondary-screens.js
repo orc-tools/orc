@@ -1,4 +1,4 @@
-import { $, runs, showToast } from './core.js';
+import { $, runById, runs, showToast } from './core.js';
 import { fetchConfigData } from './config-data.js';
 import { mediaKind } from './chat-timeline.js';
 import { unwrapMediaPath } from './assets-state.js';
@@ -396,6 +396,7 @@ let planMountGen = 0;
 function loadPlanPage() {
   return planMod ? Promise.resolve(planMod) : (planLoading ??= Promise.all([
     import('./plan-page.js'),
+    ensureLaunchControls(),
     loadStyles(['/plan-page.css', '/diff-panel.css']),
   ]).then(([mod]) => {
     planMod = mod;
@@ -431,6 +432,38 @@ export function handPlanPageOver(run) {
   return planMod ? planMod.handPlanPageOver(run) : false;
 }
 
+let assetsMenuMod = null;
+let assetsMenuLoading = null;
+let docMenuBound = false;
+let docMenuGen = 0;
+function loadAssetsMenu() {
+  return assetsMenuMod ? Promise.resolve(assetsMenuMod) : (assetsMenuLoading ??= import('./assets-menu.js').then(
+    mod => { assetsMenuMod = mod; return mod; },
+    err => { assetsMenuLoading = null; throw err; },
+  ));
+}
+
+export function bindDocChipMenu() {
+  if (docMenuBound) return;
+  docMenuBound = true;
+  document.addEventListener('contextmenu', event => {
+    if (window.ORC_INSTANCE?.remote || window.ORC_LINK_VIEW) return;
+    const chip = event.target.closest?.('[data-open-doc]');
+    if (!chip || !runById(chip.dataset.runId)) return;
+    event.preventDefault();
+    const gen = ++docMenuGen;
+    const x = event.clientX;
+    const y = event.clientY;
+    if (assetsMenuMod) {
+      assetsMenuMod.openDocMenu(chip, x, y);
+      return;
+    }
+    loadAssetsMenu().then(mod => {
+      if (gen === docMenuGen && chip.isConnected) mod.openDocMenu(chip, x, y);
+    }).catch(error => showToast(error.message));
+  });
+}
+
 let assetsMod = null;
 let assetsLoading = null;
 let assetsWantedRunId = null;
@@ -446,6 +479,11 @@ function loadAssets() {
     throw err;
   }));
 }
+export function hideAssetsPanel() {
+  assetsWantedRunId = null;
+  assetsMod?.hideAssetsPanel();
+}
+
 export function showAssetsPanel(run) {
   assetsWantedRunId = run?.id || null;
   if (assetsMod) { assetsMod.showAssetsPanel(run); return; }

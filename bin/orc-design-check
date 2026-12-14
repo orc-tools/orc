@@ -109,7 +109,7 @@ def base_tree(repo: Path, base: str, files: dict[str, str], tmp: Path) -> list[s
     so a tree holding only the changed files would hide the problems in the
     unchanged ones and report them all as new."""
     # A throwaway index, not `git archive`: that would leave out every folder
-    # .gitattributes marks export-ignore, docs/ and site/ among them.
+    # .gitattributes marks export-ignore, including docs/.
     with tempfile.TemporaryDirectory(prefix="orc-design-check-index-") as scratch:
         env = {**os.environ, "GIT_INDEX_FILE": str(Path(scratch) / "index")}
         for args in (["read-tree", base], ["checkout-index", "-a", "--prefix=%s/" % tmp]):

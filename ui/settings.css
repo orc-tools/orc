@@ -207,7 +207,9 @@
    across the rest with two events to a line, so each hint fits on one. */
 .settings-sounds { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); align-items: start; gap: 16px; max-width: 1400px; }
 .settings-sounds[hidden] { display: none; }
-#event-sound-rows { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); align-items: start; gap: 12px 24px; }
+.settings-event-options { display: grid; gap: 18px; min-width: 0; }
+.settings-event-options fieldset, .settings-alerts > * { min-width: 0; }
+#event-sound-rows, .settings-alerts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); align-items: start; gap: 12px 24px; }
 #event-sound-rows .settings-event-sound, #event-sound-rows .settings-field { max-width: none; }
 #event-sound-rows .settings-event-sound { align-content: start; }
 @container settings (max-width: 740px) {
@@ -262,7 +264,7 @@
 /* Performance & storage: what uses the space in ~/.orc, largest first, each
    row's size and Show in Finder, and Clean up on old Orc versions. */
 .storage-usage { display: flex; flex-direction: column; gap: 8px; }
-.storage-usage-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.storage-usage-head { display: flex; justify-content: space-between; align-items: baseline; gap: 4px 12px; flex-wrap: wrap; }
 .storage-usage-total { font: 600 12.5px var(--orc-font-mono); font-variant-numeric: tabular-nums; color: var(--muted-strong); }
 .storage-usage-total[data-over] { color: var(--red-text); }
 .storage-usage-list, .t3code-import-list {
@@ -275,8 +277,14 @@
 }
 .storage-usage-list li + li, .t3code-import-list li + li { border-top: 1px solid color-mix(in srgb, var(--cp-edge) 65%, transparent); }
 .storage-usage-name { min-width: 0; color: var(--heading); font-weight: 600; }
-.storage-usage-name small { display: block; font-size: 12px; font-weight: 400; line-height: 1.45; color: var(--muted-strong); text-wrap: pretty; }
+.storage-usage-list li:has(.storage-usage-share) { grid-template-columns: minmax(0, 1fr) auto auto; column-gap: 10px; }
+.storage-usage-list .storage-usage-name { overflow-wrap: anywhere; }
+.storage-usage-share { font: 400 12px var(--orc-font-mono); color: var(--muted-strong); }
+.storage-usage-track { grid-column: 1 / -1; margin: 2px 0 3px; height: 5px; border-radius: var(--orc-radius-pill); background: var(--accent-soft); }
+.storage-usage-track::before { content: ""; display: block; width: var(--share); height: 100%; border-radius: inherit; background: var(--muted-strong); }
+.storage-usage-list small { grid-column: 1 / -1; font-size: 12px; line-height: 1.45; color: var(--muted-strong); text-wrap: pretty; }
 .storage-usage-size { min-width: 56px; text-align: right; font: 500 12.5px var(--orc-font-mono); font-variant-numeric: tabular-nums; color: var(--text); }
+.storage-usage-list .storage-usage-size { font-weight: 600; white-space: nowrap; }
 /* General: Migrate from t3code, its conversations by project and Import. */
 .t3code-import { display: flex; flex-direction: column; gap: 10px; }
 .t3code-import > p { margin: 0; }
@@ -446,9 +454,9 @@ orc-settings-rail.cp-rail { overflow: hidden; }
   background-clip: padding-box;
   padding: 14px 16px; margin: 0; display: flex; flex-direction: column; gap: 10px;
 }
-/* A plugin's settings card can hold several modules. A legend sits on its
-   module's top edge, so the gap also keeps it clear of the module above. */
-.settings-card[data-plugin-settings] > .settings-fieldset + .settings-fieldset { margin-top: 20px; }
+/* Leave room for the next legend between modules in one card. */
+.settings-card > .settings-fieldset + .settings-fieldset { margin-top: 20px; }
+[data-recording-fields] { display: grid; gap: 10px; }
 .settings-label {
   box-sizing: border-box; height: 20px; line-height: 20px;
   font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .07em; white-space: nowrap;
@@ -788,7 +796,7 @@ orc-settings-rail.cp-rail { overflow: hidden; }
 /* Inside a field the choice is the setting itself, so it spans the field.
    The hubs' All, Installed and Available filter keeps its own width. */
 :where(#settings-view) .settings-field orc-segmented { display: block; }
-:where(#settings-view) .settings-field orc-segmented::part(group) {
+:where(#settings-view) .settings-field orc-segmented::part(group), .settings-choice-hints {
   display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; inline-size: auto;
 }
 :where(#settings-view) .settings-field orc-segmented::part(option) { padding: 9px 12px; font-size: 12.5px; }
@@ -796,6 +804,21 @@ orc-settings-rail.cp-rail { overflow: hidden; }
 :where(#settings-view, #changelog-view) .settings-btn-inline:not(:disabled):active { transform: translateY(1px); }
 .settings-field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--text); max-width: 420px; }
 .settings-field span { color: var(--muted-strong); font-size: 12px; }
+.theme-scheme {
+  container: scheme / inline-size; max-width: none;
+  --scheme-light: var(--panel); --scheme-dark: var(--heading);
+}
+:root[data-theme="dark"] .theme-scheme { --scheme-light: var(--heading); --scheme-dark: var(--panel); }
+.theme-scheme orc-segmented::part(option) {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding: 6px 4px;
+}
+.theme-scheme orc-segmented[data-keyboard]::part(option):focus { outline: var(--orc-focus-ring); outline-offset: 1px; }
+.theme-scheme orc-segmented::part(preview) {
+  flex: none; border-radius: var(--orc-radius-sm); pointer-events: none;
+}
+@container scheme (min-width: 391px) {
+  .theme-scheme orc-segmented::part(option) { flex-direction: row; gap: 8px; padding-block: 8px; }
+}
 /* settings fields are <orc-input>; the textarea is still the shell's own, and
    a plugin's settings card brings native inputs */
 .settings-field textarea, .settings-field input:not([type="checkbox"], [type="radio"], [type="range"]) {
@@ -841,8 +864,20 @@ orc-settings-rail.cp-rail { overflow: hidden; }
 .proj-verify :is(.proj-verify-steps, .proj-verify-change, #proj-verify-offer, .settings-hint, .settings-note, .proj-verify-more)[hidden] { display: none; }
 .settings-queue-builds { display: flex; flex-direction: column; gap: 10px; }
 .settings-queue-builds[hidden] { display: none; }
-.settings-power-hints { padding-left: 18px; display: grid; gap: 2px; }
-.settings-power-hints strong { color: var(--text); font-weight: 600; }
+.settings-choice { max-width: none; gap: 6px; }
+.settings-choice orc-segmented::part(option) {
+  padding-inline: 6px; white-space: normal; overflow-wrap: anywhere; text-wrap: balance;
+}
+@media (pointer: coarse) { .settings-choice orc-segmented::part(option) { min-height: 44px; } }
+.settings-choice orc-segmented::part(group), .settings-choice-hints {
+  grid-auto-columns: minmax(0, 1fr); column-gap: var(--orc-space-1, 4px); padding-inline: 3px;
+}
+.settings-choice-hints {
+  margin: 0; padding-block: 0; list-style: none; text-align: center; text-wrap: balance; overflow-wrap: anywhere;
+}
+.settings-choice-hints li { padding-inline: 4px; }
+.settings-choice-hints + p { margin-top: 8px; text-wrap: pretty; }
+.settings-choice kbd { display: inline-block; white-space: nowrap; }
 .settings-hint code {
   background: var(--code); border-radius: 4px; padding: 1px 5px; font-size: 11.5px;
   font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -985,11 +1020,25 @@ orc-settings-rail.cp-rail { overflow: hidden; }
 .secret-add input:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 1px; }
 .secret-form-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 2px; }
 .secret-form-foot .settings-btn-inline { justify-self: start; }
-.shortcut-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
-.shortcut-row { display: flex; align-items: center; gap: 8px; min-height: 40px; }
-.shortcut-text { display: flex; flex: 1; flex-direction: column; min-width: 0; }
-.shortcut-keys { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 5px; font-size: 12px; }
-.shortcut-keys kbd {
+.shortcut-group { gap: 4px; }
+.shortcut-list { list-style: none; margin: 0; padding: 0; }
+.shortcut-row, .ss-shortcut-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) fit-content(50%); align-items: center;
+  overflow-wrap: anywhere;
+}
+.shortcut-row {
+  column-gap: 8px; align-content: center; min-height: 40px; margin-inline: -8px; padding-inline: 8px;
+  font-size: 13px;
+}
+.shortcut-text { display: flex; align-items: center; gap: 2px 8px; flex-wrap: wrap; }
+.shortcut-name, .ss-shortcut-label { text-wrap: pretty; }
+.shortcut-row .settings-hint, .shortcut-row .settings-note:not(:empty) {
+  grid-column: 1 / -1; padding-block: 2px 6px; text-wrap: pretty;
+}
+.shortcut-row .settings-note:not(:empty) { padding-top: 6px; }
+.shortcut-keys, .ss-shortcut-keys { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; }
+.shortcut-keys { gap: 5px; font-size: 12px; }
+.shortcut-keys kbd, .settings-choice kbd {
   box-sizing: border-box; min-width: 28px; padding: 2px 7px 1px; text-align: center;
   border: 1px solid var(--control-border); border-bottom-width: 3px; border-radius: 6px;
   background: var(--card-bg, var(--panel)); color: var(--heading);
@@ -998,7 +1047,7 @@ orc-settings-rail.cp-rail { overflow: hidden; }
 .shortcut-or, .shortcut-none { color: var(--muted-strong); }
 /* The keycaps are the control, so the button around them stays unseen
    until it is hovered or listening for keys. */
-.shortcut-change { flex-shrink: 0; min-width: 96px; padding: 4px 6px; background: none; border-color: transparent; }
+.shortcut-change { min-width: 44px; min-height: 36px; padding: 4px 6px; background: none; border-color: transparent; }
 .shortcut-change:not(:disabled):hover { background: var(--cp-well, var(--chip)); border-color: var(--cp-edge, var(--border)); }
 .shortcut-change[aria-pressed="true"] {
   border-color: var(--accent); color: var(--accent-text);
@@ -1007,11 +1056,9 @@ orc-settings-rail.cp-rail { overflow: hidden; }
 }
 .shortcut-custom[hidden] { display: none; }
 .shortcut-actions { padding-top: 8px; border-top: 1px solid var(--border); }
+.shortcut-row .settings-note, .shortcut-actions .settings-note { margin: 0; }
+.shortcut-actions .settings-note:not(:empty) { margin-top: 8px; }
 .shortcut-tips-switch { margin-top: 12px; }
-@media (max-width: 560px) {
-  .shortcut-row { flex-wrap: wrap; padding: 4px 0; }
-  .shortcut-text { flex-basis: 100%; }
-}
 @media (pointer: coarse) { .shortcut-change, #shortcuts-reset-all { min-height: 44px; } }
 #proj-add { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
 /* Folder suggestions under an Add project path; in flow rather than floating,
@@ -1082,12 +1129,6 @@ orc-settings-rail.cp-rail { overflow: hidden; }
 #link-action-status:empty, .tailscale-channel-status:empty {
   position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
 }
-/* The shortcuts card is not a positioned box, and WebKit places an absolute
-   box that looks past the columns for one as if they were a single column.
-   So this region stays in flow, with no height, and takes the card's 10px
-   gap back. */
-#shortcuts-status { margin: 0; }
-#shortcuts-status:empty { height: 0; margin-top: -10px; }
 .tailscale-channel .lan-actions:not(:has(> :not([hidden]))) { display: none; }
 .tailscale-channel { display: flex; flex-direction: column; gap: 10px; border-top: 1px solid var(--border); padding-top: 16px; }
 .tailscale-channel p { margin: 0; }
@@ -1227,14 +1268,18 @@ orc-settings-rail.cp-rail { overflow: hidden; }
 .login { min-width: 0; border: 1px solid var(--border); border-radius: 9px; background: var(--bg); }
 .login:focus { outline: 2px solid var(--focus); outline-offset: 2px; }
 .login-needs { border-color: color-mix(in srgb, var(--yellow) 50%, var(--border)); }
-.login-row { display: grid; grid-template-columns: minmax(150px, 250px) minmax(0, 1fr) auto; align-items: center; gap: 8px 22px; padding: 11px 14px; }
+/* Every column starts on one shared first line, as tall as the chevron, so
+   the name, what is left and the state read across instead of sitting at
+   three heights. The name column has one width on every card, so the bars
+   of stacked cards line up. */
+.login-row { --login-first-line: 26px; display: grid; grid-template-columns: minmax(150px, 210px) minmax(0, 1fr) auto; align-items: start; gap: 8px 22px; padding: 12px 14px; }
 .login-who, .login-middle { min-width: 0; }
-.login-title { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.login-title { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-height: var(--login-first-line); }
 .login-title h4 { margin: 0; font-size: 15px; font-weight: 700; color: var(--heading); overflow-wrap: anywhere; }
 .login-title .agent-account-mark svg { width: 17px; height: 17px; }
-.login-sub { margin: 2px 0 0; padding-left: 25px; font-size: 12.5px; color: var(--muted-strong); overflow-wrap: anywhere; }
+.login-sub { margin: 1px 0 0; padding-left: 25px; font-size: 12.5px; color: var(--muted-strong); overflow-wrap: anywhere; }
 .login-note { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--muted-strong); }
-.login-side { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 12px; }
+.login-side { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 12px; min-height: var(--login-first-line); }
 .login-side .agent-account-state { gap: 7px; font-size: 12.5px; white-space: nowrap; }
 .login-side .agent-account-state:is([data-tone="yellow"], [data-tone="red"]) { font-weight: 600; }
 .login-side .agent-account-state[data-tone="yellow"] { color: var(--yellow-text); }
@@ -1251,8 +1296,9 @@ orc-settings-rail.cp-rail { overflow: hidden; }
 .login-link { padding: 0; border: 0; border-radius: 4px; background: none; color: var(--accent-text); font: inherit; cursor: var(--orc-cursor-pointer, pointer); }
 .login-link:hover { text-decoration: underline; }
 /* The opened part: the facts beside every usage window, then what to do. */
-.login-more { display: grid; grid-template-columns: minmax(150px, 250px) minmax(0, 1fr); align-items: start; gap: 10px 22px; padding: 11px 14px; border-top: 1px solid var(--border); }
-.login-more > :is(.agent-account-actions, .agent-account-rename, .settings-hint), .login-more > .login-windows:first-child { grid-column: 1 / -1; }
+/* An opened card stacks its facts, note, windows and actions across its full
+   width, so the windows read on one line each. */
+.login-more { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 10px; padding: 12px 14px; border-top: 1px solid var(--border); }
 .login-more .agent-account-facts { font-size: 12.5px; }
 /* The welcome list runs its actions on from the facts; a card rules them off, and keeps Disconnect's edge. */
 .login-more .agent-account-actions { padding-top: 10px; border-top: 1px solid var(--border); }
@@ -1283,7 +1329,16 @@ orc-settings-rail.cp-rail { overflow: hidden; }
   .login-side > .agent-account-state { grid-area: state; justify-self: end; }
   .login-middle { grid-area: middle; margin-top: 10px; }
   .login-inline { grid-area: inline; justify-content: flex-start; margin-top: 8px; }
-  .login-more { grid-template-columns: minmax(0, 1fr); }
+  .login[data-provider="gemini"] .login-title { grid-column: 1 / -1; padding-right: 38px; }
+  .login[data-provider="gemini"] .login-sub { overflow: visible; white-space: normal; overflow-wrap: anywhere; }
+}
+.login[data-provider="gemini"] .agent-account-actions { align-items: center; font-size: 12.5px; }
+.login[data-provider="gemini"] .agent-account-actions:first-child { border-top: 0; padding-top: 0; }
+@container login (max-width: 260px) {
+  .login[data-provider="gemini"] .login-row {
+    grid-template-areas: "title toggle" "sub sub" "state state" "middle middle";
+  }
+  .login[data-provider="gemini"] .agent-account-state { justify-self: start; margin-left: 25px; }
 }
 @container login (max-width: 320px) {
   .login-module-cli { position: static; height: auto; padding: 0; flex-wrap: wrap; background: none; white-space: normal; }
@@ -1332,6 +1387,19 @@ orc-settings-rail.cp-rail { overflow: hidden; }
 #settings-panel-plugins .app-plugin-row[data-settings-anchor]:focus {
   outline: 2px solid var(--focus);
   outline-offset: 4px;
+}
+/* A card Settings jumps to takes focus, and the page-wide ring would draw a
+   square box around its wrapper, off the rounded module inside. The module
+   lights its own edge instead: a ring hugging the border at the theme's
+   radius, with its corner brackets in the focus colour. A box-shadow, not an
+   outline, because WebKit on older macOS squares an outline's corners. */
+.settings-card:focus-visible:has(> .settings-fieldset) { outline: none; }
+.settings-card:focus-visible > .settings-fieldset {
+  --cp-bracket: var(--focus); --cp-corner: 18px;
+  box-shadow: 0 0 0 2px var(--focus);
+}
+@media (forced-colors: active) {
+  .settings-card:focus-visible:has(> .settings-fieldset) { outline: 2px solid Highlight; outline-offset: 2px; }
 }
 
 /* ---------- Settings fuzzy search trigger & modal ---------- */
@@ -2045,11 +2113,13 @@ orc-settings-rail.cp-rail { overflow: hidden; }
   flex-direction: column;
   gap: 5px;
 }
-.ss-shortcut-row,
 .ss-kv-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
+}
+.ss-shortcut-row,
+.ss-kv-row {
   gap: 10px;
   padding: 5px 8px;
   border-radius: 6px;
@@ -2065,16 +2135,15 @@ orc-settings-rail.cp-rail { overflow: hidden; }
 .ss-kv-name {
   color: var(--heading);
   font-weight: 500;
+}
+.ss-kv-name {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .ss-shortcut-keys {
-  display: inline-flex;
-  align-items: center;
   gap: 4px;
-  flex: none;
 }
 .ss-shortcut-keys kbd {
   padding: 1px 6px;
@@ -2292,7 +2361,7 @@ orc-settings-rail.cp-rail { overflow: hidden; }
 .app-plugin-row[data-settings-spotlight],
 .theme-card[data-settings-spotlight],
 #theme-btn[data-settings-spotlight],
-:is(.proj-dev-server, .proj-deploy-command, .proj-wt-wrap)[data-settings-spotlight]::after {
+:is(.proj-dev-server, .proj-deploy-command, .proj-live-deployment, .proj-wt-wrap)[data-settings-spotlight]::after {
   --cp-corner: 20px;
   --cp-bracket: var(--cp-on, var(--green));
   box-shadow:
@@ -2301,28 +2370,27 @@ orc-settings-rail.cp-rail { overflow: hidden; }
 }
 /* The part of a project's Delivery or Runs & workspace card that a link opens
    has no box of its own, so the ring is drawn just outside it. */
-:is(.proj-dev-server, .proj-deploy-command, .proj-wt-wrap)[data-settings-spotlight] { position: relative; scroll-margin-block: 24px; }
-:is(.proj-dev-server, .proj-deploy-command, .proj-wt-wrap)[data-settings-spotlight]::after {
+:is(.proj-dev-server, .proj-deploy-command, .proj-live-deployment, .proj-wt-wrap)[data-settings-spotlight] { position: relative; scroll-margin-block: 24px; }
+:is(.proj-dev-server, .proj-deploy-command, .proj-live-deployment, .proj-wt-wrap)[data-settings-spotlight]::after {
   content: ""; position: absolute; inset: -6px; border-radius: 8px; pointer-events: none;
 }
 /* Below the block's divider and its 12px of padding. */
-:is(.proj-dev-server, .proj-deploy-command)[data-settings-spotlight]::after { top: 6px; }
+:is(.proj-dev-server, .proj-deploy-command, .proj-live-deployment)[data-settings-spotlight]::after { top: 6px; }
 .shortcut-row[data-settings-spotlight] {
   border-radius: 8px;
-  padding-inline: 8px;
   background: color-mix(in srgb, var(--cp-on, var(--green)) 10%, transparent);
 }
-[data-settings-spotlight=""]:not(.settings-fieldset):not(.shortcut-row):not(.proj-dev-server):not(.proj-deploy-command):not(.proj-wt-wrap) {
+[data-settings-spotlight=""]:not(.settings-fieldset):not(.shortcut-row):not(.proj-dev-server):not(.proj-deploy-command):not(.proj-live-deployment):not(.proj-wt-wrap) {
   position: relative;
 }
-[data-settings-spotlight=""]:not(.settings-fieldset):not(.shortcut-row):not(.proj-dev-server):not(.proj-deploy-command):not(.proj-wt-wrap)::after {
+[data-settings-spotlight=""]:not(.settings-fieldset):not(.shortcut-row):not(.proj-dev-server):not(.proj-deploy-command):not(.proj-live-deployment):not(.proj-wt-wrap)::after {
   content: ""; position: absolute; inset: -2px; border-radius: var(--cp-radius, 10px); pointer-events: none; opacity: 0;
   box-shadow:
     0 0 0 3px color-mix(in srgb, var(--cp-on, var(--green)) 85%, transparent),
     0 0 28px color-mix(in srgb, var(--cp-on, var(--green)) 45%, transparent);
 }
 @media (prefers-reduced-motion: no-preference) {
-  [data-settings-spotlight=""]:not(.settings-fieldset):not(.shortcut-row):not(.proj-dev-server):not(.proj-deploy-command):not(.proj-wt-wrap)::after {
+  [data-settings-spotlight=""]:not(.settings-fieldset):not(.shortcut-row):not(.proj-dev-server):not(.proj-deploy-command):not(.proj-live-deployment):not(.proj-wt-wrap)::after {
     animation: settings-spotlight-pulse 1.8s ease-out;
   }
   [data-settings-spotlight="stay"]::after { animation: settings-spotlight-arrive 1.2s ease-out; }
@@ -2352,7 +2420,7 @@ orc-settings-rail.cp-rail { overflow: hidden; }
   .app-plugin-row[data-settings-spotlight],
   .theme-card[data-settings-spotlight],
   #theme-btn[data-settings-spotlight],
-  :is(.proj-dev-server, .proj-deploy-command, .proj-wt-wrap)[data-settings-spotlight]::after {
+  :is(.proj-dev-server, .proj-deploy-command, .proj-live-deployment, .proj-wt-wrap)[data-settings-spotlight]::after {
     outline: 3px solid Highlight;
     outline-offset: 2px;
   }

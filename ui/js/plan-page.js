@@ -12,7 +12,9 @@ import { harnessMark } from './agent-marks.js';
 import { CHAT_KEY, PLANNING_PAGE, announce, dotHtml, esc, externalizeLinks, fileUrl, markMockupLinks, mediaSignature, queueMode, resolveRelativeUrls, runById, runs, startWorkLabel } from './core.js';
 import { markdownHtml, stripFrontMatter } from './markdown-render.js';
 import { mountPlanBuilds } from './plan-builds.js';
+import { designHtml, designRound, showDesignRound } from './design-plan.js';
 import { mountPlanNotes } from './plan-notes.js';
+import { syncStack } from './stack-health.js';
 import { planPageShows } from './plan-page-state.js';
 export { planPageShows };
 import { paintShareArtifact, planShareMenu, refreshShareArtifact, sharePlan } from './plan-share.js';
@@ -609,7 +611,7 @@ function planWorkHtml(view, planRun) {
   // them (planFinish), so the model is picked just before Start is pressed.
   // The build's state takes Start's place, under the steps.
   return {
-    steps: `<h2 class="plan-work-title" tabindex="-1">${esc(planProgress(steps))}</h2>${toggle}
+    steps: view.design && !steps[0]?.runs?.length ? '' : `<h2 class="plan-work-title" tabindex="-1">${esc(planProgress(steps))}</h2>${toggle}
     <ol class="plan-steps" data-count="${steps.length}" aria-label="Steps">${steps.map(step => planStepHtml(step, view, drawn)).join('')}</ol>`,
     go: `${building ? building.html : ''}${steps.length === 1 ? planOneStepGo(steps[0], view) : `${start}${failure}`}${note}${others}`,
     foot,
@@ -631,9 +633,32 @@ function planSectionHtml(entry, index, view) {
   return `<section class="plan-section" data-plan-section="${entry.key}" id="${id}"><h2 tabindex="-1">${esc(entry.title)}</h2>${body}</section>`;
 }
 
+function planWorkPanel(work, { brief = '', navigation = '', tools = '' } = {}) {
+  const controls = `<section class="stack-health" aria-label="Stack health" hidden></section>
+    <div class="plan-work-steps">${work.steps}</div>
+    <div data-plan-builds-slot></div>
+    <div class="plan-work-go">${work.go}</div>
+    ${navigation}
+    <div class="plan-work-foot">${work.foot}</div>
+    ${tools}`;
+  return `<div class="plan-work" role="complementary" aria-label="Work on this plan">
+    ${brief ? `${brief}<div class="design-work-foot">${controls}</div>` : controls}
+  </div>`;
+}
+
 function planHtml(view, planRun) {
   const { model } = view;
   const meta = planRun.meta || {};
+  if (view.designSource !== view.source) {
+    view.designSource = view.source;
+    view.historyRound = null;
+    view.design = meta.designMode ? designRound(view.source) : null;
+  }
+  if (view.design) {
+    const work = planWorkHtml(view, planRun);
+    view.workHtml = planWorkKey(work);
+    return designHtml(view, brief => planWorkPanel(work, { brief }));
+  }
   const title = model.title || meta.title || planRun.id;
   const lede = [model.intro, model.destination].filter(Boolean).map(planMarkdown).join('');
   const nav = model.sections.map((entry, index) =>
@@ -650,14 +675,10 @@ function planHtml(view, planRun) {
   return `<div class="plan-layout">
     <header class="plan-head"><h1 class="plan-title">${esc(title)}</h1><div class="plan-actions">${view.layout === 'page' ? planShareMenu() : ''}</div></header>
     ${lede ? `<div class="plan-lede md">${lede}</div>` : ''}
-    <div class="plan-work" role="complementary" aria-label="Work on this plan">
-      <div class="plan-work-steps">${work.steps}</div>
-      <div data-plan-builds-slot></div>
-      <div class="plan-work-go">${work.go}</div>
-      ${nav ? `<nav class="plan-nav" aria-label="Plan sections"><ul>${nav}</ul></nav>` : ''}
-      <div class="plan-work-foot">${work.foot}</div>
-      ${page || notion ? `<div class="plan-tools">${page}${notion}</div>` : ''}
-    </div>
+    ${planWorkPanel(work, {
+      navigation: nav ? `<nav class="plan-nav" aria-label="Plan sections"><ul>${nav}</ul></nav>` : '',
+      tools: page || notion ? `<div class="plan-tools">${page}${notion}</div>` : '',
+    })}
     <article class="plan-doc md" aria-label="Plan">${model.sections.map((entry, index) => planSectionHtml(entry, index, view)).join('')}</article>
     <div data-plan-notes-slot></div>
   </div>`;
@@ -683,6 +704,7 @@ function planMarkRefs(root) {
 
 function planFinish(view, planRun) {
   const { root } = view;
+  if (view.viewerId === planRun.id) syncStack(root.querySelector('.stack-health'), planRun);
   // The row keeps what was picked, so one element outlives each repaint.
   if (view.buildsHost) root.querySelector('[data-plan-builds-slot]')?.replaceWith(view.buildsHost);
   const notesSlot = root.querySelector('[data-plan-notes-slot]');
@@ -742,7 +764,13 @@ function planJump(view, id) {
   landed.classList.remove('plan-arrived');
   // Restart the arrival tint when the same place is picked twice.
   void landed.offsetWidth;
-  landed.classList.add('plan-arrived');
+  clearTimeout(view.arrivalTimer);
+  view.arrived?.classList.remove('plan-arrived');
+  view.arrived = landed;
+  if (!still) {
+    landed.classList.add('plan-arrived');
+    view.arrivalTimer = setTimeout(() => landed.classList.remove('plan-arrived'), 1100);
+  }
 }
 
 // Which control of a step holds focus, so a repaint can hand it back.
@@ -754,6 +782,7 @@ const PLAN_FOCUS_TITLE = '.plan-work-title';
 const planWorkKey = work => `${work.steps}\n<!-- go -->\n${work.go}\n<!-- foot -->\n${work.foot}`;
 
 function planRepaintWork(view, planRun) {
+  if (view.viewerId === planRun.id) syncStack(view.root.querySelector('.stack-health'), planRun);
   const host = view.root.querySelector('.plan-work-steps');
   const go = view.root.querySelector('.plan-work-go');
   const foot = view.root.querySelector('.plan-work-foot');
@@ -794,7 +823,8 @@ function planRepaintWork(view, planRun) {
 }
 
 async function planStart(view, number, each = false, now = false) {
-  if (view.posting !== null || !view.canStart) return;
+  if (view.posting !== null || !view.canStart || view.historyRound
+      || (view.design && view.design.stage !== 'plan')) return;
   // Step 0 is the whole plan, built in one run, or with `each` one run per step.
   const step = view.model.steps[number - 1];
   const name = each ? 'each step' : number === 0 ? 'the whole plan' : step?.title || 'this plan';
@@ -817,7 +847,7 @@ async function planStart(view, number, each = false, now = false) {
     const response = await fetch(`/runs/${encodeURIComponent(view.planId)}/planning-start`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...(sent ? { step: sent } : each ? { each: true } : {}), ...(now ? { now: true } : {}),
-        ...view.builds?.choices(), ...planShipChoice(view) }),
+        ...(view.design ? { designRound: view.design.round } : {}), ...view.builds?.choices(), ...planShipChoice(view) }),
     });
     reply = await response.json().catch(() => null);
     if (!response.ok) failure = reply?.error || `the server answered ${response.status}`;
@@ -885,7 +915,7 @@ const planHasWork = planRun => (planRun.meta?.relationshipChildren || []).some(r
 
 const planSourceKey = planRun => {
   const file = (planRun.files || []).find(entry => entry.path === PLAN_SOURCE);
-  return `${planRun.id}:${file?.size}:${file?.mtime ?? planRun.mtime ?? ''}:${mediaSignature(planRun)}`;
+  return `${planRun.id}:${planRun.meta?.planning?.designStage || ''}:${planRun.meta?.planning?.designRound || 0}:${file?.size}:${file?.mtime ?? planRun.mtime ?? ''}:${mediaSignature(planRun)}`;
 };
 
 const PLAN_CACHE_MAX = 12;
@@ -947,7 +977,7 @@ export function planMount(root, { planRun, viewer, layout, scroller, onPainted }
   };
   view.buildsHost = document.createElement('div');
   view.buildsHost.className = 'plan-builds';
-  view.builds = mountPlanBuilds(view.buildsHost, { meta: planRun.meta || {}, labelId: `${view.prefix}-builds`, labelHidden: true });
+  view.builds = mountPlanBuilds(view.buildsHost, { meta: planRun.meta || {}, labelId: `${view.prefix}-builds`, labelHidden: !planRun.meta?.designMode });
   view.buildsHost.addEventListener('plan-builds-ready', () => { if (view.alive && view.model) view.repaint(); });
   view.notesHost = document.createElement('div');
   view.notes = mountPlanNotes({
@@ -992,9 +1022,26 @@ export function planMount(root, { planRun, viewer, layout, scroller, onPainted }
   document.addEventListener('visibilitychange', markPlanRead);
   for (const type of ['wheel', 'touchmove', 'keydown']) scroller.addEventListener(type, onReaderScroll, { passive: true });
   root.addEventListener('change', event => {
+    if (view.design && event.target.matches?.('[data-design-round]')) {
+      void showDesignRound(view, event.target, () => {
+        root.innerHTML = planHtml(view, view.planRun);
+        planFinish(view, view.planRun);
+        setSizes();
+      });
+    }
     if (event.target.matches?.('[data-plan-ship]')) planShipFlip(view, event.target.checked === true);
   });
   root.addEventListener('click', event => {
+    const zoom = event.target.closest?.('[data-design-zoom]');
+    if (zoom && event.target.tagName !== 'IMG') {
+      (zoom.closest('figure') || zoom).querySelector('img')?.click();
+      return;
+    }
+    const use = event.target.closest?.('[data-design-use]');
+    if (use && view.design && view.canStart) {
+      const [round, option] = use.dataset.designUse.split(':');
+      return void view.notes.chooseDesign(round, option);
+    }
     const share = event.target.closest?.('[data-plan-export]');
     if (share) return sharePlan(view, share);
     // An update may have finished, or started, since the page last asked.

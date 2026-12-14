@@ -42,7 +42,7 @@ function repoGroupHtml(options) {
 // How a list of your own shows its rows: groups, order and the mark on its tab.
 function arrangeHtml(entry) {
   const select = (name, label, options, value) => `<label class="prs-advanced-field"><span>${label}</span>
-    <select name="${name}">${options.map(option => `<option value="${option.id}"${option.id === (value || '') ? ' selected' : ''}>${esc(option.label)}</option>`).join('')}</select></label>`;
+    <orc-select name="${name}" aria-label="${label}">${options.map(option => `<option value="${option.id}"${option.id === (value || '') ? ' selected' : ''}>${esc(option.label)}</option>`).join('')}</orc-select></label>`;
   const icon = entry.icon || 'funnel';
   const marks = Object.entries(LIST_ICONS).map(([id, look]) => optionHtml('icon', { value: id, label: look.label, on: id === icon }, 'radio')).join('');
   return `${select('group', 'Groups', GROUP_OPTIONS, entry.group)}${select('sort', 'Order', SORT_OPTIONS, entry.sort)}

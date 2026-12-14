@@ -159,6 +159,16 @@ export function openAssetMenu(item, run, asset, x, y, hooks) {
   showMenu(item, x, y, assetRows(run, asset, hooks), () => hooks.focusAsset(asset.path), 'Asset actions');
 }
 
+// The run header's document button (artifact.js); its click opens the
+// document (qa-launch.js).
+export function openDocMenu(chip, x, y) {
+  const run = chip && assetsMenuAvailable() && runById(chip.dataset.runId);
+  if (!run) return false;
+  const path = chip.dataset.openDoc;
+  showMenu(chip, x, y, docRows(run, path), () => docHooks.focusAsset(path), 'Document actions');
+  return true;
+}
+
 function showMenu(item, x, y, rows, refocus, label) {
   assetMenuTarget = { rows, refocus };
   assetMenu.setAttribute('aria-label', label);
@@ -183,16 +193,6 @@ assetMenu.addEventListener('click', event => {
 
 bindContextMenu(assetMenu, closeAssetMenu);
 
-// The run header's document button (artifact.js); its click opens the
-// document (qa-launch.js).
-document.addEventListener('contextmenu', event => {
-  const chip = event.target.closest?.('[data-open-doc]');
-  const run = chip && assetsMenuAvailable() && runById(chip.dataset.runId);
-  if (!run) return;
-  event.preventDefault();
-  const path = chip.dataset.openDoc;
-  showMenu(chip, event.clientX, event.clientY, docRows(run, path), () => docHooks.focusAsset(path), 'Document actions');
-});
 for (const gesture of ['wheel', 'touchmove']) document.addEventListener(gesture, () => closeAssetMenu(), { passive: true });
 
 const committedOn = run => `Committed on ${run.meta?.branch || 'the run’s branch'}`;

@@ -55,6 +55,14 @@ def check_tree(repo, revision):
         classify_tree(repo, revision)
     except (ValueError, OSError, subprocess.CalledProcessError, KeyError, TypeError) as error:
         raise PolicyError(f"distribution policy rejected the merge: {error}") from error
+    # Both release commits (--no-verify) and hand-resolved merges pass here.
+    if (Path(repo) / "tests/selection.json").is_file():
+        import merge_checks
+        try:
+            base = git(repo, "rev-parse", "HEAD").decode().strip()
+            merge_checks.check(repo, base, revision)
+        except (ValueError, OSError, subprocess.CalledProcessError) as error:
+            raise PolicyError(f"Orc regression checks stopped the merge: {error}") from error
 
 
 def check_main_merge_index(repo):

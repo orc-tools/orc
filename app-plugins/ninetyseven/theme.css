@@ -128,7 +128,7 @@
   --orc-heading: var(--ninetyseven-title-ink); --orc-text: var(--ninetyseven-title-ink);
   --orc-green-text: var(--ninetyseven-title-ink); --orc-muted-strong: var(--ninetyseven-title-ink);
 }
-:root[data-ninetyseven] #sidebar-head :is(small, #sidebar-close, #sidebar-collapse) { color: var(--ninetyseven-title-ink); }
+:root[data-ninetyseven] #sidebar-head :is(small, #sidebar-close, #sidebar-collapse, [data-part="qa-browser-button"], [data-part="focus-mode-exit"]) { color: var(--ninetyseven-title-ink); }
 :root[data-ninetyseven] #sidebar-head :is(#focus-indicator, .link-switch) { background: var(--panel); color: var(--heading); }
 :root[data-ninetyseven] #sidebar-head > h1 { font-weight: 700; }
 /* An etched line, a dark hairline over a light one, divides the sidebar's
@@ -220,6 +220,11 @@
    and two icons sit in the corner where a desktop keeps them, on windows wide
    enough to leave that corner empty. */
 :root[data-ninetyseven] #new-view { background-color: var(--ninetyseven-desktop); }
+/* On a phone the desktop runs on behind the status bar and the menu row,
+   which sit in the body's and main's padding. */
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
+  :root[data-ninetyseven] body:has(#new-view:not([hidden])) { background-color: var(--ninetyseven-desktop); }
+}
 :root[data-ninetyseven] #new-view .nc-title {
   color: #ffffff;
   text-shadow: 1px 1px 0 #000000;

@@ -8,7 +8,7 @@ import './control.js';
 import './artifact.js';
 import './activity.js';
 import './app-shell.js';
-import { bindCommandPalette, bindDictationShortcut, bindMermaid, bindSettingsSearch, bindTerminal, bindTypingFx } from './secondary-screens.js';
+import { bindCommandPalette, bindDictationShortcut, bindDocChipMenu, bindMermaid, bindSettingsSearch, bindTerminal, bindTypingFx } from './secondary-screens.js';
 import './run-menu.js';
 import './project-order.js';
 import './sidebar-footer.js';
@@ -103,6 +103,7 @@ bindSettingsSearch();
 bindCommandPalette();
 bindTerminal();
 bindDictationShortcut();
+bindDocChipMenu();
 bindMermaid();
 bindTypingFx();
 startUsageTracking();
@@ -124,6 +125,9 @@ startChatSettings();
   await startAppPlugins();
   // After plugins, so the first usage check already knows which plugin rows to expect.
   import('./provider-usage.js').then(mod => mod.startProviderUsage()).catch(() => {});
+  for (const plugin of window.ORC_APP_PLUGINS?.plugins || []) {
+    if (plugin.catalogIntro) import(plugin.base + plugin.catalogIntro).then(mod => mod.offer()).catch(() => {});
+  }
   window.orcScenes = hostScenes;
   arriveFromLaptop(() => lastRunsStr !== null && Boolean(linkMod?.linkChecked()));
 })();

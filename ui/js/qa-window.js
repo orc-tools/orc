@@ -1,6 +1,9 @@
+import { createAccess } from './qa-access.js';
+import { reproductionView } from './qa-reproduction.js';
 import { createApiClient } from './qa-api-tab.js';
+import { autoQa } from './qa-director.js';
 import { createToolTabs } from './qa-tool-tabs.js';
-import { copyPageImage } from './qa-browser-capture.js';
+import { capturePage as captureImage, copyPageImage } from './qa-browser-capture.js';
 // The QA window (ui/qa.html, served at /qa/<run-id>): a run's QA steps beside
 // the app they test. Built on GET /api/runs/<id>/qa and POST /runs/<id>/qa.
 //
@@ -11,16 +14,25 @@ import { copyPageImage } from './qa-browser-capture.js';
 
 import { compactSetupNotice, createServerSetup, openServerSetup, queueAgentDevServerSetup } from './qa-dev-server.js';
 import { mountGreg } from './qa-greg.js';
+import { createInspector } from './qa-inspector.js';
 import { buttonsFor, loadPageScripts, qaBrowserPlugins, qaWindowPlugins } from './qa-plugins.js';
 import { createQaFixTerminal, getQaTerminal, resetQaTerminal } from './qa-terminal.js';
 import { installTextStageLinks } from './text-stage.js';
+import { createQaSwitcher } from './qa-switcher.js';
 
 const runId = decodeURIComponent(location.pathname.split('/').filter(Boolean)[1] || '');
 const rail = document.getElementById('qa-rail');
 const pane = document.getElementById('qa-pane');
 const root = document.getElementById('qa-root');
 const live = document.getElementById('qa-live');
-const nativeBridge = () => window.webkit?.messageHandlers?.orcQa || null;
+// Orc.app's QA window. A linked laptop's window is Orc.app too, but it shows
+// the other laptop's Orc, whose messages Orc.app does not take: there this
+// page works as it does in a browser.
+const nativeBridge = () => (window.ORC_LINK_VIEW ? null : window.webkit?.messageHandlers?.orcQa || null);
+// Opened in Orc's own tab, as another machine and a linked laptop's window
+// open QA by default, not a window of its own: Back to Orc and a run's links
+// go back in this tab.
+const inPlace = () => Boolean(window.ORC_INSTANCE?.remote || window.ORC_LINK_VIEW) && !nativeBridge() && !window.opener;
 const STORE_KEY = 'orc-qa-current:' + runId;
 
 const state = {
@@ -28,7 +40,7 @@ const state = {
   missing: false,
   loadError: null,
   current: null,
-  editing: null,       // { stepId, node } while a note editor is open
+  editing: null,       // { stepId | accessId, node } while a note editor is open
   errors: {},          // where → text, shown beside the control that failed
   comparing: null,     // step id of an MCP compare in flight
   busy: new Set(),     // controls waiting on a POST
@@ -54,6 +66,8 @@ function inlineMarkdown(text) {
     return escapeHtml(raw).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
   }).join('');
 }
+
+const access = createAccess({ root, state, act, render, syncViewport, escapeHtml, inlineMarkdown });
 
 function splitUrl(url) {
   try {
@@ -92,6 +106,12 @@ const stepById = id => steps().find(step => step.id === id) || null;
 const currentStep = () => stepById(state.current);
 const isChecked = step => Boolean(step.result?.verdict);
 const isReview = () => state.data?.run?.kind !== 'run';
+// A session started from the QA browser on a project's main checkout.
+const FINDINGS = '@session';
+const PICTURE_HINT = 'Drop or paste screenshots here.';
+const isTemporary = () => Boolean(state.data?.run?.temporary);
+const sessionNotes = () => ({ id: FINDINGS, result: state.data.findings });
+const isFresh = () => Boolean(state.data?.run?.fresh);
 const anyRunning = () => steps().some(step => step.result?.command?.state === 'running');
 // Steps seeded from the pull request's QA section that the review is still
 // turning into pages, commands and MCP calls.
@@ -105,11 +125,11 @@ function recall() {
   try { return sessionStorage.getItem(STORE_KEY); } catch { return null; }
 }
 
-function setCurrent(id, { focus = false } = {}) {
+function setCurrent(id, { focus = false, keepTab = false } = {}) {
   if (!stepById(id)) return;
-  if (state.editing && state.editing.stepId !== id) state.editing = null;
+  if (state.editing?.stepId && state.editing.stepId !== FINDINGS && state.editing.stepId !== id) state.editing = null;
   state.current = id;
-  tabs.selectQa();
+  if (!keepTab) tabs.selectQa();
   remember();
   render();
   if (focus) rail.querySelector(`[data-step="${CSS.escape(id)}"] .qa-step-title`)?.focus();
@@ -170,10 +190,26 @@ function schedulePoll() {
   const fast = !data || data.writing || typing() || anyRunning()
     || data.app?.state === 'starting' || data.main?.state === 'starting' || data.linked?.state === 'starting'
     || (data.linkedApps || []).some(app => app.state === 'starting');
-  pollTimer = setTimeout(load, fast ? 2000 : 10000);
+  const reproducing = data?.reproduction?.preparing || data?.reproduction?.comparing;
+  pollTimer = setTimeout(load, reproducing ? 500 : data?.access?.busy ? 750 : fast ? 2000 : 10000);
 }
 
-// Every success answers with the whole payload; errors carry {error}.
+async function qaPost(body) {
+  const response = await fetch(`/runs/${encodeURIComponent(runId)}/qa`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  let payload = null;
+  try { payload = await response.json(); } catch {}
+  if (!response.ok) {
+    // The steps changed under the window: show what they say now.
+    if (response.status === 409 || response.status === 404) load();
+    throw new Error(payload?.error || `That did not work (HTTP ${response.status}).`);
+  }
+  return payload;
+}
+
 // An action on a step says which words of it were on screen (`hash`), so the
 // server refuses one whose step was rewritten since: Run only ever starts the
 // command you read.
@@ -183,24 +219,16 @@ async function act(body, where) {
   delete state.errors[where];
   render();
   try {
-    const response = await fetch(`/runs/${encodeURIComponent(runId)}/qa`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-    let payload = null;
-    try { payload = await response.json(); } catch {}
-    if (!response.ok) {
-      state.errors[where] = payload?.error || `That did not work (HTTP ${response.status}).`;
-      // The steps changed under the window: show what they say now.
-      if (response.status === 409 || response.status === 404) load();
-      return null;
+    const payload = await qaPost(body);
+    if (body.action === 'open-reproduction') {
+      location.assign('/qa/' + encodeURIComponent(payload.runId));
+      return payload;
     }
     applied = ++seq;
     apply(payload);
     return payload;
-  } catch {
-    state.errors[where] = 'Orc did not answer. Is it still running?';
+  } catch (error) {
+    state.errors[where] = error instanceof TypeError ? 'Orc did not answer. Is it still running?' : error.message;
     return null;
   } finally {
     state.busy.delete(where);
@@ -219,7 +247,7 @@ function syncSetupProject(data) {
 }
 
 function askAgentForDevServer(project) {
-  queueAgentDevServerSetup(project, { runId, openRun });
+  queueAgentDevServerSetup(project, { runId: isTemporary() ? '' : runId, openRun });
 }
 
 function serverSetupNode(project) {
@@ -263,16 +291,25 @@ function startLinked(data) {
   if (linked.state === 'stopped' && linked.canStart) act({ action: 'linked', do: 'start' }, 'linked');
 }
 
-// Closing QA stops the linked server it started. orc-devd's apps stay up.
-addEventListener('pagehide', event => {
-  if (event.persisted || !state.linkedStarted || !state.data?.linked) return;
-  if (!['running', 'starting'].includes(state.data.linked.state)) return;
+function leaveQa(body) {
   navigator.sendBeacon?.(`/runs/${encodeURIComponent(runId)}/qa`,
-    new Blob([JSON.stringify({ action: 'linked', do: 'stop' })], { type: 'application/json' }));
+    new Blob([JSON.stringify(body)], { type: 'application/json' }));
+}
+
+// Closing QA releases disposable teams and the linked server it started.
+addEventListener('pagehide', event => {
+  if (event.persisted) return;
+  const revision = state.data?.access?.revision;
+  if (revision && !state.data.finishedAt) leaveQa({ action: 'access', do: 'close', revision });
+  if (!state.linkedStarted || !state.data?.linked) return;
+  if (!['running', 'starting'].includes(state.data.linked.state)) return;
+  leaveQa({ action: 'linked', do: 'stop' });
 });
 
 let lastJson = null;
 function apply(data) {
+  // A poll started before Create run can return after it.
+  if (state.data?.findings && !isTemporary() && data.run?.temporary) return;
   const json = JSON.stringify(data);
   if (json === lastJson && !state.missing && !state.loadError) return;
   lastJson = json;
@@ -284,7 +321,8 @@ function apply(data) {
   if (before) announceChanges(before, data);
   startLinked(data);
   pickCurrent();
-  if (state.editing && state.editing.stepId !== state.current) state.editing = null;
+  if (state.editing?.stepId && state.editing.stepId !== FINDINGS && state.editing.stepId !== state.current) state.editing = null;
+  access.sync(before?.access);
   render();
 }
 
@@ -320,6 +358,7 @@ function failedPage(step) {
 }
 
 async function setVerdict(step, verdict) {
+  if (director.active()) return director.verdict(verdict);
   if (state.busy.has('verdict:' + step.id)) return;
   const next = step.result?.verdict === verdict ? null : verdict;
   const page = next === 'fail' ? failedPage(step) : null;
@@ -335,16 +374,38 @@ async function setVerdict(step, verdict) {
 // Failed steps not sent anywhere yet, which the footer's button sends: to
 // your review of a pull request, or to your own run's agent. The server picks
 // which (data.failures.target) and refuses any step whose words changed.
+// Notes on elements go with their step, whatever its verdict.
 const unsentFailures = () => steps().filter(step => step.result?.verdict === 'fail' && !step.result?.sent);
+const unsentNotes = step => (step.result?.elementNotes || []).filter(note => !note.sent);
+const toSend = () => steps().filter(step => (step.result?.verdict === 'fail' && !step.result?.sent) || unsentNotes(step).length);
+
+// "1 failure and 2 notes", "3 notes", for what the footer sends.
+function sendingWords(list) {
+  const failures = list.filter(step => step.result?.verdict === 'fail' && !step.result?.sent).length;
+  const notes = list.reduce((sum, step) => sum + unsentNotes(step).length, 0);
+  return [failures && plural(failures, 'failure'), notes && plural(notes, 'note')].filter(Boolean).join(' and ');
+}
 
 async function sendFailures() {
-  const list = unsentFailures();
+  const list = toSend();
   if (!list.length) return;
   const review = state.data?.failures?.target === 'review';
-  const done = await act({ action: 'send-failures', steps: list.map(step => ({ id: step.id, hash: step.hash })) }, 'send');
+  const words = sendingWords(list);
+  const done = await act({ action: 'send-failures', steps: list.map(step => {
+    const notes = unsentNotes(step).map(note => note.id);
+    return notes.length ? { id: step.id, hash: step.hash, notes } : { id: step.id, hash: step.hash };
+  }) }, 'send');
   if (!done) return;
-  const count = plural(list.length, 'failure');
-  announce(review ? `${count} added to your review.` : `${count} sent to the agent.`);
+  announce(review ? `${words} added to your review.` : `${words} sent to the agent.`);
+}
+
+// A note pinned to an element of the page, from the inspector's Annotate.
+async function addElementNote(note) {
+  const step = currentStep();
+  if (!step) return 'Pick a step first: a note belongs to a step.';
+  const where = 'enote:' + step.id;
+  const done = await act({ action: 'element-note', step: step.id, ...note }, where);
+  return done ? null : state.errors[where] || 'The note was not added.';
 }
 
 async function retest(step) {
@@ -354,25 +415,28 @@ async function retest(step) {
   announce(`Step ${step.number} is ready to test again.`);
 }
 
-function openNote(step) {
+function openNote(step, automatic = false) {
   const node = document.createElement('div');
   node.className = 'qa-note-editor';
-  node.innerHTML = `<label class="qa-visually-hidden" for="qa-note-input">Note for step ${step.number}</label>
+  node.innerHTML = `<label class="qa-visually-hidden" for="qa-note-input">${step.id === FINDINGS ? 'Session notes' : 'Note for ' + (automatic ? escapeHtml(step.title) : 'step ' + step.number)}</label>
     <textarea id="qa-note-input" rows="3" placeholder="What did you see?"></textarea>
     <div class="qa-note-actions"><button type="button" class="qa-btn primary" data-act="note-save">Save</button>
     <button type="button" class="qa-btn quiet" data-act="note-cancel">Cancel</button></div>`;
-  node.querySelector('textarea').value = step.result?.note || '';
-  state.editing = { stepId: step.id, node };
+  node.querySelector('textarea').value = (automatic ? step.note : step.result?.note) || '';
+  state.editing = automatic ? { accessId: step.id, node } : { stepId: step.id, node };
   render();
   node.querySelector('textarea').focus();
 }
 
 async function saveNote(step) {
   const editor = state.editing;
-  if (!editor || editor.stepId !== step?.id || state.busy.has('note:' + step.id)) return;
+  if (editor?.stepId === FINDINGS) step = sessionNotes();
+  if (!editor) return;
+  if (editor.accessId ? state.busy.has('access') : editor.stepId !== step?.id || state.busy.has('note:' + step.id)) return;
   const input = editor.node.querySelector('textarea');
   const text = input.value.trim();
-  const done = await act({ action: 'note', step: step.id, note: text }, 'note:' + step.id);
+  const done = await (editor.accessId ? access.send('note', { id: editor.accessId, note: text })
+    : act({ action: 'note', step: step.id, note: text }, 'note:' + step.id));
   if (done && state.editing === editor && input.value.trim() === text) {
     state.editing = null;
     announce(text ? 'Note saved.' : 'Note removed.');
@@ -383,13 +447,55 @@ async function saveNote(step) {
 function openRun(hash) {
   if (!hash) return;
   if (nativeBridge()) post({ action: 'open-run', hash });
+  else if (inPlace()) location.assign('/#' + hash);
   else window.open('/#' + hash, 'orc-main');
+}
+
+// The app under test runs on the Mac Orc runs on. A phone or browser on
+// another machine reaches it through Tailscale's private localhost
+// forwarding, and a linked laptop through the link's tunnel to that app's
+// port: each answers {url} with the address this device can load. The
+// address bar and every check on the app keep its own localhost address.
+const LOOPBACK = /^(localhost|127\.0\.0\.1|\[::1\]|[a-z0-9.-]+\.localhost)$/i;
+
+function reachPath(url) {
+  let host;
+  try { host = new URL(url).hostname; } catch { return null; }
+  if (!LOOPBACK.test(host)) return null;
+  if (window.ORC_LINK_VIEW) return `/runs/${encodeURIComponent(runId)}/qa-app?url=${encodeURIComponent(url)}`;
+  if (window.ORC_INSTANCE?.remote) return `/tailscale/open?format=json&url=${encodeURIComponent(url)}`;
+  return null;
+}
+
+// What a failed forward says, and the setting that fixes it.
+function reachProblem(body) {
+  const fix = {
+    forwards: 'Turn on Forward localhost links in Orc’s Tailscale settings on the Mac it runs on.',
+    phone: 'Turn on Phone access in Orc’s Tailscale settings on the Mac it runs on.',
+  }[body?.setting];
+  const said = body?.error || 'Orc couldn’t reach the app from this device.';
+  return `${said}${fix ? ' ' + fix : ''} The API, MCP and Terminal tabs still work.`;
+}
+
+async function reachable(url) {
+  const path = reachPath(url);
+  if (!path) return url;
+  const response = await fetch(path, { cache: 'no-store' }).catch(() => null);
+  const body = (await response?.json().catch(() => null)) || {};
+  if (response?.ok && typeof body.url === 'string') return body.url;
+  throw new Error(reachProblem(body));
 }
 
 function openExternal(url) {
   if (!url) return;
-  if (nativeBridge()) post({ action: 'open-external', url });
-  else window.open(url, '_blank', 'noopener');
+  if (nativeBridge()) return post({ action: 'open-external', url });
+  if (!reachPath(url)) return window.open(url, '_blank', 'noopener');
+  // The tab opens before the wait, or the browser blocks it.
+  const opened = window.open('about:blank', '_blank');
+  reachable(url).then(found => opened?.location.replace(found), failure => {
+    opened?.close();
+    announce(failure.message);
+  });
 }
 
 let noticeTimer;
@@ -402,7 +508,70 @@ function captureNotice(text, failed = false) {
   if (text) noticeTimer = setTimeout(() => captureNotice(''), failed ? 7000 : 2200);
 }
 
+function nativeImage() {
+  return new Promise((resolve, reject) => {
+    const requestId = crypto.randomUUID?.() || `session-${Date.now()}`;
+    const timer = setTimeout(() => finish({ error: 'The screenshot timed out. Try again.' }), 10000);
+    function finish(detail) {
+      clearTimeout(timer);
+      window.removeEventListener('orc-qa-browser', receive);
+      if (detail.dataUrl) resolve(detail.dataUrl);
+      else reject(new Error(detail.error || 'Could not capture the page.'));
+    }
+    function receive({ detail }) {
+      if (detail?.type === 'snapshot' && detail.requestId === requestId) finish(detail);
+    }
+    window.addEventListener('orc-qa-browser', receive);
+    post({ action: 'snapshot', requestId });
+  });
+}
+
+function imageUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error('Could not read this screenshot.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+// Upload one at a time so a slower response cannot replace a newer thumbnail.
+const pendingPictures = [];
+async function addPictures(files) {
+  pendingPictures.push(...files);
+  if (state.busy.has('capture')) return;
+  state.busy.add('capture');
+  delete state.errors.capture;
+  render();
+  try {
+    while (pendingPictures.length) {
+      const file = pendingPictures.shift();
+      if (file && !['image/png', 'image/jpeg'].includes(file.type)) {
+        state.errors.capture = 'Choose PNG or JPEG screenshots.';
+        continue;
+      }
+      if (file?.size > 8 * 1024 * 1024) {
+        state.errors.capture = 'Choose screenshots up to 8 MB each.';
+        continue;
+      }
+      const image = file ? await imageUrl(file)
+        : nativeBridge() ? await nativeImage() : await imageUrl(await captureImage(viewport));
+      if (!await act({ action: 'screenshot', step: FINDINGS, image }, 'shot:' + FINDINGS)) break;
+      announce('Screenshot added to session notes.');
+      if (!file) captureNotice('Added to session notes');
+    }
+  } catch (error) {
+    state.errors.capture = error.message;
+    if (!files[0]) captureNotice(error.message, true);
+  } finally {
+    pendingPictures.length = 0;
+    state.busy.delete('capture');
+    render();
+  }
+}
+
 async function capturePage() {
+  if (state.data?.findings) return addPictures([null]);
   if (nativeBridge()) return post({ action: 'copy-screenshot' });
   try {
     await copyPageImage(viewport);
@@ -418,11 +587,14 @@ window.addEventListener('orc-qa-browser', event => {
   if (detail.type === 'state') {
     // A new page starts with every plugin panel closed.
     if (detail.loading || detail.url !== state.nativeState?.url) state.pluginOpen.clear();
+    if (detail.loading && !state.nativeState?.loading) inspector.navigating();
     state.nativeState = detail;
-    // The page a step is left on, so coming back to the step finds it there.
+    // The page a step or Browser tab is left on, so coming back to it finds it there.
     const step = paneStep();
     if (step && !detail.loading && detail.url && pageTarget?.stepId === step.id
-        && sameApp(detail.url, step.url)) keepPage(step, detail.url);
+        && (step.browserTab || keptPage(step)?.custom || (step.url && sameApp(detail.url, step.url)) || sameApp(detail.url, pageTarget.url))) {
+      keepPage(step, detail.url);
+    }
     updatePageToolbar();
   } else if (detail.type === 'plugin-button') {
     const key = `${detail.plugin}/${detail.button}`;
@@ -575,7 +747,7 @@ function startLabel(app, restart = false) {
 // One app's row. With linked pull requests' apps beside it, each row leads
 // with its app's name (`name`) and the state moves into the value column.
 // `target` is what its Start and Restart act on: `pr`, or a linked app's id.
-function appRow(app, target = 'pr', name = null) {
+function appRow(app, { target = 'pr', name, compact } = {}) {
   if (!app) return '';
   const where = 'app:' + target;
   const busy = state.busy.has(where);
@@ -585,7 +757,7 @@ function appRow(app, target = 'pr', name = null) {
   let label = { recreate: 'Worktree removed', setup: 'Not checked out' }[app.startAction] || 'Stopped';
   let link = app.canStart ? button('start', startLabel(app)) : '';
   if (app.state === 'none' && !app.canStart) {
-    const whose = name ? `${escapeHtml(name)}'s` : `this ${isReview() ? "PR's" : "run's"}`;
+    const whose = name ? `${escapeHtml(name)}'s` : isFresh() ? 'the' : `this ${isReview() ? "PR's" : "run's"}`;
     return `<div class="qa-status qa-status-wide"><span class="qa-dot muted"></span><b>Orc can't start ${whose} app</b></div>
       ${blockedNote(app.blocked, true)}`;
   }
@@ -603,16 +775,31 @@ function appRow(app, target = 'pr', name = null) {
   if (stopped) { dot = 'red'; label = 'Setup stopped'; }
   const error = state.errors[where] || (stopped ? stoppedSummary(stopped) : app.state === 'error' ? app.error : null);
   const value = name ? [label, host].filter(Boolean).join(' · ') : host;
+  const detail = value ? `<span class="qa-val${name ? '' : ' mono'}" title="${escapeHtml(value)}">${escapeHtml(value)}</span>` : '';
+  if (compact) {
+    const open = rail.querySelector('.qa-app-details')?.open;
+    return `<details class="qa-app-details"${open ? ' open' : ''}>
+      <summary data-act="app-details"><span class="qa-dot green"></span>App running</summary>
+      <div class="qa-app-info">${detail}${link}</div>
+    </details>`;
+  }
   const lead = name ? (app.pr ? `<a href="${escapeHtml(app.pr)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(app.title || '')}">${escapeHtml(name)}</a>` : escapeHtml(name)) : label;
-  return `<div class="qa-status"><span class="qa-dot ${dot}"></span><b>${lead}</b>${value ? `<span class="qa-val${name ? '' : ' mono'}" title="${escapeHtml(value)}">${escapeHtml(value)}</span>` : ''}${link}</div>
+  return `<div class="qa-status"><span class="qa-dot ${dot}"></span><b>${lead}</b>${detail}${link}</div>
     ${error ? `<div class="qa-error">${escapeHtml(error)}</div>` : ''}${stopped ? '' : problemLines(app)}`;
 }
 
-// The reviewed app, then each linked pull request's app Start review brought up.
+// Only a healthy, standalone app shares its line with the review.
 function appRows(data) {
-  const linked = data.linkedApps || [];
-  if (!linked.length) return appRow(data.app);
-  return appRow(data.app, 'pr', data.app?.label || 'This PR') + linked.map(app => appRow(app, app.id, app.label)).join('');
+  const { app, linkedApps } = data;
+  const review = reviewRow(data.review);
+  if (linkedApps?.length) {
+    return appRow(app, { name: app?.label || 'This PR' }) +
+      linkedApps.map(item => appRow(item, { target: item.id, name: item.label })).join('') + review;
+  }
+  if (app?.state === 'running' && !app.problems?.length && !state.errors['app:pr']) {
+    return `<div class="qa-summary">${appRow(app, { compact: true })}${review}</div>`;
+  }
+  return appRow(app) + review;
 }
 
 // The run this QA tests with, such as the local MCP server that reads this
@@ -682,8 +869,10 @@ function testedWithRow(tested) {
 function reviewRow(review) {
   if (!review) return '';
   const dot = review.blocking > 0 ? 'orange' : review.state === 'done' ? 'green' : 'muted';
-  const link = review.hash ? `<button type="button" class="qa-link" data-act="open-run" data-hash="${escapeHtml(review.hash)}">Open review</button>` : '';
-  return `<div class="qa-status"><span class="qa-dot ${dot}"></span><b>Code review</b><span class="qa-val">${escapeHtml(review.summary || '')}</span>${link}</div>`;
+  const body = `<span class="qa-dot ${dot}"></span><b>Code review</b> <span>${escapeHtml(review.summary || '')}</span>`;
+  return review.hash
+    ? `<button type="button" class="qa-review" data-act="open-run" data-hash="${escapeHtml(review.hash)}" title="Open review">${body}</button>`
+    : `<div class="qa-review">${body}</div>`;
 }
 
 function outputTail(command, lines = 3) {
@@ -725,6 +914,9 @@ function stepMeta(step) {
     if (verdict) return `<div class="qa-meta">${verdictWord(verdict)}${step.result.note && verdict === 'fail' ? ' · ' + escapeHtml(step.result.note) : ''}</div>`;
     return cmdLine(step);
   }
+  if (!verdict && !shots && step.group === 'edge' && state.data?.access?.rows?.length && step.kind === 'mcp') {
+    return '<div class="qa-meta">Manual · Compare the two responses.</div>';
+  }
   let detail;
   if (verdict === 'fail' && step.result?.note) detail = step.result.note;
   else if (shots) detail = plural(shots, 'screenshot');
@@ -737,6 +929,7 @@ function stepMeta(step) {
     const link = `<button type="button" class="qa-path-link mono" data-act="step-page" title="Open this step's page">${escapeHtml(step.path)}</button>`;
     return `<div class="qa-meta">${verdict ? verdictWord(verdict) + ' · ' : ''}${link}</div>`;
   } else detail = step.path || '';
+  if (step.kind === 'api' && !verdict && director.active() && !director.current(step)) detail += ' · Not started';
   return `<div class="qa-meta">${verdict ? verdictWord(verdict) + (detail ? ' · ' : '') : ''}${escapeHtml(detail)}</div>`;
 }
 
@@ -761,14 +954,61 @@ function previousHtml(step, full) {
   return `<div class="qa-label">Last time</div><div class="qa-say">${verdictWord(previous.verdict)}${previous.note ? ` · <span class="qa-note">${escapeHtml(previous.note)}</span>` : ''}</div>
     ${shots.length ? `<div class="qa-shots">${shots.map(shot => `<span class="qa-shot"><a href="${escapeHtml(shot.url)}" target="_blank" rel="noopener"><img src="${escapeHtml(shot.url)}" alt="Earlier screenshot ${escapeHtml(shot.path)}"></a></span>`).join('')}</div>` : ''}`;
 }
+// The notes pinned to elements of the page while testing this step, numbered
+// as their pins are.
+function elementNotesHtml(step) {
+  const notes = step.result?.elementNotes || [];
+  if (!notes.length) return '';
+  const busy = state.busy.has('enote-remove:' + step.id);
+  return `<div class="qa-label">Notes on elements</div><ol class="qa-enotes">${notes.map(note => `<li class="qa-enote" data-element-note="${escapeHtml(note.id)}">
+      <span class="qa-enote-n" aria-hidden="true">${note.n}</span>
+      <div class="qa-enote-body"><span class="qa-enote-what"><code>${escapeHtml(note.selector)}</code>${note.label ? ` · ${escapeHtml(note.label)}` : ''}${note.page ? ` · ${escapeHtml(note.page)}` : ''}</span>
+        <span class="qa-enote-text">${escapeHtml(note.note)}</span>${note.sent ? ' <span class="qa-enote-sent">· Sent</span>' : ''}
+        ${note.shot ? `<a href="${escapeHtml(note.shot.url)}" target="_blank" rel="noopener"><img class="qa-enote-shot" src="${escapeHtml(note.shot.url)}" alt="The element note ${note.n} is on"></a>` : ''}</div>
+      <button type="button" class="qa-enote-remove" data-act="remove-element-note" data-note="${escapeHtml(note.id)}" aria-label="Remove note ${note.n}"${busy ? ' disabled' : ''}>×</button>
+    </li>`).join('')}</ol>`;
+}
+
 const KIND = { page: ['page', 'Page'], command: ['cmd', 'Command'], mcp: ['mcp', 'MCP'], api: ['api', 'API'] };
+
+function screenshotsHtml(shots) {
+  return shots.length ? `<div class="qa-shots">${shots.map(shot => `<span class="qa-shot"><a href="${escapeHtml(shot.url)}" target="_blank" rel="noopener"><img src="${escapeHtml(shot.url)}" alt="Screenshot ${escapeHtml(shot.path)}"></a><button type="button" class="qa-shot-remove" data-act="remove-shot" data-path="${escapeHtml(shot.path)}" aria-label="Remove this screenshot">×</button></span>`).join('')}</div>` : '';
+}
+
+function findingsHtml({ note, shots }) {
+  const editing = state.editing?.stepId === FINDINGS;
+  const error = state.errors['note:' + FINDINGS] || state.errors['shot:' + FINDINGS] || state.errors.capture;
+  return `<section class="qa-writing" data-findings aria-label="Session notes">
+    ${steps().length ? '<div class="qa-progress"><h2>Session notes</h2></div>' : ''}
+    ${editing ? '<div data-note-slot></div>' : note ? `<div class="qa-say qa-note">${escapeHtml(note)}</div>` : ''}
+    ${screenshotsHtml(shots)}
+    <div class="qa-actions">
+      ${state.editing ? '' : `<button type="button" class="qa-btn" data-act="session-note">${note ? 'Edit note' : 'Add a note'}</button>`}
+      <button type="button" class="qa-btn quiet" data-act="attach"${state.busy.has('capture') ? ' disabled' : ''}>Attach screenshot</button>
+      <input type="file" accept="image/png,image/jpeg" multiple hidden data-picture>
+    </div>
+    <small class="qa-quiet" data-picture-hint>${PICTURE_HINT}</small>
+    ${error ? `<div class="qa-error" role="alert">${escapeHtml(error)}</div>` : ''}
+  </section>`;
+}
+
+async function createRun() {
+  if (state.editing) await saveNote(currentStep());
+  if (state.editing || state.busy.size) return;
+  if (await act({ action: 'create-run' }, 'create')) {
+    announce('QA run created.');
+    rail.querySelector('[data-act="finish"]')?.focus({ preventScroll: true });
+  }
+}
 
 function currentBody(step) {
   const result = step.result || {};
   const editing = state.editing?.stepId === step.id;
-  const busy = state.busy.has('verdict:' + step.id);
+  const guided = director.current(step);
+  const canJudge = !director.active() || (guided && director.waiting);
+  const busy = state.busy.has('verdict:' + step.id) || director.busy;
   const shots = result.shots || [];
-  const error = state.errors['verdict:' + step.id] || state.errors['note:' + step.id] || state.errors['shot:' + step.id] || state.errors['cmd:' + step.id] || state.errors['retest:' + step.id];
+  const error = state.errors['verdict:' + step.id] || state.errors['note:' + step.id] || state.errors['shot:' + step.id] || state.errors['cmd:' + step.id] || state.errors['retest:' + step.id] || state.errors['enote-remove:' + step.id];
   return `${step.why ? `<div class="qa-label">Why check this</div><div class="qa-say">${inlineMarkdown(step.why)}</div>` : ''}
     ${step.kind === 'command' ? `<div class="qa-label">Command</div><div class="qa-fullcmd mono">${escapeHtml(step.command || '')}</div>` : ''}
     ${step.kind === 'api' && step.api ? `<div class="qa-label">Request</div><div class="qa-fullcmd mono">${escapeHtml(`${step.api.method} ${step.api.path}`)}</div>` : ''}
@@ -776,12 +1016,14 @@ function currentBody(step) {
     ${step.expect ? `<div class="qa-label">You should see</div><div class="qa-say">${inlineMarkdown(step.expect)}</div>` : ''}
     ${result.note && !editing ? `<div class="qa-label">Note</div><div class="qa-say qa-note">${escapeHtml(result.note)}</div>` : ''}
     ${editing ? '<div data-note-slot></div>' : ''}
-    ${shots.length ? `<div class="qa-shots">${shots.map(shot => `<span class="qa-shot"><a href="${escapeHtml(shot.url)}" target="_blank" rel="noopener"><img src="${escapeHtml(shot.url)}" alt="Screenshot ${escapeHtml(shot.path)}"></a><button type="button" class="qa-shot-remove" data-act="remove-shot" data-path="${escapeHtml(shot.path)}" aria-label="Remove this screenshot">×</button></span>`).join('')}</div>` : ''}
+    ${screenshotsHtml(shots)}
+    ${elementNotesHtml(step)}
     ${previousHtml(step, true)}
     ${sentLine(step)}
-    ${editing ? '' : `<div class="qa-actions">
-      <button type="button" class="qa-btn primary${result.verdict === 'pass' ? ' on' : ''}" data-act="pass" aria-pressed="${result.verdict === 'pass'}"${busy ? ' disabled' : ''}>✓ Pass</button>
-      <button type="button" class="qa-btn fail${result.verdict === 'fail' ? ' on' : ''}" data-act="fail" aria-pressed="${result.verdict === 'fail'}"${busy ? ' disabled' : ''}>✕ Fail</button>
+    ${director.warning(step)}
+    ${editing ? '' : `<div class="qa-actions${guided ? ' guided' : ''}">
+      ${canJudge ? `<button type="button" class="qa-btn primary${result.verdict === 'pass' && !guided ? ' on' : ''}" data-act="pass"${guided ? '' : ` aria-pressed="${result.verdict === 'pass'}"`}${busy ? ' disabled' : ''}>✓ ${guided ? 'Pass and continue' : 'Pass'}</button>
+      <button type="button" class="qa-btn fail${result.verdict === 'fail' ? ' on' : ''}" data-act="fail" aria-pressed="${result.verdict === 'fail'}"${busy ? ' disabled' : ''}>✕ Fail</button>` : ''}
       <button type="button" class="qa-btn quiet" data-act="note">${result.note ? 'Edit note' : 'Add a note'}</button></div>`}
     ${error ? `<div class="qa-error">${escapeHtml(error)}</div>` : ''}`;
 }
@@ -791,8 +1033,11 @@ function currentBody(step) {
 const NAVIGATE_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="3 11 22 2 13 21 11 13 3 11"/></svg>';
 
 function titleRow(step, kind, title) {
-  if (step.id !== state.current || step.kind !== 'page' || !step.url) return `<div>${kind}${title}</div>`;
-  return `<div class="qa-title-row"><div>${kind}${title}</div><button type="button" class="qa-back" data-act="step-page" aria-label="Go to this step's page" title="Go to this step's page"${awayFromStepPage(step) ? '' : ' hidden'}>${NAVIGATE_ICON}</button></div>`;
+  const marker = director.marker(step);
+  if (step.id !== state.current || step.kind !== 'page' || !step.url || director.current(step)) {
+    return `<div class="qa-title-row"><div>${kind}${title}</div>${marker}</div>`;
+  }
+  return `<div class="qa-title-row"><div>${kind}${title}</div>${marker}<button type="button" class="qa-back" data-act="step-page" aria-label="Go to this step's page" title="Go to this step's page"${awayFromStepPage(step) ? '' : ' hidden'}>${NAVIGATE_ICON}</button></div>`;
 }
 
 function stepHtml(step) {
@@ -828,13 +1073,19 @@ function prLink(pr) {
 function stepLists(list) {
   const qa = list.filter(step => step.group !== 'edge');
   const edge = list.filter(step => step.group === 'edge');
-  const checked = edge.filter(isChecked).length;
-  return `<ol class="qa-step-list">${qa.map(stepHtml).join('')}</ol>${edge.length ? `
-    <section class="qa-edge" aria-labelledby="qa-edge-head">
-      <h2 id="qa-edge-head" class="qa-edge-head"><span>Edge cases to test</span><span class="qa-edge-count">${checked} of ${edge.length} checked</span></h2>
-      <p class="qa-source">Orc found these in the change. They are not in the ${isReview() ? 'pull request’s' : 'run’s'} QA section.</p>
-      <ol class="qa-step-list" start="${edge[0].number}">${edge.map(stepHtml).join('')}</ol>
-    </section>` : ''}`;
+  const automatic = access.rows(edge.length);
+  let html = `<ol class="qa-step-list">${qa.map(stepHtml).join('')}</ol>`;
+  if (edge.length || automatic) {
+    const count = automatic?.count ?? `${edge.filter(isChecked).length} of ${edge.length} checked`;
+    const source = automatic?.source ?? `<p class="qa-source">Orc found these in the change. They are not in the ${isReview() ? 'pull request’s' : 'run’s'} QA section.</p>`;
+    html += `<section class="qa-edge${automatic ? ' qa-access' : ''}" aria-labelledby="qa-edge-head">
+      <h2 id="qa-edge-head" class="qa-edge-head"><span>Edge cases to test</span><span class="qa-edge-count">${count}</span></h2>
+      ${source}
+      ${automatic?.html ? `<ul class="qa-step-list">${automatic.html}</ul>` : ''}
+      ${edge.length ? `<ol class="qa-step-list" start="${qa.length + 1}">${edge.map(stepHtml).join('')}</ol>` : ''}
+    </section>`;
+  }
+  return html;
 }
 
 // "your note and screenshot", "your notes", or nothing, for what the
@@ -847,41 +1098,60 @@ function carried(list) {
   return parts.length ? ` with your ${parts.join(' and ')}` : '';
 }
 
+// What the footer says notes on elements become, beside any failures.
+function notesWords(count, review) {
+  if (!count) return '';
+  if (review) return count === 1 ? ' Your note on an element becomes a comment on its step.' : ' Your notes on elements become comments on their steps.';
+  return count === 1 ? ' Your note on an element goes with its step.' : ' Your notes on elements go with their steps.';
+}
+
 // The footer's part in sending failed steps on: the button while they can
 // go, else why they cannot.
 function failureFoot(data) {
   const failures = data.failures;
+  const all = toSend();
+  if (!failures || !all.length) return { button: '', text: '' };
   const list = unsentFailures();
-  if (!failures || !list.length) return { button: '', text: '' };
+  const notes = all.reduce((sum, step) => sum + unsentNotes(step).length, 0);
+  const what = list.length ? 'failures' : 'notes';
   const review = failures.target === 'review';
-  if (failures.state === 'posted') return { button: '', text: 'Your review is already on GitHub, so failures stay here.' };
+  if (failures.state === 'posted') return { button: '', text: `Your review is already on GitHub, so ${what} stay here.` };
   if (failures.state !== 'open') {
-    return { button: '', text: review ? 'Failures can go into your review once it has a draft.' : 'This run has finished, so failures can’t go to its agent.' };
+    return { button: '', text: review ? `${list.length ? 'Failures' : 'Notes'} can go into your review once it has a draft.` : `This run has finished, so ${what} can’t go to its agent.` };
   }
   const count = list.length;
-  const label = review ? `Add ${plural(count, 'failure')} to your review` : `Send ${plural(count, 'failure')} to the agent`;
+  const words = sendingWords(all);
+  const label = review ? `Add ${words} to your review` : `Send ${words} to the agent`;
   const with_ = carried(list);
-  const text = review
-    ? (count === 1 ? `The failure becomes a comment${with_}.` : `The failures become comments${with_}.`) + ' Nothing posts until you send the review.'
-    : count === 1 ? `The failure goes to the agent as a Chat message${with_}.` : `The failures go to the agent as one Chat message${with_}.`;
+  let text;
+  if (!count) {
+    text = review
+      ? (notes === 1 ? 'The note becomes a comment on its step.' : 'The notes become comments on their steps.') + ' Nothing posts until you send the review.'
+      : notes === 1 ? 'The note goes to the agent as a Chat message.' : 'The notes go to the agent as one Chat message.';
+  } else {
+    text = review
+      ? (count === 1 ? `The failure becomes a comment${with_}.` : `The failures become comments${with_}.`) + notesWords(notes, true) + ' Nothing posts until you send the review.'
+      : (count === 1 ? `The failure goes to the agent as a Chat message${with_}.` : `The failures go to the agent as one Chat message${with_}.`) + notesWords(notes, false);
+  }
   const busy = state.busy.has('send');
   return { button: `<button type="button" class="qa-btn primary" data-act="send-failures"${busy ? ' disabled' : ''}>${busy ? (review ? 'Adding…' : 'Sending…') : escapeHtml(label)}</button>`, text };
 }
 
-// The badge leads the title, on its line; the trailing space keeps "QA" a
-// word of its own for a screen reader.
 const QA_TAG = '<span class="qa-tag">QA</span> ';
+const BACK_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>';
+// Back to the run in Orc, when QA took Orc's own tab.
+const backHtml = () => (inPlace() ? `<a class="qa-icon-btn qa-home-btn" href="/#${isTemporary() ? '' : encodeURIComponent(runId)}" aria-label="Back to Orc" title="Back to Orc">${BACK_ICON}</a>` : '');
 
 function renderRail() {
   const data = state.data;
   const keepScroll = rail.querySelector('.qa-steps')?.scrollTop || 0;
   if (state.missing) {
-    rail.innerHTML = `<div class="qa-rail-head">${QA_TAG}</div>
+    rail.innerHTML = `<div class="qa-rail-head"><div class="qa-title-bar">${backHtml()}${QA_TAG}</div></div>
       <div class="qa-empty-rail"><p>This run is not on this computer.</p></div>`;
     return;
   }
   if (!data) {
-    rail.innerHTML = `<div class="qa-rail-head">${QA_TAG}</div>
+    rail.innerHTML = `<div class="qa-rail-head"><div class="qa-title-bar">${backHtml()}${QA_TAG}</div></div>
       <div class="qa-empty-rail"><p>${escapeHtml(state.loadError || 'Loading…')}</p></div>`;
     return;
   }
@@ -895,24 +1165,44 @@ function renderRail() {
   const finished = Boolean(data.finishedAt);
   let list;
   if (data.writing) list = '<p class="qa-quiet qa-writing">Writing your QA steps…</p>';
-  else if (!steps().length) list = '<p class="qa-quiet qa-writing">This run has no QA steps yet.</p>';
-  else list = stepLists(steps());
-  const footError = state.errors.finish || state.errors.send;
-  const foot = failureFoot(data);
-  const summary = finished ? `Finished · ${passed} passed, ${failed} failed` : `Each result, note and screenshot is kept with the ${isReview() ? 'review' : 'run'}`;
-  rail.innerHTML = `<div class="qa-rail-head">
-      <h1${pr ? ' class="has-crumb"' : ''}>${QA_TAG}<span class="qa-title">${escapeHtml(run.title || run.id)}</span></h1>
-      ${pr ? `<div class="qa-crumb">${prLink(pr)}${pr.author ? `<span>by ${escapeHtml(pr.author)}</span>` : ''}</div>` : ''}
-      <div class="qa-statuses">${appRows(data)}${reviewRow(data.review)}${testedWithRow(data.testedWith)}${linkedRow(data)}</div>
+  else if (!steps().length) {
+    list = `<p class="qa-quiet qa-writing">${isFresh()
+      ? 'Test freely in the tabs. Ask Greg to turn what you tried into steps you can rerun.'
+      : 'No QA steps yet. Test in a tab, or ask Greg to write steps from the run’s change.'}</p>`;
+  }
+  else list = '';
+  if (data.findings) list = findingsHtml(data.findings) + (total ? list : '');
+  list += stepLists(steps());
+  const heading = data.findings && !total ? 'Session notes' : 'QA steps';
+  const count = total ? `${checked} of ${total} checked` : isTemporary() ? 'Temporary' : data.findings ? 'Saved' : 'None yet';
+  const footError = (isTemporary() && state.errors.create) || state.errors.finish || state.errors.send;
+  const foot = isTemporary() ? {} : failureFoot(data);
+  const summary = finished ? `Finished · ${passed} passed, ${failed} failed`
+    : isTemporary() ? 'Close to discard this session or create a run to keep it'
+    : isFresh() ? 'This session keeps your notes and screenshots'
+    : `This ${isReview() ? 'review' : 'run'} keeps your results, notes and screenshots`;
+  rail.innerHTML = `<div class="qa-rail-head qa-run-head">
+      <div class="qa-title-bar">${backHtml()}<h1 class="qa-title">${escapeHtml(run.title || run.id)}</h1>${switcher.foldButton()}</div>
+      <div class="qa-context">
+        ${pr ? `<div class="qa-crumb">${prLink(pr)}${pr.author ? `<span>by ${escapeHtml(pr.author)}</span>` : ''}</div>` : ''}
+        ${switcher.button()}
+      </div>
+      <div class="qa-statuses">${appRows(data)}${testedWithRow(data.testedWith)}${linkedRow(data)}</div>
+      ${data.sharedReproduction?.available ? `<div class="qa-actions"><button type="button" class="qa-btn"
+        data-act="open-reproduction"${state.busy.has('reproduction') ? ' disabled' : ''}>Open reproduction</button></div>` : ''}
+      ${data.sharedReproduction?.reason || state.errors.reproduction ? `<p class="qa-error" role="alert">Blocked. ${escapeHtml(state.errors.reproduction || data.sharedReproduction.reason)}</p>` : ''}
       ${state.loadError ? `<p class="qa-error" role="status">${escapeHtml(state.loadError)}</p>` : ''}
     </div>
-    <div class="qa-steps-head"><span>Steps · ${checked} of ${total} checked</span><span class="qa-bar" role="progressbar" aria-label="Steps checked" aria-valuemin="0" aria-valuemax="${total}" aria-valuenow="${checked}"><i style="width:${pct}%"></i></span></div>
+    <div class="qa-steps-head"><div class="qa-progress"><h2>${heading}</h2><span>${count}</span></div>
+      ${director.progress(currentStep())}${total ? `<span class="qa-bar" role="progressbar" aria-label="Steps checked" aria-valuemin="0" aria-valuemax="${total}" aria-valuenow="${checked}"><i style="width:${pct}%"></i></span>` : ''}</div>
+    ${director.error ? `<p class="qa-source qa-error" role="alert">${escapeHtml(director.error)}</p>` : ''}
     ${data.source === 'diff' && !data.writing ? '<p class="qa-source">No QA section in this pull request. Orc wrote these steps from the diff.</p>' : ''}
     ${data.seeded ? `<p class="qa-source">From the pull request’s QA section.${typing() ? ' Orc is adding pages, commands and edge cases as it reviews.' : ''}</p>` : ''}
     <div class="qa-steps">${list}</div>
     <div class="qa-rail-foot">
-      ${foot.button}
-      <button type="button" class="qa-btn" data-act="${finished ? 'reopen' : 'finish'}"${state.busy.has('finish') ? ' disabled' : ''}>${finished ? 'Reopen QA' : 'Finish QA'}</button>
+      ${foot.button || ''}
+      ${isTemporary() ? `<button type="button" class="qa-btn primary" data-act="create-run"${state.busy.size ? ' disabled' : ''}>${state.busy.has('create') ? 'Creating…' : 'Create run'}</button>`
+        : `<button type="button" class="qa-btn" data-act="${finished ? 'reopen' : 'finish'}"${state.busy.has('finish') || director.active() ? ' disabled' : ''}>${finished ? 'Reopen QA' : 'Finish QA'}</button>`}
       <span${foot.button ? ' class="qa-foot-full"' : ''}>${escapeHtml(summary)}.${foot.text ? ' ' + escapeHtml(foot.text) : ''}</span>
       ${footError ? `<div class="qa-error">${escapeHtml(footError)}</div>` : ''}
     </div>`;
@@ -944,23 +1234,40 @@ function pickStep(id, focus) {
 }
 
 rail.addEventListener('click', event => {
+  if (state.data?.reproduction) return;
+  if (event.target.closest('[data-guide], .qag-group')) return;
   const control = event.target.closest('[data-act]');
   const row = event.target.closest('.qa-step');
+  if (row?.dataset.accessId) {
+    const id = row.dataset.accessId;
+    const action = control?.dataset.act;
+    if (action === 'access-open' || action === 'access-retry') return access.send(action.slice(7), { id });
+    if (action === 'access-note') return openNote(state.data.access.rows.find(item => item.id === id), true);
+    if (!event.target.closest('.qa-note-editor') && !selectingText(event)) return access.toggle(id);
+  }
   const step = row ? stepById(row.dataset.step) : currentStep();
   if (!control) {
     if (row && !event.target.closest('a, textarea, input') && !selectingText(event)) pickStep(row.dataset.step, false);
     return;
   }
   const act_ = control.dataset.act;
+  if (act_ === 'open-reproduction') return act({ action: act_ }, 'reproduction');
   if (act_ === 'select') { if (step && !selectingText(event)) pickStep(step.id, true); return; }
   if (act_ === 'step-page') return goToStepPage(step);
   if (act_ === 'pass' || act_ === 'fail') return setVerdict(step, act_);
   if (act_ === 'retest') return retest(step);
   if (act_ === 'send-failures') return sendFailures();
+  if (act_ === 'create-run') return createRun();
+  if (act_ === 'session-note') return openNote(sessionNotes());
+  if (act_ === 'attach') return rail.querySelector('[data-picture]').click();
   if (act_ === 'note') return openNote(step);
   if (act_ === 'note-save') return saveNote(currentStep());
   if (act_ === 'note-cancel') { state.editing = null; render(); return; }
-  if (act_ === 'remove-shot') return act({ action: 'remove-screenshot', step: step.id, path: control.dataset.path }, 'shot:' + step.id);
+  if (act_ === 'remove-shot') {
+    const id = control.closest('[data-findings]') ? FINDINGS : step.id;
+    return act({ action: 'remove-screenshot', step: id, path: control.dataset.path }, 'shot:' + id);
+  }
+  if (act_ === 'remove-element-note') return act({ action: 'remove-element-note', step: step.id, id: control.dataset.note }, 'enote-remove:' + step.id);
   if (act_ === 'run' || act_ === 'stop') {
     if (control.dataset.step !== state.current) setCurrent(control.dataset.step);
     return act({ action: act_, step: control.dataset.step }, 'cmd:' + control.dataset.step);
@@ -983,9 +1290,47 @@ rail.addEventListener('click', event => {
   }
 });
 
+function inSessionNotes(target) {
+  return target.closest(steps().length ? '[data-findings]' : '.qa-steps, .qa-steps-head');
+}
+
+document.addEventListener('paste', event => {
+  if (event.defaultPrevented || !event.clipboardData?.files.length) return;
+  if (!rail.querySelector('[data-findings]')?.getClientRects().length) return;
+  if (event.target !== document.body && !inSessionNotes(event.target)) return;
+  const files = [...event.clipboardData.files].filter(file => file.type.startsWith('image/'));
+  if (!files.length) return;
+  event.preventDefault();
+  addPictures(files);
+});
+
+function dragHint(active) {
+  const hint = rail.querySelector('[data-picture-hint]');
+  const text = active ? 'Release to attach screenshots.' : PICTURE_HINT;
+  if (hint && hint.textContent !== text) hint.textContent = text;
+}
+
+rail.addEventListener('dragover', event => {
+  if (!state.data?.findings || !event.dataTransfer?.types.includes('Files')) return;
+  event.preventDefault();
+  const active = Boolean(inSessionNotes(event.target));
+  event.dataTransfer.dropEffect = active ? 'copy' : 'none';
+  dragHint(active);
+});
+rail.addEventListener('dragleave', event => {
+  if (!rail.contains(event.relatedTarget)) dragHint(false);
+});
+rail.addEventListener('drop', event => {
+  dragHint(false);
+  if (!state.data?.findings || !event.dataTransfer?.files.length) return;
+  event.preventDefault();
+  if (inSessionNotes(event.target)) addPictures(event.dataTransfer.files);
+});
+
 // Picking a run links it, or swaps the linked run for it: QA stops the old
 // one's server and starts the new one's on its branch.
 rail.addEventListener('change', event => {
+  if (event.target.matches('[data-picture]') && event.target.files.length) return addPictures(event.target.files);
   const select = event.target.closest?.('[data-linked-pick]');
   if (!select || !select.value || select.value === state.data?.linked?.runId) return;
   act({ action: 'linked', do: 'link', run: select.value }, 'linked').then(done => {
@@ -1011,8 +1356,8 @@ rail.addEventListener('keydown', event => {
 });
 
 document.addEventListener('keydown', event => {
-  if (tabs.active !== tabs.qa || state.editing) return;
-  if (event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented || event.target.closest?.('dialog[open]')) return;
+  if ((tabs.active !== tabs.qa && tabs.active.id !== 'guided') || state.editing) return;
+  if (event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented || event.target.closest?.('dialog[open], .qa-switch-menu')) return;
   if (event.target.closest?.('input, textarea, select, pre, [contenteditable=""], [contenteditable="true"], .qa-term-host, .xterm')) return;
   const list = steps();
   if (!list.length || !state.current) return;
@@ -1021,7 +1366,7 @@ document.addEventListener('keydown', event => {
   if (key === 'ArrowDown' || key === 'j' || key === 'ArrowUp' || key === 'k') {
     const next = list[index + (key === 'ArrowDown' || key === 'j' ? 1 : -1)];
     event.preventDefault();
-    if (next) setCurrent(next.id, { focus: true });
+    if (next) setCurrent(next.id, { focus: true, keepTab: tabs.active.id === 'guided' });
   } else if (key === 'p' || key === 'f') {
     event.preventDefault();
     setVerdict(list[index], key === 'p' ? 'pass' : 'fail');
@@ -1039,6 +1384,7 @@ pageView.innerHTML = `<div class="qa-toolbar">
     <button type="button" class="qa-nav" data-act="reload" aria-label="Reload">↻</button>
     <button type="button" class="qa-btn" data-act="step-page" aria-label="Go to current step" title="Go to current step"><span aria-hidden="true">↩</span><span class="qa-wide-label">Go to current step</span></button>
     <label class="qa-url mono"><span class="qa-host"></span><input class="qa-path" aria-label="Address" spellcheck="false" autocomplete="off" autocapitalize="off"></label>
+    <button type="button" class="qa-btn" data-act="test-as" aria-haspopup="dialog" hidden>Test as</button>
     <span class="qa-plugin-buttons"></span>
     <span class="qa-capture"><button type="button" class="qa-btn qa-glyph" data-act="screenshot" aria-label="Capture screenshot" title="Capture screenshot"><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3 6.5h4l1.7-2.8h6.6L17 6.5h4v13H3z"/><circle cx="12" cy="13" r="3.7"/></svg></button><span class="qa-capture-notice" role="status" data-qa-cutout hidden></span></span>
     <button type="button" class="qa-btn qa-glyph" data-act="devtools" aria-label="Open developer tools" title="Developer tools: console, network and elements, in their own window" hidden><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="15" rx="2"/><path d="M7 10l3 2.5L7 15M12.5 15h4"/></svg></button>
@@ -1052,18 +1398,50 @@ const pageEmpty = pageView.querySelector('.qa-page-empty');
 const addressInput = pageView.querySelector('input.qa-path');
 const pluginButtons = pageView.querySelector('.qa-plugin-buttons');
 let frame = null;
+
+// The element inspector (js/qa-inspector.js): Inspect and Annotate in the
+// toolbar, the Elements panel under the page, and notes pinned to elements,
+// which belong to the current step.
+const inspector = createInspector({
+  pageView, viewport, frame: () => frame, native: () => Boolean(nativeBridge()), post, announce,
+  toolbar: { bar: pageView.querySelector('.qa-toolbar'), devtools: pageView.querySelector('[data-act="devtools"]') },
+  step: currentStep, tabId: () => tabs.active.id,
+  notes: () => currentStep()?.result?.elementNotes || [],
+  addNote: addElementNote,
+  syncCutouts: () => greg?.syncCutouts(),
+});
+
+// A pin on the page points at its note in the rail.
+document.addEventListener('orc-qa-element-note', event => {
+  const row = rail.querySelector(`[data-element-note="${CSS.escape(event.detail?.id || '')}"]`);
+  if (!row) return;
+  row.scrollIntoView({ block: 'nearest' });
+  row.classList.add('is-pointed');
+  setTimeout(() => row.classList.remove('is-pointed'), 1600);
+});
 let pageTarget = null;     // { stepId, url } the browser was last pointed at
-// stepId → { from, url }: the page a step was left on, kept while the step's
-// own page (`from`) is unchanged, so going back to a step does not reset it.
+// stepId → { from, url, custom }: the page a step or Browser tab was left on.
+// Browser tabs keep their navigated URL across app start/stop; QA steps keep
+// it while their own URL (`from`) is unchanged or while on a custom URL.
 const visited = new Map();
 
-function stepTarget(step) {
+function keptPage(step) {
   const kept = visited.get(step.id);
-  return kept && kept.from === step.url ? kept.url : step.url;
+  if (!kept) return null;
+  return step.browserTab || kept.custom || kept.from === step.url ? kept : null;
 }
 
-function keepPage(step, url) {
-  visited.set(step.id, { from: step.url, url });
+function stepTarget(step) {
+  return keptPage(step)?.url || step.url;
+}
+
+function keepPage(step, url, { custom } = {}) {
+  const prev = visited.get(step.id);
+  visited.set(step.id, {
+    from: step.url,
+    url,
+    custom: custom !== undefined ? Boolean(custom) : Boolean(prev?.custom),
+  });
   pageTarget = { stepId: step.id, url };
 }
 
@@ -1101,22 +1479,56 @@ function goToStepPage(step) {
   announce(`Back to step ${step.number}'s page.`);
 }
 
-// What the tester typed, as an address: a path (with or without its leading
-// slash) on this run's app, or a full address. A host typed without a scheme
-// takes the app's own scheme. Only the app's own pages, subdomains included,
-// open in QA; anything else opens in the normal browser.
-function typedAddress(text, appUrl) {
+function isLocalHost(hostname) {
+  const lower = String(hostname || '').toLowerCase();
+  return lower === 'localhost' || lower === '127.0.0.1' || lower === '[::1]' || lower === '::1'
+    || /\.(localhost|test|local)$/.test(lower);
+}
+
+function defaultScheme(hostname, appUrl) {
+  if (appUrl) {
+    try {
+      const app = new URL(appUrl);
+      const lower = hostname.toLowerCase();
+      if (lower === app.hostname.toLowerCase() || lower.endsWith('.' + app.hostname.toLowerCase())) {
+        return app.protocol;
+      }
+    } catch {}
+  }
+  return isLocalHost(hostname) ? 'http:' : 'https:';
+}
+
+// What the tester typed, as an http/https address: a full URL, a bare host
+// (local hosts default to http://, others to https://), or a relative path
+// against the running app (or current page for a leading slash).
+function typedAddress(text, appUrl, currentUrl = null) {
   const value = String(text || '').trim();
-  if (!value || !appUrl) return null;
+  if (!value) return null;
   let raw = value;
-  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) {
-    const scheme = /^https:/i.test(appUrl) ? 'https://' : 'http://';
-    raw = /^[\w-]+(\.[\w-]+)*:\d+(\/|$)|^[\w-]+(\.[\w-]+)+(\/|$)/.test(raw) ? scheme + raw : raw.startsWith('/') ? raw : '/' + raw;
+  let base = appUrl || null;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) {
+    // Explicit hierarchical scheme; validated below.
+  } else if (/^[a-z][a-z0-9+.-]*:(?!\d+(?:[/?#]|$))/i.test(raw)) {
+    // Non-web scheme such as javascript:, data:, mailto:.
+    return null;
+  } else {
+    const hostMatch = /^(\[::1\](?::\d+)?|localhost(?::\d+)?|[a-z0-9-]+(?:\.[a-z0-9-]+)*:\d+|[a-z0-9-]+(?:\.[a-z0-9-]+)+)(?:[/?#]|$)/i.exec(raw);
+    if (hostMatch) {
+      const hostPart = hostMatch[1].replace(/:\d+$/, '');
+      raw = `${defaultScheme(hostPart, appUrl)}//${raw}`;
+      base = null;
+    } else if (appUrl) {
+      raw = raw.startsWith('/') ? raw : '/' + raw;
+    } else if (raw.startsWith('/') && currentUrl) {
+      base = currentUrl;
+    } else {
+      return null;
+    }
   }
   let url;
-  try { url = new URL(raw, appUrl); } catch { return null; }
+  try { url = base ? new URL(raw, base) : new URL(raw); } catch { return null; }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
-  return { url: url.href, inApp: sameApp(url.href, appUrl) };
+  return { url: url.href, inApp: Boolean(appUrl && sameApp(url.href, appUrl)) };
 }
 
 // The plugins' page scripts reach the app before its first navigation, so
@@ -1142,15 +1554,34 @@ function pointBrowser(url) {
   if (!frame) {
     frame = document.createElement('iframe');
     frame.title = 'The app under test';
-    viewport.append(frame);
+    viewport.prepend(frame);
   }
-  frame.src = url;
+  const ask = ++reachAsk;
+  reachable(url).then(found => {
+    if (ask !== reachAsk) return;
+    frame.src = found;
+    showReachProblem(null);
+  }, failure => {
+    if (ask !== reachAsk) return;
+    frame.removeAttribute('src');
+    showReachProblem(failure.message);
+  });
+}
+
+// Only the latest page asked for lands in the frame.
+let reachAsk = 0;
+function showReachProblem(text) {
+  if ((state.errors.reach || null) === text) return;
+  if (text) state.errors.reach = text;
+  else delete state.errors.reach;
+  renderPane();
 }
 
 const otherView = document.createElement('section');
 otherView.className = 'qa-view qa-other-view';
 
 function pageEmptyState(step) {
+  if (keptPage(step)?.custom) return null;
   const app = state.data.app || {};
   if (app.state === 'none' && !app.canStart) {
     const setup = app.blocked?.fix?.setupProject || null;
@@ -1188,8 +1619,9 @@ function updatePageToolbar() {
   const { host, path } = toolbarAddress(step);
   pageView.querySelector('.qa-host').textContent = host;
   if (document.activeElement !== addressInput) addressInput.value = path;
+  addressInput.placeholder = host || path ? '' : 'Enter a web address';
   const empty = Boolean(pageEmptyState(step));
-  addressInput.disabled = empty || !step.url;
+  addressInput.disabled = false;
   pageView.querySelector('[data-act="back"]').disabled = !native || empty || !state.nativeState?.canGoBack;
   pageView.querySelector('[data-act="forward"]').disabled = !native || empty || !state.nativeState?.canGoForward;
   pageView.querySelector('[data-act="reload"]').disabled = empty;
@@ -1197,16 +1629,23 @@ function updatePageToolbar() {
   pageView.querySelector('[data-act="step-page"]').disabled = !away;
   const icon = rail.querySelector('.qa-step.now .qa-back');
   if (icon && tabs.active === tabs.qa) icon.hidden = !away;
-  pageView.querySelector('[data-act="step-page"]').hidden = tabs.active !== tabs.qa;
+  pageView.querySelector('[data-act="step-page"]').hidden = tabs.active !== tabs.qa || !away;
   const shot = pageView.querySelector('[data-act="screenshot"]');
-  shot.disabled = empty;
+  shot.disabled = empty || state.busy.has('capture');
+  const shotTitle = state.data?.findings ? 'Add screenshot to session notes' : 'Capture screenshot';
+  shot.title = shotTitle;
+  shot.setAttribute('aria-label', shotTitle);
   pageView.querySelector('[data-act="open-external"]').disabled = !shown;
   // Only the app's own browser has Web Inspector; a plain browser tab
   // already has its own developer tools.
   const devtools = pageView.querySelector('[data-act="devtools"]');
   devtools.hidden = !native;
   devtools.disabled = empty || !shown;
+  const testAs = pageView.querySelector('[data-act="test-as"]');
+  testAs.hidden = !state.data.access?.profiles?.length;
+  testAs.disabled = empty || !shown || access.busy() || !sameApp(shown, appAddress());
   updatePluginButtons(native && !empty && shown ? buttonsFor(qaPlugins, shown) : []);
+  inspector.sync({ available: !empty && Boolean(shown) && !pageView.hidden });
   pageView.querySelector('.qa-url').setAttribute('aria-busy', String(Boolean(native && state.nativeState?.loading)));
 }
 
@@ -1279,11 +1718,12 @@ function renderPageView(step) {
     closeFixTerminal();
   }
   pageEmpty.hidden = !empty;
-  viewport.hidden = Boolean(empty);
-  const shotError = state.errors['shot:' + step.id];
+  // An app this device can't reach leaves only the reason, not a blank frame.
+  viewport.hidden = Boolean(empty || state.errors.reach);
+  const pageError = state.errors['shot:' + step.id] || state.errors.reach;
   const errorBox = pageView.querySelector('.qa-page-error');
-  errorBox.hidden = !shotError;
-  errorBox.textContent = shotError || '';
+  errorBox.hidden = !pageError;
+  errorBox.textContent = pageError || '';
   if (!empty) {
     const target = stepTarget(step);
     if (!pageTarget || pageTarget.stepId !== step.id || pageTarget.url !== target) {
@@ -1303,11 +1743,13 @@ pageView.addEventListener('click', event => {
   const what = control.dataset.act;
   if (what === 'back' || what === 'forward') post({ action: what });
   else if (what === 'reload') {
+    const target = stepTarget(step);
     if (nativeBridge()) post({ action: 'reload' });
-    else if (frame && step.url) frame.src = stepTarget(step);
+    else if (frame && target) pointBrowser(target);
   } else if (what === 'step-page') goToStepPage(step);
   else if (what === 'screenshot') capturePage();
   else if (what === 'devtools') post({ action: 'devtools' });
+  else if (what === 'test-as') access.testAs(toolbarAddress(step).path);
   else if (what === 'plugin-button') pressPluginButton(control);
   else if (what === 'open-external') openExternal(shownPage(step));
   else if (what === 'start-app') act({ action: 'app', target: 'pr', do: 'start' }, 'app:pr');
@@ -1321,15 +1763,28 @@ pageView.addEventListener('toggle', event => {
   if (event.target.matches?.('.qa-fix-log')) fixLogOpen = event.target.open;
 }, true);
 
+function editableAddress(step) {
+  const shown = shownPage(step);
+  if (!shown) {
+    const { host, path } = toolbarAddress(step);
+    return host + path;
+  }
+  try {
+    const parsed = new URL(shown);
+    const appUrl = state.data?.app?.url || step.url || null;
+    if (parsed.protocol !== defaultScheme(parsed.hostname, appUrl)) return parsed.href;
+    return parsed.host + parsed.pathname + parsed.search + parsed.hash;
+  } catch {
+    return shown;
+  }
+}
+
 // The address bar: click to edit the whole address, host included; Enter goes
 // there, Esc puts back the current address.
 addressInput.addEventListener('focus', () => {
   addressInput.closest('.qa-url').classList.add('editing');
   const step = paneStep();
-  if (step) {
-    const { host, path } = toolbarAddress(step);
-    addressInput.value = host + path;
-  }
+  if (step) addressInput.value = editableAddress(step);
   addressInput.select();
 });
 addressInput.addEventListener('blur', () => {
@@ -1344,15 +1799,20 @@ addressInput.addEventListener('keydown', event => {
   } else if (event.key === 'Enter') {
     event.preventDefault();
     const step = paneStep();
-    const address = step?.url && typedAddress(addressInput.value, state.data?.app?.url || step.url);
-    if (!address) return announce('Type an address, or a path such as /settings.');
-    if (address.inApp) {
-      keepPage(step, address.url);
-      pointBrowser(address.url);
-    } else {
-      openExternal(address.url);
-      announce('Another site opens in your browser.');
+    if (!step) return;
+    const appUrl = state.data?.app?.url || (step.browserTab ? null : step.url) || null;
+    const address = typedAddress(addressInput.value, appUrl, shownPage(step));
+    if (!address) {
+      return announce(appUrl
+        ? 'Type a web address, or a path such as /settings.'
+        : 'Type a web address such as https://example.com or localhost:3000.');
     }
+    const custom = !address.inApp || Boolean(pageEmptyState(step));
+    delete state.errors.reach;
+    keepPage(step, address.url, { custom });
+    pointBrowser(address.url);
+    renderPane();
+    syncViewport();
     addressInput.blur();
   }
 });
@@ -1535,6 +1995,12 @@ otherView.addEventListener('click', event => {
 const tabs = createToolTabs({
   pane, runId, data: () => state.data, updateCutouts: () => greg?.syncCutouts(),
   onSelect(tab, previous) {
+    if (state.data?.reproduction) {
+      previous.pause?.();
+      tabs.place(null);
+      return;
+    }
+    inspector.leaveTab();
     previous.browser = { frame, pageTarget, nativeState: state.nativeState, pluginOpen: state.pluginOpen };
     if (frame) frame.hidden = true;
     frame = tab.browser?.frame || null;
@@ -1546,6 +2012,7 @@ const tabs = createToolTabs({
     if (tab === tabs.qa || tab.kind === 'Browser') post({ action: 'select-browser-tab', tabId: tab.id });
     lastViewport = null;
     render();
+    if (!pageView.hidden) inspector.enterTab();
   },
   onClose(tab) {
     if (tab.kind !== 'Browser') return;
@@ -1604,12 +2071,31 @@ function paneStep() {
   const tab = tabs.active;
   if (tab === tabs.qa) return currentStep();
   if (tab.kind !== 'Browser') return null;
-  return { id: tab.id, kind: 'page', url: state.data?.app?.url || steps().find(row => row.url)?.url };
+  return { id: tab.id, kind: 'page', browserTab: true, url: state.data?.app?.url || steps().find(row => row.url)?.url };
 }
 
 // One API client serves every API step, so what the tester changed on a step
 // stays while they look at another tab.
 let apiStep = null;
+
+const TOOL_KINDS = ['Browser', 'Terminal', 'MCP', 'API'];
+pane.addEventListener('click', event => {
+  const kind = event.target.closest?.('[data-open-tool]')?.dataset.openTool;
+  if (kind) tabs.open(kind);
+});
+
+// A fresh session opens the tool it was started with, once: reopening the
+// window later leaves the tabs to the tester.
+function openFreshTool() {
+  const kind = { browser: 'Browser', terminal: 'Terminal', mcp: 'MCP', api: 'API' }[state.data?.run?.fresh?.tool];
+  const key = 'orc-qa-fresh-opened:' + runId;
+  if (!kind || steps().length) return;
+  try {
+    if (sessionStorage.getItem(key)) return;
+    sessionStorage.setItem(key, '1');
+  } catch { /* opens each time this window loads */ }
+  tabs.open(kind, { focus: false });
+}
 
 function renderPane() {
   const step = state.data && !state.missing ? paneStep() : null;
@@ -1623,9 +2109,12 @@ function renderPane() {
   if (!step) {
     pageView.hidden = true;
     otherView.hidden = false;
+    const noSteps = state.data && !state.data.writing && !steps().length;
     otherView.innerHTML = state.missing
       ? '<div class="qa-pane-empty"><p>This run is not on this computer.</p></div>'
-      : `<div class="qa-pane-empty"><p>${state.data?.writing ? 'Writing your QA steps…' : state.data ? 'Pick a step to start.' : ''}</p></div>`;
+      : noSteps
+        ? `<div class="qa-pane-empty"><p class="qa-empty-text">Open a tab to start testing.</p><div class="qa-empty-tools">${TOOL_KINDS.map(kind => `<button type="button" class="qa-btn" data-open-tool="${kind}">${kind}</button>`).join('')}</div></div>`
+        : `<div class="qa-pane-empty"><p>${state.data?.writing ? 'Writing your QA steps…' : state.data ? 'Pick a step to start.' : ''}</p></div>`;
     if (state.data && !state.missing) {
       const toolbar = document.createElement('div');
       toolbar.className = 'qa-toolbar';
@@ -1668,7 +2157,7 @@ let lastViewport = null;
 function syncViewport() {
   if (!nativeBridge()) return;
   const step = paneStep();
-  const visible = Boolean(step && step.kind === 'page' && !pageView.hidden && !viewport.hidden && !root.querySelector('.qa-setup-dialog[open]') && !document.querySelector('dialog.text-stage[open]') && document.visibilityState === 'visible');
+  const visible = Boolean(step && step.kind === 'page' && !pageView.hidden && !viewport.hidden && !root.querySelector('.qa-setup-dialog[open], .qa-test-as[open]') && !document.querySelector('dialog.text-stage[open], dialog.qa-pick[open]') && document.visibilityState === 'visible');
   let message = { action: 'viewport', visible: false };
   if (visible) {
     const rect = viewport.getBoundingClientRect();
@@ -1699,7 +2188,7 @@ function gregWhere() {
   const ready = Boolean(state.data) && !state.missing;
   const step = ready ? currentStep() : null;
   const visible = ready ? paneStep() : null;
-  const onPage = visible?.kind === 'page' && visible.url && !pageEmptyState(visible);
+  const onPage = visible?.kind === 'page' && Boolean(shownPage(visible)) && !pageEmptyState(visible);
   return {
     ready, review: isReview(), pr: state.data?.run?.pr || null, steps: steps().length, step,
     page: onPage ? shownPage(visible) : null,
@@ -1715,19 +2204,40 @@ const onQaWindowRender = fn => {
   return () => qaWindowRenderHooks.delete(fn);
 };
 
+let renderReproduction, director;
 function render() {
   root.dataset.state = state.missing ? 'missing' : state.data ? 'ready' : 'loading';
   // Orc.app names the window after the page's title.
   const run = state.data?.run;
   document.title = run ? `QA · ${run.pr ? `${run.pr.repo}#${run.pr.number}` : run.title || run.id}` : 'QA · Orc';
+  if (state.data?.reproduction) {
+    renderReproduction ??= reproductionView({
+      rail, pane, act, announce, esc: escapeHtml, markdown: inlineMarkdown, tag: QA_TAG, tabs, qaPost,
+    });
+    renderReproduction(state.data.reproduction, state.errors.reproduction || state.loadError);
+    return;
+  }
+  // Auto-QA polls and updates the same rail. Start it only for a regular checklist.
+  if (runId && state.data) {
+    director ??= autoQa({
+      runId, rail, tabs, getData: () => state.data, getStep: currentStep, reload: load, announce, redraw: render,
+      selectStep: (id, { manual } = {}) => setCurrent(id, { keepTab: !manual }),
+    });
+  }
   // A focused control inside the rail is put back after the redraw.
   const focused = document.activeElement;
   const focusKey = focused && rail.contains(focused) && !state.editing?.node.contains(focused)
-    ? [focused.closest('[data-step]')?.dataset.step, focused.dataset.act] : null;
+    ? [focused.closest('[data-step]')?.dataset.step, focused.dataset.act, focused.closest('[data-access-id]')?.dataset.accessId] : null;
+  // With no steps there is no QA step tab: the tester works in tool tabs.
+  tabs.hideQa(Boolean(state.data) && !state.data.writing && !steps().length);
   renderRail();
+  switcher.place();
+  director?.renderIntegration();
   renderPane();
+  if (pageView.hidden) inspector.sync({ available: false });
+  if (state.data && !state.missing) openFreshTool();
   // Mounted after the pane's own views, so he comes after them in tab order.
-  if (runId) {
+  if (runId && state.data) {
     greg ??= mountGreg({
       runId, root, pane, where: gregWhere, native: () => Boolean(nativeBridge()), post, announce, escapeHtml, inlineMarkdown,
       perform: gregPerform, stepsChanged: load,
@@ -1737,7 +2247,7 @@ function render() {
   if (state.editing?.node.contains(focused) && rail.contains(focused) && document.activeElement !== focused) {
     focused.focus({ preventScroll: true });
   } else if (focusKey && !rail.contains(focused)) {
-    const selector = (focusKey[0] ? `[data-step="${CSS.escape(focusKey[0])}"] ` : '') + (focusKey[1] ? `[data-act="${focusKey[1]}"]` : '');
+    const selector = (focusKey[2] ? `[data-access-id="${CSS.escape(focusKey[2])}"] ` : '') + (focusKey[0] ? `[data-step="${CSS.escape(focusKey[0])}"] ` : '') + (focusKey[1] ? `[data-act="${focusKey[1]}"]` : '');
     if (selector.trim()) rail.querySelector(selector)?.focus({ preventScroll: true });
   }
   syncViewport();
@@ -1747,6 +2257,15 @@ function render() {
 }
 
 installTextStageLinks(document, { onOpen: syncViewport, onClose: syncViewport });
+
+const switcher = createQaSwitcher({
+  root, pane, runId, escapeHtml, post, openRun, native: () => Boolean(nativeBridge()),
+  onLayout: () => { syncViewport(); greg?.syncCutouts(); },
+});
+switcher.current(() => (state.data ? {
+  title: state.data.run?.title, project: state.data.run?.project, url: state.data.app?.url || null,
+  steps: steps().length || null, fresh: isFresh(),
+} : null));
 
 if (runId) {
   for (const plugin of qaWindowPlugins()) {

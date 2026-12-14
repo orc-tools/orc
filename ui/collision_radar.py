@@ -421,7 +421,7 @@ def trial_merge(
             cached = _TRIAL_MERGE_CACHE.get(cache_key)
             if cached is not None:
                 _TRIAL_MERGE_CACHE.move_to_end(cache_key)
-                return dict(cached)
+                return {**cached, "targetBranch": branch}
 
     resolved_source = ref_sha(real_repo, source_head)
     if not resolved_source:
@@ -432,7 +432,7 @@ def trial_merge(
             cached = _TRIAL_MERGE_CACHE.get(cache_key)
             if cached is not None:
                 _TRIAL_MERGE_CACHE.move_to_end(cache_key)
-                return dict(cached)
+                return {**cached, "targetBranch": branch}
 
     if is_ancestor(real_repo, resolved_source, target_head):
         verdict = {

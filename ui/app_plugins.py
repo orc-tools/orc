@@ -32,7 +32,7 @@ GITHUB_REPOSITORY = re.compile(r'[a-z0-9-]+/[a-z0-9_.-]+\Z')
 # worktreeServers is still accepted so a package an older Orc installed keeps
 # loading, but core runs its own dev servers and never loads one from a package.
 KINDS = {'theme', 'frontend', 'backend', 'commands', 'railsHelpers', 'skills', 'externalService', 'harness', 'worktreeServers', 'sendOffs', 'repositoryRules',
-         'verificationGuides', 'qaGregGuides', 'qaBrowser', 'qaWindow', 'qaSetupFixes', 'pullRequestReviewer', 'terminal'}
+         'githubDeploymentWorkflows', 'buildGuides', 'verificationGuides', 'qaGregGuides', 'qaReproduction', 'qaAccess', 'qaBrowser', 'qaWindow', 'qaSetupFixes', 'pullRequestReviewer', 'terminal', 'turnPolicy'}
 # A QA browser host pattern: host labels, where `*` stands for one or more
 # characters of a single label (ui/js/qa-plugins.js matches them).
 QA_HOST = re.compile(r'(?:[a-z0-9*](?:[a-z0-9*-]{0,61}[a-z0-9*])?\.)+[a-z0-9*](?:[a-z0-9*-]{0,61}[a-z0-9*])?\Z')
@@ -80,6 +80,7 @@ REMOVED_PACKAGES = {
     **RETIRED_THEMES,
     'mcp': 'MCP server',
     'memory-bank': 'Memory bank',
+    'radio': 'Radio',
     # Part of core now: a pinned or linked copy would offer a second set of
     # presets and its orc-routes would shadow core's bin/orc-routes.
     'orchestrate': 'Orchestrate',
@@ -98,6 +99,7 @@ REMOVED_PACKAGES = {
     # Built into core (ui/files_browser_api.py, ui/file_actions.py, ui/js/files-panel.js, Settings -> General):
     # a pinned or linked copy would duplicate file-action settings under Plugins.
     'files-browser': 'Files browser',
+    'qa-director': 'QA Director',
 }
 AUTO_MERGE_OPT_OUT_PENDING = 'autoMergeOptOutPending'
 # Optional packages an older Orc switched on only for being new to the
@@ -455,6 +457,24 @@ def catalog_policy(root=ROOT):
         return module
 
 
+def _validate_deployment_workflows(workflows):
+    if not isinstance(workflows, dict):
+        raise PluginError('Deployment workflows must map GitHub repositories to triggers')
+    for slug, triggers in workflows.items():
+        if not GITHUB_REPOSITORY.fullmatch(slug) or not isinstance(triggers, dict) or not triggers:
+            raise PluginError('Invalid repository or triggers for deployment workflows')
+        for trigger, rule in triggers.items():
+            required = {'workflow', 'environment', 'deployJob'}
+            if (trigger not in {'defaultBranch', 'otherBranch', 'dispatch'} or not isinstance(rule, dict)
+                    or not required <= rule.keys() <= required | {'supersededStep', 'skippedJob'}):
+                raise PluginError('Invalid deployment workflow trigger or fields')
+            if any(not isinstance(v, str) or not v.strip() or not v.isprintable() or len(v) > 256
+                   for v in rule.values()):
+                raise PluginError('Deployment workflow fields must be short, printable strings')
+            if not re.fullmatch(r'[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\.ya?ml', rule['workflow']):
+                raise PluginError('Deployment workflow must be a YAML filename')
+
+
 def manifest(root):
     root = Path(root)
     try:
@@ -521,11 +541,13 @@ def manifest(root):
     contributions = value.get('contributes', {})
     if not isinstance(contributions, dict) or contributions.keys() - KINDS:
         raise PluginError('Unknown contribution kind')
-    for key in ('frontend', 'backend', 'qaWindow', 'railsHelpers', 'worktreeServers', 'sendOffs', 'terminal'):
+    for key in ('frontend', 'backend', 'qaWindow', 'railsHelpers', 'worktreeServers', 'sendOffs', 'terminal', 'turnPolicy'):
         if key in contributions:
             path = package_file(root, contributions[key], _resolved_root=resolved_root)
             if key == 'qaWindow' and path.suffix != '.js':
                 raise PluginError('qaWindow entrypoint must be a .js file')
+            if key == 'turnPolicy' and path.suffix != '.py':
+                raise PluginError('turnPolicy entrypoint must be a .py file')
     commands = contributions.get('commands', {})
     if not isinstance(commands, dict):
         raise PluginError('Commands must map names to package paths')
@@ -541,16 +563,22 @@ def manifest(root):
         if not IDENTIFIER.fullmatch(owner):
             raise PluginError('Invalid GitHub owner for repository rules: ' + owner)
         package_file(root, target, _resolved_root=resolved_root)
-    # Guides by repository: how to verify a change, and how Greg, the QA
-    # window's chat, sets up test data for one.
-    for key, label in (('verificationGuides', 'verification guide'), ('qaGregGuides', 'QA setup guide')):
+    for key, label in (('buildGuides', 'build guide'), ('verificationGuides', 'verification guide'),
+                       ('qaGregGuides', 'QA setup guide'), ('qaReproduction', 'QA reproduction provider'),
+                       ('qaAccess', 'QA access module')):
         guides = contributions.get(key, {})
         if not isinstance(guides, dict):
             raise PluginError('%ss must map GitHub owner/repo names to package paths' % label.capitalize())
         for slug, target in guides.items():
             if not isinstance(slug, str) or not GITHUB_REPOSITORY.fullmatch(slug):
                 raise PluginError('Invalid GitHub owner/repo for a %s: %s' % (label, slug))
-            package_file(root, target, _resolved_root=resolved_root)
+            entry = package_file(root, target, _resolved_root=resolved_root)
+            if key == 'qaReproduction' and not target.endswith('.py'):
+                raise PluginError('A QA reproduction provider must be a Python module')
+            if key == 'qaAccess' and entry.suffix != '.mjs':
+                raise PluginError('QA access modules must be .mjs files')
+    if 'githubDeploymentWorkflows' in contributions:
+        _validate_deployment_workflows(contributions['githubDeploymentWorkflows'])
     if 'pullRequestReviewer' in contributions:
         _validate_pull_request_reviewer(contributions['pullRequestReviewer'])
     skills = contributions.get('skills', [])
@@ -734,6 +762,8 @@ def zip_adds(data):
         rows.append({'text': "Code that runs in Orc's window", 'code': []})
     if contributes.get('backend'):
         rows.append({'text': 'A background service on this Mac', 'code': []})
+    if contributes.get('turnPolicy'):
+        rows.append({'text': 'Instructions for agents when a turn starts', 'code': []})
     if contributes.get('externalService'):
         rows.append({'text': 'A service that keeps running outside Orc', 'code': []})
     harness = contributes.get('harness')
@@ -751,10 +781,16 @@ def zip_adds(data):
         rows.append({'text': "Runs Orc's terminals in place of herdr", 'code': []})
     if contributes.get('repositoryRules'):
         rows.append({'text': 'Review rules for repositories owned by:', 'code': sorted(contributes['repositoryRules'])})
+    if contributes.get('buildGuides'):
+        rows.append({'text': 'Build advice for:', 'code': sorted(contributes['buildGuides'])})
     if contributes.get('verificationGuides'):
         rows.append({'text': 'Verification guides for:', 'code': sorted(contributes['verificationGuides'])})
     if contributes.get('qaGregGuides'):
         rows.append({'text': 'QA setup guides for Greg in:', 'code': sorted(contributes['qaGregGuides'])})
+    if contributes.get('qaReproduction'):
+        rows.append({'text': 'Prepares disposable reproductions for:', 'code': sorted(contributes['qaReproduction'])})
+    if contributes.get('qaAccess'):
+        rows.append({'text': 'Automatic local access checks and test sign-in for:', 'code': sorted(contributes['qaAccess'])})
     if contributes.get('qaBrowser'):
         rows.append({'text': 'Browser settings for QA runs', 'code': []})
     if contributes.get('qaWindow'):
@@ -763,6 +799,8 @@ def zip_adds(data):
         rows.append({'text': 'Fixes for app setup failures in QA:', 'code': [fix['id'] for fix in contributes['qaSetupFixes']]})
     if contributes.get('pullRequestReviewer'):
         rows.append({'text': 'Pull request reviews from:', 'code': [contributes['pullRequestReviewer']['repository']]})
+    if contributes.get('githubDeploymentWorkflows'):
+        rows.append({'text': 'Track deployment workflows for:', 'code': sorted(contributes['githubDeploymentWorkflows'])})
     if contributes.get('sendOffs'):
         rows.append({'text': 'Send-off scenes', 'code': []})
     return rows
@@ -1019,6 +1057,12 @@ class Registry:
             return None
         required = bool(bundled and bundled[1].get('required'))
         root = self._root(record, catalog=catalog) if record else bundled[0]
+        if (record and not bundled
+                and not root.exists() and not record.get('linked') and not record.get('gitSource')
+                and (identifier in state.get('catalogSeen', ()) or identifier in state.get('upgradeAdopted', ()))
+                and identifier not in self._retired_bundled(state, catalog)):
+            # Keep the choice for a package this edition omits without retiring.
+            return None
         error = None
         try:
             data = self._manifest(root)
@@ -1140,6 +1184,11 @@ class Registry:
                 providers.append((root, data['contributes'][kind]))
         return providers
 
+    def deployment_workflows(self, slug):
+        claims = [(self._manifest(root)['id'], rules[slug.lower()])
+                  for root, rules in self.contributions('githubDeploymentWorkflows') if slug.lower() in rules]
+        return claims[0] if len(claims) == 1 else (None, {})
+
     def repository_rules(self, repo):
         slug = github_origin(repo)
         if slug is None:
@@ -1148,14 +1197,24 @@ class Registry:
         return [package_file(root, rules[owner])
                 for root, rules in self.contributions('repositoryRules') if owner in rules]
 
+    def _repository_entries(self, kind, repo):
+        rows = [row for row in self.list()['plugins'] if row['enabled'] and not row['error']
+                and row.get('contributes', {}).get(kind)]
+        slug = github_origin(repo) if rows and repo else None
+        for row in rows:
+            entries = row['contributes'][kind]
+            if slug in entries:
+                yield row, package_file(Path(row['root']), entries[slug])
+
     def _repository_guides(self, kind, repo):
-        slug = github_origin(repo)
-        if slug is None:
-            return []
-        return [{'plugin': row['name'], 'path': package_file(Path(row['root']), row['contributes'][kind][slug])}
-                for row in self.list()['plugins']
-                if row['enabled'] and not row['error']
-                and slug in row.get('contributes', {}).get(kind, {})]
+        return [{'plugin': row['name'], 'path': path} for row, path in self._repository_entries(kind, repo)]
+
+    def qa_access(self, repo):
+        return [{'id': row['id'], 'name': row['name'], 'digest': row['digest'], 'path': str(path)}
+                for row, path in self._repository_entries('qaAccess', repo)]
+
+    def build_guides(self, repo):
+        return self._repository_guides('buildGuides', repo)
 
     def verification_guides(self, repo):
         """The enabled packages' guides to verifying changes in this checkout,
@@ -1175,6 +1234,18 @@ class Registry:
         None while no enabled package provides one."""
         providers = self.contributions('pullRequestReviewer')
         return dict(providers[0][1]) if providers else None
+
+    def qa_reproduction(self, repo):
+        """A project can have just one enabled provider. Never import from its checkout."""
+        slug = github_origin(repo)
+        providers = [(root, mapping[slug]) for root, mapping in self.contributions('qaReproduction')
+                     if slug in mapping]
+        if len(providers) != 1:
+            return None
+        root, entry = providers[0]
+        package_file(root, entry)
+        prefix = 'orc_reproduce_' + hashlib.sha256(entry.encode()).hexdigest()[:16] + '_'
+        return cached_module(prefix, root, entry)
 
     def qa_setup_fixes(self):
         """Every enabled package's known setup failures, in package order, as
@@ -1211,6 +1282,11 @@ class Registry:
     def browser_state(self):
         state = self.list()
         for row in state['plugins']:
+            # Only release-owned catalog policy can supply UI before activation.
+            row.pop('catalogIntro', None)
+            row.pop('catalogShortcuts', None)
+            if not row['error'] and self._policy and hasattr(self._policy, 'catalog_ui'):
+                row.update(self._policy.catalog_ui(self, row))
             row.pop('root')
             row['base'] = '/app-plugin-assets/' + row['id'] + '/' + row['digest'] + '/'
         # The required theme paints first, then the packages that are part
@@ -1228,13 +1304,19 @@ class Registry:
         if len(parts) != 3:
             raise PluginError('Invalid plugin asset')
         identifier, revision, name = parts
-        if Path(name).suffix not in ('.js', '.css', '.svg', '.png', '.ico', '.mp3', '.wav', '.webp'):
+        if Path(name).suffix not in ('.js', '.css', '.svg', '.png', '.ico', '.mp3', '.wav', '.webp', '.jpg'):
             raise PluginError('Not a browser asset')
         # Only this package's row: listing every package walks every tree,
         # and a theme gallery asks for dozens of files at once.
         state = self._state_readonly()
         rows = (self._row(identifier, state, self.catalog()),
                 self._retired_row(identifier, state))
+        current = rows[0]
+        if (current and current['digest'] == revision and not current['error']
+                and self._policy and hasattr(self._policy, 'catalog_ui_asset')):
+            asset = self._policy.catalog_ui_asset(self, current, name)
+            if asset:
+                return asset
         row = next((item for item in rows if item and item['digest'] == revision
                     and not item['error']
                     and (item['enabled'] or self._hub_icon(item, name) or self._theme_preview(item, name))), None)
@@ -1691,18 +1773,23 @@ class Registry:
         # revisions survive removal rather than invalidating those requests.
         return self.list()
 
+    def _public_themes(self, catalog):
+        return {identifier for identifier, (source, data) in catalog.items()
+                if source.parent == self.root / 'app-plugins' and data.get('contributes', {}).get('theme')}
+
     def _pending_adoptions(self, state, catalog):
         excluded = (self._policy.exclude_from_adoptions
                     if self._policy and hasattr(self._policy, 'exclude_from_adoptions') else lambda _r, _d: False)
         tools = {identifier: data for identifier, (_, data) in catalog.items()
                  if 'theme' not in data.get('contributes', {}) and not excluded(self, data)}
-        # Being new to the catalog turns nothing on: an optional package
-        # starts off until someone switches it on in Settings. Only one that
-        # takes over behaviour core used to have (adoptOnUpgrade), or that
-        # this machine was already using (adoptOnUpgradeIf), comes on once.
+        # Tools opt in to adoption. Themes use catalog history so a removal
+        # sticks even when there is no installed record left to migrate.
         upgrade = {identifier for identifier, data in tools.items()
                    if data.get('adoptOnUpgrade') or self._adopt_marker(data)}
-        return sorted(upgrade - set(state.get('upgradeAdopted', [])))
+        seen = set(state.get('catalogSeen', catalog))
+        seen.update(new for old, new in RENAMED_BUNDLED.items() if old in seen)
+        themes = self._public_themes(catalog) - seen
+        return sorted(themes | (upgrade - set(state.get('upgradeAdopted', []))))
 
     @staticmethod
     def _unasked_adoptions(state, catalog):
@@ -1742,7 +1829,7 @@ class Registry:
                            if need in catalog and need not in choices)
         return choices
 
-    def setup(self, choices, expected_revision=None):
+    def setup(self, choices, expected_revision=None, *, include_themes=False):
         catalog = self.catalog()
         if not isinstance(choices, list) or any(not isinstance(item, str) or item not in catalog for item in choices):
             raise PluginError('Setup accepts bundled plugin ids only')
@@ -1750,11 +1837,12 @@ class Registry:
             choices = self._policy.filter_setup_choices(self, choices, catalog)
         adoptable = sorted(identifier for identifier, (_, data) in catalog.items()
                            if data.get('adoptOnUpgrade') or 'adoptOnUpgradeIf' in data)
-        choices = self._bundled_requirements(choices, catalog)
         with self._lock(expected_revision) as before:
+            if include_themes and not before.get('setupComplete'):
+                choices = [*choices, *sorted(self._public_themes(catalog) - set(choices))]
+            choices = self._bundled_requirements(choices, catalog)
             if before.get('setupComplete'):
-                # An explicit rerun keeps earlier choices, and it also answers
-                # any adoption still pending: only the packages it names.
+                # An explicit rerun selects tools by name but still picks up new themes.
                 pending = self._pending_adoptions(before, catalog)
                 unseen = catalog.keys() - set(before.get('catalogSeen', catalog))
                 selected = [identifier for identifier in choices if identifier in pending or identifier in unseen]
@@ -1762,6 +1850,8 @@ class Registry:
                     return self.list()
                 after = json.loads(json.dumps(before))
                 for identifier in pending:
+                    if identifier not in selected and catalog[identifier][1].get('contributes', {}).get('theme'):
+                        selected.append(identifier)
                     if identifier not in after.setdefault('upgradeAdopted', []):
                         after['upgradeAdopted'].append(identifier)
                 for identifier in self._bundled_requirements(selected, catalog):
@@ -1783,11 +1873,10 @@ class Registry:
         return self.list()
 
     def setup_defaults(self, expected_revision=None):
-        """Complete first-time setup with required packages and any optional
-        bundled packages marked ``onByDefault``."""
+        """Enable public themes alongside required and default packages."""
         choices = [identifier for identifier, (_, data) in self.catalog().items()
                    if data.get('onByDefault')]
-        return self.setup(choices, expected_revision)
+        return self.setup(choices, expected_revision, include_themes=True)
 
     def _add_bundled(self, state, identifier):
         source, data = self.catalog()[identifier]
@@ -2324,6 +2413,9 @@ class Runtime:
             key = self.registry.state_key()
             state = self.registry.list()
             desired = {row['id']: row for row in state['plugins'] if row['enabled'] and not row['error']}
+            for identifier, (revision, _) in list(self.errors.items()):
+                if identifier not in desired or desired[identifier]['digest'] != revision:
+                    del self.errors[identifier]
             for identifier, (revision, service) in list(self.active.items()):
                 if (identifier in self.stopping and identifier in desired and desired[identifier]['digest'] == revision
                         and getattr(service, 'resume', lambda: False)()):
@@ -2333,7 +2425,9 @@ class Runtime:
                         self.stopping[identifier] = next((row for row in state['plugins'] if row['id'] == identifier),
                             {'id': identifier, 'name': identifier, 'description': '', 'enabled': False, 'installed': False,
                              'contributes': {}, 'digest': revision, 'required': False, 'bundled': False, 'error': None})
-                    if not self.inflight.get(identifier) and service.deactivate():
+                    # A backend with nothing to stop may leave deactivate() out.
+                    stop = getattr(service, 'deactivate', None)
+                    if not self.inflight.get(identifier) and (stop is None or stop()):
                         del self.active[identifier]
                         del self.stopping[identifier]
             for identifier, row in desired.items():
@@ -2357,14 +2451,14 @@ class Runtime:
                     self.active[identifier] = (row['digest'], service)
                     self.errors.pop(identifier, None)
                 except Exception as error:
-                    self.errors[identifier] = str(error)
+                    self.errors[identifier] = (row['digest'], str(error))
             for identifier, row in self.stopping.items():
                 if not any(item['id'] == identifier for item in state['plugins']):
                     state['plugins'].append({**row, 'installed': False, 'enabled': False})
             for row in state['plugins']:
                 row['active'] = row['id'] in self.active
                 if row['id'] in self.errors:
-                    row.update(state='error', error=self.errors[row['id']])
+                    row.update(state='error', error=self.errors[row['id']][1])
                 elif row['id'] in self.stopping:
                     service = self.active[row['id']][1]
                     row.update(state='stopping', message=getattr(service, 'message',

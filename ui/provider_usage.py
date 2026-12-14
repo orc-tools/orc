@@ -316,7 +316,7 @@ def _read_agy(command, env, cwd):
                 else:
                     stderr += chunk
             if b'Authentication required' in stderr or b'not logged into Antigravity' in stderr:
-                raise SignInError('Usage is unavailable. Run agy in a terminal to sign in.')
+                raise SignInError(AGY_SIGN_IN)
         if not stdout.strip():
             raise ProbeError('The CLI exited before returning usage. Check your sign-in.')
         try:
@@ -328,7 +328,7 @@ def _read_agy(command, env, cwd):
         if message.get('status') != 'SUCCESS':
             error_text = str(message.get('error') or '')
             if 'not logged in' in error_text.lower() or 'authentication' in error_text.lower():
-                raise SignInError('Usage is unavailable. Run agy in a terminal to sign in.')
+                raise SignInError(AGY_SIGN_IN)
             raise ProbeError('Usage is unavailable. Check your agy sign-in and try again.')
         command_reply = message.get('command')
         data = command_reply.get('data') if isinstance(command_reply, dict) and command_reply.get('name') == 'usage' else None
@@ -342,6 +342,8 @@ def _read_agy(command, env, cwd):
         process.stderr.close()
 
 
+# Orc runs agy's Google sign-in from the Gemini card, never a terminal.
+AGY_SIGN_IN = 'Sign in to Gemini in Settings → Account to see your allowance.'
 _INSTALL_NAMES = {'claude': 'Claude Code', 'codex': 'Codex', 'agy': 'Antigravity CLI (agy)'}
 
 
@@ -354,7 +356,7 @@ def _probe(provider, account=None, **reset_options):
     if provider == 'agy':
         home = Path(env.get('HOME') or Path.home())
         if not (home / '.gemini').is_dir():
-            raise SignInError('Run agy in a terminal to sign in and see your allowance.')
+            raise SignInError(AGY_SIGN_IN)
         with tempfile.TemporaryDirectory(prefix='orc-usage-') as cwd:
             # Signed-out agy attempts to open a Google OAuth tab via BROWSER / open / xdg-open
             # and wait 60s for a callback; blocking browser launch keeps polling silent.

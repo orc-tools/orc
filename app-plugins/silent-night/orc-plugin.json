@@ -1,0 +1,23 @@
+{
+  "apiVersion": 3,
+  "id": "silent-night",
+  "name": "Silent Night",
+  "version": "1.0.0",
+  "description": "Frost on the glass and a single Christmas tree lit at the edge of the woods.",
+  "icon": "icon.png",
+  "contributes": {
+    "frontend": "frontend.js",
+    "theme": {
+      "id": "silent-night",
+      "label": "Silent Night",
+      "description": "Winter light, silver frost and a candlelit fir.",
+      "css": "theme.css",
+      "icon": "dock-icon.png",
+      "favicon": "icon.png",
+      "gary": "gary.png",
+      "sheila": "sheila.png",
+      "scene": "scene.bundle.js"
+    }
+  },
+  "build": { "scene": "scene.js" }
+}

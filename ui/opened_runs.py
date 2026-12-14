@@ -32,16 +32,15 @@ def opened_by(meta):
     return opener if run_relationships.valid_run_id(opener) else None
 
 
-def builds_of(plan_id, rows):
-    """Run ids Start work launched from a plan, in launch order."""
-    found = []
+def builds_by_plan(rows):
+    """Index Start work launches once, preserving each plan's build order."""
+    builds = {}
     for row in rows or ():
-        if (isinstance(row, dict) and row.get("sourceRunId") == plan_id
+        if (isinstance(row, dict) and isinstance(row.get("sourceRunId"), str)
                 and row.get("mode") != "orc-plan-session" and row.get("state") == "launched"
-                and run_relationships.valid_run_id(row.get("childRunId"))
-                and row["childRunId"] not in found):
-            found.append(row["childRunId"])
-    return found
+                and run_relationships.valid_run_id(row.get("childRunId"))):
+            builds.setdefault(row["sourceRunId"], {})[row["childRunId"]] = None
+    return builds
 
 
 def _build_state(run_id, meta):
@@ -60,15 +59,15 @@ def kind_of(meta):
     return "build"
 
 
-def progress(run_id, meta, rows, meta_of):
+def progress(run_id, meta, launches, meta_of):
     """Where one opened run has got to. `stage` is one of planning,
     plan-ready, building, at-ship, shipped, reviewing, reviewed, answered or
     cancelled. A plan lists the builds its Start work launched."""
     kind = kind_of(meta)
     builds = []
     if kind == "plan":
-        for build_id in builds_of(run_id, rows):
-            build = meta_of(build_id)
+        for build_id in launches.get(run_id, ()):
+            build = meta_of(build_id) or {}
             if isinstance(build, dict) and build.get("status") != "cancelled":
                 builds.append(_build_state(build_id, build))
     status = meta.get("status")
@@ -146,9 +145,15 @@ def _locked(config_dir):
         yield
 
 
+def sent_by_run(config_dir):
+    """One read for a notification sweep. Writers always reload under the lock."""
+    return {run_id: {key for key in keys if isinstance(key, str)}
+            for run_id, keys in _load(config_dir).items()
+            if isinstance(keys, list)}
+
+
 def sent(config_dir, run_id):
-    keys = _load(config_dir).get(run_id)
-    return set(keys) if isinstance(keys, list) else set()
+    return sent_by_run(config_dir).get(run_id, set())
 
 
 def mark_sent(config_dir, run_id, keys):

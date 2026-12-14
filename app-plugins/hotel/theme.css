@@ -281,6 +281,14 @@
   background: var(--hotel-floor-glow-b) 0 0 / 384px 192px repeat;
   animation: hotel-floor-b 20s steps(1) infinite;
 }
+/* A phone hides the sidebar, so the floor would only show as a strip behind
+   the status bar over project home. The home's night sky runs up there
+   instead. */
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
+  :root[data-hotel] body:has(#new-view:not([hidden])) { background: var(--bg); }
+  :root[data-hotel] body:has(#new-view:not([hidden]))::before,
+  :root[data-hotel] body:has(#new-view:not([hidden]))::after { display: none; }
+}
 :root[data-hotel] {
   --sidebar-bg: transparent;
   --sidebar-border-width: 2px;
@@ -352,7 +360,7 @@
   background: linear-gradient(180deg, var(--hotel-bar-a) 0 50%, var(--hotel-bar-b) 50%);
   box-shadow: inset 0 2px 0 rgb(255 255 255 / .22), var(--hotel-shadow);
 }
-:root[data-hotel] #sidebar-head :is(small, #sidebar-close, #sidebar-collapse) { color: #ffffff; }
+:root[data-hotel] #sidebar-head :is(small, #sidebar-close, #sidebar-collapse, [data-part="qa-browser-button"], [data-part="focus-mode-exit"]) { color: #ffffff; }
 :root[data-hotel] #sidebar-head :is(#focus-indicator, .link-switch) { background: var(--hotel-card); color: var(--heading); }
 :root[data-hotel] #sidebar-head :is(.logo-word, .logo-slash) {
   font: 400 16px/1 var(--hotel-pixel); letter-spacing: 0;

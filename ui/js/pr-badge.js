@@ -31,8 +31,22 @@ export function resolvePrUrls(meta, { observed = true } = {}) {
 // icon convention (viewBox 0 0 256 256, fill=currentColor).
 export const GITHUB_MARK_SVG = '<svg class="pr-tag-icon" viewBox="0 0 256 256" width="1em" height="1em" fill="currentColor" aria-hidden="true"><path d="M208.31,75.68A59.78,59.78,0,0,0,202.93,28,8,8,0,0,0,196,24a59.75,59.75,0,0,0-48,24H124A59.75,59.75,0,0,0,76,24a8,8,0,0,0-6.93,4,59.78,59.78,0,0,0-5.38,47.68A58.14,58.14,0,0,0,56,104v8a56.06,56.06,0,0,0,48.44,55.47A39.8,39.8,0,0,0,96,192v8H72a24,24,0,0,1-24-24A40,40,0,0,0,8,136a8,8,0,0,0,0,16,24,24,0,0,1,24,24,40,40,0,0,0,40,40H96v16a8,8,0,0,0,16,0V192a24,24,0,0,1,48,0v40a8,8,0,0,0,16,0V192a39.8,39.8,0,0,0-8.44-24.53A56.06,56.06,0,0,0,216,112v-8A58.14,58.14,0,0,0,208.31,75.68Z"></path></svg>';
 
-function isGithubPrUrl(url) {
-  return /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+(?:[/?#]|$)/.test(url || '');
+function githubPr(url) {
+  const match = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)(?:[/?#]|$)/i.exec(url);
+  return match && { repo: match[1], number: match[2] };
+}
+
+// A whole PR reference is an exact lookup. Bare numbers stay text searches.
+export function prQuery(q) {
+  const short = /^(?:([\w.-]+\/[\w.-]+))?#(\d+)$/.exec(q);
+  return short ? { repo: short[1], number: short[2] } : githubPr(q);
+}
+
+export function matchingPrUrl(urls, query) {
+  return urls.find(url => {
+    const pr = githubPr(url);
+    return pr && pr.number === query.number && (!query.repo || query.repo.toLowerCase() === pr.repo.toLowerCase());
+  });
 }
 
 // Shared PR-chip inner markup — the sidebar badge and the run-detail header
@@ -40,7 +54,7 @@ function isGithubPrUrl(url) {
 // diverge. GitHub PR URLs lead with the octocat mark, then the label;
 // anything else keeps the plain trailing "↗" glyph.
 export function prChipContent(url, label) {
-  return isGithubPrUrl(url) ? `${GITHUB_MARK_SVG}${esc(label)}` : `${esc(label)} ↗`;
+  return githubPr(url) ? `${GITHUB_MARK_SVG}${esc(label)}` : `${esc(label)} ↗`;
 }
 
 // Once a reviewer has the PR, the badge leads with the mark your team uses
@@ -56,12 +70,20 @@ const NAME_LIST = new Intl.ListFormat('en', { type: 'conjunction' });
 export const peopleText = names => NAME_LIST.format((names || []).filter(name => typeof name === 'string' && name));
 export const byPeople = names => (peopleText(names) ? ` by ${peopleText(names)}` : '');
 
-export function prBadgeHtml(meta) {
+export function prBadgeHtml(meta, q = '') {
   const { urls } = resolvePrUrls(meta);
   if (!urls.length) return '';
-  const [mark, reviewStatus] = PR_REVIEW_MARKS[meta?.prReview?.state] || [];
-  const status = reviewStatus && `${reviewStatus}${byPeople(meta.prReview.by)}`;
-  const title = [urls.length > 1 ? `${urls.length} PRs — opens first` : '', status ? `PR ${status}` : ''].filter(Boolean).join(' · ');
-  const content = mark ? `<span class="pr-tag-icon pr-tag-mark" aria-hidden="true">${mark}</span>PR` : prChipContent(urls[0], 'PR');
-  return `<a class="pr-tag" href="${esc(urls[0])}" target="_blank" rel="noopener" aria-label="open PR in new tab${status ? `, ${status}` : ''}"${title ? ` title="${esc(title)}"` : ''}${mark ? ` data-review="${esc(meta.prReview.state)}"` : ''}>${content}</a>`;
+  const query = urls.length > 1 && q && prQuery(q);
+  const url = (query && matchingPrUrl(urls, query)) || urls[0];
+  const pr = githubPr(url);
+  const label = pr ? `#${pr.number}` : 'PR';
+  const review = url === urls[0] ? meta.prReview : null;
+  const [mark, reviewStatus] = PR_REVIEW_MARKS[review?.state] || [];
+  const status = reviewStatus && `${reviewStatus}${byPeople(review.by)}`;
+  const target = pr ? `pull request ${label} in ${pr.repo}` : 'PR';
+  const multiple = urls.length > 1 ? `${urls.length} PRs — opens ${url === urls[0] ? 'first' : target}` : '';
+  const title = [multiple, status ? `PR ${status}` : ''].filter(Boolean).join(' · ');
+  const content = mark ? `<span class="pr-tag-icon pr-tag-mark" aria-hidden="true">${mark}</span>${label}` : prChipContent(url, label);
+  const name = `Open ${target} in a new tab${status ? `, ${status}` : ''}`;
+  return `<a class="pr-tag" href="${esc(url)}" target="_blank" rel="noopener" aria-label="${esc(name)}"${pr ? ` data-pr-number="${label}"` : ''}${title ? ` title="${esc(title)}"` : ''}${mark ? ` data-review="${esc(review.state)}"` : ''}>${content}</a>`;
 }

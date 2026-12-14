@@ -201,6 +201,9 @@ export const isBuildRun = meta => !!meta && meta.outcome !== 'question' && !NON_
 // Planning sessions (skills/_shared/planning-session.md) are keyed on their
 // route stamp, never on lifecycleVersion: they have no Plan, Build or Ship.
 export const isPlanningRun = meta => !!meta && meta.route === 'planning-session';
+// A planning session started in Design mode: its labels say Design where a
+// plan run says Plan.
+export const isDesignRun = meta => isPlanningRun(meta) && meta.designMode === true;
 export const isLocalReviewRun = meta => !!meta && meta.route === 'local-review';
 export const isOrchestrationWorker = meta => !!meta && meta.route === 'orchestration-worker';
 // A QA run walks one pull request (QA_ROUTE in ui/serve.py): its app starts,
@@ -370,26 +373,23 @@ const andList = items => (items.length < 2 ? items.join('') : `${items.slice(0, 
 // The sidebar names the repository a step waits on; the plan's steps name the step.
 export const groupWaitLabel = (member, { steps = false } = {}) => `Waiting on ${andList(steps
   ? (member.waitsOn || []).map(number => `step ${number}`) : member.waitsOnRepos || [])}`;
-// The latest note a run sent or took (`runNote` from the host): "asked rails
-// · answered", "answered serverless", "told web", "web asked".
+// Sidebar labels track questions between runs.
 export function runNoteLabel(note) {
-  if (!note || !note.peerLabel) return '';
+  if (!note?.peerLabel || note.kind !== 'ask') return '';
   const peer = note.peerLabel;
-  if (note.direction === 'out') {
-    if (note.kind === 'tell') return `told ${peer}`;
-    return `asked ${peer} · ${note.answered ? 'answered' : 'waiting'}`;
-  }
-  if (note.kind === 'tell') return `${peer} told it`;
+  if (note.direction === 'out') return `asked ${peer} · ${note.answered ? 'answered' : 'waiting'}`;
   return note.answered ? `answered ${peer}` : `${peer} asked`;
 }
-// Sessions launched since the plan reveal carry `planReveal`. They keep the
-// Planning tab hidden until View plan plays the reveal, which records
-// `planReveal.revealedAt`; older sessions show the tab as they always did.
+// Sessions launched since the plan reveal carry `planReveal`, and opening the
+// plan records `planReveal.revealedAt`; older sessions count as seen.
 const planRevealState = meta => isPlanningRun(meta) && meta.planReveal && typeof meta.planReveal === 'object'
   ? meta.planReveal : null;
-export const isPlanTabHidden = meta => !!planRevealState(meta) && !planRevealState(meta).revealedAt;
-export const isPlanRevealPending = meta => isPlanTabHidden(meta) && isPlanningComplete(meta)
+export const isPlanUnseen = meta => !!planRevealState(meta) && !planRevealState(meta).revealedAt;
+export const isPlanRevealPending = meta => isPlanUnseen(meta) && isPlanningComplete(meta)
   && meta.status !== 'cancelled';
+// The Planning tab waits while the plan is written and its questions are
+// open, and stays away from a cancelled one. A ready plan shows it unseen.
+export const isPlanTabHidden = meta => isPlanUnseen(meta) && !isPlanRevealPending(meta);
 // Done wrote the terminal triple; the record is read-only from here.
 export const isPlanningClosed = meta => isPlanningRun(meta) && meta.outcome === 'planning'
   && meta.phase === 'done' && meta.status === 'complete';
@@ -399,12 +399,14 @@ export const isPlanningClosed = meta => isPlanningRun(meta) && meta.outcome === 
 export const isDraftingPlan = meta => isPlanningRun(meta) && !isPlanningComplete(meta)
   && !isPlanningClosed(meta) && meta.status !== 'cancelled';
 // What a busy run is doing, as its row, its lamp and Chat say it.
-export const busyLabel = meta => (isDraftingPlan(meta) ? 'Planning' : RUN_STATE_LABELS.working);
+export const busyLabel = meta => (isDraftingPlan(meta) ? (isDesignRun(meta) ? 'Designing' : 'Planning') : RUN_STATE_LABELS.working);
 const planningLabel = meta => {
   const state = planningState(meta);
-  if (isPlanningClosed(meta)) return 'Plan closed';
+  const design = isDesignRun(meta);
+  if (isPlanningClosed(meta)) return design ? 'Design closed' : 'Plan closed';
   if (isPlanRevising(meta)) return PLAN_REVISING_LABEL;
-  if (state.state === 'complete') return 'Plan ready';
+  if (state.state === 'complete') return design ? 'Design ready' : 'Plan ready';
+  if (design) return state.round ? `Design round ${state.round}` : 'Designing';
   return state.round ? `Planning round ${state.round}` : 'Planning';
 };
 export const canonicalPhase = (phase, lifecycleVersion) =>
@@ -510,7 +512,12 @@ export function shotsStaleText(meta) {
   if (!Number.isInteger(commits) || commits < 1) return '';
   return `Screenshots predate ${commits} UI commit${commits === 1 ? '' : 's'}.`;
 }
+// The host marks a finished run's result, or its reply to a follow-up, as
+// unread (ui/run_unread.py); the run stays listed until someone reads it.
+export const resultUnread = meta => meta?.unread === true
+  && String(meta.unreadVersion || '').split(',').some(key => key.startsWith('result:'));
 export const isOpenConversation = (meta, files = []) => isQuestionRun(meta, files)
+  || resultUnread(meta)
   || hasOpenPullRequest(meta)
   || (meta.status === 'complete' && meta.parentCompletion?.schemaVersion === 1
     && meta.parentCompletion.manuallyClosed !== true)
@@ -605,7 +612,8 @@ export const isPlanReady = (meta, now = Date.now()) => planGateOpen(meta) && pla
 // started, whatever the session is doing: while it takes notes, waits on you,
 // or after Done. One starting work opens there too, as its page is where Start
 // was pressed. Once a run builds from it, Chat is where that work shows.
-export const opensOnPlan = meta => isPlanningComplete(meta) && meta.status !== 'cancelled'
+export const opensOnPlan = meta => (isPlanningComplete(meta) || meta?.planning?.designStage === 'preview')
+  && meta.status !== 'cancelled'
   && !planLaunchedWork(meta);
 // Persist settled states so an early gate publication cannot consume the sound edge.
 export const soundStateOf = (value, now = Date.now(), files = []) => {
@@ -618,8 +626,18 @@ export const soundStateOf = (value, now = Date.now(), files = []) => {
     && meta.postMergePending !== true && !isMergeQueued(meta) && !isForking(meta, now);
   const activity = alive === false ? 'offline'
     : ['running', 'idle'].includes(meta.sessionActivity) ? meta.sessionActivity : null;
+  const turn = meta.headlessTurn?.userTurn ?? meta.headlessTurn?.turn ?? null;
+  // A question run answers with its own sound, and a worker reports to its run.
+  const finishesWork = meta.outcome !== 'question' && !isQuestionRun(meta, artifacts)
+    && meta.route !== 'orchestration-worker';
   return {
     ship: settled && isShipReady(meta),
+    // Merged, or finished without merging; carrySoundState holds the user's
+    // turn it finished on, so a later one is a reply to a follow-up.
+    finishedRun: (meta.status === 'complete' || meta.status === 'merged' || isMergedToParent(meta)) && finishesWork,
+    finished: settled && meta.status === 'complete' && finishesWork,
+    turn,
+    settled,
     attention: settled && (attentionActive(meta, now) || isQuestionRun(meta, artifacts)),
     plan: settled && isPlanReady(meta, now),
     merged: settled && (meta.status === 'merged' || isMergedToParent(meta)),
@@ -639,11 +657,22 @@ const GATE_SOUNDS = ['ship', 'attention', 'plan'];
 export const carrySoundState = (prev, next) => {
   if (prev?.activity && (!next.observed || next.activity === null)) return prev;
   const held = GATE_SOUNDS.filter(kind => prev?.[kind] && next.open?.[kind] && !next[kind]);
-  return held.length ? { ...next, ...Object.fromEntries(held.map(kind => [kind, true])) } : next;
+  next = held.length ? { ...next, ...Object.fromEntries(held.map(kind => [kind, true])) } : next;
+  if (!next.finishedRun) return next;
+  // The user's turn the run finished on. A settled later one answered a
+  // follow-up: it asks for the reply sound, not Merged or Finished again.
+  const doneTurn = prev?.finishedRun ? (prev.doneTurn !== undefined ? prev.doneTurn : prev.turn) : next.turn;
+  if (!next.settled && prev?.finishedRun) {
+    return { ...next, doneTurn, reply: prev.reply, replyTurn: prev.replyTurn, merged: prev.merged, finished: prev.finished };
+  }
+  const reply = !!next.settled && next.turn !== doneTurn;
+  return { ...next, doneTurn, reply, replyTurn: reply ? next.turn : null, merged: next.merged && !reply, finished: next.finished && !reply };
 };
 export const soundKindForStates = (prev, next) => {
   if (!prev || !next) return null;
+  if (next.reply && (!prev.reply || next.replyTurn !== prev.replyTurn)) return 'attention';
   if (next.merged && !prev.merged) return 'merged';
+  if (next.finished && !prev.finished) return 'finished';
   if (next.ship && !prev.ship) return 'ship';
   if (next.plan && !prev.plan) return 'plan';
   if (next.attention && !prev.attention) return 'attention';
@@ -911,6 +940,7 @@ function ownRunState(meta, files = [], now = Date.now(), { pending = false } = {
   if (isQaRun(meta)) {
     if (meta.status === 'complete') return state('done', 'QA finished');
     if (meta.status === 'awaiting-gate') {
+      if (meta.source === 'reproduction') return state('blocked', 'Open QA to check the reproduction.', 'Needs you', 'open the reproduction');
       return state('blocked', 'The QA steps are ready. Press QA to walk through them.', 'Needs you', 'walk through QA');
     }
     if (meta.status === 'running') {
@@ -935,7 +965,7 @@ function ownRunState(meta, files = [], now = Date.now(), { pending = false } = {
       : state('started', 'Work started');
   }
   if (isPlanRevising(meta)) return state('working', 'Orc is revising the plan from your notes.', PLAN_REVISING_LABEL);
-  if (isPlanningComplete(meta)) return state('ready', '', 'Plan ready');
+  if (isPlanningComplete(meta)) return state('ready', '', isDesignRun(meta) ? 'Design ready' : 'Plan ready');
   if (Object.prototype.hasOwnProperty.call(meta, 'outcome')) return state('done');
   // A live headless turn is still reporting the result, so the run is not done yet.
   // A merged run keeps reading Merging through that report, so it goes straight to Done
@@ -1093,7 +1123,9 @@ export function presentRun(run, { now = Date.now() } = {}) {
     answered, attention: showsWaitingOnYou(meta),
     // Older hosts mark every stopped turn. Only their actionable states qualify.
     unread: meta.unread === true && (['blocked', 'ready'].includes(runStateNow.key)
-      || !!meta.unreadVersion && (runStateNow.key === 'idle' || !!meta.pendingQuestion || showsWaitingOnYou(meta))),
+      || !!meta.unreadVersion && (runStateNow.key === 'idle' || !!meta.pendingQuestion || showsWaitingOnYou(meta)))
+      // The host shows a result only once the run's turn has ended.
+      || resultUnread(meta),
     questions: meta.questionCount > 0 ? meta.questionCount : 0,
   };
   return {

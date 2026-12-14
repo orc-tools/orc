@@ -538,8 +538,8 @@ function editorHtml(connection, { foundId = '', passwordOnly = false, note = nul
         <label class="pg-label">Port<input type="text" inputmode="numeric" class="pg-field pg-mono" name="port" value="${value('port') || 5432}" autocomplete="off"></label>
         <label class="pg-label">Database<input type="text" class="pg-field pg-mono" name="database" value="${value('database')}" autocomplete="off" spellcheck="false"></label>
         <label class="pg-label">User<input type="text" class="pg-field pg-mono" name="user" value="${value('user')}" autocomplete="off" spellcheck="false"></label>
-        <label class="pg-label">SSL<select class="pg-field" name="sslmode">${sslmodes}</select></label>
-        <label class="pg-label pg-wide">Marked as<select class="pg-field" name="kind">${kinds}</select></label>
+        <label class="pg-label">SSL<orc-select name="sslmode" aria-label="SSL">${sslmodes}</orc-select></label>
+        <label class="pg-label pg-wide">Marked as<orc-select name="kind" aria-label="Marked as">${kinds}</orc-select></label>
       </div>`;
   return `<form method="dialog" class="pg-dialog-form" data-found="${esc(foundId)}" data-id="${esc(connection?.id || '')}" data-password-only="${passwordOnly}">
       <h2 id="pg-editor-title">${title}</h2>

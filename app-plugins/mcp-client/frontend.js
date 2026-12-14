@@ -6,6 +6,11 @@ const HASH = 'mcp-client';
 const ICON_ATTRS = 'width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
 const MCP_CLIENT_ICON = `<svg ${ICON_ATTRS}><path d="M9 3v4M15 3v4"/><path d="M6.5 7h11v3.5a5.5 5.5 0 0 1-11 0z"/><path d="M12 16v5"/></svg>`;
 
+export async function setupMcp(options, base, lifetime) {
+  const { setupServer } = await import('./agent-servers.js');
+  return setupServer(options, base, lifetime);
+}
+
 export async function activate({ signal, base, commands, view }) {
   let mounted = null;
   let mounting = null;

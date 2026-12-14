@@ -1,6 +1,6 @@
 import { $, esc, GEAR_ICON, revealRailKey } from './core.js';
 import { downloadPrivatePlugin, formatBytes } from './finder.js';
-import { applyAppPlugins, canOpenPluginSettings, hubPlugin, notePluginChange, pluginSettingsWide, refreshAppPlugins, mountPluginSettingsCards, themeOnlyPlugin } from './app-plugins.js';
+import { applyAppPlugins, canOpenPluginSettings, hubPlugin, mutatePlugins, pluginOn, notePluginChange, pluginSettingsWide, refreshAppPlugins, mountPluginSettingsCards, themeOnlyPlugin } from './app-plugins.js';
 import { revealSettingsAnchor, settingsAnchorFromHash, settingsSkeletonHtml, settingsTabFromHash } from './settings.js';
 
 const mounts = new WeakMap();
@@ -8,22 +8,7 @@ const mounts = new WeakMap();
 // in Appearance, drawn by ui/js/theme-gallery.js.
 export const pluginSettingsHtml = () => '<section class="settings-card app-plugin-hub" id="app-plugin-settings" data-settings-anchor="plugin-hub" aria-labelledby="app-plugin-title"><h3 id="app-plugin-title" class="settings-label">Plugin hub</h3><p role="status">Loading plugins…</p></section>';
 
-export async function mutatePlugins(state, action, extra = {}) {
-  notePluginChange();
-  const response = await fetch('/api/app-plugins', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ action, revision: state.revision, ...extra }),
-  });
-  const result = await response.json();
-  // `code` names a Git failure (auth, missing, branch) so a form can offer a retry.
-  if (!response.ok) throw Object.assign(new Error(result.error || `Plugin action failed (${response.status})`), { code: result.code });
-  await applyAppPlugins(result);
-  return result;
-}
-
-// A plugin is on once it is installed and enabled. Everything else, a bundled
-// plugin never installed included, is off.
-export const pluginOn = plugin => Boolean(plugin.installed && plugin.enabled);
+export { mutatePlugins, pluginOn } from './app-plugins.js';
 export const isPrivatePlugin = plugin => Boolean(plugin.private || !plugin.bundled);
 
 const ICON_ATTRS = 'width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
@@ -59,7 +44,7 @@ export const iconButtonHtml = (action, label, nameId, cls = 'settings-btn-inline
 // never installed installs it; turning one off disables it and keeps its data.
 // This Mac switches any package; a signed-in paired browser switches only
 // the ones that ship with Orc, which are reviewed with Orc.
-export const canSwitchPlugin = (plugin, state) => Boolean(!plugin.required
+export const canSwitchPlugin = (plugin, state) => Boolean(!plugin.required && !plugin.setupPlugin
   && (state.canManage ? plugin.installed || plugin.bundled : state.canSwitch && plugin.bundled && !plugin.linked));
 
 export const pluginSwitchHtml = (plugin, label = `Enable ${plugin.name}`) =>
@@ -284,6 +269,22 @@ const PLUGIN_TABS = [
   { id: 'private', label: 'Private', subtitle: 'Your own and locally installed plugins', icon: HUB_ICONS.lock },
 ];
 
+function setupHtml(plugin, state) {
+  if (!plugin.setupPlugin) return '';
+  const setup = state.plugins.find(other => other.id === plugin.setupPlugin);
+  const name = esc(setup?.name || plugin.setupPlugin);
+  if (!setup || (!pluginOn(setup) && !canSwitchPlugin(setup, state))) {
+    return `<p class="settings-note">Needs ${name} on the host computer.</p>`;
+  }
+  if (!pluginOn(setup)) {
+    return `<p class="settings-note">Needs ${name} <button type="button" class="settings-btn-inline" data-setup-plugin="${esc(setup.id)}">Turn on ${name}</button></p>`;
+  }
+  if (canOpenPluginSettings(setup, state)) {
+    return `<p class="settings-note"><a href="#settings/plugin/${encodeURIComponent(setup.id)}">Open ${name} settings</a> to check your sign-in.</p>`;
+  }
+  return `<p class="settings-note">${name} is on. Manage sign-in on the host computer.</p>`;
+}
+
 function pluginRowHtml(plugin, state, zippable) {
   const nameId = `app-plugin-name-${esc(plugin.id)}`;
   const isPrivate = isPrivatePlugin(plugin);
@@ -314,6 +315,7 @@ function pluginRowHtml(plugin, state, zippable) {
     <div class="app-plugin-main">
       <p class="settings-hint app-plugin-desc">${esc(plugin.description)}</p>
       <p class="app-plugin-meta">${stateLabel}${details}</p>
+      ${setupHtml(plugin, state)}
       ${plugin.gitSource ? gitSourceHtml(plugin, state.canManage) : ''}
       ${plugin.linked ? `<p class="settings-note app-plugin-linked">Orc reads <code>${esc(plugin.linked)}</code> directly, so saved edits show within a few seconds.</p>` : ''}
       ${plugin.message ? `<p class="settings-note">${esc(plugin.message)}</p>` : ''}
@@ -532,13 +534,17 @@ export async function mountPluginSettings(focusPlugin = null) {
     event.preventDefault();
     selectTab(tabs[(next + tabs.length) % tabs.length].dataset.pluginTab, { focus: true });
   }, { signal });
-  const perform = async (action, pluginId) => {
+  const perform = async (action, pluginId, openSetup = false) => {
     for (const control of card.querySelectorAll('button')) control.disabled = true;
     for (const control of card.querySelectorAll('orc-switch')) control.toggleAttribute('disabled', true);
     try {
       state = action === 'refresh' ? await refreshAppPlugins() : await mutatePlugins(state, action, { id: pluginId });
       if (signal.aborted) return;
       render();
+      if (openSetup && canOpenPluginSettings(state.plugins.find(plugin => plugin.id === pluginId), state)) {
+        location.hash = 'settings/plugin/' + encodeURIComponent(pluginId);
+        return;
+      }
       card.querySelector('[data-plugin-message]').textContent = 'Plugin state applied.';
       // A filtered view can hide the row just changed, so focus stays in the hub.
       // The row is the one just clicked, so focusing it must not scroll the page.
@@ -826,6 +832,12 @@ export async function mountPluginSettings(focusPlugin = null) {
       event.stopPropagation();
       const plugin = zippable.find(item => item.id === zip.dataset.privateZip);
       if (plugin) downloadPrivatePlugin(plugin);
+      return;
+    }
+    const setup = event.target.closest('button[data-setup-plugin]');
+    if (setup && !setup.disabled) {
+      const plugin = state.plugins.find(candidate => candidate.id === setup.dataset.setupPlugin);
+      if (plugin && canSwitchPlugin(plugin, state)) perform(switchAction(plugin, true), plugin.id, true);
       return;
     }
     const button = event.target.closest('button[data-action]');
