@@ -23,6 +23,7 @@ from pathlib import Path
 
 import app_plugins
 import claude_accounts
+import codex_accounts
 import harnesses
 import headless_session
 from keyed_locks import KeyedLocks
@@ -316,7 +317,7 @@ def _read_agy(command, env, cwd):
                 else:
                     stderr += chunk
             if b'Authentication required' in stderr or b'not logged into Antigravity' in stderr:
-                raise SignInError(AGY_SIGN_IN)
+                raise SignInError(AGY_USAGE_FAILURE)
         if not stdout.strip():
             raise ProbeError('The CLI exited before returning usage. Check your sign-in.')
         try:
@@ -328,7 +329,7 @@ def _read_agy(command, env, cwd):
         if message.get('status') != 'SUCCESS':
             error_text = str(message.get('error') or '')
             if 'not logged in' in error_text.lower() or 'authentication' in error_text.lower():
-                raise SignInError(AGY_SIGN_IN)
+                raise SignInError(AGY_USAGE_FAILURE)
             raise ProbeError('Usage is unavailable. Check your agy sign-in and try again.')
         command_reply = message.get('command')
         data = command_reply.get('data') if isinstance(command_reply, dict) and command_reply.get('name') == 'usage' else None
@@ -343,7 +344,7 @@ def _read_agy(command, env, cwd):
 
 
 # Orc runs agy's Google sign-in from the Gemini card, never a terminal.
-AGY_SIGN_IN = 'Sign in to Gemini in Settings → Account to see your allowance.'
+AGY_USAGE_FAILURE = 'Could not check Gemini usage. Try again shortly.'
 _INSTALL_NAMES = {'claude': 'Claude Code', 'codex': 'Codex', 'agy': 'Antigravity CLI (agy)'}
 
 
@@ -356,7 +357,7 @@ def _probe(provider, account=None, **reset_options):
     if provider == 'agy':
         home = Path(env.get('HOME') or Path.home())
         if not (home / '.gemini').is_dir():
-            raise SignInError(AGY_SIGN_IN)
+            raise SignInError(AGY_USAGE_FAILURE)
         with tempfile.TemporaryDirectory(prefix='orc-usage-') as cwd:
             # Signed-out agy attempts to open a Google OAuth tab via BROWSER / open / xdg-open
             # and wait 60s for a callback; blocking browser launch keeps polling silent.
@@ -378,6 +379,15 @@ def _probe(provider, account=None, **reset_options):
         env.update(claude_accounts.launch_env(account or claude_accounts.DEFAULT))
         command = [executable, *CLAUDE_USAGE_ARGS]
     else:
+        if account and account != codex_accounts.DEFAULT:
+            env['CODEX_HOME'] = str(Path.home() / account)
+        elif env.get('CODEX_HOME'):
+            try:
+                configured = Path(env['CODEX_HOME']).expanduser().resolve()
+                if configured.parent == Path.home().resolve() and configured.name.startswith('.codex-'):
+                    env.pop('CODEX_HOME', None)
+            except OSError:
+                pass
         command = [executable, 'app-server']
     with tempfile.TemporaryDirectory(prefix='orc-usage-') as cwd:
         return _read_protocol(command, provider, env, cwd, **reset_options)
@@ -524,7 +534,11 @@ def read_provider(provider, refresh=False, account=None):
             _LAST_GOOD[key] = (email(provider, account), result)
         elif signed_out:
             _LAST_GOOD.pop(key, None)
-            result = {**result, 'signedOut': True, 'message': failure}
+            # Only the account check can confirm Gemini signed out. The
+            # allowance probe can fail while the CLI login still works.
+            result['message'] = failure
+            if provider != 'agy':
+                result['signedOut'] = True
         elif failure:
             last = _LAST_GOOD.get(key)
             result = ({**last[1], 'stale': True, 'message': failure}
@@ -535,7 +549,7 @@ def read_provider(provider, refresh=False, account=None):
 
 def invalidate(provider, account=None):
     """Drop cached usage for one login after Orc signs it in or out."""
-    if provider == 'codex' or account == claude_accounts.DEFAULT:
+    if account in (claude_accounts.DEFAULT, codex_accounts.DEFAULT):
         account = None
     key = f'{provider}:{account}' if account else provider
     with _provider_lock(key):
@@ -550,28 +564,35 @@ def _reset_outcome(result):
     return outcome
 
 
-def redeem_reset(idempotency_key):
+def redeem_reset(idempotency_key, account=None):
     if not isinstance(idempotency_key, str) or not re.fullmatch(
             r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}', idempotency_key):
         raise ValueError('A reset attempt UUID is required.')
-    with _provider_lock('codex'):
+    if account == codex_accounts.DEFAULT:
+        account = None
+    key = f'codex:{account}' if account else 'codex'
+    with _provider_lock(key):
         try:
-            return {'outcome': _reset_outcome(_probe('codex', reset_key=idempotency_key))}
+            reply = (_probe('codex', account=account, reset_key=idempotency_key)
+                     if account else _probe('codex', reset_key=idempotency_key))
+            return {'outcome': _reset_outcome(reply)}
         except (ProbeError, OSError, ValueError, TypeError) as error:
             raise ProbeError('Could not confirm the reset. Check usage, then retry this attempt. '
                              'You may need to update Codex or sign in again.') from error
         finally:
-            _CACHE.pop('codex', None)
+            _CACHE.pop(key, None)
 
 
 def _jobs():
-    extra = [name for name in claude_accounts.available() if name != claude_accounts.DEFAULT]
+    extra_claude = [name for name in claude_accounts.available() if name != claude_accounts.DEFAULT]
+    extra_codex = [name for name in codex_accounts.available() if name != codex_accounts.DEFAULT]
     agy = [('agy', None)] if harnesses.get('gemini') else []
-    return [('claude', None), *(('claude', name) for name in extra), ('codex', None), *agy]
+    return [('claude', None), *(('claude', name) for name in extra_claude),
+            ('codex', None), *(('codex', name) for name in extra_codex), *agy]
 
 
 def account_keys():
-    """Keys naming each usage row's account: claude, claude:.claude-two, codex, agy."""
+    """Keys naming each usage row's account: claude, claude:.claude-two, codex, codex:.codex-2, agy."""
     return [f'{provider}:{account}' if account else provider for provider, account in _jobs()]
 
 
@@ -591,10 +612,17 @@ def _claude_sign_in(account=None):
     return oauth if isinstance(oauth, dict) else {}
 
 
-def _codex_sign_in():
+def _codex_sign_in(account=None, home=None):
     """The claims of Codex's ChatGPT ID token, decoded without verification
     since it is local data, or {} for API-key, missing or malformed auth."""
-    auth = _read_json(Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex') / 'auth.json') or {}
+    root = Path(home) if home else Path.home()
+    if account and account != codex_accounts.DEFAULT:
+        codex_home = root / account
+    elif home:
+        codex_home = root / codex_accounts.DEFAULT
+    else:
+        codex_home = Path(os.environ.get('CODEX_HOME') or root / codex_accounts.DEFAULT)
+    auth = _read_json(codex_home / 'auth.json') or {}
     tokens = auth.get('tokens')
     token = tokens.get('id_token') if isinstance(tokens, dict) else None
     mode = auth.get('auth_mode')
@@ -608,14 +636,14 @@ def _codex_sign_in():
     return claims if isinstance(claims, dict) else {}
 
 
-def _codex_reset_account():
-    claims = _codex_sign_in()
+def _codex_reset_account(account=None):
+    claims = _codex_sign_in(account) if account else _codex_sign_in()
     auth = claims.get('https://api.openai.com/auth')
-    account = auth.get('chatgpt_account_id') if isinstance(auth, dict) else None
+    account_id = auth.get('chatgpt_account_id') if isinstance(auth, dict) else None
     subject = claims.get('sub')
-    if not isinstance(account, str) or not account or not isinstance(subject, str) or not subject:
+    if not isinstance(account_id, str) or not account_id or not isinstance(subject, str) or not subject:
         return None, None
-    return account, hashlib.sha256(json.dumps([account, subject]).encode()).hexdigest()
+    return account_id, hashlib.sha256(json.dumps([account_id, subject]).encode()).hexdigest()
 
 
 def _active_codex_windows(data, now):
@@ -646,8 +674,8 @@ class CodexAutoReset:
         return {**state, 'attempt': attempt if isinstance(attempt, dict) else {},
                 'windows': windows if isinstance(windows, dict) else {}}
 
-    def status(self):
-        _, account = _codex_reset_account()
+    def status(self, account_name=None):
+        _, account = _codex_reset_account(account_name)
         if not account:
             return None
         state = self._state(account)
@@ -655,9 +683,23 @@ class CodexAutoReset:
         outcome = state['attempt'].get('outcome') if enabled else None
         return {'account': account, 'enabled': enabled, 'outcome': outcome}
 
+    def statuses(self):
+        out = {}
+        for folder in codex_accounts.available():
+            acct = None if folder == codex_accounts.DEFAULT else folder
+            key = f'codex:{acct}' if acct else 'codex'
+            info = self.status(acct)
+            if info is not None:
+                out[key] = info
+        return out
+
     def set_enabled(self, account, enabled):
         with self._lock:
-            if not account or account != _codex_reset_account()[1]:
+            matched = any(
+                _codex_reset_account(None if folder == codex_accounts.DEFAULT else folder)[1] == account
+                for folder in codex_accounts.available()
+            )
+            if not account or not matched:
                 raise ValueError('The Codex sign-in changed. Refresh usage and try again.')
             state = self._state(account)
             self._save(account, {**state, 'enabled': enabled})
@@ -671,10 +713,16 @@ class CodexAutoReset:
         app_plugins.atomic_json(self.directory / f'{account}.json', state)
 
     def check(self):
-        provider_account, account = _codex_reset_account()
+        for folder in codex_accounts.available():
+            acct = None if folder == codex_accounts.DEFAULT else folder
+            self._check_account(acct)
+
+    def _check_account(self, account_name=None):
+        provider_account, account = _codex_reset_account(account_name)
         if not account or self._state(account).get('enabled') is not True:
             return
         attempt_key = None
+        cache_key = f'codex:{account_name}' if account_name else 'codex'
 
         def prepare_reset(data):
             nonlocal attempt_key
@@ -685,7 +733,7 @@ class CodexAutoReset:
             exhausted = {window for window, remaining in active.items() if remaining == 0}
             with self._lock:
                 state = self._state(account)
-                if state.get('enabled') is not True or _codex_reset_account() != (provider_account, account):
+                if state.get('enabled') is not True or _codex_reset_account(account_name) != (provider_account, account):
                     return None
                 attempt = state['attempt']
                 previous = state['windows']
@@ -706,9 +754,10 @@ class CodexAutoReset:
                 attempt_key = key
                 return key
 
-        with _provider_lock('codex'):
+        with _provider_lock(cache_key):
             try:
-                result = _probe('codex', prepare_reset=prepare_reset)
+                result = (_probe('codex', account=account_name, prepare_reset=prepare_reset)
+                          if account_name else _probe('codex', prepare_reset=prepare_reset))
                 if result is None:
                     return
                 outcome = _reset_outcome(result)
@@ -716,7 +765,7 @@ class CodexAutoReset:
                 return
             finally:
                 if attempt_key:
-                    _CACHE.pop('codex', None)
+                    _CACHE.pop(cache_key, None)
             with self._lock:
                 state = self._state(account)
                 attempt = state['attempt']
@@ -734,12 +783,16 @@ class CodexAutoReset:
             self._wake.wait(CACHE_SECONDS)
 
 
-def email(provider, account=None):
+def email(provider, account=None, home=None):
     """The address an account is signed in as, when it looks like one."""
     if provider == 'agy':
         return None
-    value = (_claude_sign_in(account).get('emailAddress') if provider == 'claude'
-             else _codex_sign_in().get('email'))
+    if provider == 'claude':
+        value = _claude_sign_in(account).get('emailAddress')
+    elif account is None and home is None:
+        value = _codex_sign_in().get('email')
+    else:
+        value = _codex_sign_in(account, home=home).get('email')
     if (not isinstance(value, str) or len(value) >= 320 or '@' not in value
             or any(char.isspace() or unicodedata.category(char).startswith('C') for char in value)):
         return None

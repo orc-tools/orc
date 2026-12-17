@@ -85,10 +85,38 @@ const startedRuns = step => (isFollowUp(step) ? [...(step.runs || []),
   .map(entry => ({ ...entry, run: runs.find(run => run.id === entry.id) || null }))
   .filter(({ run }) => !run || (run.meta?.status !== 'cancelled' && !run.meta?.launchFailure));
 
+const waitingRuns = step => (isFollowUp(step) && Array.isArray(step.waiting) ? step.waiting : []);
+
 function startedRunHtml({ id, title, run }) {
   const name = run?.meta?.title || title || id;
   const state = run ? `${dotHtml(run.meta || {})}<span class="chat-step-run-state">${esc(stateText(presentRun(run).state))}</span>` : '';
   return `<li><a class="chat-step-run" href="#${encodeURIComponent(id)}" data-step-run="${esc(id)}">${state}<span class="chat-step-run-title" title="${esc(name)}">${esc(name)}</span></a></li>`;
+}
+
+function waitingRunHtml({ planId, step, title, label }) {
+  const name = title || `Step ${step}`;
+  const state = `<span class="dot" data-state="waiting" aria-hidden="true"></span><span class="chat-step-run-state">${esc(label || 'Waiting')}</span>`;
+  const href = planId ? `#${encodeURIComponent(planId)}/planning/planning.html` : '#';
+  return `<li><a class="chat-step-run" href="${href}" data-step-waiting="${esc(String(step))}">${state}<span class="chat-step-run-title" title="${esc(name)}">${esc(name)}</span></a></li>`;
+}
+
+function formatStepList(numbers) {
+  if (numbers.length === 1) return `step ${numbers[0]}`;
+  if (numbers.length === 2) return `steps ${numbers[0]} and ${numbers[1]}`;
+  return `steps ${numbers.slice(0, -1).join(', ')} and ${numbers.at(-1)}`;
+}
+
+function existingRunNote(startedList, waitingList) {
+  if (startedList.length && !waitingList.length) {
+    return startedList.length === 1 ? 'Linked to its existing run.' : 'Linked to existing runs.';
+  }
+  if (waitingList.length && !startedList.length) {
+    if (waitingList.length === 1 && waitingList[0].waitsOn?.length) {
+      return `Queued in this plan (starts after ${formatStepList(waitingList[0].waitsOn)}).`;
+    }
+    return 'Queued in this plan.';
+  }
+  return 'Linked to existing and queued plan runs.';
 }
 
 // `covered` says another card stands open in the steps' place, so they wait
@@ -100,8 +128,10 @@ export function renderManualSteps(host, { runId, agent, steps, beforeDelivery = 
   const view = effectiveSteps(runId, steps);
   const preference = cardPreference(stepsFoldKey(runId));
   const started = view.map(startedRuns);
+  const waiting = view.map(waitingRuns);
   const signature = JSON.stringify([runId, agent, view, beforeDelivery, manualStepErrors.get(runId) || '', preference, covered,
-    started.map(list => list.map(({ id, run }) => run && [id, run.meta?.title, stateText(presentRun(run).state)]))]);
+    started.map(list => list.map(({ id, run }) => run && [id, run.meta?.title, stateText(presentRun(run).state)])),
+    waiting]);
   if (host.dataset.signature === signature) return;
   host.dataset.signature = signature;
   host.hidden = !view.length;
@@ -144,12 +174,13 @@ export function renderManualSteps(host, { runId, agent, steps, beforeDelivery = 
         ${step.state === 'done' && step.doneBy === 'agent' ? `<p class="chat-step-by">${esc(agent)} ran this for you.</p>` : ''}
         ${step.state === 'done' && step.doneBy === 'run' && step.run ? `<p class="chat-step-by">${started[index].some(entry => entry.id === step.run)
           ? 'Ticked when you started its run.' : `Ticked when you started <a href="#${encodeURIComponent(step.run)}">its run</a>.`}</p>` : ''}
+        ${step.state === 'done' && step.doneBy === 'existing-run' ? `<p class="chat-step-by">${esc(existingRunNote(started[index], waiting[index]))}</p>` : ''}
         ${step.detail ? `<p class="chat-step-detail">${linkedText(step.detail)}</p>` : ''}
         ${step.command ? `<div class="chat-step-command">
           <pre tabindex="0" aria-label="Command for: ${esc(step.title)}"><code translate="no">${commandHtml(step.command)}</code></pre>
           <button type="button" class="chat-step-copy" data-copy="${index}" data-focus-key="copy:${esc(step.id)}" aria-label="Copy the command for: ${esc(step.title)}">Copy</button>
         </div>` : ''}
-        ${started[index].length ? `<ul class="chat-step-runs" aria-label="${started[index].length === 1 ? 'Run' : 'Runs'} started for: ${esc(step.title)}">${started[index].map(startedRunHtml).join('')}</ul>`
+        ${started[index].length + waiting[index].length ? `<ul class="chat-step-runs" aria-label="${started[index].length + waiting[index].length === 1 ? 'Run' : 'Runs'} started for: ${esc(step.title)}">${[...started[index].map(startedRunHtml), ...waiting[index].map(waitingRunHtml)].join('')}</ul>`
           : isFollowUp(step) && isOpen(step) && onStartRun ? `<button type="button" class="chat-step-start" data-start="${index}" data-focus-key="start:${esc(step.id)}" aria-label="Start a run for: ${esc(step.title)}">Start run</button>` : ''}
       </li>`).join('')}
     </ol>
@@ -200,7 +231,7 @@ export function renderManualSteps(host, { runId, agent, steps, beforeDelivery = 
   host.querySelectorAll('[data-start]').forEach(button => {
     button.onclick = () => onStartRun(view[Number(button.dataset.start)]);
   });
-  host.querySelectorAll('[data-step-run]').forEach(link => {
+  host.querySelectorAll('[data-step-run], [data-step-waiting]').forEach(link => {
     link.onclick = () => trackUsage('chat.open-follow-up-run', 'Chat › Open a follow-up’s run');
   });
   host.querySelectorAll('[data-copy]').forEach(button => {

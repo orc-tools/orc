@@ -83,7 +83,8 @@ starting work for a read-only question is the costly mistake:
   [question-media.md](question-media.md), add a section showing them to the
   answer, and publish both with `orc-publish-question --run-dir <run-dir>
   --update --answer-file <file> --expected-sha256 <digest> --media <file> ...`
-  (`--media` alone replaces a picture). Link
+  (`--media` alone replaces a picture). Embed each picture inline in Chat
+  (`![Caption](media/<name>.<ext>)`) beside
   `[Open the answer](http://127.0.0.1:4173/#<run-id>/answer.md)`. Never
   publish a sketch outside Orc, such as a claude.ai Artifact.
 

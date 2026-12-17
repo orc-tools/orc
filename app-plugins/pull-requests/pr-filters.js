@@ -35,12 +35,13 @@ export const MENU_GROUPS = [
   { id: 'author', label: 'Author' },
   { id: 'status', label: 'Status' },
   { id: 'tag', label: 'Slack tag' },
+  { id: 'channel', label: 'Slack channel' },
 ];
 
 const emptyAdvanced = () => ({ words: '', without: '', repo: '', author: '', reviewer: '', ref: '', from: '', to: '' });
 
 export function emptyFilters() {
-  return { repo: [], author: [], status: [], tag: [], updated: 'any', advanced: emptyAdvanced() };
+  return { repo: [], author: [], status: [], tag: [], channel: [], updated: 'any', advanced: emptyAdvanced() };
 }
 
 const strings = value => (Array.isArray(value) ? value.filter(item => typeof item === 'string' && item) : []);
@@ -62,6 +63,7 @@ export function normalizeFilters(value) {
     author: strings(value.author).map(login => login.toLowerCase()),
     status: strings(value.status).filter(id => statuses.has(id)),
     tag: strings(value.tag),
+    channel: [...new Set(strings(value.channel).map(channelName).filter(Boolean))],
     updated: UPDATED_OPTIONS.some(option => option.id === value.updated) ? value.updated : 'any',
     advanced: base.advanced,
   };
@@ -107,12 +109,25 @@ function updatedMatches(at, updated, now) {
 
 const repoName = repo => lower(repo).split('/').pop();
 
-// The tags a pull request was posted under in Slack, such as Forest or All.
+// The tags a pull request was posted under in Slack, such as Payments or All.
 export function slackTags(row) {
   return row?.slack?.tags || (row?.slack?.tag ? [row.slack.tag] : []);
 }
 
 export const hasTag = (row, tag) => slackTags(row).some(own => lower(own) === lower(tag));
+
+// A Slack channel's name as Slack allows it, without its #; pr_manager.py's SLACK_CHANNEL_NAME_RE.
+export const CHANNEL_NAME_RE = /^[a-z0-9][a-z0-9._-]{0,79}$/;
+
+// A Slack channel's name as Orc keeps it: lower case, without its #.
+export const channelName = name => lower(name).trim().replace(/^#/, '');
+
+// The Slack channels a pull request was posted in.
+export function slackChannels(row) {
+  return row?.slack?.channels || (row?.slack?.channel ? [row.slack.channel] : []);
+}
+
+export const inChannel = (row, channel) => slackChannels(row).some(own => channelName(own) === channelName(channel));
 
 // A whole `owner/repo` name, as GitHub allows it.
 export const REPO_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}$/;
@@ -139,6 +154,7 @@ export function matchesFilters(row, filters, { viewer = '', now = Date.now() } =
   if (filters.repo.length && !filters.repo.some(repo => lower(repo) === lower(row.repo))) return false;
   if (filters.author.length && !filters.author.includes(lower(row.author))) return false;
   if (filters.tag.length && !filters.tag.some(tag => hasTag(row, tag))) return false;
+  if (filters.channel.length && !filters.channel.some(channel => inChannel(row, channel))) return false;
   if (filters.status.length && !STATUS_OPTIONS.some(option => filters.status.includes(option.id) && option.test(row))) return false;
   if (!updatedMatches(row.updatedAt, filters.updated, now)) return false;
   const title = lower(row.title);
@@ -159,7 +175,7 @@ export function matchesFilters(row, filters, { viewer = '', now = Date.now() } =
 // other filter leaves it out.
 export function matchesRunFilters(run, filters, { now = Date.now() } = {}) {
   const { advanced } = filters;
-  const prOnly = filters.author.length || filters.status.length || filters.tag.length
+  const prOnly = filters.author.length || filters.status.length || filters.tag.length || filters.channel.length
     || ['words', 'without', 'author', 'reviewer', 'ref'].some(key => advanced[key]);
   if (prOnly) return false;
   const project = lower(run.project);
@@ -207,6 +223,7 @@ export function menuOptions(rows, filters, viewer = '') {
     repo: tally(row => row.repo, filters.repo).map(option => ({ ...option, label: option.value })),
     author,
     tag: tally(slackTags, filters.tag).map(option => ({ ...option, label: option.value })),
+    channel: tally(row => slackChannels(row).map(channelName), filters.channel).map(option => ({ ...option, label: `#${option.value}` })),
     status: STATUS_OPTIONS.map(option => ({
       value: option.id, label: option.label, on: filters.status.includes(option.id),
       count: rows.filter(option.test).length,
@@ -234,6 +251,7 @@ export function chips(filters, viewer = '') {
     list.push({ group: 'Status', label: STATUS_OPTIONS.find(option => option.id === id).label, remove: { key: 'status', value: id } });
   }
   for (const tag of filters.tag) list.push({ group: 'Slack tag', label: tag, remove: { key: 'tag', value: tag } });
+  for (const channel of filters.channel) list.push({ group: 'Slack channel', label: `#${channel}`, remove: { key: 'channel', value: channel } });
   if (filters.updated !== 'any') {
     list.push({ group: 'Last updated', label: UPDATED_OPTIONS.find(option => option.id === filters.updated).label, remove: { key: 'updated' } });
   }

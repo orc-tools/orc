@@ -33,6 +33,7 @@ STATES = ("preparing", "ready", "failed")
 # A session that has not saved or released its fix by then has stopped; the
 # row offers Resolve now again rather than claiming a fix is still coming.
 PREPARING_STALE_SECONDS = 45 * 60
+FAST_PREPARING_STALE_SECONDS = 10 * 60
 _SHA = re.compile(r"[0-9a-f]{40,64}")
 
 
@@ -95,10 +96,20 @@ def current(run_dir, source_head):
         return None
     if state["state"] == "preparing":
         age = _age_seconds(state.get("updatedAt"))
-        if age is None or age > PREPARING_STALE_SECONDS:
+        limit = (FAST_PREPARING_STALE_SECONDS if state.get("resolver") == "fast"
+                 else PREPARING_STALE_SECONDS)
+        if age is None or age > limit:
             return {**state, "state": "failed",
                     "detail": "the session stopped before the fix was ready"}
     return state
+
+
+def failed_for(run_dir, source_head, target_head):
+    """True when early resolution already failed for this sourceHead and targetHead."""
+    state = current(run_dir, source_head)
+    if not state or state["state"] != "failed":
+        return False
+    return state.get("targetHead") in (None, target_head)
 
 
 def _git(repo, *args):

@@ -56,14 +56,35 @@ def _paths(meta: dict) -> list[str]:
     return unique
 
 
+def _has_worktree(meta: dict) -> bool:
+    """Whether Build has given the run, or one of its repositories, a
+    worktree. Before that the run is only planning."""
+    trees = [meta.get("worktree")] + [repo.get("worktree") for repo in meta.get("repositories") or []
+                                      if isinstance(repo, dict)]
+    return any(isinstance(tree, dict) and tree.get("enabled") for tree in trees)
+
+
+def _agent_used(meta: dict, name: str) -> bool:
+    """Whether the run's agent called the server it knows as `name`."""
+    try:
+        calls, _behind = run_chat.mcp_calls(meta, name)
+    except Exception:  # an unreadable transcript reads as no calls
+        return False
+    return bool(calls)
+
+
 def servers(run_id: str, meta: dict, extra=()) -> list[dict]:
     """Every MCP server the tab offers for a run, in the order it lists them:
     the run MCP orc-devd answers for a run in one of its repositories (the
     same entry that run's Claude sessions get), then `extra`, the MCP server
-    of the run its QA tests with."""
+    of the run its QA tests with. A run with no worktree yet, one that is
+    only planning, offers its run MCP only once its agent has called it, so
+    a plan has nothing to click that nobody asked for."""
     if meta.get("status") in FINISHED or meta.get("outcome") == "question":
         return []
     found = run_server(run_id, meta)
+    if found is not None and not _has_worktree(meta) and not _agent_used(meta, found[0]):
+        found = None
     listed = list(extra)
     if found is not None:
         name, entry = found

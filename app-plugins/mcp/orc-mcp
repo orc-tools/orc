@@ -1,0 +1,13 @@
+#!/usr/bin/env python3
+import pathlib
+import sys
+
+# Orc refuses packages that hold bytecode caches.
+sys.dont_write_bytecode = True
+# A bundled package sits in its Orc release, two levels below the core ui/
+# modules that own the operation bridge credential.
+package = pathlib.Path(__file__).resolve().parent
+sys.path[:0] = [str(package), str(package.parents[1] / "ui")]
+from mcp_cli import main
+
+sys.exit(main())

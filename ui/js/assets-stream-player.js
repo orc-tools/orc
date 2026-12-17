@@ -1,5 +1,16 @@
 // Live CMAF HLS + native HLS stream playback for the Assets tab.
 
+export const ICON_MUTE_ON = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 5a10 10 0 0 1 0 14"/></svg>';
+export const ICON_MUTE_OFF = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="m22 9-6 6"/><path d="m16 9 6 6"/></svg>';
+export const ICON_FULLSCREEN = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>';
+
+export function targetMatchesFilter(target, query, category) {
+  if (category !== 'all' && target.category !== category) return false;
+  if (!query) return true;
+  const hay = `${target.id} ${target.title} ${target.kindLabel || ''} ${target.category} ${(target.tags || []).join(' ')}`.toLowerCase();
+  return hay.includes(query);
+}
+
 const POLL_MS = 600;
 const DEFAULT_CODECS = [
   'video/mp4; codecs="avc1.640028,mp4a.40.2"',

@@ -25,7 +25,7 @@ export function enabledHarnesses() {
 // or out there is offered or withdrawn everywhere without a reload.
 export function setBuiltinSignedIn(id, signedIn) {
   const harness = builtinHarnesses().find(entry => entry.id === id);
-  if (!harness || harness.signedIn === signedIn) return;
+  if (typeof signedIn !== 'boolean' || !harness || harness.signedIn === signedIn) return;
   globalThis.ORC_BUILTIN_HARNESSES = builtinHarnesses().map(entry => entry.id === id ? { ...entry, signedIn } : entry);
   globalThis.dispatchEvent?.(new Event('orc-plugins-changed'));
 }

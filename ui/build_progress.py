@@ -14,6 +14,7 @@ import time
 
 from linked_pr import github_repo
 import app_plugins
+import deploy_branches
 import deploys
 
 DB = ".build-progress.sqlite3"
@@ -58,16 +59,30 @@ def register(run_dir, repo, branch, sha=None, *, provider=None, workflow_run=Non
     default = git(repo, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").removeprefix("origin/")
     env = "production" if branch == (default or "main") else "preview"
     main = git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
-    project = Path(main).parent if main and Path(main).name == ".git" else repo
+    project = Path(os.path.realpath(str(Path(main).parent if main and Path(main).name == ".git" else repo)))
     entry = deploys.read_providers(os.environ.get("ORC_CONFIG_DIR")).get(str(project), {})
     label = entry.get("label", "").lower()
+    fallback_label = (entry.get("fallback") or {}).get("label", "").lower()
+    policy = entry.get("branchFilter", {})
     markers = {"cloudflare": ("wrangler.toml", "wrangler.jsonc", "wrangler.json"),
                "vercel": (".vercel/project.json", "vercel.json")}
+    configured = {
+        service for service in markers
+        if service == policy.get("provider") or service in label or service in fallback_label
+    }
     candidates = []
     for service, files in markers.items():
-        if provider in (None, service):
-            expected = provider == service or service in label or any((repo / f).is_file() for f in files)
-            candidates.append((service, env, "", "", expected))
+        if provider not in (None, service):
+            continue
+        target = env
+        if service == policy.get("provider"):
+            if provider is None and not deploy_branches.matches(policy["rules"], branch):
+                continue
+            if production := policy.get("productionBranch"):
+                target = "production" if branch == production else "preview"
+        expected = (provider == service or service in configured
+                    or (not entry and any((repo / f).is_file() for f in files)))
+        candidates.append((service, target, "", "", expected))
     binding = {}
     if provider in (None, "actions"):
         owner, rules = (registry or app_plugins.Registry()).deployment_workflows(slug)
@@ -80,6 +95,8 @@ def register(run_dir, repo, branch, sha=None, *, provider=None, workflow_run=Non
     with connection(run_dir.parent) as db:
         for service, target, workflow, attempt, visible in candidates:
             result = {"pr": pr} if pr else {}
+            if provider == "cloudflare":
+                result["explicit"] = True
             if service == "actions":
                 result.update(binding)
             db.execute("""INSERT INTO watches

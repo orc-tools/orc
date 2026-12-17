@@ -5,9 +5,11 @@
                   [--build | --review] [--project <name-or-path>]
                   [--agent <agent>] [--model <model>] [--effort <effort>]
                   [--fast on|off|ultrafast] [--permission-mode <mode>] [--account <account>]
+                  [--persistent <minutes>] [--ship-when-done] [--image <path> ...]
+                  [--allow-duplicate]
                   [--build-agent <agent>] [--build-model <model>] [--build-effort <effort>]
                   [--build-fast on|off|ultrafast] [--build-permission-mode <mode>]
-                  [--build-account <account>]
+                  [--build-account <account>] [--build-persistent <minutes>]
     orc-start-run --list [--run-dir <run-dir>]
 
 A run calls this only when the user plainly asks it to start other work
@@ -23,14 +25,17 @@ run's project unless `--project` names another:
   user said to skip the plan;
 - `--review` a review of each item, a pull request link.
 
-`--agent`, `--model`, ... choose what runs each one; the `--build-*` choices
-are what a plan's Start work builds with. The user starts each build and
-ships each run: this run never does. Orc notes in this run's Chat when a
-plan is ready, when a build starts, reaches Ship or ships, when a review is
-done and when a question is answered; `--list` shows where each one is.
-A finished run, such as a merged one, can still open runs from its Chat but
-takes no notes about them, so `--list` is how it checks on them. Only a
-cancelled run opens none.
+`--agent`, `--model`, `--persistent`, `--ship-when-done`, `--image`, ... choose
+what runs each one; the `--build-*` choices are what a plan's Start work builds
+with. Before launching, Orc checks active and queued runs in the same project
+for likely duplicates or overlapping work (`--allow-duplicate` overrides).
+The user starts each build and ships each run (unless `--ship-when-done` was
+asked for): this run never does. Orc notes in this run's Chat when a plan is
+ready, when a build starts, reaches Ship or ships, when a review is done and
+when a question is answered; `--list` shows where each one is. A finished run,
+such as a merged one, can still open runs from its Chat but takes no notes
+about them, so `--list` is how it checks on them. Only a cancelled run opens
+none.
 """
 
 import argparse
@@ -45,9 +50,19 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
 
 import run_dir_args  # noqa: E402
+import staged_images  # noqa: E402
 
 TOOL = "orc-start-run"
 STAGES = {"plan-ready": "plan ready", "at-ship": "at Ship"}
+MAX_IMAGES = 12
+PERSISTENT_MIN = 1
+PERSISTENT_MAX = 1440
+
+
+class RequestError(ValueError):
+    def __init__(self, message, payload=None):
+        super().__init__(message)
+        self.payload = payload if isinstance(payload, dict) else {}
 
 
 def port():
@@ -62,28 +77,121 @@ def post(run_id, payload):
         with urllib.request.urlopen(req, timeout=300) as response:
             return json.loads(response.read())
     except urllib.error.HTTPError as exc:
+        body = {}
+        try:
+            parsed = json.loads(exc.read())
+            if isinstance(parsed, dict):
+                body = parsed
+        except (ValueError, AttributeError):
+            pass
+        detail = body.get("error") or str(exc)
+        raise RequestError(detail, body) from exc
+    except urllib.error.URLError as exc:
+        raise RequestError("Orc could not be reached: %s" % exc.reason) from exc
+
+
+def read_image_file(raw_path):
+    resolved = Path(raw_path).expanduser().resolve()
+    if not resolved.exists() or not resolved.is_file():
+        raise ValueError("image file not found: %s" % raw_path)
+    try:
+        size = resolved.stat().st_size
+        if size <= 0:
+            raise ValueError("image file is empty: %s" % raw_path)
+        if size > staged_images.MAX_BYTES:
+            raise ValueError("image exceeds 10 MB limit: %s" % raw_path)
+        body = resolved.read_bytes()
+    except OSError as exc:
+        raise ValueError("could not read image %s: %s" % (raw_path, exc)) from exc
+    mime = staged_images.image_type(body)
+    if mime is None:
+        raise ValueError("unsupported image format: %s" % raw_path)
+    return resolved, body, mime
+
+
+def upload_image(resolved, body, mime):
+    url = "http://127.0.0.1:%d/api/attachments" % port()
+    req = urllib.request.Request(
+        url, data=body, method="POST",
+        headers={
+            "Content-Type": mime,
+            "Content-Length": str(len(body)),
+            "X-Orc-Filename": resolved.name,
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=60) as response:
+            reply = json.loads(response.read())
+    except urllib.error.HTTPError as exc:
         try:
             detail = json.loads(exc.read()).get("error") or str(exc)
         except (ValueError, AttributeError):
             detail = str(exc)
-        raise ValueError(detail) from exc
+        raise ValueError("could not upload image %s: %s" % (resolved.name, detail)) from exc
     except urllib.error.URLError as exc:
         raise ValueError("Orc could not be reached: %s" % exc.reason) from exc
+    reference = reply.get("reference")
+    name = reply.get("name")
+    if not reference:
+        raise ValueError("upload did not return an attachment reference for %s" % resolved.name)
+    return reference, name
+
+
+def delete_uploaded_image(name):
+    if not name:
+        return
+    url = "http://127.0.0.1:%d/api/attachments/%s" % (port(), urllib.parse.quote(name, safe=""))
+    req = urllib.request.Request(url, method="DELETE")
+    try:
+        with urllib.request.urlopen(req, timeout=10):
+            pass
+    except Exception:
+        pass
 
 
 def fast_value(value):
     return {"on": True, "off": False}.get(value, value)
 
 
+def validate_persistent_minutes(minutes, effort, flag_name):
+    if minutes is None:
+        return
+    if not (PERSISTENT_MIN <= minutes <= PERSISTENT_MAX):
+        raise ValueError("%s must be between %d and %d minutes" % (flag_name, PERSISTENT_MIN, PERSISTENT_MAX))
+    if effort not in (None, "persistent"):
+        raise ValueError("%s requires persistent effort (omit conflicting --effort)" % flag_name)
+
+
 def choices(args, prefix=""):
     found = {}
     for key, flag in (("agent", "agent"), ("model", "model"), ("effort", "effort"),
-                      ("fast", "fast"), ("permissionMode", "permission_mode"),
-                      ("claudeAccount", "account")):
+                      ("fast", "fast"), ("permissionMode", "permission_mode")):
         value = getattr(args, prefix + flag)
         if value is not None:
             found[key] = fast_value(value) if key == "fast" else value
+    persistent = getattr(args, prefix + "persistent", None)
+    if prefix == "build_" and persistent is not None:
+        found["effort"] = "persistent"
+        found["timeLimitHours"] = persistent / 60
+    account = getattr(args, prefix + "account")
+    if account is not None:
+        found["account"] = account
+        agent = getattr(args, prefix + "agent", None)
+        if agent == "claude" or (agent is None and str(account).startswith(".claude")):
+            found["claudeAccount"] = account
     return found
+
+
+def print_overlaps(overlaps, header=None):
+    if header:
+        print(header, file=sys.stderr)
+    for entry in overlaps or ():
+        for match in entry.get("matches") or ():
+            print("  %s (%s) — %s (%s): http://127.0.0.1:%d/#%s" % (
+                match["runId"], match.get("state") or "running",
+                match.get("title") or match["runId"],
+                match.get("reason") or "overlap",
+                port(), match["runId"]), file=sys.stderr)
 
 
 def show(run_id, reply):
@@ -111,6 +219,14 @@ def main(argv=None):
     kind.add_argument("--review", dest="kind", action="store_const", const="review",
                       help="review each item, a pull request link")
     parser.add_argument("--project", help="the configured project: folder name or path")
+    parser.add_argument("--persistent", type=int, metavar="MINUTES",
+                        help="run as a Codex Persistent mission with this time limit in minutes (1-1440)")
+    parser.add_argument("--ship-when-done", action="store_true",
+                        help="enable Ship when done on each opened run")
+    parser.add_argument("--image", action="append", dest="images", metavar="PATH",
+                        help="attach a reference screenshot or image (repeatable, up to 12)")
+    parser.add_argument("--allow-duplicate", action="store_true",
+                        help="open runs even if they overlap an active or queued run")
     for prefix, side in (("", "runs each one"), ("build_", "builds a plan after Start work")):
         flag = "--" + prefix.replace("_", "-")
         parser.add_argument(flag + "agent", help="the agent that " + side)
@@ -118,10 +234,13 @@ def main(argv=None):
         parser.add_argument(flag + "effort")
         parser.add_argument(flag + "fast", choices=("on", "off", "ultrafast"))
         parser.add_argument(flag + "permission-mode")
-        parser.add_argument(flag + "account", help="the Claude account, such as .claude-work")
+        parser.add_argument(flag + "account", help="the agent account, such as .claude-work or .codex-work")
+    parser.add_argument("--build-persistent", type=int, metavar="MINUTES",
+                        help="run a plan's Start work build as a Codex Persistent mission with this time limit in minutes (1-1440)")
     args = parser.parse_args(argv)
     run_dir, status = run_dir_args.resolve(args, TOOL)
     run_id = Path(run_dir).name
+    uploaded = []
     try:
         if args.list:
             return show(run_id, post(run_id, {"list": True}))
@@ -130,25 +249,66 @@ def main(argv=None):
             raise SystemExit("%s: say what to start" % TOOL)
         if status == "cancelled":
             raise SystemExit("%s: this run was cancelled and cannot open runs" % TOOL)
+        validate_persistent_minutes(args.persistent, args.effort, "--persistent")
+        validate_persistent_minutes(args.build_persistent, args.build_effort, "--build-persistent")
+        if args.ship_when_done and args.kind == "review":
+            raise ValueError("A review run never ships, so it has no Ship when done.")
+        if args.build_persistent is not None and args.kind in ("build", "review"):
+            raise ValueError("--build-persistent is only for plan runs")
         payload = {"items": items}
         if args.kind:
             payload["kind"] = args.kind
         if args.project:
             payload["project"] = args.project
+        if args.persistent is not None:
+            payload["persistentMinutes"] = args.persistent
+        if args.ship_when_done:
+            payload["shipWhenDone"] = True
+        if args.allow_duplicate:
+            payload["allowDuplicate"] = True
         for key, prefix in (("plan", ""), ("build", "build_")):
             found = choices(args, prefix)
             if found:
                 payload[key] = found
+        if args.images:
+            seen_paths = []
+            for raw in args.images:
+                resolved = Path(raw).expanduser().resolve()
+                if resolved not in seen_paths:
+                    seen_paths.append(resolved)
+            if len(seen_paths) > MAX_IMAGES:
+                raise ValueError("at most %d images can be attached" % MAX_IMAGES)
+            prepared = [read_image_file(path) for path in seen_paths]
+            for resolved, body, mime in prepared:
+                uploaded.append(upload_image(resolved, body, mime))
+            payload["images"] = [ref for ref, _name in uploaded]
         reply = post(run_id, payload)
-    except ValueError as exc:
+    except RequestError as exc:
+        for _ref, name in uploaded:
+            delete_uploaded_image(name)
+        overlaps = exc.payload.get("overlaps")
+        if overlaps:
+            print("%s: %s" % (TOOL, exc), file=sys.stderr)
+            print_overlaps(overlaps)
+            raise SystemExit(1)
         raise SystemExit("%s: %s" % (TOOL, exc))
+    except ValueError as exc:
+        for _ref, name in uploaded:
+            delete_uploaded_image(name)
+        raise SystemExit("%s: %s" % (TOOL, exc))
+    if reply.get("overlaps"):
+        print_overlaps(reply["overlaps"], header="Note: opened despite overlap with active/queued runs:")
     for child in reply.get("runIds") or []:
         print("Opened run %s: http://127.0.0.1:%d/#%s" % (child, port(), child))
     for error in reply.get("errors") or []:
         print("Could not open %s" % error, file=sys.stderr)
-    stop = {"build": "stops at Ship for the user; do not ship it",
-            "review": "reviews its pull request"}.get(
-        args.kind, "stops at its plan for the user to press Start work; do not start it")
+    if args.ship_when_done:
+        stop = ("opens Ship and ships automatically when verified" if args.kind == "build"
+                else "stops at its plan, then starts and ships automatically once the plan completes")
+    else:
+        stop = {"build": "stops at Ship for the user; do not ship it",
+                "review": "reviews its pull request"}.get(
+            args.kind, "stops at its plan for the user to press Start work; do not start it")
     print("Each one %s. Orc notes in this Chat as each one moves on; `%s --list` shows "
           "where each one is." % (stop, TOOL))
 

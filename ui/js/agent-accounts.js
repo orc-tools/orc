@@ -35,7 +35,7 @@ function accountExpiryText(value) {
   return `by ${date.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}`;
 }
 
-const accountFolder = row => row.provider === 'claude' ? `~/${row.account}` : `~/.${row.provider}`;
+const accountFolder = row => (row.account?.startsWith('.') ? `~/${row.account}` : `~/.${row.provider}`);
 
 const accountFolderHtml = row => `<span class="agent-account-folder" translate="no">${esc(accountFolder(row))}</span>`;
 
@@ -44,13 +44,15 @@ const accountNameHtml = row => `<span class="agent-account-name"><span class="ag
 // Claude names a personal plan's organization after its email, which the row already shows.
 const accountOrg = row => row.org && row.email && row.org.toLowerCase().startsWith(row.email.toLowerCase()) ? '' : row.org;
 
-// The default Claude login has no Remove: runs that name no login fall back
-// to it. Its card says so rather than leaving the button quietly missing.
-const isDefaultClaude = row => row.provider === 'claude' && row.account === '.claude';
+// Each multi-account provider's default login has no Remove: runs that name no
+// login fall back to it. Its card says so rather than leaving Remove missing.
+const isDefaultAccount = row => (row.provider === 'claude' && row.account === '.claude')
+  || (row.provider === 'codex' && row.account === '.codex');
 function defaultLoginNoteHtml(row) {
-  if (!isDefaultClaude(row)) return '';
+  if (!isDefaultAccount(row)) return '';
+  const name = row.provider === 'codex' ? 'Codex' : 'Claude Code';
   const signOut = !window.ORC_INSTANCE?.remote && ['ready', 'error'].includes(row.state) ? ' Use Disconnect to sign out.' : '';
-  return `<p class="settings-hint agent-account-note">Claude Code’s default login. Runs that don’t pick another login use it, so it can’t be removed.${signOut}</p>`;
+  return `<p class="settings-hint agent-account-note">${name}’s default login. Runs that don’t pick another login use it, so it can’t be removed.${signOut}</p>`;
 }
 
 function accountFactsHtml(row) {
@@ -112,7 +114,7 @@ function accountParts(row) {
     reconnect: canSignIn && row.state === 'ready' ? signInButton('Reconnect', 'Reconnect', 'Reconnect account') : '',
     disconnect: !remote && ['ready', 'error'].includes(row.state)
       ? `<button type="button" class="settings-btn-inline" data-account-action="disconnect" ${attrs} aria-label="Disconnect ${esc(row.label)}">Disconnect</button>` : '',
-    remove: !remote && row.provider === 'claude' && !isDefaultClaude(row)
+    remove: !remote && (row.provider === 'claude' || row.provider === 'codex') && !isDefaultAccount(row)
       ? `<button type="button" class="settings-btn-inline" data-account-action="remove" ${attrs} aria-label="Remove ${esc(row.label)}">Remove</button>` : '',
     rename: remote || editing ? ''
       : `<button type="button" class="settings-btn-inline" data-account-rename data-provider="${esc(row.provider)}" data-account="${esc(row.account)}"${changing.has(key) ? ' disabled' : ''} aria-label="Rename ${esc(row.label)}">Rename</button>`,
@@ -172,12 +174,23 @@ function accountHtml(row) {
   </li>`;
 }
 
-// What Add a Claude subscription does, said beside its button or on it.
-const ADD_CLAUDE_HINT = 'For a second Claude plan. Orc gives it its own folder and opens Claude Code’s sign-in.';
+const ADD_ACCOUNT_CONFIG = {
+  claude: {
+    button: 'Add a Claude subscription',
+    hint: 'For a second Claude plan. Orc gives it its own folder and opens Claude Code’s sign-in.',
+  },
+  codex: {
+    button: 'Add a Codex account',
+    hint: 'For a second Codex login. Orc gives it its own folder and opens Codex’s sign-in.',
+  },
+};
 
-function addClaudeButtonHtml(describedBy = '') {
-  return `<button type="button" class="settings-btn-inline agent-account-add" data-account-add-submit${describedBy ? ` aria-describedby="${describedBy}"` : ` title="${esc(ADD_CLAUDE_HINT)}"`}><span class="agent-account-mark" aria-hidden="true">${harnessMark('claude')[1]}</span>Add a Claude subscription</button>`;
+function addAccountButtonHtml(provider = 'claude', describedBy = '') {
+  const copy = ADD_ACCOUNT_CONFIG[provider] || ADD_ACCOUNT_CONFIG.claude;
+  return `<button type="button" class="settings-btn-inline agent-account-add" data-account-add-submit="${esc(provider)}"${describedBy ? ` aria-describedby="${describedBy}"` : ` title="${esc(copy.hint)}"`}><span class="agent-account-mark" aria-hidden="true">${harnessMark(provider)?.[1] || ''}</span>${esc(copy.button)}</button>`;
 }
+
+const addClaudeButtonHtml = (describedBy = '') => addAccountButtonHtml('claude', describedBy);
 
 // The logins Orc stopped listing, to restore or to sign out and forget.
 function removedAccountsHtml(idPrefix, rows = [], hidden = !rows.length) {
@@ -194,10 +207,10 @@ export function agentAccountsHtml(idPrefix) {
   return `<div class="agent-accounts" data-agent-accounts>
     <ul class="agent-account-list" id="${idPrefix}-list" aria-busy="true"><li class="settings-note">Checking accounts…</li></ul>
     <div class="agent-accounts-foot">
-      ${remote ? '' : addClaudeButtonHtml(`${idPrefix}-add-hint`)}
+      ${remote ? '' : `${addAccountButtonHtml('claude', `${idPrefix}-add-hint`)}${addAccountButtonHtml('codex', `${idPrefix}-add-hint`)}`}
       <button type="button" class="settings-btn-inline agent-accounts-refresh" data-accounts-refresh><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9"/><path d="M13.5 2.5v3h-3"/></svg>Check again</button>
     </div>
-    ${remote ? '<p class="settings-hint">Manage on the host machine to sign in or add a Claude subscription.</p>' : `<p class="settings-hint" id="${idPrefix}-add-hint">${ADD_CLAUDE_HINT}</p>
+    ${remote ? '<p class="settings-hint">Manage on the host machine to sign in or add an account.</p>' : `<p class="settings-hint" id="${idPrefix}-add-hint">For a second login, Orc gives it its own folder and opens that CLI’s sign-in.</p>
     ${removedAccountsHtml(idPrefix)}`}
     <p class="settings-note" data-accounts-status role="status" aria-live="polite"></p>
   </div>`;
@@ -208,7 +221,7 @@ export const agentAccounts = () => accountsSnapshot;
 export function cancelAccountRename(key) {
   if (renaming === key) renaming = null;
 }
-export { accountDetailText, accountFactsHtml, defaultLoginNoteHtml, accountFolderHtml, accountInstallHtml, accountParts, accountStateHtml, addClaudeButtonHtml, removedAccountsHtml };
+export { accountDetailText, accountFactsHtml, defaultLoginNoteHtml, accountFolderHtml, accountInstallHtml, accountParts, accountStateHtml, addAccountButtonHtml, addClaudeButtonHtml, removedAccountsHtml };
 
 const FOCUS_ATTRS = ['data-account-rename-input', 'data-account-rename-save',
   'data-account-rename-cancel', 'data-account-rename', 'data-account-restore', 'data-account-sign-in', 'data-account-row'];
@@ -256,10 +269,6 @@ function paintAccounts() {
       else next?.focus();
     }
   }
-  // Check again may find agy, Claude or Codex signed in or out since the page was served.
-  for (const harness of accountsSnapshot ? builtinHarnesses() : []) {
-    setBuiltinSignedIn(harness.id, accountsSnapshot.accounts.some(row => row.provider === harness.id && row.state === 'ready'));
-  }
   const claudeRows = (accountsSnapshot?.accounts || []).filter(row => row.provider === 'claude');
   if (claudeRows.some(row => row.state === 'ready')) setClaudeSignedIn(true);
   else if (claudeRows.length && claudeRows.every(row => row.state === 'signin' || row.state === 'missing')) setClaudeSignedIn(false);
@@ -280,16 +289,38 @@ function scheduleAccountsPoll() {
   if (busy && [...hosts].some(host => host.isConnected)) pollTimer = setTimeout(() => loadAgentAccounts().catch(scheduleAccountsPoll), POLL_MS);
 }
 
+// Only a fresh, conclusive account reply can change availability. Repainting
+// a cached card must not undo a newer answer from the plugin poll.
+function acceptAccounts(snapshot) {
+  accountsSnapshot = snapshot;
+  for (const harness of builtinHarnesses()) {
+    const row = snapshot.accounts.find(entry => entry.provider === harness.id);
+    if (row?.state === 'ready') setBuiltinSignedIn(harness.id, true);
+    else if (row?.state === 'signin' || row?.state === 'missing') setBuiltinSignedIn(harness.id, false);
+  }
+  paintAccounts();
+  scheduleAccountsPoll();
+}
+
+// A background check can finish after Settings has stopped polling.
+window.addEventListener('orc-plugins-changed', () => {
+  const changed = builtinHarnesses().some(harness => {
+    const row = accountsSnapshot?.accounts.find(entry => entry.provider === harness.id);
+    return row && typeof harness.signedIn === 'boolean' && (row.state === 'ready') !== harness.signedIn;
+  });
+  if (changed && [...hosts].some(host => host.isConnected)) loadAgentAccounts().catch(scheduleAccountsPoll);
+});
+
 export async function loadAgentAccounts(refresh = false) {
-  // A poll started before a successful account change cannot undo it.
-  const revision = accountRevision;
+  // An older poll cannot undo a newer poll or a successful account change.
+  const revision = ++accountRevision;
+  const harnesses = builtinHarnesses();
   const response = await fetch(`/api/agent-accounts${refresh ? '?refresh=1' : ''}`, { cache: 'no-store' });
   if (!response.ok) throw new Error('Could not read agent accounts.');
   const snapshot = await response.json();
   if (revision !== accountRevision) return accountsSnapshot;
-  accountsSnapshot = snapshot;
-  paintAccounts();
-  scheduleAccountsPoll();
+  if (harnesses.length && harnesses !== builtinHarnesses()) return loadAgentAccounts();
+  acceptAccounts(snapshot);
   return accountsSnapshot;
 }
 
@@ -300,9 +331,7 @@ async function postAccountAction(action, body) {
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data.error || 'Could not update the agent account.');
   accountRevision++;
-  accountsSnapshot = data;
-  paintAccounts();
-  scheduleAccountsPoll();
+  acceptAccounts(data);
   return data;
 }
 
@@ -448,7 +477,8 @@ export function mountAgentAccounts(host) {
     button.disabled = true;
     try {
       if (add) {
-        await postAccountAction('add', {});
+        const provider = add.dataset.accountAddSubmit || 'claude';
+        await postAccountAction('add', provider === 'claude' ? {} : { provider });
         say(SIGN_IN_NOTE);
       } else if (signIn) {
         const { provider, account } = signIn.dataset;

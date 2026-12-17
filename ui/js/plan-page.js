@@ -7,13 +7,16 @@
 // (skills/_shared/planning-session.md) lists its runs under `## Work`; a plan
 // run's (skills/orc-plan/SKILL.md) says what will change, shows a mockup,
 // and names what Orc assumed and left out. A plan with no `## Work` is one step.
-import { bindPlanNavigation, refresh, reportSeen } from './panel-navigation.js';
+import { bindPlanNavigation, refresh } from './panel-navigation.js';
 import { harnessMark } from './agent-marks.js';
 import { CHAT_KEY, PLANNING_PAGE, announce, dotHtml, esc, externalizeLinks, fileUrl, markMockupLinks, mediaSignature, queueMode, resolveRelativeUrls, runById, runs, startWorkLabel } from './core.js';
+import { newRequestId } from './request-id.js';
+import { revealInFinder } from './finder.js';
 import { markdownHtml, stripFrontMatter } from './markdown-render.js';
 import { mountPlanBuilds } from './plan-builds.js';
 import { designHtml, designRound, showDesignRound } from './design-plan.js';
 import { mountPlanNotes } from './plan-notes.js';
+import { readSessionDraft, saveSessionDraft } from './session-draft.js';
 import { syncStack } from './stack-health.js';
 import { planPageShows } from './plan-page-state.js';
 export { planPageShows };
@@ -286,8 +289,19 @@ export function planProgress(steps) {
 
 // ---------- rendering ----------
 
-function planMarkdown(text) {
-  return text ? markdownHtml(text) : '';
+// Keep folder paths out of the HTML. Only a link to a directory under
+// this instance's runs can ask Finder to open it.
+function planFolderLink(token, folders) {
+  if (token.type !== 'link') return;
+  const root = window.ORC_INSTANCE?.runsDir;
+  if (!root || !/^file:\/\/\/[^/?#][^?#]*\/$/i.test(token.href)) return;
+  let path;
+  try { path = decodeURIComponent(token.href.slice(7, -1)); } catch { return; }
+  if (!path.startsWith(root + '/') || /[\\\x00-\x1f]/.test(path)) return;
+  const parts = path.slice(root.length + 1).split('/');
+  if (parts.length < 2 || parts.some(part => !part || part === '.' || part === '..') || parts[parts.length - 1].includes('.')) return;
+  token.href = '#plan-folder-' + newRequestId();
+  folders.set(token.href, path);
 }
 
 function planRunLine(entry, here, view = null, steps = []) {
@@ -463,14 +477,14 @@ function planShipBind(view, runId, live) {
   const ship = view.ship;
   const key = `${runId}:${live}`;
   if (ship.key === key) return;
-  const local = ship.view && !ship.live ? ship.on : null;
+  const local = live ? null : readSessionDraft(view.shipDraftKey)?.on;
   Object.assign(ship, { key, runId, live, view: null });
   const asked = ++ship.loads;
   loadShipWhenDone(runId).then(found => {
     if (!view.alive || ship.loads !== asked) return;
     ship.view = found;
     // A build picks up what Start sent; the plan starts from its Chat's choice.
-    ship.on = !!found?.enabled || (!live && local === true);
+    ship.on = typeof local === 'boolean' ? local : !!found?.enabled;
     view.repaint();
   });
 }
@@ -480,6 +494,7 @@ async function planShipFlip(view, on) {
   if (!ship.view || ship.saving || on === ship.on) return;
   ship.on = on;
   if (!ship.live) {
+    saveSessionDraft(view.shipDraftKey, { on });
     announce(on ? 'Ship when done on for this build.' : 'Ship when done off for this build.');
     return view.repaint();
   }
@@ -618,7 +633,7 @@ function planWorkHtml(view, planRun) {
   };
 }
 
-function planSectionHtml(entry, index, view) {
+function planSectionHtml(entry, index, view, planMarkdown) {
   const id = `${view.prefix}-sec-${index}`;
   let body;
   if (entry.key === 'work') {
@@ -660,6 +675,9 @@ function planHtml(view, planRun) {
     return designHtml(view, brief => planWorkPanel(work, { brief }));
   }
   const title = model.title || meta.title || planRun.id;
+  const folders = new Map();
+  view.folderLinks = folders;
+  const planMarkdown = text => text ? markdownHtml(text, { walkTokens: token => planFolderLink(token, folders) }) : '';
   const lede = [model.intro, model.destination].filter(Boolean).map(planMarkdown).join('');
   const nav = model.sections.map((entry, index) =>
     `<li><button type="button" data-plan-jump="${view.prefix}-sec-${index}">${esc(entry.title)}</button></li>`).join('');
@@ -679,7 +697,7 @@ function planHtml(view, planRun) {
       navigation: nav ? `<nav class="plan-nav" aria-label="Plan sections"><ul>${nav}</ul></nav>` : '',
       tools: page || notion ? `<div class="plan-tools">${page}${notion}</div>` : '',
     })}
-    <article class="plan-doc md" aria-label="Plan">${model.sections.map((entry, index) => planSectionHtml(entry, index, view)).join('')}</article>
+    <article class="plan-doc md" aria-label="Plan">${model.sections.map((entry, index) => planSectionHtml(entry, index, view, planMarkdown)).join('')}</article>
     <div data-plan-notes-slot></div>
   </div>`;
 }
@@ -711,6 +729,15 @@ function planFinish(view, planRun) {
   notesSlot.replaceWith(view.notesHost);
   markMockupLinks(root.querySelectorAll('[data-plan-section="mockup"] a[href]'), 'mockups');
   root.querySelectorAll('.plan-doc, .plan-lede').forEach(node => resolveRelativeUrls(node, planRun.id, PLAN_SOURCE));
+  root.querySelectorAll('.plan-doc a[href^="#plan-folder-"], .plan-lede a[href^="#plan-folder-"]').forEach(link => {
+    const path = view.folderLinks?.get(link.getAttribute('href'));
+    if (!path) return;
+    link.href = location.hash;
+    link.addEventListener('click', event => {
+      event.preventDefault();
+      revealInFinder(path);
+    });
+  });
   externalizeLinks(root);
   window.orcUpgradeCallouts?.(root);
   window.orcMountCodeCopy?.(root);
@@ -967,6 +994,7 @@ export function planMount(root, { planRun, viewer, layout, scroller, onPainted }
     // One PR or Split: every plan opens on One PR.
     split: false,
     // Ship when done beside Start (planShipBind).
+    shipDraftKey: `orc-plan-ship:${planRun.id}`,
     ship: { key: '', runId: '', live: false, view: null, on: false, saving: false, loads: 0 },
     repaint: () => planRepaintWork(view, view.planRun),
     // Repaint from the listed plan, which carries a held Start (plan-starts.js).
@@ -977,7 +1005,11 @@ export function planMount(root, { planRun, viewer, layout, scroller, onPainted }
   };
   view.buildsHost = document.createElement('div');
   view.buildsHost.className = 'plan-builds';
-  view.builds = mountPlanBuilds(view.buildsHost, { meta: planRun.meta || {}, labelId: `${view.prefix}-builds`, labelHidden: !planRun.meta?.designMode });
+  const buildsKey = `orc-plan-builds:${planRun.id}`;
+  view.builds = mountPlanBuilds(view.buildsHost, {
+    meta: planRun.meta || {}, labelId: `${view.prefix}-builds`, labelHidden: !planRun.meta?.designMode,
+    draft: readSessionDraft(buildsKey), onPick: settings => saveSessionDraft(buildsKey, settings),
+  });
   view.buildsHost.addEventListener('plan-builds-ready', () => { if (view.alive && view.model) view.repaint(); });
   view.notesHost = document.createElement('div');
   view.notes = mountPlanNotes({
@@ -1013,13 +1045,6 @@ export function planMount(root, { planRun, viewer, layout, scroller, onPainted }
   document.addEventListener('orc:runs', onRuns);
   const onPowerMode = () => { if (view.alive) update(view.planRun, { id: view.viewerId }); };
   document.addEventListener('orc:power-mode', onPowerMode);
-  const markPlanRead = () => {
-    if (view.alive && view.viewerId === view.planId && view.planRun?.meta?.unread === true) {
-      reportSeen(view.planId, 'read', view.planRun.meta.unreadVersion);
-    }
-  };
-  window.addEventListener('focus', markPlanRead);
-  document.addEventListener('visibilitychange', markPlanRead);
   for (const type of ['wheel', 'touchmove', 'keydown']) scroller.addEventListener(type, onReaderScroll, { passive: true });
   root.addEventListener('change', event => {
     if (view.design && event.target.matches?.('[data-design-round]')) {
@@ -1154,7 +1179,6 @@ export function planMount(root, { planRun, viewer, layout, scroller, onPainted }
     view.canStart = open && !view.revising;
     load(run);
     if (view.model) planRepaintWork(view, run);
-    markPlanRead();
   }
 
   update(planRun, viewer);
@@ -1174,8 +1198,6 @@ export function planMount(root, { planRun, viewer, layout, scroller, onPainted }
       scroller.removeEventListener('scroll', onScroll);
       document.removeEventListener('orc:runs', onRuns);
       document.removeEventListener('orc:power-mode', onPowerMode);
-      window.removeEventListener('focus', markPlanRead);
-      document.removeEventListener('visibilitychange', markPlanRead);
       for (const type of ['wheel', 'touchmove', 'keydown']) scroller.removeEventListener(type, onReaderScroll);
       if (spyFrame) cancelAnimationFrame(spyFrame);
     },

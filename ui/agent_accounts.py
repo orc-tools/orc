@@ -22,6 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import claude_accounts
+import codex_accounts
 import harnesses
 import provider_usage
 import windows_host
@@ -49,11 +50,14 @@ class AccountError(ValueError):
 
 
 def label(provider, account):
-    """"Claude" for ~/.claude, "Claude 2" for ~/.claude-two, "Codex"."""
-    if provider == "codex":
-        return "Codex"
+    """"Claude" for ~/.claude, "Claude 2" for ~/.claude-two, "Codex", "Codex 2"."""
     if provider == "gemini":
         return "Gemini"
+    if provider == "codex":
+        if not account or account == codex_accounts.DEFAULT:
+            return "Codex"
+        suffix = account[len(".codex-"):] if account.startswith(".codex-") else account
+        return "Codex %s" % NUMBER_WORDS.get(suffix.lower(), suffix)
     if account == claude_accounts.DEFAULT:
         return "Claude"
     suffix = account[len(".claude-"):]
@@ -95,6 +99,24 @@ def _claude_env(account, home):
     env.pop("CLAUDE_CONFIG_DIR", None)
     if account != claude_accounts.DEFAULT:
         env["CLAUDE_CONFIG_DIR"] = str(Path(home) / account)
+    return env
+
+
+def _codex_env(account, home):
+    """Extra Codex logins run under their own CODEX_HOME. The default login
+    preserves an externally sandboxed CODEX_HOME (such as compat probes), while
+    stripping any inherited extra-account sibling under home."""
+    env = dict(os.environ)
+    if account and account != codex_accounts.DEFAULT:
+        env["CODEX_HOME"] = str(Path(home) / account)
+    elif env.get("CODEX_HOME"):
+        try:
+            configured = Path(env["CODEX_HOME"]).expanduser().resolve()
+            root = Path(home).resolve()
+            if configured.parent == root and configured.name.startswith(".codex-"):
+                env.pop("CODEX_HOME", None)
+        except OSError:
+            pass
     return env
 
 
@@ -165,53 +187,57 @@ def probe_claude(account, home=None, run=subprocess.run, which=shutil.which, tim
                 org=text("orgName"), expiresAt=text("loginExpiresAt"))
 
 
-def probe_codex(run=subprocess.run, which=shutil.which, claims=None, timeout=PROBE_TIMEOUT):
+def probe_codex(run=subprocess.run, which=shutil.which, claims=None, timeout=PROBE_TIMEOUT,
+                *, account=codex_accounts.DEFAULT, home=None):
     binary = which("codex")
     if not binary:
-        return _missing("codex", ".codex")
-    result = _run([binary, "login", "status"], dict(os.environ), run, timeout=timeout)
+        return _missing("codex", account)
+    resolved_home = Path(home) if home else Path.home()
+    result = _run([binary, "login", "status"], _codex_env(account, resolved_home), run, timeout=timeout)
     if result is None:
-        return _missing("codex", ".codex")
+        return _missing("codex", account)
     if result == "timeout":
-        return _row("codex", ".codex", "error", detail="codex login status timed out.")
+        return _row("codex", account, "error", detail="codex login status timed out.")
     if isinstance(result, OSError):
-        return _row("codex", ".codex", "error", detail=str(result)[:200])
+        return _row("codex", account, "error", detail=str(result)[:200])
     output = "%s\n%s" % (result.stdout or "", result.stderr or "")
     if re.search(r"not logged in", output, re.I):
-        return _row("codex", ".codex", "signin")
+        return _row("codex", account, "signin")
     # An API-key sign-in prints "API key configured", with no "logged in".
     if result.returncode != 0 or not re.search(r"logged in|api key configured", output, re.I):
-        return _row("codex", ".codex", "error", detail=_short(output) or "codex login status failed.")
-    claims = provider_usage._codex_sign_in() if claims is None else claims
+        return _row("codex", account, "error", detail=_short(output) or "codex login status failed.")
+    if claims is None:
+        claims = provider_usage._codex_sign_in(account=account, home=resolved_home)
     auth = claims.get("https://api.openai.com/auth")
     plan = plan_label(auth.get("chatgpt_plan_type") if isinstance(auth, dict) else None)
     if plan is None and re.search(r"api key", output, re.I):
         plan = "API key"
-    return _row("codex", ".codex", "ready", email=provider_usage.email("codex"), plan=plan)
+    return _row("codex", account, "ready", email=provider_usage.email("codex", account=account, home=resolved_home), plan=plan)
 
 
 def _now():
     return time.time()
 
 
-def _codex_state(row):
-    if not isinstance(row, dict):
+def _provider_state(rows):
+    if isinstance(rows, dict):
+        rows = [rows]
+    if not isinstance(rows, list):
         return None
-    state = row.get("state")
-    if state == "ready":
-        return True
-    if state in ("signin", "missing"):
-        return False
-    return None
-
-
-def _claude_state(rows):
     states = [row.get("state") for row in rows if isinstance(row, dict)]
     if "ready" in states:
         return True
     if states and all(state in ("signin", "missing") for state in states):
         return False
     return None
+
+
+def _codex_state(rows):
+    return _provider_state(rows)
+
+
+def _claude_state(rows):
+    return _provider_state(rows)
 
 
 class Accounts:
@@ -242,21 +268,18 @@ class Accounts:
 
     def _seed_codex_from_disk(self):
         rows = self.rows if self.rows is not None else self._disk() or []
-        for row in rows:
-            if isinstance(row, dict) and row.get("provider") == "codex":
-                return _codex_state(row)
-        return None
+        return _codex_state([row for row in rows if isinstance(row, dict) and row.get("provider") == "codex"])
 
     def _seed_claude_from_disk(self):
         rows = self.rows if self.rows is not None else self._disk() or []
         return _claude_state([row for row in rows if isinstance(row, dict) and row.get("provider") == "claude"])
 
-    def _record_codex_locked(self, row, started=None):
+    def _record_codex_locked(self, rows, started=None):
         stamp = time.monotonic() if started is None else started
         if self._codex_at > stamp:
             self._codex_checking = False
             return
-        found = _codex_state(row)
+        found = _codex_state(rows)
         if found is not None:
             self._codex_access = found
         elif self._codex_access is None:
@@ -280,15 +303,28 @@ class Accounts:
     def _check_codex(self):
         started = time.monotonic()
         try:
-            row = probe_codex(self.run, self.which, timeout=CODEX_ACCESS_TIMEOUT)
+            accounts = [account for provider, account in self.folders() if provider == "codex"]
+            home = self._home()
+            if len(accounts) > 1:
+                with ThreadPoolExecutor(max_workers=len(accounts)) as pool:
+                    probed = list(pool.map(
+                        lambda account: probe_codex(self.run, self.which, timeout=CODEX_ACCESS_TIMEOUT,
+                                                    account=account, home=home),
+                        accounts,
+                    ))
+            else:
+                probed = [probe_codex(self.run, self.which, timeout=CODEX_ACCESS_TIMEOUT,
+                                      account=account, home=home)
+                          for account in accounts]
+            by_account = {row["account"]: row for row in probed if row["state"] != "error"}
         except Exception:
             with self.lock:
                 self._codex_checking = False
             raise
         with self.lock:
-            self._record_codex_locked(row, started)
-            if self.rows is not None and row["state"] != "error":
-                self.rows = [row if (item.get("provider"), item.get("account")) == ("codex", ".codex")
+            self._record_codex_locked(probed, started)
+            if self.rows is not None and by_account:
+                self.rows = [by_account.get(item.get("account"), item) if item.get("provider") == "codex"
                              else item for item in self.rows]
 
     def _check_claude(self):
@@ -374,10 +410,15 @@ class Accounts:
         return self.home or Path.home()
 
     def folders(self):
-        names = claude_accounts.available(self._home())
+        home = self._home()
+        claude_names = claude_accounts.available(home)
+        codex_names = codex_accounts.available(home)
         with self.lock:
-            extra = sorted(name for name in self.pending if name not in names)
-        return [("claude", name) for name in names + extra] + [("codex", ".codex")]
+            claude_extra = sorted(acc for prov, acc in self.pending if prov == "claude" and acc not in claude_names)
+            codex_extra = sorted(acc for prov, acc in self.pending if prov == "codex" and acc not in codex_names)
+        return [("claude", name) for name in claude_names + claude_extra] + [
+            ("codex", name) for name in codex_names + codex_extra
+        ]
 
     def gemini_row(self, refresh=False, probe=True):
         """Gemini's one login: signed in, signed out, or agy not installed.
@@ -403,7 +444,7 @@ class Accounts:
         if (provider, account) == GEMINI:
             return self.gemini_row(refresh=True)
         if provider == "codex":
-            return probe_codex(self.run, self.which)
+            return probe_codex(self.run, self.which, account=account, home=self._home())
         return probe_claude(account, self._home(), self.run, self.which)
 
     def _disk(self):
@@ -442,11 +483,20 @@ class Accounts:
             return {}
         return {key: value for key, value in data.items() if isinstance(value, str) and value}
 
+    def provider_names(self, provider):
+        """Each account folder's name for ``provider`` as Settings shows it."""
+        names = self.names()
+        mod = codex_accounts if provider == "codex" else claude_accounts
+        return {account: names.get("%s:%s" % (provider, account)) or label(provider, account)
+                for account in mod.available(self._home())}
+
     def claude_names(self):
         """Each Claude folder's name as Settings shows it: the user's, else its label."""
-        names = self.names()
-        return {account: names.get("claude:%s" % account) or label("claude", account)
-                for account in claude_accounts.available(self._home())}
+        return self.provider_names("claude")
+
+    def all_names(self):
+        """``{provider: {account: label}}`` for multi-account core providers."""
+        return {provider: self.provider_names(provider) for provider in ("claude", "codex")}
 
     def name_usage(self, providers):
         """Adds ``name`` to each usage row whose account the user renamed."""
@@ -491,9 +541,10 @@ class Accounts:
             self.rows, self.checked = rows, checked
             for row in rows:
                 if row["state"] == "ready":
-                    self.pending.discard(row["account"])
-                if row["provider"] == "codex":
-                    self._record_codex_locked(row, started)
+                    self.pending.discard((row["provider"], row["account"]))
+                    if row["provider"] == "codex" and row["account"] != codex_accounts.DEFAULT:
+                        self._touch_codex_marker(row["account"])
+            self._record_codex_locked([row for row in rows if row["provider"] == "codex"], started)
             self._record_claude_locked([row for row in rows if row["provider"] == "claude"], started)
         self._save(rows, checked)
         return rows
@@ -540,10 +591,17 @@ class Accounts:
         # Gemini is a CLI login, never a folder Orc manages, names or saves.
         rows.append(dict(self.gemini_row(refresh=refresh, probe=probe), signingIn=GEMINI in signing,
                          defaultLabel="Gemini", renamed=False))
-        listed = {account for provider, account in folders if provider == "claude"}
-        removed = [{"provider": "claude", "account": account, "label": named("claude", account)["label"]}
-                   for account in claude_accounts.available(self._home(), include_removed=True)
-                   if account not in listed]
+        listed_claude = {account for provider, account in folders if provider == "claude"}
+        listed_codex = {account for provider, account in folders if provider == "codex"}
+        removed = [
+            {"provider": "claude", "account": account, "label": named("claude", account)["label"]}
+            for account in claude_accounts.available(self._home(), include_removed=True)
+            if account not in listed_claude
+        ] + [
+            {"provider": "codex", "account": account, "label": named("codex", account)["label"]}
+            for account in codex_accounts.available(self._home(), include_removed=True)
+            if account not in listed_codex
+        ]
         return {"accounts": rows, "removed": removed, "refreshing": refreshing,
                 "anyReady": any(row.get("state") == "ready" for row in rows)}
 
@@ -554,7 +612,7 @@ class Accounts:
             return ([binary, "login"] if binary else None), dict(os.environ)
         if provider == "codex":
             binary = self.which("codex")
-            return ([binary, "login"] if binary else None), dict(os.environ)
+            return ([binary, "login"] if binary else None), _codex_env(account, self._home())
         binary = self.which("claude")
         return ([binary, "auth", "login"] if binary else None), _claude_env(account, self._home())
 
@@ -568,35 +626,60 @@ class Accounts:
                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
             return lambda: process.poll() is not None
         # Terminal starts the script from a fresh login shell, not from env.
-        config_dir = env.get("CLAUDE_CONFIG_DIR")
-        prelude = ("export CLAUDE_CONFIG_DIR=%s" % _sh(config_dir) if config_dir
-                   else "unset CLAUDE_CONFIG_DIR",)
+        if provider == "codex":
+            codex_home = env.get("CODEX_HOME")
+            prelude = ("export CODEX_HOME=%s" % _sh(codex_home) if codex_home else "unset CODEX_HOME",)
+        else:
+            config_dir = env.get("CLAUDE_CONFIG_DIR")
+            prelude = ("export CLAUDE_CONFIG_DIR=%s" % _sh(config_dir) if config_dir
+                       else "unset CLAUDE_CONFIG_DIR",)
         return launch_terminal_script(
             self.config_dir, account.lstrip("."), command, env,
             platform=self.platform, prelude=prelude)
 
-    def _unused_folder(self, account):
-        """True for ~/.claude-<slug> made by an add whose login never finished."""
-        if not (isinstance(account, str) and account.startswith(".claude-")
-                and SLUG.fullmatch(account[len(".claude-"):])):
+    def _unused_folder(self, account, provider="claude"):
+        """True for ~/.claude-<slug> or ~/.codex-<slug> made by an add whose login never finished."""
+        prefix = ".codex-" if provider == "codex" else ".claude-"
+        if not (isinstance(account, str) and account.startswith(prefix)
+                and SLUG.fullmatch(account[len(prefix):])):
             return False
         folder = self._home() / account
-        return folder.is_dir() and not folder.is_symlink() and not (folder / ".claude.json").exists()
+        if not folder.is_dir() or folder.is_symlink():
+            return False
+        if provider == "codex":
+            return not (folder / "auth.json").exists() and not (folder / codex_accounts.ACCOUNT_MARKER).exists()
+        return not (folder / ".claude.json").exists()
+
+    def _touch_codex_marker(self, account):
+        if not account or account == codex_accounts.DEFAULT:
+            return
+        folder = self._home() / account
+        marker = folder / codex_accounts.ACCOUNT_MARKER
+        if folder.is_dir() and not folder.is_symlink() and not marker.is_symlink() and not marker.exists():
+            try:
+                descriptor = os.open(marker, os.O_CREAT | os.O_WRONLY, 0o600)
+                os.close(descriptor)
+            except OSError:
+                pass
 
     def sign_in(self, provider, account):
         with self.actions:
             return self._sign_in(provider, account)
 
     def _sign_in(self, provider, account):
-        if provider == "codex":
-            account = ".codex"
-        elif provider == "gemini":
+        if provider == "gemini":
             account = GEMINI[1]
             if _gemini_forced():
                 raise AccountError("Cannot sign in to a simulated Gemini login.")
+        elif provider == "codex":
+            if account is None:
+                account = codex_accounts.DEFAULT
+            if not (account in [name for kind, name in self.folders() if kind == "codex"]
+                    or self._unused_folder(account, "codex")):
+                raise AccountError("Unknown account.")
         elif provider != "claude" or not (
                 account in [name for kind, name in self.folders() if kind == "claude"]
-                or self._unused_folder(account)):
+                or self._unused_folder(account, "claude")):
             raise AccountError("Unknown account.")
         started, key = {"provider": provider, "account": account}, (provider, account)
         with self.lock:
@@ -615,9 +698,10 @@ class Accounts:
             if not command:
                 raise AccountError("Install the %s first." % {
                     "codex": "Codex CLI", "gemini": "Antigravity CLI (agy)"}.get(provider, "Claude Code CLI"))
-            if provider == "claude" and account != claude_accounts.DEFAULT:
+            if (provider == "claude" and account != claude_accounts.DEFAULT) or (
+                    provider == "codex" and account != codex_accounts.DEFAULT):
                 with self.lock:
-                    self.pending.add(account)
+                    self.pending.add((provider, account))
             ended = self.launch(provider, account, command, env)
         except BaseException:
             with self.lock:
@@ -629,7 +713,7 @@ class Accounts:
     def _action_target(self, provider, account):
         if not isinstance(provider, str) or not isinstance(account, str) or (provider, account) not in self.folders():
             raise AccountError("Unknown account.")
-        if provider == "claude" and (self._home() / account).is_symlink():
+        if provider in ("claude", "codex") and (self._home() / account).is_symlink():
             raise AccountError("Manage linked account folders outside Orc.")
         with self.lock:
             if self.signing_in.get((provider, account), 0) > _now():
@@ -672,6 +756,8 @@ class Accounts:
             if (provider, account) == GEMINI:
                 return self._sign_out_agy()
             self._action_target(provider, account)
+            if provider == "codex" and account != codex_accounts.DEFAULT:
+                self._touch_codex_marker(account)
             self._logout(provider, account)
             with self.lock:
                 rows = [row for row in self.rows or []
@@ -679,34 +765,47 @@ class Accounts:
                 rows.append(_row(provider, account, "signin"))
                 self.rows, self.checked = rows, _now()
                 if provider == "codex":
-                    self._record_codex_locked(rows[-1])
+                    self._record_codex_locked([row for row in rows if row["provider"] == "codex"])
                 elif provider == "claude":
                     self._record_claude_locked([row for row in rows if row["provider"] == "claude"])
             self._save(rows, self.checked)
         provider_usage.invalidate(provider, account)
 
+    @staticmethod
+    def _account_module(provider):
+        if provider == "claude":
+            return claude_accounts
+        if provider == "codex":
+            return codex_accounts
+        return None
+
     def remove(self, provider, account):
         with self.actions:
             self._action_target(provider, account)
-            if provider != "claude" or account == claude_accounts.DEFAULT:
-                raise AccountError("Only extra Claude accounts can be removed. Use Disconnect to sign out.")
-            marker = self._home() / account / claude_accounts.REMOVED
+            mod = self._account_module(provider)
+            if mod is None or account == mod.DEFAULT:
+                raise AccountError("Only extra Claude or Codex accounts can be removed. Use Disconnect to sign out.")
+            marker = self._home() / account / mod.REMOVED
             descriptor = os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
             os.close(descriptor)
             with self.lock:
-                self.pending.discard(account)
+                self.pending.discard((provider, account))
                 self.rows = [row for row in self.rows or []
                              if (row["provider"], row["account"]) != (provider, account)]
-                self._record_claude_locked([row for row in self.rows if row["provider"] == "claude"])
+                if provider == "codex":
+                    self._record_codex_locked([row for row in self.rows if row["provider"] == "codex"])
+                else:
+                    self._record_claude_locked([row for row in self.rows if row["provider"] == "claude"])
             self._save(self.rows, self.checked)
 
     def _removed_marker(self, provider, account):
         home = self._home()
-        if (provider != "claude" or not isinstance(account, str)
-                or account not in claude_accounts.available(home, include_removed=True)
-                or account in claude_accounts.available(home)):
+        mod = self._account_module(provider)
+        if (mod is None or not isinstance(account, str)
+                or account not in mod.available(home, include_removed=True)
+                or account in mod.available(home)):
             raise AccountError("Unknown account.")
-        marker = home / account / claude_accounts.REMOVED
+        marker = home / account / mod.REMOVED
         if (home / account).is_symlink() or marker.is_symlink() or not marker.is_file():
             raise AccountError("Manage linked account folders outside Orc.")
         return marker
@@ -717,18 +816,22 @@ class Accounts:
         with self.actions:
             self._removed_marker(provider, account).unlink()
             with self.lock:
-                self._claude_at = -1.0
+                if provider == "codex":
+                    self._codex_at = -1.0
+                else:
+                    self._claude_at = -1.0
 
     def forget(self, provider, account):
         """Signs a removed account out and stops offering it to restore. The
         folder and its transcripts stay on disk."""
         with self.actions:
             marker = self._removed_marker(provider, account)
+            mod = self._account_module(provider)
             self._logout(provider, account)
-            descriptor = os.open(marker.with_name(claude_accounts.FORGOTTEN), os.O_CREAT | os.O_WRONLY, 0o600)
+            descriptor = os.open(marker.with_name(mod.FORGOTTEN), os.O_CREAT | os.O_WRONLY, 0o600)
             os.close(descriptor)
             names = self.names()
-            if names.pop("claude:%s" % account, None) is not None:
+            if names.pop("%s:%s" % (provider, account), None) is not None:
                 self._write(NAMES_FILE, names)
 
     def _wait(self, provider, account, ended=None, reconnect=False):
@@ -759,61 +862,74 @@ class Accounts:
                     rows.append(row)
                 self.rows = rows
                 if provider == "codex":
-                    self._record_codex_locked(row)
+                    self._record_codex_locked([item for item in rows if item["provider"] == "codex"])
                 elif provider == "claude":
                     self._record_claude_locked([item for item in rows if item["provider"] == "claude"])
                 done = gone or (row["state"] == "ready" and not reconnect)
                 if done:
                     self.signing_in.pop((provider, account), None)
                     if row["state"] == "ready":
-                        self.pending.discard(account)
+                        self.pending.discard((provider, account))
+                        if provider == "codex" and account != codex_accounts.DEFAULT:
+                            self._touch_codex_marker(account)
             if done:
                 if provider in ("codex", "claude"):
                     self._save(rows, _now())
                 provider_usage.invalidate(provider, account)
                 return
 
-    def add_claude(self, name):
-        with self.actions:
-            return self._add_claude(name)
+    def add_claude(self, name=None):
+        return self.add_account("claude", name)
 
-    def _next_number(self):
+    def add_account(self, provider, name=None):
+        with self.actions:
+            return self._add_account(provider, name)
+
+    def _next_number(self, provider="claude"):
         """The lowest number from 2 that no login folder holds, as a digit or
         a word. A folder left by an add whose login never finished is reused."""
+        prefix = ".codex-" if provider == "codex" else ".claude-"
         home, number = self._home(), 2
         while True:
-            folder = ".claude-%d" % number
+            folder = "%s%d" % (prefix, number)
             word = WORD_NUMBERS.get(number)
-            if not (word and os.path.lexists(home / (".claude-" + word))) and (
-                    not os.path.lexists(home / folder) or self._unused_folder(folder)):
+            if not (word and os.path.lexists(home / (prefix + word))) and (
+                    not os.path.lexists(home / folder) or self._unused_folder(folder, provider)):
                 return str(number)
             number += 1
 
-    def _add_claude(self, name):
-        """Make ~/.claude-<slug> and sign in there; no name takes the next
-        free number. claude_accounts lists the folder everywhere once the
-        login writes its .claude.json."""
+    def _add_account(self, provider, name):
+        """Make ~/.<provider>-<slug> and sign in there; no name takes the next
+        free number."""
+        mod = self._account_module(provider)
+        if mod is None:
+            raise AccountError("Unknown account provider.")
+        prefix = ".codex-" if provider == "codex" else ".claude-"
         if name is None or (isinstance(name, str) and not name.strip()):
-            name = self._next_number()
+            name = self._next_number(provider)
         slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:32].strip("-") if isinstance(name, str) else ""
         if not SLUG.fullmatch(slug):
             raise AccountError("Name the account with letters or numbers.")
         home = self._home()
-        folder = home / (".claude-" + slug)
+        folder = home / (prefix + slug)
         if folder.resolve().parent != home.resolve():
             raise AccountError("That name points outside your home folder.")
-        marker = folder / claude_accounts.REMOVED
+        marker = folder / mod.REMOVED
         if not folder.is_symlink() and marker.is_file():
             marker.unlink()
-            marker.with_name(claude_accounts.FORGOTTEN).unlink(missing_ok=True)
+            marker.with_name(mod.FORGOTTEN).unlink(missing_ok=True)
             with self.lock:
-                self.pending.add(folder.name)
-            return self.sign_in("claude", folder.name)
-        if not self._unused_folder(folder.name):
+                self.pending.add((provider, folder.name))
+            return self.sign_in(provider, folder.name)
+        if not self._unused_folder(folder.name, provider):
             if os.path.lexists(folder):
-                raise AccountError("~/.claude-%s already exists. Pick another name." % slug)
+                raise AccountError("~/%s%s already exists. Pick another name." % (prefix, slug))
             folder.mkdir(mode=0o700)
-        return self.sign_in("claude", folder.name)
+        if provider == "codex":
+            config = folder / "config.toml"
+            if not config.exists():
+                config.write_text('cli_auth_credentials_store = "file"\n')
+        return self.sign_in(provider, folder.name)
 
 
 def _sh(value):

@@ -147,43 +147,94 @@ function pluginZipDialog() {
 }
 
 // A plugin installed from Git remembers its repository, branch and commit. The
-// card says so, checks the branch from a refresh icon after the status, and
-// lets the person stay on this commit or follow the branch.
+// card shows them in one panel with the branch's status, a refresh icon and
+// pin or follow, then the update log: commits not installed yet, the latest
+// update open and earlier ones folded.
 const shortSha = sha => String(sha || '').slice(0, 7);
 function checkedAgo(iso) {
   const at = Date.parse(iso || '');
-  if (!Number.isFinite(at)) return 'Not checked yet.';
+  if (!Number.isFinite(at)) return 'not checked yet';
   const minutes = Math.max(0, Math.floor((Date.now() - at) / 60000));
   const unit = (count, word) => `${count} ${word}${count === 1 ? '' : 's'} ago`;
-  if (minutes < 1) return 'Checked just now.';
-  if (minutes < 60) return `Checked ${unit(minutes, 'minute')}.`;
-  if (minutes < 1440) return `Checked ${unit(Math.floor(minutes / 60), 'hour')}.`;
-  return `Checked ${unit(Math.floor(minutes / 1440), 'day')}.`;
+  if (minutes < 1) return 'checked just now';
+  if (minutes < 60) return `checked ${unit(minutes, 'minute')}`;
+  if (minutes < 1440) return `checked ${unit(Math.floor(minutes / 60), 'hour')}`;
+  return `checked ${unit(Math.floor(minutes / 1440), 'day')}`;
+}
+const dayLabel = at => at.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+// A commit's age, short enough for the log's right-hand column.
+function shortAge(iso) {
+  const at = new Date(iso || '');
+  if (!Number.isFinite(at.getTime())) return '';
+  const minutes = Math.max(0, Math.floor((Date.now() - at) / 60000));
+  if (minutes < 60) return `${Math.max(1, minutes)}m`;
+  if (minutes < 1440) return `${Math.floor(minutes / 60)}h`;
+  return minutes < 7 * 1440 ? `${Math.floor(minutes / 1440)}d` : dayLabel(at);
+}
+const updatedAgo = iso => {
+  const ago = checkedAgo(iso);
+  return ago.startsWith('checked') ? `Updated${ago.slice(7)}` : '';
+};
+
+const GIT_LOG_SHOWN = 3;
+function gitCommitsHtml(commits, compareUrl) {
+  const rows = commits.slice(0, GIT_LOG_SHOWN).map(item => `<li><code>${esc(shortSha(item.sha))}</code><span class="app-plugin-git-msg" title="${esc(item.subject)}">${esc(item.subject)}</span><time datetime="${esc(item.date)}">${esc(shortAge(item.date))}</time></li>`).join('');
+  const more = commits.length - GIT_LOG_SHOWN;
+  const moreRow = more > 0 ? `<li class="app-plugin-git-more">${compareUrl
+    ? `<a href="${esc(compareUrl)}" target="_blank" rel="noopener">+${more} more</a>` : `+${more} more`}</li>` : '';
+  return rows || moreRow ? `<ul class="app-plugin-git-commits">${rows}${moreRow}</ul>` : '';
+}
+
+function gitUpdateHtml(update, heading) {
+  const versions = update.fromVersion && update.toVersion && update.fromVersion !== update.toVersion
+    ? `<span class="app-plugin-git-versions">v${esc(update.fromVersion)} → v${esc(update.toVersion)}</span>` : '';
+  return `<div class="app-plugin-git-update"><p class="app-plugin-git-log-head"><strong>${esc(heading)}</strong> <span>${esc(updatedAgo(update.at))}</span> ${versions}</p>
+    ${gitCommitsHtml(update.commits || [], update.compareUrl)}</div>`;
 }
 
 function gitSourceHtml(plugin, canManage) {
   const git = plugin.gitSource;
-  const where = `<code>${esc(git.repo || git.url)}</code>${git.subdir ? ` · folder <code>${esc(git.subdir)}</code>` : ''}`;
-  const meta = `${where} · branch <code>${esc(git.branch)}</code> · ${git.follow ? 'at' : 'pinned at'} <code>${esc(shortSha(git.commit))}</code>`;
   const behind = Number.isFinite(git.behind) ? git.behind : null;
-  let status;
-  if (git.follow) status = `Updates itself when the branch moves. ${checkedAgo(git.checkedAt)}`;
-  else if (behind > 0) {
-    status = `${behind} newer commit${behind === 1 ? '' : 's'} on the branch.${git.compareUrl
-      ? ` <a href="${esc(git.compareUrl)}" target="_blank" rel="noopener">See what changed</a>` : ''}`;
-  } else if (behind === 0) status = `Up to date with the branch. ${checkedAgo(git.checkedAt)}`;
-  else status = checkedAgo(git.checkedAt);
-  const button = (action, label, title = '') => `<button type="button" class="settings-btn-inline" data-plugin-git="${action}"${title ? ` title="${esc(title)}"` : ''}>${esc(label)}</button>`;
+  const pinnedBehind = !git.follow && behind > 0;
+  const checked = checkedAgo(git.checkedAt);
+  const [state, lead] = git.follow ? ['ok', 'Following']
+    : behind > 0 ? ['behind', `${behind} newer commit${behind === 1 ? '' : 's'}`]
+    : behind === 0 ? ['ok', 'Up to date'] : ['', ''];
+  // A failed check turns the dot red; the note under the status says why.
+  const dot = git.error ? 'error' : state;
+  const status = lead ? `<strong>${esc(lead)}</strong> · ${checked}` : checked[0].toUpperCase() + checked.slice(1);
+  const button = (action, label, title = '', cls = '') => `<button type="button" class="settings-btn-inline${cls}" data-plugin-git="${action}"${title ? ` title="${esc(title)}"` : ''}>${esc(label)}</button>`;
   // The same words as the Install from Git form; the tooltip names the commit.
-  const buttons = !canManage ? ''
+  const statusButton = !canManage || pinnedBehind ? ''
     : git.follow ? button('git-pin', 'Stay on this commit', `Stay on ${shortSha(git.commit)} and stop following the branch`)
-    : behind > 0 && git.latest ? button('git-update', `Update to ${shortSha(git.latest)}`) + button('git-follow', 'Follow the branch')
     : button('git-follow', 'Follow the branch');
-  const check = canManage ? ` <button type="button" class="settings-btn-inline app-plugin-git-check" data-plugin-git="git-check" aria-label="Check now" title="Check the branch for new commits">${ACTION_ICONS.apply}</button>` : '';
-  return `<p class="app-plugin-meta app-plugin-git-meta">${meta}</p>
-      <p class="app-plugin-meta app-plugin-git-status">${status}${check}</p>
+  const behindButtons = canManage && pinnedBehind
+    ? `<div class="app-plugin-git-actions">${git.latest ? button('git-update', `Update to ${shortSha(git.latest)}`, '', ' app-plugin-git-primary') : ''}${button('git-follow', 'Follow the branch')}</div>` : '';
+  const check = canManage ? `<button type="button" class="settings-btn-inline app-plugin-git-check" data-plugin-git="git-check" aria-label="Check now" title="Check the branch for new commits">${ACTION_ICONS.apply}</button>` : '';
+  const pending = pinnedBehind ? `<div class="app-plugin-git-update"><p class="app-plugin-git-log-head"><strong>Not installed yet</strong>${git.compareUrl
+    ? ` <a href="${esc(git.compareUrl)}" target="_blank" rel="noopener">See what changed</a>` : ''}</p>
+    ${gitCommitsHtml(git.pending || [], git.compareUrl)}${behindButtons}</div>` : '';
+  const updates = git.updates || [];
+  // With commits waiting, every update folds; otherwise the latest stays open.
+  const open = pending ? [] : updates.slice(0, 1);
+  const folded = updates.slice(open.length);
+  const recent = !updates.length && git.recent?.length
+    ? `<div class="app-plugin-git-update"><p class="app-plugin-git-log-head"><strong>Recent changes</strong></p>${gitCommitsHtml(git.recent)}</div>` : '';
+  const log = pending + open.map(update => gitUpdateHtml(update, 'What changed')).join('') + recent;
+  const oldest = new Date(folded.at(-1)?.at || '');
+  const earlier = folded.length ? `<details class="app-plugin-git-earlier"><summary><span>${folded.length} ${open.length ? 'earlier ' : ''}update${folded.length === 1 ? '' : 's'}</span>${
+    Number.isFinite(oldest.getTime()) ? `<span class="app-plugin-git-since">since ${esc(dayLabel(oldest))}</span>` : ''}</summary>
+    ${folded.map(update => gitUpdateHtml(update, update.toVersion ? `v${update.toVersion}` : shortSha(update.to))).join('')}</details>` : '';
+  return `<div class="app-plugin-git">
+      <div class="app-plugin-git-top">
+        <p class="app-plugin-git-meta"><span class="app-plugin-git-repo">${esc(git.repo || git.url)}</span><span class="app-plugin-git-branch"><span>branch</span> ${esc(git.branch)}${git.subdir ? ` <span>· folder</span> ${esc(git.subdir)}` : ''}</span></p>
+        <code class="app-plugin-git-sha" title="${git.follow ? 'Installed commit' : 'Pinned at this commit'}">${esc(shortSha(git.commit))}</code>
+        <p class="app-plugin-git-status"><span class="app-plugin-git-state">${dot ? `<span class="app-plugin-git-dot" data-state="${dot}" aria-hidden="true"></span>` : ''}<span>${status}</span>${check}</span>${statusButton}</p>
+      </div>
       ${git.error ? `<p class="settings-note error app-plugin-git-error" role="status">Last check failed: ${esc(git.error.replace(/[.\s]*$/, '.'))} The installed copy keeps working.</p>` : ''}
-      ${buttons ? `<div class="app-plugin-git-actions">${buttons}</div>` : ''}`;
+      ${log ? `<div class="app-plugin-git-log">${log}</div>` : ''}
+      ${earlier}
+    </div>`;
 }
 
 // The same repository over the other transport: `https://host/owner/repo.git`
@@ -304,17 +355,19 @@ function pluginRowHtml(plugin, state, zippable) {
   const source = plugin.required ? 'Built in' : plugin.bundled && !plugin.private ? 'Bundled with Orc'
     : plugin.linked ? 'Linked folder' : plugin.gitSource ? 'From Git' : 'Private package';
   const needs = (plugin.requires || []).map(id => state.plugins.find(other => other.id === id)?.name || id).join(', ');
-  const stateLabel = `<span class="app-plugin-state">${esc(plugin.state[0].toUpperCase() + plugin.state.slice(1))}</span> · `;
+  // The switch already says on or off; other states (stopping, error) still show.
+  const stateLabel = manageable && ['enabled', 'disabled'].includes(plugin.state) ? ''
+    : `<span class="app-plugin-state">${esc(plugin.state[0].toUpperCase() + plugin.state.slice(1))}</span> · `;
   const details = `${plugin.required ? 'Required · ' : ''}${source}${plugin.version ? ` · v${esc(plugin.version)}` : ''}${needs ? ` · Needs ${esc(needs)}` : ''}`;
   return `<article class="app-plugin-row${isPrivate ? ' app-plugin-row-private' : ''}" data-app-plugin="${esc(plugin.id)}" data-settings-anchor="plugin-${esc(plugin.id)}" data-plugin-tier="${tier}" aria-labelledby="${nameId}">
     <div class="app-plugin-head">
       ${pluginIconHtml(plugin)}
-      <div class="app-plugin-title"><h3 id="${nameId}">${esc(plugin.name)}</h3>${trustChipHtml(plugin)}</div>
+      <div class="app-plugin-title"><h3 id="${nameId}">${esc(plugin.name)}</h3>
+        <div class="app-plugin-sub">${trustChipHtml(plugin)}<p class="app-plugin-meta">${stateLabel}${details}</p></div></div>
       ${buttons ? `<div class="app-plugin-side">${buttons}</div>` : ''}
     </div>
     <div class="app-plugin-main">
       <p class="settings-hint app-plugin-desc">${esc(plugin.description)}</p>
-      <p class="app-plugin-meta">${stateLabel}${details}</p>
       ${setupHtml(plugin, state)}
       ${plugin.gitSource ? gitSourceHtml(plugin, state.canManage) : ''}
       ${plugin.linked ? `<p class="settings-note app-plugin-linked">Orc reads <code>${esc(plugin.linked)}</code> directly, so saved edits show within a few seconds.</p>` : ''}

@@ -211,8 +211,10 @@ export const PLANNING_PAGE = 'planning/planning.html';
 // neither tabindex nor delegatesFocus — so `autofocus` is skipped by the
 // dialog's focusing steps and a plain host.focus() does nothing. Focus the
 // inner control instead.
-export function focusControl(el) {
-  (el?.shadowRoot?.querySelector('button') || el)?.focus();
+export function focusControl(el, options) {
+  (el?.shadowRoot?.querySelector('[role="radio"][aria-checked="true"]')
+    || el?.shadowRoot?.querySelector('button')
+    || el)?.focus(options);
 }
 
 // A pencil, for buttons that edit something in place.
@@ -317,7 +319,7 @@ export const RUN_MODE_LABEL = 'Run mode';
 const QUEUE_MODE_LABEL = 'Queue mode';
 export const POWER_MODES = [
   { value: 'standard', label: 'Standard', hint: 'Runs work in parallel, subject to each project’s run limit.' },
-  { value: 'low', label: QUEUE_MODE_LABEL, hint: 'Orc works through one run at a time across all projects.' },
+  { value: 'low', label: QUEUE_MODE_LABEL, hint: 'Orc caps how many runs work at once across all projects.' },
 ];
 // Matches ui/power_mode.py: legacy `focused` reads as `low`, while legacy
 // `high` or `highPower: true` migrates to `standard`.
@@ -327,18 +329,48 @@ export function powerModeOf(ui) {
 }
 // ui.powerMode as the last /api/runs reply named it.
 export let powerMode = 'standard';
+export const MAX_QUEUE_RUNS_AT_ONCE = 9;
+export function queueRunsAtOnceOf(ui) {
+  const value = ui?.queueRunsAtOnce;
+  return Number.isInteger(value) && value >= 1 && value <= MAX_QUEUE_RUNS_AT_ONCE ? value : 1;
+}
+export let queueRunsAtOnce = 1;
+function syncFocusIndicator() {
+  const indicator = $('focus-indicator');
+  if (!indicator) return;
+  indicator.hidden = powerMode !== 'low';
+  if (powerMode !== 'low') return;
+  if (queueRunsAtOnce > 1) {
+    indicator.textContent = `Queue · ${queueRunsAtOnce}`;
+    indicator.title = `Queue mode runs up to ${queueRunsAtOnce} runs at a time in sidebar priority order. Change it in Settings or with ⌘K.`;
+  } else {
+    indicator.textContent = 'Queue mode';
+    indicator.title = 'Queue mode runs one run at a time in sidebar priority order. Change it in Settings or with ⌘K.';
+  }
+}
 export function setPowerMode(value) {
   const before = powerMode;
   powerMode = powerModeOf({ powerMode: value });
   // A 304 run list brings no `orc:runs`, yet its header can name a new mode.
   if (powerMode !== before) globalThis.document?.dispatchEvent(new CustomEvent('orc:power-mode'));
-  const indicator = $('focus-indicator');
-  if (indicator) indicator.hidden = powerMode !== 'low';
+  syncFocusIndicator();
+}
+export function setQueueRunsAtOnce(value) {
+  const count = Number(value);
+  const next = Number.isInteger(count) && count >= 1 && count <= MAX_QUEUE_RUNS_AT_ONCE ? count : 1;
+  const before = queueRunsAtOnce;
+  queueRunsAtOnce = next;
+  if (queueRunsAtOnce !== before) globalThis.document?.dispatchEvent(new CustomEvent('orc:power-mode'));
+  syncFocusIndicator();
 }
 // ui.queueBuildsOnly: whether Queue mode queues only builds. On unless saved off.
 export const queueBuildsOnlyOf = ui => ui?.queueBuildsOnly !== false;
 export let queueBuildsOnly = true;
-export function setQueueBuildsOnly(value) { queueBuildsOnly = value; }
+export function setQueueBuildsOnly(value) {
+  const before = queueBuildsOnly;
+  queueBuildsOnly = value;
+  if (queueBuildsOnly !== before) globalThis.document?.dispatchEvent(new CustomEvent('orc:power-mode'));
+}
 // Whether Queue mode is on, so a build waits for its turn.
 export const queueMode = () => powerMode === 'low';
 // What the button that builds a plan says: what it opens, one run or one per
@@ -826,6 +858,14 @@ export function styleTldrs(root) {
   }
 }
 export const fileUrl = (id, path) => '/runs/' + encodeURIComponent(id) + '/' + path.split('/').map(encodeURIComponent).join('/');
+export function downloadFile(href, filename) {
+  const link = Object.assign(document.createElement('a'), { href, download: filename });
+  document.body.append(link);
+  link.click();
+  link.remove();
+  announce(`Downloading ${filename}`);
+}
+
 
 // orc-docs writes pr-body.md screenshots as absolute paths under the runs dir
 // so orc-pr can hand them to `gh pr create --attach`. The browser can't fetch
@@ -983,6 +1023,12 @@ function isStandaloneHtmlPath(pathname) {
 // True when running inside Orc.app's default desktop window rather than a browser tab.
 export function isOrcApp() {
   return !window.ORC_INSTANCE?.browserOnly && navigator.userAgent.includes('OrcApp');
+}
+
+// True when this window shows another computer's Orc (a linked laptop or a
+// remote browser over Tailscale/LAN).
+export function isOtherComputerWindow() {
+  return Boolean(globalThis.ORC_LINK_VIEW || globalThis.ORC_INSTANCE?.remote);
 }
 
 // As long as a sign-in Orc starts stays open on the server.
@@ -1243,8 +1289,8 @@ export function runTimesHtml(run, now = new Date()) {
     .map(([label, date], index, all) => `<span class="run-time">${label} <time datetime="${date.toISOString()}" title="${absoluteStamp(date)}">${esc(relativeStamp(date, now).replace(/^(Just now|Yesterday)/, word => word.toLowerCase()))}</time>${index < all.length - 1 ? '<span class="run-time-sep" aria-hidden="true">·</span>' : ''}</span>`)
     .join('');
 }
-import { isOpenConversation, isSidebarDone, isQuestionRun, isMerged, isMergedToParent, isFlashcardRun, flashcardMeeting, flashcardWhen, meetingBadgeLabel, parseFlashcardPrompt, FLASHCARD_ASK, isPlanningRun, isPlanBuiltInRun, isLocalReviewRun, isLocalReviewClosed, takesReviewRound, isPlanningComplete, isPlanningClosed, canonicalPhase, isBuildRun, isPresentReady, isShipReady, isFinalReady, isMergeQueued, isConflictResolutionPending, conflictResolutionWaitingText, finalReadyLabel, isReadOnlyRun, strandedQuestionKeys, isDone, isRunning, statusActivity, sessionActivity, sessionBackend, hasOwnedLivePane, isHeadlessRun, sessionStatus, sessionStatusLabel, MERGE_WRAP_UP_MS, mergeWrappingUpUntil, mergeWrappingUp, showsMergedTerminalLabel, doneSettled, isForking, showsWaitingOnYou, waitsOnRun, attentionActive, needsAttention, soundStateOf, carrySoundState, soundKindForStates, soundKindForTransition, statusColor, busyLabel, runningLabel, prPushPending, prRepliesPending, gateNoun, runState, stateWantText, stateText, RUN_STATE_LABELS, STATE_COLORS, presentRun } from './run-presentation.js';
-export { isOpenConversation, isSidebarDone, isQuestionRun, isMerged, isMergedToParent, isFlashcardRun, flashcardMeeting, flashcardWhen, meetingBadgeLabel, parseFlashcardPrompt, FLASHCARD_ASK, isPlanningRun, isPlanBuiltInRun, isLocalReviewRun, isLocalReviewClosed, takesReviewRound, isPlanningComplete, isPlanningClosed, canonicalPhase, isBuildRun, isPresentReady, isShipReady, isFinalReady, isMergeQueued, isConflictResolutionPending, conflictResolutionWaitingText, finalReadyLabel, isReadOnlyRun, strandedQuestionKeys, isDone, isRunning, statusActivity, sessionActivity, sessionBackend, hasOwnedLivePane, isHeadlessRun, sessionStatus, sessionStatusLabel, MERGE_WRAP_UP_MS, mergeWrappingUpUntil, mergeWrappingUp, showsMergedTerminalLabel, doneSettled, isForking, showsWaitingOnYou, waitsOnRun, attentionActive, needsAttention, soundStateOf, carrySoundState, soundKindForStates, soundKindForTransition, statusColor, busyLabel, runningLabel, prPushPending, prRepliesPending, gateNoun, runState, stateWantText, stateText, RUN_STATE_LABELS, STATE_COLORS, presentRun };
+import { isOpenConversation, isSidebarDone, isQuestionRun, isMerged, isMergedToParent, isFlashcardRun, flashcardMeeting, flashcardWhen, meetingBadgeLabel, parseFlashcardPrompt, FLASHCARD_ASK, isPlanningRun, isPlanBuiltInRun, isLocalReviewRun, isLocalReviewClosed, takesReviewRound, isPlanningComplete, isPlanningClosed, canonicalPhase, isBuildRun, isPresentReady, isShipReady, isFinalReady, isMergeQueued, isConflictResolutionPending, conflictResolutionWaitingText, finalReadyLabel, isReadOnlyRun, strandedQuestionKeys, isDone, isRunning, statusActivity, sessionActivity, sessionBackend, hasOwnedLivePane, isHeadlessRun, sessionStatus, sessionStatusLabel, MERGE_WRAP_UP_MS, mergeWrappingUpUntil, mergeWrappingUp, showsMergedTerminalLabel, doneSettled, isForking, showsWaitingOnYou, waitsOnRun, attentionActive, needsAttention, soundStateOf, carrySoundState, soundKindForStates, soundKindForTransition, statusColor, busyLabel, runningLabel, prPushPending, prRepliesPending, gateNoun, runState, stateWantText, stateText, RUN_STATE_LABELS, STATE_COLORS, presentRun, stalledRun } from './run-presentation.js';
+export { isOpenConversation, isSidebarDone, isQuestionRun, isMerged, isMergedToParent, isFlashcardRun, flashcardMeeting, flashcardWhen, meetingBadgeLabel, parseFlashcardPrompt, FLASHCARD_ASK, isPlanningRun, isPlanBuiltInRun, isLocalReviewRun, isLocalReviewClosed, takesReviewRound, isPlanningComplete, isPlanningClosed, canonicalPhase, isBuildRun, isPresentReady, isShipReady, isFinalReady, isMergeQueued, isConflictResolutionPending, conflictResolutionWaitingText, finalReadyLabel, isReadOnlyRun, strandedQuestionKeys, isDone, isRunning, statusActivity, sessionActivity, sessionBackend, hasOwnedLivePane, isHeadlessRun, sessionStatus, sessionStatusLabel, MERGE_WRAP_UP_MS, mergeWrappingUpUntil, mergeWrappingUp, showsMergedTerminalLabel, doneSettled, isForking, showsWaitingOnYou, waitsOnRun, attentionActive, needsAttention, soundStateOf, carrySoundState, soundKindForStates, soundKindForTransition, statusColor, busyLabel, runningLabel, prPushPending, prRepliesPending, gateNoun, runState, stateWantText, stateText, RUN_STATE_LABELS, STATE_COLORS, presentRun, stalledRun };
 
 // pushed, merged and live happen in that order. The header shows Merged in
 // place of pushed, with live beside it once the run stops working, and leaves

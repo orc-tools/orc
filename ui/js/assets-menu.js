@@ -5,7 +5,7 @@
 // branch. Finder and the file are on the Mac that runs Orc, so a phone or a
 // linked laptop keeps the browser's own menu.
 
-import { $, announce, esc, runById, showToast, toast } from './core.js';
+import { $, announce, downloadFile, esc, runById, showToast, toast } from './core.js';
 import { bindContextMenu, hideContextMenu, placeContextMenu } from './context-menu.js';
 import { checkoutPathOnDisk, revealInFileManagerLabel, revealInFinder } from './finder.js';
 
@@ -151,6 +151,7 @@ function closeAssetMenu({ refocus = false } = {}) {
   if (!target) return;
   assetMenuTarget = null;
   hideContextMenu(assetMenu);
+  if (assetMenu.parentElement !== document.body) document.body.append(assetMenu);
   if (refocus) target.refocus();
 }
 
@@ -167,6 +168,16 @@ export function openDocMenu(chip, x, y) {
   const path = chip.dataset.openDoc;
   showMenu(chip, x, y, docRows(run, path), () => docHooks.focusAsset(path), 'Document actions');
   return true;
+}
+
+export function openVideoMenu(video, event, href, filename) {
+  // Full screen makes controls outside the player inert.
+  const modal = video.closest('#assets-video-modal');
+  if (modal) modal.append(assetMenu);
+  const toggle = (modal || video.closest('#run-assets-body'))?.querySelector('.assets-toggle');
+  showMenu(video, event.clientX, event.clientY, [
+    { label: 'Download video', run: () => downloadFile(href, filename) },
+  ], () => toggle?.focus(), 'Video actions');
 }
 
 function showMenu(item, x, y, rows, refocus, label) {

@@ -108,11 +108,21 @@ export function settingsAnchorFromHash(hash = location.hash.slice(1)) {
   catch { return null; }
 }
 const ANCHOR_WAIT_MS = 10000;
+const ANCHOR_SETTLE_MS = 3000;
 const SPOTLIGHT_MS = 1800;
 let anchorWatch = null;
+let anchorSettle = null;
 let spotlightTimer = null;
 let spotlightNode = null;
+function stopAnchorSettle() {
+  if (!anchorSettle) return;
+  anchorSettle.observer?.disconnect();
+  anchorSettle.listeners?.abort();
+  clearTimeout(anchorSettle.timer);
+  anchorSettle = null;
+}
 function stopAnchorWatch() {
+  stopAnchorSettle();
   anchorWatch?.disconnect();
   clearTimeout(anchorWatch?.timer);
   anchorWatch = null;
@@ -202,6 +212,44 @@ function revealProjectSpotlight() {
     focusControl(target.querySelector('orc-switch, orc-select'));
   }
 }
+function scrollAnchorIntoView(target) {
+  const view = $('settings-view');
+  const fits = !view || target.getBoundingClientRect().height <= view.clientHeight - 48;
+  target.scrollIntoView({ block: fits ? 'center' : 'start' });
+}
+function holdAnchorInView(panel, target) {
+  if (typeof ResizeObserver !== 'function') return;
+  stopAnchorSettle();
+  const view = $('settings-view');
+  let lastTop = target.getBoundingClientRect().top;
+  const listeners = new AbortController();
+  const observer = new ResizeObserver(() => {
+    if (!target.isConnected || !view || view.hidden) {
+      stopAnchorSettle();
+      return;
+    }
+    const viewRect = view.getBoundingClientRect();
+    const rect = target.getBoundingClientRect();
+    if (rect.top < viewRect.top + 16
+      || (rect.height <= viewRect.height - 32 && rect.bottom > viewRect.bottom - 16)
+      || Math.abs(rect.top - lastTop) > 48) {
+      scrollAnchorIntoView(target);
+      lastTop = target.getBoundingClientRect().top;
+    }
+  });
+  observer.observe(panel);
+  for (const card of panel.querySelectorAll('.settings-card')) observer.observe(card);
+  if (view) {
+    for (const type of ['wheel', 'touchmove', 'pointerdown', 'keydown']) {
+      view.addEventListener(type, stopAnchorSettle, { signal: listeners.signal, passive: true });
+    }
+  }
+  anchorSettle = {
+    observer,
+    listeners,
+    timer: setTimeout(stopAnchorSettle, ANCHOR_SETTLE_MS),
+  };
+}
 // Account rows and plugin cards are drawn after their own fetch, so the
 // target may arrive after the tab does.
 export function revealSettingsAnchor() {
@@ -228,7 +276,8 @@ export function revealSettingsAnchor() {
     if (hiddenPluginPanel) {
       panel.querySelector(`[data-plugin-tab="${hiddenPluginPanel.dataset.pluginPanel}"]`)?.click();
     }
-    target.scrollIntoView({ block: 'center' });
+    scrollAnchorIntoView(target);
+    holdAnchorInView(panel, target);
     const shouldSpotlight = pendingSpotlightKey === key;
     if (shouldSpotlight) {
       setPendingSpotlightKey(null);
@@ -238,7 +287,7 @@ export function revealSettingsAnchor() {
         : target.matches('[data-theme-card], [data-account-row]')
           ? null
           : target.querySelector('orc-switch, orc-select, orc-input, orc-segmented, button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), a[href]');
-      if (focusable) focusControl(focusable);
+      if (focusable) focusControl(focusable, { preventScroll: true });
       else if (target.tabIndex < 0 && !target.hasAttribute('tabindex')) focusTemporarily(target, { preventScroll: true });
       else target.focus({ preventScroll: true });
       return true;
@@ -592,8 +641,12 @@ export function shipDefaultCardHtml(config, projects) {
 // Mirrors runs_at_once in project_settings.py.
 export const RUNS_AT_ONCE_OPTIONS = [
   { value: '', label: 'No limit' },
-  ...[1, 2, 3].map(count => ({ value: String(count), label: count === 1 ? 'One at a time' : `${count} at a time` })),
+  ...[1, 2, 3, 4, 5, 6].map(count => ({ value: String(count), label: count === 1 ? 'One at a time' : `${count} at a time` })),
 ];
+export const QUEUE_RUNS_AT_ONCE_OPTIONS = [1, 2, 3, 4, 5, 6].map(count => ({
+  value: String(count),
+  label: count === 1 ? 'One at a time' : `${count} at a time`,
+}));
 export function projectRunsAtOnce(entry) {
   const value = entry.runsAtOnce;
   return Number.isInteger(value) && value >= 1 && value <= 9 ? String(value) : '';

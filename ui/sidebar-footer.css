@@ -61,3 +61,13 @@
 
 /* The footer's Servers key keeps its width in a narrow sidebar. */
 #servers-btn { flex-shrink: 0; }
+
+/* Count badge on a shared or plugin footer button. */
+#sidebar-footer > orc-icon-button:has(> .footer-badge) { position: relative; }
+#sidebar-footer .footer-badge {
+  position: absolute; top: -2px; right: -4px; min-width: 15px; height: 15px; padding: 0 4px;
+  border-radius: 999px; background: var(--green); color: var(--bg);
+  font-size: 11px; font-weight: 700; line-height: 15px; text-align: center; pointer-events: none;
+  font-variant-numeric: tabular-nums;
+}
+#sidebar-footer .footer-badge[hidden] { display: none; }

@@ -6,11 +6,12 @@
 - `standard`: runs work in parallel, except that a project with
   `runsAtOnce` in its settings lets only that many of its runs work at once;
   its other runs wait in the project's queue.
-- `low`: Queue mode. Builds go one at a time in priority order, and each keeps
-  its place until it reaches Ship. Child turns receive `ORC_LOW_POWER=1`, and
-  test/build runners cap their worker pools to keep the Mac cool and responsive.
-  Runs that build nothing (plans, questions, reviews) never queue unless
-  `ui.queueBuildsOnly` is false. It is on when absent, saved only when off, and
+- `low`: Queue mode. Builds go up to `ui.queueRunsAtOnce` at a time (1–9,
+  default 1, omitted when 1) in priority order, and each keeps its place until
+  it reaches Ship. Child turns receive `ORC_LOW_POWER=1`, and test/build runners
+  cap their worker pools to keep the Mac cool and responsive. Runs that build
+  nothing (plans, questions, reviews) never queue unless `ui.queueBuildsOnly` is
+  false. It is on when absent, saved only when off, and `ui.queueRunsAtOnce`
   stays on this computer like `ui.powerMode`.
 
 Legacy configs migrate without rewriting disk on read: `"focused"` reads as
@@ -29,6 +30,8 @@ import run_relationships
 NON_BUILD_ROUTES = run_relationships.NON_BUILD_ROUTES
 MODES = ("standard", "low")
 QUEUE_SCOPES = ("all", "new-only")
+DEFAULT_RUNS_AT_ONCE = 1
+MAX_RUNS_AT_ONCE = 9
 ENV_KEY = "ORC_LOW_POWER"
 RUN_ENV_KEY = "ORC_POWER_RUN"
 FOCUS_FILE = "focus.json"
@@ -91,6 +94,20 @@ def builds_only(config):
     straight away."""
     ui = config.get("ui") if isinstance(config, dict) else None
     return not (isinstance(ui, dict) and ui.get("queueBuildsOnly") is False)
+
+
+def parse_runs_at_once(value):
+    """Validate an explicit Queue mode concurrency limit (1..9), or None."""
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= MAX_RUNS_AT_ONCE:
+        return None
+    return value
+
+
+def runs_at_once(config):
+    """How many runs Queue mode works on at once (1..9, defaults to 1)."""
+    ui = config.get("ui") if isinstance(config, dict) else None
+    parsed = parse_runs_at_once(ui.get("queueRunsAtOnce")) if isinstance(ui, dict) else None
+    return parsed or DEFAULT_RUNS_AT_ONCE
 
 
 def builds(meta):

@@ -20,8 +20,12 @@ they are not a substitute for delegated tasks.
 ## Read-only helpers
 
 With Orchestrate on or off, control may give reading whose result is cheap to
-check to a native subagent: file and code search, reading logs, running
-targeted tests, and reporting which checks failed and with what errors. This
+check to a native subagent: file and code search, reading logs, running targeted tests,
+codebase research, visual critique of screenshots, contact sheets, or numeric telemetry,
+and reporting which checks failed and with what errors.
+In persistent runs, control is explicitly authorized to run up to 3 concurrent
+bounded read-only helpers (`fork_turns="none"`, no file edits or commits) for
+parallel research and visual critique. This
 keeps verbose output out of control's context. Orc names no model for a
 helper; the harness and the user's own settings choose it. Give the helper read-only tools (Read, Grep, Glob, and Bash for
 read-only commands and tests), tell it not to edit files, and ask for what it

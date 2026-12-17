@@ -73,6 +73,9 @@ SETTINGS = {
     "autoUpdate": {"label": "Automatic updates", "store": "config", "type": "bool", "default": False,
                    "about": "installing each new Orc release by itself while no run is working",
                    "aliases": ("auto update", "auto updates", "auto-update", "updates")},
+    "fixRedMain": {"label": "Fix red main by itself", "store": "config", "type": "bool", "default": True,
+                   "about": "one run Orc starts by itself to fix tests that fail on Orc's own main; it stops at Ship",
+                   "aliases": ("fix red main", "fix main", "auto fix main", "main fix")},
     "offerFastMode": {"label": "Offer Fast mode", "store": "config", "type": "bool", "default": True,
                       "about": "the Fast mode switch in the composer"},
     "startedRun": {"label": "When a run starts", "store": "config", "type": "choice", "default": "open",
@@ -80,7 +83,12 @@ SETTINGS = {
                    "about": "whether starting a run opens its Chat"},
     "powerMode": {"label": "Run mode", "store": "config", "type": "choice", "default": "standard",
                   "choices": {"standard": "Standard", "low": "Queue mode"},
-                  "about": "Standard runs in parallel; Queue mode runs one at a time"},
+                  "about": "Standard runs in parallel; Queue mode caps how many runs work at once"},
+    "queueRunsAtOnce": {"label": "Queue runs at once", "store": "config", "type": "int",
+                        "min": 1, "max": 9, "default": 1,
+                        "choices": {i: ("One at a time" if i == 1 else "%d at a time" % i) for i in range(1, 10)},
+                        "about": "how many runs Queue mode works on at once",
+                        "aliases": ("queue batch size", "queue size", "queue limit", "queue concurrency")},
     # Unchosen, each browser starts on pounds in the UK and dollars elsewhere,
     # so there is no default to leave out of config.json.
     "costCurrency": {"label": "Show costs in", "store": "config", "type": "choice", "default": None,
@@ -144,10 +152,25 @@ def _choice(setting, value, themes):
     raise SettingError("Choose one of: %s." % ", ".join(options))
 
 
+def _int_choice(setting, value):
+    lo, hi = setting["min"], setting["max"]
+    if isinstance(value, int) and not isinstance(value, bool):
+        if lo <= value <= hi:
+            return value
+    elif isinstance(value, str):
+        wanted = _squash(value)
+        for option, label in setting["choices"].items():
+            if wanted in (_squash(str(option)), _squash(label)):
+                return option
+    raise SettingError("Choose a number from %d to %d." % (lo, hi))
+
+
 def parse(key, value, themes=None):
     setting = SETTINGS[key]
     if setting["type"] == "bool":
         return _bool(value)
+    if setting["type"] == "int":
+        return _int_choice(setting, value)
     return _choice(setting, value, themes or {})
 
 
@@ -291,6 +314,10 @@ def _effective(stores, key, raw):
         return _default(stores, key)
     if key == "powerMode" and raw == "focused":
         return "low"
+    setting = SETTINGS[key]
+    if setting["type"] == "int":
+        if isinstance(raw, bool) or not isinstance(raw, int) or not setting["min"] <= raw <= setting["max"]:
+            return _default(stores, key)
     return raw
 
 
@@ -357,8 +384,10 @@ def catalog(stores):
     for key, setting in SETTINGS.items():
         value = _effective(stores, key, _raw(stores, key))
         shown = None if setting["type"] == "theme" and value is not None and value not in themes else value
-        options = (list(themes) if setting["type"] == "theme" else list(setting["choices"])
-                   if setting["type"] == "choice" else ["on", "off"])
+        options = (list(themes) if setting["type"] == "theme"
+                   else [str(n) for n in setting["choices"]] if setting["type"] == "int"
+                   else list(setting["choices"]) if setting["type"] == "choice"
+                   else ["on", "off"])
         rows.append({"key": key, "label": setting["label"], "about": setting["about"],
                      "value": shown, "valueText": text(key, value, themes), "choices": options})
     return rows

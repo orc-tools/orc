@@ -120,6 +120,7 @@ CLARIFICATION_ANSWERS = re.compile(
     r"(.*?)(?:\nAnswer manifest: \S+)?\Z", re.S)
 # What the agent is sent when a paused run takes its next turn.
 RESUME_NOTE = "[Orc] This run has resumed. Continue where you left off."
+RESUME_LIMIT_UPDATE = re.compile(r"\nTime limit updated: finish within [^\n]+\.")
 CHAT_SUBMISSION = re.compile(r"\nChat submission: ([0-9a-f]{32})"
                             r"(?=\nAnswer manifest: clarification-review/manifests/(clarification-[\w.-]+)\.json\Z)")
 EXIT_CODE = re.compile(r"\AExit code (\d+)")
@@ -312,9 +313,20 @@ def prompt_file_body(text):
 def split_resume_note(text):
     """The message without the note Orc resumes a run with, and the item field
     that says Orc sent it. Queued messages follow the note in the same prompt."""
-    if text != RESUME_NOTE and not text.startswith(RESUME_NOTE + "\n\n"):
+    if not text.startswith(RESUME_NOTE):
         return text, {}
-    return text[len(RESUME_NOTE):].strip(), {"resumed": RESUME_NOTE}
+    rest = text[len(RESUME_NOTE):]
+    matched_limit = ""
+    if rest.startswith("\nTime limit updated: "):
+        match = RESUME_LIMIT_UPDATE.match(rest)
+        if not match:
+            return text, {}
+        matched_limit = match.group(0)
+        rest = rest[match.end():]
+    if rest and not rest.startswith("\n\n"):
+        return text, {}
+    resumed = RESUME_NOTE + (" " + matched_limit.lstrip() if matched_limit else "")
+    return rest.strip(), {"resumed": resumed}
 
 
 def chat_submission(text):
@@ -1928,9 +1940,11 @@ def codex_rollout(thread_id):
         return path
     if not isinstance(thread_id, str) or not codex_questions.THREAD_ID.fullmatch(thread_id):
         return None
-    sessions = codex_questions.home() / "sessions"
-    matches = sorted(sessions.glob("*/*/*/rollout-*-%s.jsonl" % thread_id))
-    return matches[-1] if matches else None
+    for codex_home in codex_questions.homes():
+        matches = sorted((codex_home / "sessions").glob("*/*/*/rollout-*-%s.jsonl" % thread_id))
+        if matches:
+            return matches[-1]
+    return None
 
 
 def locate(harness, owner, retry_seconds=None):
@@ -2244,7 +2258,8 @@ def _switch_divider_text(harness, model=None, effort=None, account=None):
         parts.append(effort.strip().capitalize())
     label = " ".join(parts) or "new session"
     if account:
-        label = "%s (~/%s)" % (label, account)
+        display = "~/%s" % account if account.startswith(".") else account
+        label = "%s (%s)" % (label, display)
     return "Switched to " + label
 
 
@@ -2305,14 +2320,16 @@ def _history_items(meta, superseded, current_path=None, harness_run_dir=None):
         target_harness = switched.get("harness") or (next_entry.get("harness") if next_entry else harness_of(meta))
         target_model = switched.get("model") or (None if next_entry else meta.get("launchModel"))
         target_effort = switched.get("effort") or (None if next_entry else meta.get("launchEffort"))
-        target_account = switched.get("claudeAccount") or (
-            next_entry.get("claudeAccount") if next_entry else meta.get("claudeAccount")
+        target_account = switched.get("agentAccount") or switched.get("claudeAccount") or (
+            (next_entry.get("agentAccount") or next_entry.get("claudeAccount"))
+            if next_entry else (meta.get("agentAccount") or meta.get("claudeAccount"))
         )
+        prev_account = entry.get("agentAccount") or entry.get("claudeAccount")
         account_changed = (
-            target_harness == "claude"
-            and prev_harness == "claude"
+            bool(target_harness)
+            and target_harness == prev_harness
             and bool(target_account)
-            and target_account != entry.get("claudeAccount")
+            and target_account != prev_account
         )
         token = entry.get("token") or str(pos)
         imported_from = entry.get("importedFrom")
@@ -2332,7 +2349,9 @@ def _history_items(meta, superseded, current_path=None, harness_run_dir=None):
         if target_effort:
             divider["effort"] = target_effort
         if target_account:
-            divider["claudeAccount"] = target_account
+            divider["account"] = target_account
+            if target_harness == "claude":
+                divider["claudeAccount"] = target_account
         if account_changed:
             divider["accountChanged"] = True
         items.append(divider)

@@ -31,6 +31,7 @@ EVENTS = ["pull_request", "pull_request_review", "pull_request_review_comment", 
           "check_run", "workflow_run", "status"]
 POLL_SECONDS = 60
 FULL_SECONDS = 15 * 60
+HOLD_SECONDS = 5
 
 
 class Alerts:
@@ -58,6 +59,7 @@ class Alerts:
         self.poll_error = ""
         self.next_restore = 0
         self.next_scan = 0
+        self.held = {}
 
     def available(self):
         return (self.ctx.get("allow_network") and self.ctx.get("owns_native_app") and not self.closed.is_set()
@@ -151,6 +153,8 @@ class Alerts:
             self.closed.wait(1)
 
     def step(self, now):
+        if self.held:
+            self.release(now)
         # Wall time advances while the Mac sleeps. Do one catch-up, never one per missed tick.
         if self.last_scan and now < self.last_scan:
             self.next_scan = now
@@ -221,15 +225,14 @@ class Alerts:
                     del pending[digest]
             if full:
                 db.execute("DELETE FROM seen WHERE stamp < ?", (now - 30 * 86400,))
+        # A webhook for a review can beat the one for its comments, so hold
+        # discussion news from deliveries briefly and send the burst as one alert.
         for digest, (event, stamp) in pending.items():
-            if not self.available():
-                return
-            with self.database() as db:
-                if not db.execute("INSERT OR IGNORE INTO seen VALUES (?,?)", (digest, stamp)).rowcount:
-                    continue
-                self.ctx["github_chat_alert"](event.pr, event.kind, event.message, event.url, digest)
-                title = event.pr.removeprefix("https://github.com/").replace("/pull/", "#")
-                self.ctx["notify_plugin"](title, event.message, event.url)
+            if digest not in self.held:
+                wait = HOLD_SECONDS if deliveries and event.kind == "github-discussion" else 0
+                self.held[digest] = (event, stamp, now + wait)
+        if not self.release(now):
+            return
         with self.inbox_lock:
             for event in deliveries:
                 if event in self.inbox:
@@ -241,6 +244,29 @@ class Alerts:
             self.next_full = now + FULL_SECONDS
         self.failures = 0
         self.poll_error = ""
+
+    def release(self, now):
+        """Send each held burst once all of its parts are due; False if Orc went unavailable."""
+        groups = personal.bursts([(event, stamp, digest) for digest, (event, stamp, _) in self.held.items()])
+        for group in groups:
+            if max(self.held[digest][2] for _, _, digest in group) > now:
+                continue
+            if not self.available():
+                return False
+            with self.database() as db:
+                fresh = [(event, digest) for event, stamp, digest in group
+                         if db.execute("INSERT OR IGNORE INTO seen VALUES (?,?)", (digest, stamp)).rowcount]
+                for _, _, digest in group:
+                    del self.held[digest]
+                if not fresh:
+                    continue
+                event = personal.combined([event for event, _ in fresh])
+                digest = next(digest for item, digest in fresh if item.key == event.key)
+                self.ctx["github_chat_alert"](event.pr, event.kind, event.message, event.url, digest, event.at)
+                title = event.pr.removeprefix("https://github.com/").replace("/pull/", "#")
+                quote = {"detail": "\u201c" + event.snippet + "\u201d"} if event.snippet else {}
+                self.ctx["notify_plugin"](title, event.message, event.url, **quote)
+        return True
 
     def verified(self, event, payload):
         if not self.available():

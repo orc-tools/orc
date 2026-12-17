@@ -14,8 +14,8 @@ import tarfile
 import tempfile
 import uuid
 
-import claude_accounts
 import claude_warm_worker
+import harness_accounts
 import harness_context
 import harnesses
 import headless_session
@@ -533,7 +533,7 @@ def checkpoint(run, meta, token, conversation, recovery_notes=None,
     lines.extend(_conversation_sections(run, conversation, retained_transcript=retained_transcript))
     (folder / 'context.md').write_text('\n'.join(lines).rstrip() + '\n')
     previous_session = {key: meta.get(key) for key in
-                        ('harness', 'sessionId', 'codexThreadId', 'claudeAccount')}
+                        ('harness', 'sessionId', 'codexThreadId', 'claudeAccount', 'agentAccount')}
     if previous_session_id and meta.get('harness') not in OWNER_KEYS:
         previous_session['providerSessionId'] = previous_session_id
     if retained_transcript:
@@ -629,7 +629,7 @@ def _stop_legacy_session(run, meta):
             pass
 
 
-def rescue(run_dir, *, agent, extra_args, claude_account=None, expected_owner=None,
+def rescue(run_dir, *, agent, extra_args, claude_account=None, account=None, expected_owner=None,
            expected_generation=None, conversation=None, recovery_notes=None, user_prompt=None, on_exit=None):
     recovery_notes = normalize_recovery_notes(recovery_notes)
     cleaned_prompt = normalize_user_prompt(user_prompt)
@@ -639,8 +639,12 @@ def rescue(run_dir, *, agent, extra_args, claude_account=None, expected_owner=No
     target_module = harnesses.get(agent)
     if agent not in harnesses.CORE_AGENTS and target_module is None:
         raise RescueError(harnesses.refusal(agent))
-    if claude_account is not None and (agent != 'claude' or claude_account not in claude_accounts.available()):
+    if claude_account is not None and agent != 'claude':
         raise RescueError('Unknown Claude account.')
+    chosen_account = account or claude_account
+    if chosen_account is not None and chosen_account not in harness_accounts.available(agent):
+        raise RescueError('Unknown Claude account.' if agent == 'claude'
+                          else f'Unknown {harnesses.label(agent)} account.')
     with follow_up_queue.lock(run), headless_session.control_lock(run):
         meta = run_lifecycle.Snapshot(json.loads((run / 'meta.json').read_text()))
         source_harness = meta.get('harness') or ('claude' if meta.get('sessionId') else None)
@@ -745,17 +749,20 @@ def rescue(run_dir, *, agent, extra_args, claude_account=None, expected_owner=No
             launch_effort_val = run_chat.launch_effort(extra_args)
             launch_fast_val = run_chat.launch_fast(extra_args)
             launch_model = run_chat.launch_model(extra_args)
-            target_claude_account = (claude_account or claude_accounts.DEFAULT) if agent == 'claude' else None
+            available_accounts = harness_accounts.available(agent)
+            target_account = (chosen_account or harness_accounts.default_account(agent)) if available_accounts else None
+            target_claude_account = target_account if agent == 'claude' else None
             switched_to = {
                 'harness': agent,
                 **({'model': launch_model} if launch_model else {}),
                 **({'effort': launch_effort_val} if launch_effort_val else {}),
                 **({'fast': launch_fast_val} if launch_fast_val else {}),
+                **({'agentAccount': target_account} if target_account else {}),
                 **({'claudeAccount': target_claude_account} if target_claude_account else {}),
             }
             history = list(meta.get('sessionHistory') or [])
             history.append({
-                **{key: previous.get(key) for key in ('harness', 'sessionId', 'codexThreadId', 'claudeAccount')},
+                **{key: previous.get(key) for key in ('harness', 'sessionId', 'codexThreadId', 'claudeAccount', 'agentAccount')},
                 **({'providerSessionId': previous_session_id}
                    if previous_session_id and source_harness not in OWNER_KEYS else {}),
                 **({'retainedTranscript': str(retained_transcript)} if retained_transcript else {}),
@@ -773,7 +780,7 @@ def rescue(run_dir, *, agent, extra_args, claude_account=None, expected_owner=No
                                     'harness': source_harness,
                                     'sessionId': previous_session_id, 'checkpoint': relative})
             meta['sessionHistory'] = history
-            for key in ('sessionId', 'codexThreadId', 'forkSessionFrom', 'claudeAccount',
+            for key in ('sessionId', 'codexThreadId', 'forkSessionFrom', 'claudeAccount', 'agentAccount',
                         'launchModel', 'sessionOperation', 'launchFailure', 'launchPermissionFallback',
                         *LEGACY_SESSION_KEYS):
                 meta.pop(key, None)
@@ -783,6 +790,8 @@ def rescue(run_dir, *, agent, extra_args, claude_account=None, expected_owner=No
             meta['launchFast'] = launch_fast_val
             if launch_model:
                 meta['launchModel'] = launch_model
+            if target_account:
+                meta['agentAccount'] = target_account
             if agent == 'claude':
                 meta['sessionId'] = str(uuid.uuid4())
                 meta['claudeAccount'] = target_claude_account
@@ -795,13 +804,14 @@ def rescue(run_dir, *, agent, extra_args, claude_account=None, expected_owner=No
                 raise RescueError('Could not save the replacement session identity.')
             cwd = str(resolved_cwd)
             headless_session.save_launch(run, agent=agent, cwd=cwd, extra_args=extra_args,
-                                         claude_account=claude_account, first_turn=first_turn)
+                                         claude_account=chosen_account if agent == 'claude' else None,
+                                         account=chosen_account, first_turn=first_turn)
             if target_module is not None:
                 target_module.sync_transcript(str(run))
             settled = is_settled_session(meta)
             should_start_turn = stub or not settled or bool(cleaned_prompt) or was_running or last_turn_failed
             if should_start_turn:
-                account_env = claude_accounts.launch_env(claude_account) if claude_account else {}
+                account_env = harness_accounts.launch_env(agent, chosen_account) if chosen_account else {}
                 argv = headless_session.turn_argv(agent, session_id=meta.get('sessionId'), cwd=cwd,
                     extra_args=extra_args, claude_config_dir=account_env.get('CLAUDE_CONFIG_DIR'),
                     run_dir=str(run))
@@ -836,7 +846,7 @@ def rescue(run_dir, *, agent, extra_args, claude_account=None, expected_owner=No
                 headless_session.start_turn(run, agent=agent, argv=argv, prompt=prompt, cwd=cwd, env=env,
                                             user_turn=bool(stub or cleaned_prompt), on_exit=on_exit,
                                             warm=(agent == 'claude' and claude_warm_worker.eligible_meta(meta)),
-                                            session_id=meta.get('sessionId'))
+                                            session_id=meta.get('sessionId'), account=chosen_account)
             # Release the queue only once the new turn owns the session, so a
             # flush waits for that turn to end instead of racing its start.
             paused = _release_follow_ups_locked(run)

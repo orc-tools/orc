@@ -638,8 +638,8 @@ export function buildSettingsIndex(overrides = {}) {
       snippet: 'Run mode (Standard or Queue mode), the space Orc uses and when it warns, settled runs’ cleanup, and data export',
       pill: runModeLabel,
       pillTone: runMode === 'low' ? 'accent' : 'green',
-      keywords: ['performance', 'run mode', 'queue mode', 'only queue build runs', 'standard', 'low power', 'parallel', 'battery', 'workers', 'cpu', 'slow', 'bin', 'trash', 'archive', 'cleanup', 'clean up', 'disk', 'storage', 'space', 'size', 'full', 'gb', 'warn', 'limit', 'old versions', 'releases', 'logs', 'screenshots', 'settled', 'export', 'backup', 'zip'],
-      controlsText: `${RUN_MODE_LABEL} Standard Queue mode Only queue build runs Space Orc uses Warn when Orc’s files pass Clean up Move settled runs files to the Bin ${archiveLabel} Export data`,
+      keywords: ['performance', 'run mode', 'queue mode', 'only queue build runs', 'runs working at once', 'batches', 'concurrency', 'queue size', 'at a time', 'standard', 'low power', 'parallel', 'battery', 'workers', 'cpu', 'slow', 'bin', 'trash', 'archive', 'cleanup', 'clean up', 'disk', 'storage', 'space', 'size', 'full', 'gb', 'warn', 'limit', 'old versions', 'releases', 'logs', 'screenshots', 'settled', 'export', 'backup', 'zip'],
+      controlsText: `${RUN_MODE_LABEL} Standard Queue mode Runs working at once Only queue build runs Space Orc uses Warn when Orc’s files pass Clean up Move settled runs files to the Bin ${archiveLabel} Export data`,
       icon: SETTINGS_SEARCH_ICON_MAP.gauge,
       href: '#settings/general/performance',
       anchor: 'performance',
@@ -946,15 +946,15 @@ export function buildSettingsIndex(overrides = {}) {
     {
       id: 'sounds-notifications',
       section: 'sounds', sectionLabel: 'Sounds', title: 'Notifications',
-      snippet: 'Choose which run events show a pop-up in Orc or reach signed-in iPhones',
+      snippet: 'Choose which run and vault events show a pop-up in Orc or reach signed-in iPhones',
       pill: '', pillTone: 'green', icon: SETTINGS_SEARCH_ICON_MAP.sounds,
       keywords: ['notification', 'pop-up', 'alerts', 'push', 'vaults', 'iphone'],
-      controlsText: 'Input is needed Plan is ready Question answered Ready to merge Run finished Merged',
+      controlsText: 'Input is needed Plan is ready Question answered Ready to merge Run finished Merged Vault is ready Vault proposal waiting',
       href: '#settings/sounds/notifications', anchor: 'notifications', tab: 'sounds',
       jumpNote: 'Jumps to Notifications in Sounds.', openLabel: 'Open in Sounds →',
       preview: { kind: 'switch-card', legend: 'Notifications', switchLabel: 'Also send run and vault alerts to signed-in iPhones',
         checked: ui.eventAlerts?.phone === true, lit: ui.eventAlerts?.phone === true,
-        hint: 'Choose which vault alerts to receive in each vault’s Automations settings.' },
+        hint: 'Choose which automation alerts each vault sends in its Automations settings.' },
     },
 
     // ---- Skills ----
@@ -1010,6 +1010,15 @@ export function buildSettingsIndex(overrides = {}) {
     },
 
     // ---- Integrations ----
+    {
+      id: 'integrations-webhooks', section: 'integrations', sectionLabel: 'Integrations', title: 'Webhooks',
+      snippet: 'Send run updates to an HTTP endpoint', pill: '', pillTone: 'muted',
+      keywords: ['webhook', 'notifications', 'automation', 'hmac', 'completed', 'failed', 'merged', 'attention'],
+      controlsText: 'Add webhook', icon: SETTINGS_SEARCH_ICON_MAP.integrations,
+      href: '#settings/integrations/webhooks', anchor: 'webhooks', tab: 'integrations',
+      jumpNote: 'Highlights Webhooks in Integrations.', openLabel: 'Open in Integrations →',
+      preview: { kind: 'tab-summary', legend: 'Webhooks', hint: 'Send run updates as JSON.', button: 'Open Integrations' },
+    },
     {
       id: 'integrations-slack',
       section: 'integrations',

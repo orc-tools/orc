@@ -30,7 +30,7 @@ PLANNING_ROUTE = "planning-session"
 NON_BUILD_ROUTES = (PLANNING_ROUTE, "local-review", "evals", "meeting-prep", "qa")
 QUESTION_META_KEYS = frozenset({
     "runId", "source", "sourceRef", "sourceUrl", "title", "mode", "harness",
-    "host", "claudeAccount",
+    "host", "claudeAccount", "agentAccount",
     "launchedBy", "machineId",
     "sessionId", "sessionBackend", "sessionRescue", "sessionHistory",
     "codexThreadId", "cursorSessionId", "model",

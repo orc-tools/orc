@@ -1,7 +1,9 @@
 """The side panel's Pull request view: one linked PR, read through `gh pr view`
 and trimmed to what the panel draws, with Zerohands' review of it
 (zerohands_review.py). Read-only; the panel never writes to the
-host. A short cache keeps a panel left open from calling `gh` on every poll."""
+host. A short cache keeps a panel left open from calling `gh` on every poll, and
+the Pull requests list's light rows let it keep a read whose PR has not
+changed since."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -26,6 +28,10 @@ import zerohands_review
 from stat_cache import keep_recent
 
 CACHE_SECONDS = 30
+# A read kept because the Pull requests list shows its PR unchanged is read
+# again in full at least this often, in case GitHub changed something that
+# list does not show.
+FULL_READ_SECONDS = 300
 CACHE_LIMIT = 64
 FIELDS = ",".join([
     "number", "title", "state", "isDraft", "url", "author", "baseRefName",
@@ -54,7 +60,8 @@ ALLOWED_ASSET_TYPES = {
 }
 ACTIVE_ASSET_SNIFF_RE = re.compile(
     rb"^\s*(?:\xef\xbb\xbf)?(?:<!doctype\b|<html\b|<svg\b|<script\b|<\?xml\b)", re.I)
-_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+# url -> (checked at, detail, read in full at, the light row the read matched)
+_cache: dict[str, tuple[Any, ...]] = {}
 _lock = threading.Lock()
 
 
@@ -245,7 +252,23 @@ def normalize(raw: dict[str, Any], url: str) -> dict[str, Any]:
     }
 
 
-def fetch(url: str, cwd: str | None = None, now: float | None = None) -> dict[str, Any]:
+def _matching_row(raw: dict[str, Any], row: dict[str, Any] | None) -> dict[str, Any] | None:
+    """`row` when it describes the PR as `raw` read it: same state, last
+    change and head commit. A row taken before the PR moved matches nothing."""
+    commits = raw.get("commits") or []
+    head = commits[-1].get("oid") if commits and isinstance(commits[-1], dict) else None
+    if row and row.get("updatedAt") == raw.get("updatedAt") and row.get("state") == raw.get("state") \
+            and row.get("headOid") == head:
+        return row
+    return None
+
+
+def fetch(url: str, cwd: str | None = None, now: float | None = None,
+          light_rows: Callable[[], dict[str, Any]] | None = None) -> dict[str, Any]:
+    """The panel's read of the PR at `url`. `light_rows` gives the Pull
+    requests list's rows by PR key ({} when that list is old or off): while
+    the row still matches the last full read and CI is not running, that
+    read is kept without asking GitHub, for up to FULL_READ_SECONDS."""
     if not PULL_URL_RE.fullmatch(url or ""):
         raise PullRequestError(400, "not a pull request URL")
     now = time.time() if now is None else now
@@ -253,6 +276,12 @@ def fetch(url: str, cwd: str | None = None, now: float | None = None) -> dict[st
         hit = _cache.get(url)
         if hit and now - hit[0] < CACHE_SECONDS:
             return hit[1]
+    row = (light_rows() if light_rows else {}).get(key_for_url(url))
+    read_at, matched = hit[2:4] if hit and len(hit) == 4 else (None, None)
+    if row and row == matched and row.get("checkStatus") != "pending" and now - read_at < FULL_READ_SECONDS:
+        with _lock:
+            keep_recent(_cache, url, (now, hit[1], read_at, matched), CACHE_LIMIT)
+        return hit[1]
     env = dict(os.environ, GH_PROMPT_DISABLED="1", GIT_TERMINAL_PROMPT="0")
     integrations.note("run-pr-panel")
     from github_provider import enabled
@@ -286,7 +315,7 @@ def fetch(url: str, cwd: str | None = None, now: float | None = None) -> dict[st
     except Exception:  # the Zerohands row is extra: never let it cost the panel its PR
         detail["zerohands"] = None
     with _lock:
-        keep_recent(_cache, url, (now, detail), CACHE_LIMIT)
+        keep_recent(_cache, url, (now, detail, now, _matching_row(raw, row)), CACHE_LIMIT)
     return detail
 
 
@@ -355,6 +384,34 @@ def fetch_asset(src: str, opener: Any = None) -> tuple[bytes, str]:
 PR_LINK_RE = re.compile(r"https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)")
 LINEAR_LINK_RE = re.compile(r"https://linear\.app/([\w-]+)/issue/([A-Za-z]{2,10}-\d{1,6})\b")
 LINEAR_REF_RE = re.compile(r"^[a-z]{2,10}-\d{1,6}$", re.I)
+
+
+def forget(keys: set[str]) -> None:
+    """Drop the cached reads of these PRs (keyed like key_for_url), so the
+    panel's next read asks GitHub: a relay said they changed."""
+    with _lock:
+        for url in [url for url in _cache if key_for_url(url) in keys]:
+            del _cache[url]
+
+
+def runs_linking(runs_dir: str | os.PathLike[str], keys: set[str]) -> list[str]:
+    """The runs whose linked pull requests include any of ``keys``."""
+    found = []
+    try:
+        names = sorted(os.listdir(runs_dir))
+    except OSError:
+        return found
+    for name in names:
+        if name.startswith("."):
+            continue
+        try:
+            with open(os.path.join(runs_dir, name, "meta.json")) as handle:
+                meta = json.load(handle)
+        except (OSError, ValueError):
+            continue
+        if isinstance(meta, dict) and keys & {key_for_url(url) for url in linked_urls(meta)}:
+            found.append(name)
+    return found
 
 
 def iso(epoch: float | None) -> str | None:

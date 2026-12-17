@@ -12,6 +12,7 @@ import subprocess
 import sys
 import time
 
+import worktree_pool
 from worktree_checkout import (
     TERMINAL_RUN_STATUSES, WorktreeError, canonical_repo, command_mentions_path,
     home, listed_worktrees, normalized, read_json, run_git,
@@ -264,6 +265,8 @@ def monitor_inventory(stale_hours: float, interval: float) -> dict:
                             (repo, exc))
             continue
         for path, branch in listed.items():
+            if worktree_pool.is_pool_path(path, repo):
+                continue
             try:
                 relative = path.relative_to(root["managedRoot"])
                 if not relative.parts:

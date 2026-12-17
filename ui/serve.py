@@ -157,8 +157,10 @@ import sidebar_settled
 from keyed_locks import KeyedLocks
 import windows_host
 import app_plugins
+import codex_accounts
 import codex_rpc
 import claude_accounts
+import harness_accounts
 import staged_images
 import stat_cache
 import linear_review
@@ -189,6 +191,8 @@ qa_sessions = _lazy_module("qa_sessions")
 qa_sharing = _lazy_module("qa_sharing")
 orchestration = _lazy_module("orchestration")
 orchestration_launch = _lazy_module("orchestration_launch")
+mission_lanes = _lazy_module("mission_lanes")
+compaction_handoff = _lazy_module("compaction_handoff")
 delegation_policy = _lazy_module("delegation_policy")
 code_ownership = _lazy_module("code_ownership")
 chat_settings = _lazy_module("chat_settings")
@@ -198,6 +202,7 @@ orc_context = _lazy_module("orc_context")
 skill_commands = _lazy_module("skill_commands")
 artifact_feedback = _lazy_module("artifact_feedback")
 operations = _lazy_module("operations")
+bridge_credential = _lazy_module("bridge_credential")
 exports = _lazy_module("exports")
 installer_launch = _lazy_module("installer_launch")
 demo_launch = _lazy_module("demo_launch")
@@ -234,11 +239,14 @@ cloud_account = _lazy_module("cloud_account")
 power_mode = _lazy_module("power_mode")
 custom_sounds = _lazy_module("custom_sounds")
 pr_updates = _lazy_module("pr_updates")
+pr_relay = _lazy_module("pr_relay")
 build_progress = _lazy_module("build_progress")
 build_progress_github = _lazy_module("build_progress_github")
 deploys = _lazy_module("deploys")
 run_unread = _lazy_module("run_unread")
 event_alerts = _lazy_module("event_alerts")
+webhooks = _lazy_module("webhooks")
+run_scratch = _lazy_module("run_scratch")
 run_archive = _lazy_module("run_archive")
 orc_storage = _lazy_module("orc_storage")
 github_cli = _lazy_module("github_cli")
@@ -254,13 +262,16 @@ pr_body_sync = _lazy_module(
     on_load=lambda mod: setattr(mod, "on_recorded", invalidate_runs_body),
 )
 merge_queue = _lazy_module("merge_queue")
+origin_sync = _lazy_module("origin_sync")
 collision_radar = _lazy_module("collision_radar")
 needs_you_check = _lazy_module("needs_you_check")
 early_resolution = _lazy_module("early_resolution")
 conflict_clear = _lazy_module("conflict_clear")
+conflict_resolver = _lazy_module("conflict_resolver")
 codex_questions = _lazy_module("codex_questions")
 keychain_secrets = _lazy_module("keychain_secrets")
 manual_steps = _lazy_module("manual_steps")
+follow_up_links = _lazy_module("follow_up_links")
 tickets_api = _lazy_module("tickets_api")
 qa_hub_api = _lazy_module("qa_hub_api")
 qa_browser = _lazy_module("qa_browser")
@@ -288,6 +299,7 @@ codex_cost = _lazy_module("codex_cost")
 run_session = _lazy_module("run_session")
 provider_usage = _lazy_module("provider_usage")
 git_worktrees = _lazy_module("git_worktrees")
+worktree_pool = _lazy_module("worktree_pool")
 meeting_prep = _lazy_module("meeting_prep")
 run_pr_plan = _lazy_module("run_pr_plan")
 run_pr_threads = _lazy_module("run_pr_threads")
@@ -299,6 +311,7 @@ config_guard = _lazy_module("config_guard")
 project_setup = _lazy_module("project_setup")
 command_suggestions = _lazy_module("command_suggestions")
 turn_nudges = _lazy_module("turn_nudges")
+stalled_watchdog = _lazy_module("stalled_watchdog")
 github_emoji = _lazy_module("github_emoji")
 ship_when_done = _lazy_module("ship_when_done")
 stack_health = _lazy_module("stack_health")
@@ -386,6 +399,19 @@ def _ui_dist_manifest():
         _UI_DIST_CACHE["key"] = key
         _UI_DIST_CACHE["manifest"] = data
     return data
+
+
+def _ui_dist_version():
+    manifest = _ui_dist_manifest()
+    return manifest.get("version") if isinstance(manifest, dict) else None
+
+
+def _ui_build_headers():
+    headers = {"X-Orc-Build": UI_BUILD}
+    dist_version = _ui_dist_version()
+    if dist_version:
+        headers["X-Orc-Dist-Version"] = dist_version
+    return headers
 
 
 def _matches_asset_version(path_only, query_str):
@@ -516,13 +542,31 @@ def notifications():
     return event_alerts.Notifications(broadcast_ui, send_push)
 
 
-def notify_plugin(title, message, route):
+def run_event_listener(config):
+    # The watch tick owns plugin activation. Reading its current routes keeps
+    # registry refreshes and database access outside the serialized scan.
+    service = APP_PLUGIN_RUNTIME.routes.get("automations")
+    if service and (getattr(service, "has_run_rules", False) or any(
+            h.get("enabled", True) for h in webhooks.entries(config))):
+        return getattr(service, "run_transition", None)
+
+
+def notify_plugin(title, message, route, detail=""):
+    """A plugin's alert. ``detail`` is an optional quote shown under the message."""
     if runs_schedules():
-        notifications().send(title, message, route, event_alerts.choices(read_config()[0]))
+        notifications().send(title, message, route, event_alerts.choices(read_config()[0]), detail)
 
 
-def notify_vault(slug, title, message):
-    notify_plugin(title, message, "#vaults/" + slug)
+def notify_vault(slug, title, message, kind=None):
+    """A vault's alert. ``kind`` names its switch in Notifications; an
+    automation's approved alert has none, as its own Notify me decides."""
+    if not runs_schedules():
+        return
+    settings = event_alerts.choices(read_config()[0])
+    if kind and not event_alerts.vault_alert_on(settings, kind):
+        return
+    route = "#vaults/" + slug + ("/proposals" if kind == "vaultProposal" else "")
+    notifications().send(title, message, route, settings)
 
 
 def calendar_meetings():
@@ -530,6 +574,16 @@ def calendar_meetings():
     plugin is off or has no calendar it can read."""
     found = APP_PLUGIN_RUNTIME.invoke('calendar', 'upcoming') if 'APP_PLUGIN_RUNTIME' in globals() else None
     return found if isinstance(found, list) else None
+
+
+def mcp_provider():
+    """The first enabled plugin providing an MCP server backend, else None."""
+    if 'APP_PLUGIN_RUNTIME' not in globals():
+        return None
+    for provider in APP_PLUGIN_RUNTIME.collect('tailscale_bot_provider'):
+        if isinstance(provider, dict) and provider.get('id'):
+            return provider
+    return None
 
 
 def tailscale_phone_url():
@@ -582,6 +636,30 @@ def _authenticate_device_for_plugin(headers, client_ip, tailscale_login):
     return device
 
 
+def plugin_offered_models():
+    """Models offered to enabled plugins for read-only Q&A and run defaults."""
+    models = []
+    seen = set()
+
+    def add(agent, model_id, label):
+        if isinstance(model_id, str) and model_catalog.MODEL_ID.fullmatch(model_id) and model_id not in seen:
+            seen.add(model_id)
+            models.append({"id": model_id, "label": label or model_id, "agent": agent})
+
+    for row in model_defaults.claude_choices("claude-sonnet-5-5", "claude-sonnet-5-5"):
+        add("claude", row.get("id"), row.get("label"))
+    codex_rows = model_catalog.models_for("codex", discover=False) or model_catalog.codex_cache_rows()
+    for row in codex_rows:
+        add("codex", row.get("id"), row.get("label"))
+    for model_id, label in (("gpt-6.2-sol", "Sol 6.2"), ("gpt-6.3-astra", "Astra 6.3")):
+        add("codex", model_id, label)
+    for harness in harnesses.enabled():
+        for mode in harness.get("modes") or ():
+            if isinstance(mode, dict):
+                add(harness["id"], mode.get("id"), mode.get("label"))
+    return models
+
+
 def plugin_runtime_context(*, home=None, allow_network=None):
     return {
         'home': Path(home) if home is not None else Path.home(),
@@ -610,7 +688,8 @@ def plugin_runtime_context(*, home=None, allow_network=None):
         'notify_plugin': notify_plugin,
         'notify_vault': notify_vault,
         'pr_manager': lambda: pr_manager_service(),
-        'automation_provider': lambda name: app_plugin_service(name) if name in ('vaults', 'automations') else None,
+        'automation_provider': lambda name: app_plugin_service(name) if name in ('vaults', 'automations', 'campaigns') else None,
+        'campaign_run': lambda data, meta_fields=None: start_nested_run(data, None, 'campaigns', meta_fields=meta_fields),
         'automation_projects': lambda: {
             os.path.realpath(os.path.expanduser(path)): repo_github_slug(os.path.realpath(os.path.expanduser(path)))
             for path in (read_config()[0].get('repos') or {}) if isinstance(path, str)},
@@ -625,6 +704,8 @@ def plugin_runtime_context(*, home=None, allow_network=None):
         'run_schedules': runs_schedules,
         'calendar_meetings': calendar_meetings,
         'phone_url': tailscale_phone_url,
+        'mcp_provider': mcp_provider,
+        'tailscale_service': lambda: app_plugin_service('tailscale'),
         'blocked_forward_ports': blocked_forward_ports,
         'authenticate_device': _authenticate_device_for_plugin,
         'make_server': lambda address: OrcHTTPServer(address, Handler),
@@ -662,6 +743,11 @@ def plugin_runtime_context(*, home=None, allow_network=None):
         'canonical_path': lambda path: canonical_path(path),
         'qa_app_state': lambda run_id, meta: _qa_app_state(run_id, meta),
         'qa_main_state': lambda meta: _qa_main_state(meta),
+        'plugin_start_run': lambda source, data, **options: start_nested_run(data, None, source, **options),
+        'plan_step_reached_ship': lambda meta: plan_step_reached_ship(meta),
+        'plugin_offered_models': plugin_offered_models,
+        'agent_binary': lambda agent: headless_session.agent_binary(agent),
+        'current_model': lambda agent, model: model_defaults.current(agent, model),
     }
 
 
@@ -845,6 +931,11 @@ MERGE_STATUSES = {"merging", "merging-to-parent"}
 # tick never dispatches a second helper over a live one. ponytail: a plain set
 # is enough -- add/discard are atomic, and every read happens on the tick.
 MERGE_DISPATCH_INFLIGHT = set()
+FLUSH_PUSH_LOCK = threading.Lock()
+FLUSH_PUSH_INFLIGHT = set()
+FAST_RESOLUTION_LOCK = threading.Lock()
+FAST_RESOLUTION_INFLIGHT = {}
+MAX_FAST_RESOLVERS_PER_REPO = 2
 # (run id, participant id) pairs whose per-repository merge this server is
 # running right now: the Ship chip's Merge is synchronous, so this only
 # refuses a second click that lands while the first is still in `git merge`.
@@ -1045,6 +1136,12 @@ def is_question_run(meta, artifact_paths=None, run_dir=None):
 
 def has_question_outcome(meta):
     return isinstance(meta, dict) and "outcome" in meta
+
+
+def chat_read_only(meta):
+    """A settled outcome whose Chat takes no images: a published PR review's
+    Chat still asks its agent for another round, so its images stay editable."""
+    return has_question_outcome(meta) and not local_review.published(meta)
 
 
 def is_orchestration_worker(meta):
@@ -3295,18 +3392,19 @@ RECAP_ACTIONS_JS = ACTIONS_LAYOUT_CSS + b"""
     font-size: 12px; line-height: 1.45; }
   #orc-next .orc-queue-notice .orc-queue-notice-title {
     color: var(--heading, inherit); font-size: 13px; font-weight: 600; line-height: 1.4; }
-  #orc-next .orc-queue-notice-split { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; }
-  #orc-next .orc-queue-notice-split > span { white-space: nowrap; }
-  #orc-next .orc-queue-notice-split .orc-notice-dot {
-    display: inline-block; margin-right: 10px; vertical-align: .1em; }
-  #orc-next .orc-queue-notice .orc-queue-notice-note {
-    color: var(--muted-strong, #c7cfca); font-size: 12px; font-weight: 400; }
+  #orc-next .orc-queue-notice-split { display: grid; grid-template-columns: 8px minmax(0, 1fr);
+    column-gap: 10px; align-items: baseline; }
+  #orc-next .orc-queue-notice-split .orc-notice-dot { grid-row: 1; align-self: center; }
+  #orc-next .orc-queue-notice-split .orc-queue-notice-head { grid-column: 2; }
+  #orc-next .orc-queue-notice .orc-queue-notice-note { grid-column: 2;
+    color: var(--muted-strong, #c7cfca); font-size: 12px; font-weight: 400; line-height: 1.45; }
   #orc-next.orc-has-github-notice { display: grid; gap: 10px; }
   #orc-next .orc-github-notice { margin: 0; }
   #orc-next .orc-github-notice .orc-queue-notice-title {
     display: inline-flex; align-items: center; gap: 8px; }
   #orc-next .orc-notice-dot {
     width: 8px; height: 8px; border-radius: 50%; background: var(--yellow); flex: none; }
+  #orc-next .orc-notice-dot-active { background: var(--accent); }
   #orc-next .orc-github-notice code {
     padding: 2px 5px; border-radius: 4px; background: var(--code); color: var(--heading);
     font: 11.5px/1.4 var(--orc-font-mono, monospace); }
@@ -3782,19 +3880,21 @@ RECAP_ACTIONS_JS = ACTIONS_LAYOUT_CSS + b"""
     var queueNoticeTitle = document.createElement('p');
     queueNoticeTitle.className = 'orc-queue-notice-title';
     if (cfg.queueNotice.note) {
-      // A conflict in the queue: a dot, its heading and a note, each kept
-      // whole, so a narrow line moves the note under the heading.
+      // A conflict in the queue: a dot, its heading, and a grey note under
+      // the heading's text. The dot is blue while Orc works on the conflict
+      // and amber while it waits.
       queueNoticeTitle.classList.add('orc-queue-notice-split');
       var queueNoticeDot = document.createElement('span');
-      queueNoticeDot.className = 'orc-notice-dot';
+      queueNoticeDot.className = 'orc-notice-dot' +
+        (cfg.queueNotice.tone === 'active' ? ' orc-notice-dot-active' : '');
       queueNoticeDot.setAttribute('aria-hidden', 'true');
       var queueNoticeHead = document.createElement('span');
+      queueNoticeHead.className = 'orc-queue-notice-head';
       queueNoticeHead.textContent = cfg.queueNotice.title;
       var queueNoticeNote = document.createElement('span');
       queueNoticeNote.className = 'orc-queue-notice-note';
       queueNoticeNote.textContent = cfg.queueNotice.note;
-      queueNoticeHead.prepend(queueNoticeDot);
-      queueNoticeTitle.append(queueNoticeHead, ' ', queueNoticeNote);
+      queueNoticeTitle.append(queueNoticeDot, queueNoticeHead, ' ', queueNoticeNote);
     } else {
       queueNoticeTitle.textContent = cfg.queueNotice.title;
     }
@@ -4582,7 +4682,8 @@ RECAP_ACTIONS_JS = ACTIONS_LAYOUT_CSS + b"""
           if (!r.ok) throw new Error(reply.error || 'Could not start ' + launch.title + '.');
           if (window.parent !== window) {
             window.parent.postMessage({ type: 'orc-open-terminal-tab', runId: cfg.run,
-              index: reply.terminalTab, herdrTab: reply.herdrTab, warning: reply.warning }, location.origin);
+              index: reply.terminalTab, herdrTab: reply.herdrTab, warning: reply.warning,
+              launchTitle: launch.title }, location.origin);
           }
           announce(launch.title + ' started in a new terminal tab.');
         });
@@ -6799,15 +6900,18 @@ def final_landing_actions_inject(run_id, page=None, *, delivery_only=False, pr_p
     elif meta.get("status") == "bringing-to-main":
         actions.append({"label": "Removing worktree\u2026", "disabled": True})
     elif conflict_resolution_pending(meta):
-        actions.append({
-            "label": "Waiting to resolve conflicts\u2026",
-            "disabled": True,
-            "disabledReason": merge_disabled_reason
-            or "Orc resolves merge conflicts automatically once the session is ready",
-        })
+        # Queued, the bar's notice says what Orc is doing with the conflict, so
+        # its buttons are only the ones that do something.
         if queue_state.get("queued"):
             actions.append(OPEN_QUEUE_ACTION)
             actions.append(remove_from_queue_action())
+        else:
+            actions.append({
+                "label": "Waiting to resolve conflicts\u2026",
+                "disabled": True,
+                "disabledReason": merge_disabled_reason
+                or "Orc resolves merge conflicts automatically once the session is ready",
+            })
     # A conflicted merge escalated the run: offer explicit consent to redo the
     # merge and resolve the conflicts in the session (skills/_shared/
     # resolve-conflicts.md). Pasted when a live pane exists, copied otherwise.
@@ -6875,7 +6979,8 @@ def final_landing_actions_inject(run_id, page=None, *, delivery_only=False, pr_p
                     text += ": commits only, leave the review comments for Push comments"
                 else:
                     text += (", then reply to and react \U0001f44d on the review comments"
-                             " those commits fix" + pr_push_review_text(value))
+                             " those commits fix and resolve their threads"
+                             + pr_push_review_text(value))
                     if pr_endpoint:
                         item["replyToComments"] = True
                 item["text"] = text
@@ -6947,7 +7052,7 @@ def final_landing_actions_inject(run_id, page=None, *, delivery_only=False, pr_p
             # cause had cleared read as permanently undeliverable and the only
             # way back was removing it and re-adding it.
             if queue_state.get("state") in (
-                    "retry-waiting", "delivery-unavailable"):
+                    "retry-waiting", "delivery-unavailable", "origin-sync-stopped"):
                 actions.append({"label": "Retry now",
                                 "endpoint": "merge-queue-retry", "method": "POST",
                                 "action": "retry-merge",
@@ -7010,7 +7115,7 @@ def final_landing_actions_inject(run_id, page=None, *, delivery_only=False, pr_p
             # its command, or a plugin deploy provider's label. The bar draws
             # it as its own line, clipped to width, beside any other note the
             # offer carries; the menu only says it deploys.
-            target = None if receipt_error or custom_target else deploys.target_for(meta, CONFIG_DIR)
+            target = None if receipt_error or custom_target else deploys.target_for(meta, CONFIG_DIR, branch=merge_into)
             if target and target.get("command"):
                 field = "deployLabel" if target.get("argv") else "deployCommand"
                 for offer in merge_offers:
@@ -7131,6 +7236,11 @@ def final_landing_actions_inject(run_id, page=None, *, delivery_only=False, pr_p
         cfg["queueNotice"] = {"title": queue_state.get("headline") or queue_state["detail"]}
         if queue_state.get("headline"):
             cfg["queueNotice"]["note"] = queue_state.get("note")
+        if queue_state.get("tone") == "active":
+            cfg["queueNotice"]["tone"] = "active"
+    if queue_state.get("state") in ("waiting-origin-sync", "origin-sync-stopped"):
+        cfg["title"] = "Merge waiting on origin"
+        cfg["queueNotice"] = {"title": queue_state["detail"]}
     if queue_state.get("state") == "retry-waiting":
         cfg["title"] = "Merge retry"
         cfg["queueNotice"] = {
@@ -7775,7 +7885,8 @@ def plan_build_settings(meta, choices=None, cwd=None, plan_start=True):
     lead = meta.get("planBuildLead") if plan_start else None
     if isinstance(lead, dict) and not explicit_model:
         # A plan written on its preset's planner builds on the lead it recorded.
-        choices = {**{key: lead[key] for key in BUILD_LEAD_KEYS if key in lead}, **choices}
+        choices = {**{key: lead[key] for key in BUILD_LEAD_KEYS + ("timeLimitHours",)
+                      if key in lead}, **choices}
     agent = choices.get("agent") or (
         meta.get("harness") if meta.get("harness") in NEW_CONV_AGENTS and agent_signed_in(meta.get("harness"))
         else default_launch_agent())
@@ -7824,6 +7935,12 @@ def plan_build_settings(meta, choices=None, cwd=None, plan_start=True):
     model, effort = child_model_effort(choices, meta, agent, "orc")
     if preset_effort and valid_launch_effort(agent, preset_effort, model, "orc"):
         effort = preset_effort
+    if (
+        plan_start
+        and explicit_choices.get("orchestration") is not False
+        and is_persistent_mission_launch("orc", agent, effort, no_project=no_project, preview=IS_PREVIEW)
+    ):
+        orchestration_enabled = True
     flags = child_launch_flags(meta, agent, model)
     if "fast" in choices:
         if not valid_launch_fast(agent, model, choices["fast"]):
@@ -7836,9 +7953,17 @@ def plan_build_settings(meta, choices=None, cwd=None, plan_start=True):
             not isinstance(permission, str)
             or permission not in NEW_CONV_PERMISSION_MODES.get(agent, {})):
         return None, (400, "unknown permission mode")
+    # Codex's Persistent effort takes the page's time limit. One the lead
+    # recorded lapses quietly when the build no longer works at Persistent.
+    try:
+        time_limit = persistent_time_limit(agent, {**choices, "effort": effort})
+    except ValueError as exc:
+        if "timeLimitHours" in explicit_choices:
+            return None, (400, str(exc))
+        time_limit = None
     return {"agent": agent, "cwd": cwd, "noProject": no_project, "choices": choices, "model": model,
             "effort": effort, "flags": flags, "permission": permission,
-            "orchestration": orchestration_enabled, "preset": preset}, None
+            "orchestration": orchestration_enabled, "preset": preset, "timeLimit": time_limit}, None
 
 
 def planning_fork(run_id, meta, text, step=None, choices=None, cwd=None, token=None,
@@ -7862,14 +7987,21 @@ def planning_fork(run_id, meta, text, step=None, choices=None, cwd=None, token=N
     brief = text
     if plan_start:
         brief += START_WORK_NO_PROJECT if settings["noProject"] else _start_work_consent()
+    limit_record = None
+    if settings["timeLimit"]:
+        # Counted from this launch, so a step that waited starts its own clock.
+        limit_line, limit_record = persistent_time_limit_note(settings["timeLimit"])
+        brief = "%s\n\n%s" % (brief.rstrip(), limit_line)
     is_step = type((step or {}).get("planStep")) is int
     step_title = (step or {}).get("planStepTitle") if is_step else None
     plan_seed = resolve_plan_title(run_id, meta) if plan_start and not is_step else None
+    chosen_account = harness_accounts.account_from_data(choices, agent)
     try:
         _package, context_path, package_path, digest, provenance = \
             _capture_fork_context(context_run or run_id, brief, cwd, agent, token,
                                   model=model, effort=effort,
-                                  claude_account=choices.get("claudeAccount"),
+                                  claude_account=chosen_account if agent == "claude" else None,
+                                  account=chosen_account,
                                   orchestration=orchestration_enabled, parent_id=run_id,
                                   step_title=step_title, plan_title=plan_seed,
                                   seed_title=seed_title)
@@ -7881,9 +8013,11 @@ def planning_fork(run_id, meta, text, step=None, choices=None, cwd=None, token=N
               "orchestration": orchestration_enabled,
               **({"autoMerge": True} if auto_merge else {}),
               **({"orchestrationPreset": preset} if preset is not None else {}),
-              **({"claudeAccount": choices["claudeAccount"]}
-                 if choices.get("claudeAccount") is not None else {}),
+              **({"account": chosen_account} if chosen_account is not None else {}),
+              **({"claudeAccount": chosen_account}
+                 if agent == "claude" and chosen_account is not None else {}),
               **({"permissionMode": permission} if permission is not None else {}),
+              **({"launchTimeLimit": limit_record} if limit_record else {}),
               "contextPath": context_path, "contextPackage": package_path,
               "contextSha256": digest, "gitProvenance": provenance,
               "requestedAt": datetime.now(timezone.utc).isoformat().replace(
@@ -7941,9 +8075,28 @@ def open_sibling_run(opener_id, repo, task, choices=None):
 
 
 OPENED_RUN_ITEMS_MAX = 8
-OPENED_RUN_CHOICES = ("agent", "model", "effort", "fast", "permissionMode", "claudeAccount")
+OPENED_RUN_IMAGES_MAX = 12
+OPENED_RUN_PERSISTENT_MIN = 1
+OPENED_RUN_PERSISTENT_MAX = 1440
+OPENED_RUN_CHOICES = ("agent", "model", "effort", "fast", "permissionMode", "account", "claudeAccount",
+                      "timeLimitHours")
 OPENED_RUN_MODES = {"plan": "orc-plan", "build": "orc", "review": "orc-review"}
 PR_URL = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+/?")
+
+
+def recorded_run_model(meta):
+    return meta.get("launchModel") or meta.get("orchestratorModel") or meta.get("model") or None
+
+
+def opened_run_choice_error(agent, choices, mode):
+    try:
+        launch_model_effort_args(agent, choices, mode)
+        persistent_time_limit(agent, choices)
+    except ValueError as exc:
+        return str(exc)
+    if not valid_launch_fast(agent, choices.get("model"), choices.get("fast", False)):
+        return "fast mode is not available"
+    return None
 
 
 def plan_run_build_lead(agent, build):
@@ -7952,19 +8105,20 @@ def plan_run_build_lead(agent, build):
     (lead, error); the lead is None when nothing was named."""
     if not build:
         return None, None
-    if not isinstance(build, dict) or set(build) - set(BUILD_LEAD_KEYS):
+    if not isinstance(build, dict) or set(build) - (set(BUILD_LEAD_KEYS) | {"timeLimitHours"}):
         return None, (400, "build choices are an agent, model, effort, fast, "
-                           "permission mode and account")
+                           "permission mode, account and time limit")
     lead = {key: value for key, value in build.items() if value is not None}
+    if lead.get("timeLimitHours") is not None:
+        lead.setdefault("effort", "persistent")
+        if "agent" not in lead and agent != "codex":
+            lead["agent"] = "codex"
     lead_agent = lead.setdefault("agent", agent)
     if lead_agent not in NEW_CONV_AGENTS:
         return None, (400, harnesses.refusal(lead_agent))
-    try:
-        launch_model_effort_args(lead_agent, lead, "orc")
-    except ValueError as exc:
-        return None, (400, "build: %s" % exc)
-    if not valid_launch_fast(lead_agent, lead.get("model"), lead.get("fast", False)):
-        return None, (400, "build: fast mode is not available")
+    error = opened_run_choice_error(lead_agent, lead, "orc")
+    if error:
+        return None, (400, "build: %s" % error)
     permission = lead.get("permissionMode")
     if permission is not None and (not isinstance(permission, str) or permission
                                    not in NEW_CONV_PERMISSION_MODES.get(lead_agent, {})):
@@ -7975,25 +8129,102 @@ def plan_run_build_lead(agent, build):
     return lead, None
 
 
-def opened_run_prompt(kind, opener_id, opener, item):
+def opened_run_prompt(kind, opener_id, opener, item, *, ship_when_done=False, images=()):
     """What a run another run opened is asked to do."""
     by = 'Run %s ("%s") opened this run because the user asked it to' % (
         opener_id, str(opener.get("title") or opener_id))
     if kind == "review":
-        return ("%s\n\n%s review this pull request. Run %s is told when the review "
-                "is done." % (item, by, opener_id))
-    if kind == "build":
-        return ("%s\n\n%s start this work without a plan first. Build it "
-                "and stop at Ship for the user; run %s is told when it reaches Ship "
-                "and when it ships." % (item, by, opener_id))
-    return ("%s\n\n%s start this as a run of its own. Handle it as any plan run "
-            "does: answer it when it only asks a question, otherwise plan it and stop "
-            "for the user, who reads the plan and presses Start work. Run %s is told "
-            "when it is answered, when the plan is ready and when its build starts or "
-            "ships." % (item, by, opener_id))
+        prompt = ("%s\n\n%s review this pull request. Run %s is told when the review "
+                  "is done." % (item, by, opener_id))
+    elif kind == "build":
+        if ship_when_done:
+            prompt = ("%s\n\n%s start this work without a plan first. Build it "
+                      "and open Ship when verified; Ship when done is enabled so Orc "
+                      "will ship it automatically once verified. Run %s is told when it "
+                      "reaches Ship and when it ships." % (item, by, opener_id))
+        else:
+            prompt = ("%s\n\n%s start this work without a plan first. Build it "
+                      "and stop at Ship for the user; run %s is told when it reaches Ship "
+                      "and when it ships." % (item, by, opener_id))
+    elif ship_when_done:
+        prompt = ("%s\n\n%s start this as a run of its own. Handle it as any plan run "
+                  "does: answer it when it only asks a question, otherwise plan it and open "
+                  "the plan gate; Ship when done is enabled so Orc will start the build and "
+                  "ship it automatically once the plan completes. Run %s is told when it is "
+                  "answered, when the plan is ready and when its build starts or ships."
+                  % (item, by, opener_id))
+    else:
+        prompt = ("%s\n\n%s start this as a run of its own. Handle it as any plan run "
+                  "does: answer it when it only asks a question, otherwise plan it and stop "
+                  "for the user, who reads the plan and presses Start work. Run %s is told "
+                  "when it is answered, when the plan is ready and when its build starts or "
+                  "ships." % (item, by, opener_id))
+    for path in images or ():
+        line = "[Image attachment: %s]" % path
+        if line in prompt:
+            continue
+        prompt += ("\n" if prompt and not prompt.endswith("\n") else "") + line
+    return prompt
 
 
-def open_child_runs(opener_id, items, kind="plan", project=None, plan=None, build=None):
+def _active_overlap_candidates(opener_id, cwd, kind):
+    """Active and queued runs that a new opened run might duplicate."""
+    target_repo = os.path.realpath(os.path.expanduser(cwd)) if cwd else None
+    focus = focus_marks(power_mode.read_focus(CONFIG_DIR))
+    merge_queued = queued_run_ids()
+    candidates = []
+    for entry in run_metas():
+        run_id = entry["id"]
+        meta = entry["meta"]
+        if (run_id == opener_id or not isinstance(meta, dict)
+                or meta.get("status") in TERMINAL_RUN_STATUSES
+                or meta.get("launchFailure")
+                or meta.get("route") == "orchestration-worker"
+                or run_relationships.retired_lifecycle(meta)
+                or (meta.get("outcome") == "question" and meta.get("phase") == "done")):
+            continue
+        run_repo = meta.get("mainRepoPath") or meta.get("repoPath")
+        run_repo_canon = (
+            os.path.realpath(os.path.expanduser(run_repo))
+            if isinstance(run_repo, str) and run_repo.strip() else None
+        )
+        same_repo = bool(target_repo and run_repo_canon == target_repo)
+        review_match = (kind == "review"
+                        and (bool(meta.get("prUrl")) or meta.get("route") == "local-review"))
+        if not (same_repo or review_match):
+            continue
+        prompt = ""
+        try:
+            with open(os.path.join(RUNS, run_id, "inputs", "start-prompt.txt"),
+                      encoding="utf-8", errors="replace") as handle:
+                prompt = handle.read(4096)
+        except OSError:
+            pass
+        if run_id in merge_queued:
+            state = "merge-queued"
+        elif meta.get("status") == "merging":
+            state = "merging"
+        elif (waiting_for_start(meta)
+              or (focus.get(run_id) or {}).get("paused")
+              or read_follow_ups(run_id).get("runPause")):
+            state = "queued"
+        else:
+            state = meta.get("status") or "running"
+        candidates.append({
+            "runId": run_id,
+            "title": meta.get("title") or run_id,
+            "prompt": prompt,
+            "prUrl": meta.get("prUrl"),
+            "status": meta.get("status"),
+            "state": state,
+            "phase": meta.get("phase"),
+        })
+    return candidates
+
+
+def open_child_runs(opener_id, items, kind="plan", project=None, plan=None, build=None,
+                    *, persistent_minutes=None, ship_when_done=False, images=None,
+                    allow_duplicate=False):
     """Open one run per item in `items`, nested under `opener_id`, through
     the composer's own launch path (`orc-start-run`). `kind` is plan (the
     composer's Start, which also answers a plain question), build (a change
@@ -8019,10 +8250,29 @@ def open_child_runs(opener_id, items, kind="plan", project=None, plan=None, buil
         return None, (400, "name 1 to %d things to start" % OPENED_RUN_ITEMS_MAX)
     if kind == "review" and not all(PR_URL.match(item.strip()) for item in items):
         return None, (400, "a review starts from a pull request link")
+    if type(ship_when_done) is not bool:
+        return None, (400, "shipWhenDone must be boolean")
+    if type(allow_duplicate) is not bool:
+        return None, (400, "allowDuplicate must be boolean")
+    if ship_when_done:
+        if kind == "review":
+            return None, (400, "A review run never ships, so it has no Ship when done.")
+        if not offer_ship_when_done():
+            return None, (400, "Ship when done is turned off. Enable Offer Ship when done in Settings → Projects.")
     plan = dict(plan or {})
     if set(plan) - set(OPENED_RUN_CHOICES):
         return None, (400, "run choices are an agent, model, effort, fast, "
-                           "permission mode and account")
+                           "permission mode, account and time limit")
+    if persistent_minutes is not None:
+        if (type(persistent_minutes) is not int
+                or not OPENED_RUN_PERSISTENT_MIN <= persistent_minutes <= OPENED_RUN_PERSISTENT_MAX):
+            return None, (400, "persistentMinutes must be a whole number of minutes between 1 and 1440")
+        if plan.get("effort") not in (None, "persistent"):
+            return None, (400, "a time limit needs Codex at Persistent effort")
+        if plan.get("timeLimitHours") is not None:
+            return None, (400, "choose either persistentMinutes or timeLimitHours, not both")
+        plan["effort"] = "persistent"
+        plan["timeLimitHours"] = persistent_minutes / 60
     if build and kind != "plan":
         return None, (400, "build choices are for a plan's Start work")
     own = opener.get("mainRepoPath") or opener.get("repoPath")
@@ -8030,24 +8280,65 @@ def open_child_runs(opener_id, items, kind="plan", project=None, plan=None, buil
     if not cwd:
         return None, (409, "no configured project is named %s" % project if project
                       else "this run's project is not a configured project")
+    image_paths = []
+    if images is not None:
+        image_paths, image_error = ATTACHMENTS_SERVICE.staged_image_paths(images, OPENED_RUN_IMAGES_MAX)
+        if image_error:
+            return None, (400, image_error)
     harness = opener.get("harness")
-    agent = plan.get("agent") or (harness if harness in NEW_CONV_AGENTS and agent_signed_in(harness)
-                                  else default_launch_agent())
+    persistent_requested = persistent_minutes is not None or plan.get("timeLimitHours") is not None
+    persistent_auto_codex = False
+    if plan.get("agent"):
+        agent = plan["agent"]
+    elif persistent_requested:
+        if not agent_signed_in("codex"):
+            return None, (409, "Cannot start a Persistent run because codex is unavailable. "
+                               "Sign in to Codex or omit --persistent.")
+        agent = "codex"
+        persistent_auto_codex = (harness != "codex")
+    else:
+        agent = (harness if harness in NEW_CONV_AGENTS and agent_signed_in(harness)
+                 else default_launch_agent())
     if agent not in NEW_CONV_AGENTS:
         return None, (400, harnesses.refusal(agent))
-    if (plan.get("claudeAccount") is None and agent == harness == "claude"
-            and opener.get("claudeAccount")):
-        plan["claudeAccount"] = opener["claudeAccount"]
+    model = recorded_run_model(opener)
+    if not persistent_auto_codex and plan.get("model") is None and model is not None:
+        if agent == harness:
+            plan["model"] = model
+        elif not plan.get("agent"):
+            return None, (409, f"Cannot use {model} because {harness} is unavailable. "
+                               "Sign in or choose another --agent.")
+    error = opened_run_choice_error(agent, plan, OPENED_RUN_MODES[kind])
+    if error == PERSISTENT_ON_NO_MODEL:
+        return None, (400, f"{error}. Omit --persistent or choose another effort.")
+    if error:
+        model = plan.get("model") or "the default model"
+        return None, (400, f"Cannot start {agent} with {model}: {error}. "
+                           "Choose a compatible --model or change the launch settings.")
+    opener_account = harness_accounts.account_from_meta(opener)
+    if (harness_accounts.account_from_data(plan, agent) is None
+            and agent == harness and opener_account):
+        plan["account"] = opener_account
+        if agent == "claude":
+            plan["claudeAccount"] = opener_account
     lead, error = plan_run_build_lead(agent, build)
     if error:
         return None, error
+    overlaps = opened_runs.find_overlaps(
+        [item.strip() for item in items],
+        _active_overlap_candidates(opener_id, cwd, kind),
+    )
+    if overlaps and not allow_duplicate:
+        return {"code": "duplicate-run", "overlaps": overlaps}, (409, opened_runs.format_overlap_error(overlaps))
     fields = {opened_runs.META_KEY: opener_id, **({"planBuildLead": lead} if lead else {})}
     opened, failures = [], []
     for item in items:
         data = {**{key: value for key, value in plan.items() if value is not None},
                 "agent": agent, "mode": OPENED_RUN_MODES[kind], "repo": cwd,
-                "prompt": opened_run_prompt(kind, opener_id, opener, item.strip())}
-        reply = start_nested_run(data, opener_id, "opened-runs", meta_fields=fields)
+                "prompt": opened_run_prompt(kind, opener_id, opener, item.strip(),
+                                            ship_when_done=ship_when_done, images=image_paths)}
+        reply = start_nested_run(data, opener_id, "opened-runs", meta_fields=fields,
+                                 **({"auto_merge": True} if ship_when_done else {}))
         if reply.get("runId"):
             opened.append(reply["runId"])
         else:
@@ -8055,7 +8346,8 @@ def open_child_runs(opener_id, items, kind="plan", project=None, plan=None, buil
     invalidate_runs_body()
     if not opened:
         return None, (409, "; ".join(failures))
-    return {"ok": True, "runIds": opened, "errors": failures}, None
+    return {"ok": True, "runIds": opened, "errors": failures,
+            **({"overlaps": overlaps} if overlaps else {})}, None
 
 
 def _clip_title(text, limit=60):
@@ -8557,10 +8849,11 @@ def build_plan_in_run(run_id, meta, text, choices, auto_merge=False, now=False):
     settings, error = plan_build_settings(meta, choices)
     if error:
         return None, error
-    account = settings["choices"].get("claudeAccount")
+    account = harness_accounts.account_from_data(settings["choices"], settings["agent"])
+    current_account = run_account(meta) or harness_accounts.default_account(settings["agent"])
     # A No project plan's build works in a folder of its own, with no branch.
     if (settings["noProject"] or settings["agent"] != infer_run_agent(meta)
-            or (account is not None and account != run_claude_account(meta))):
+            or (account is not None and account != current_account)):
         return None
     if auto_merge and not plan_auto_merge_enabled(run_id) and not choose_auto_merge(run_id):
         return None, (500, "could not turn Ship when done on", False)
@@ -8571,6 +8864,10 @@ def build_plan_in_run(run_id, meta, text, choices, auto_merge=False, now=False):
         plan_text = ""
     request = (text + _start_work_consent() + "\n\n"
                + "\n".join(plan_mockup_lines(plan_check.mockups(plan_text, run_dir)))).rstrip()
+    limit_record = None
+    if settings["timeLimit"]:
+        limit_line, limit_record = persistent_time_limit_note(settings["timeLimit"])
+        request = "%s\n\n%s" % (request, limit_line)
     try:
         with RUN_STATUS_LOCK:
             run_relationships.continue_plan(run_dir, request)
@@ -8587,6 +8884,11 @@ def build_plan_in_run(run_id, meta, text, choices, auto_merge=False, now=False):
             current["launchPermissionMode"] = settings["permission"]
         if settings["preset"] is not None:
             current["orchestrationPreset"] = settings["preset"]
+        # The build's own limit, never the one the plan was written under.
+        if limit_record:
+            current["launchTimeLimit"] = limit_record
+        else:
+            current.pop("launchTimeLimit", None)
         for key in ("launchModel", "launchEffort"):
             if current[key] is None:
                 current.pop(key)
@@ -8759,11 +9061,18 @@ def start_waiting_plan_steps_for_watch_tick(opened_ids=None):
     PLAN_WAIT_SWEEP["thread"].start()
 
 
+def sweep_plugin_waiting_runs():
+    for service in list(APP_PLUGIN_RUNTIME._routes().values()):
+        if hasattr(service, "sweep_waiting_runs"):
+            service.sweep_waiting_runs()
+
+
 def run_group_sweep(opened_ids=None):
     """One pass for the runs of a group: start the steps whose wait is over,
     stop the steps stacked on a cancelled one, then deliver the notes they
     sent each other."""
-    for step in (start_waiting_plan_steps, stop_steps_stacked_on_cancelled, deliver_run_notes,
+    for step in (start_waiting_plan_steps, sweep_plugin_waiting_runs,
+                 stop_steps_stacked_on_cancelled, deliver_run_notes,
                  functools.partial(notify_run_openers, opened_ids)):
         try:
             step()
@@ -12858,7 +13167,7 @@ def _meta_needs_headless_watch_check(meta):
     return (
         not meta.get("launchModel")
         or not meta.get("launchEffort")
-        or (meta.get("harness") == "claude" and not meta.get("claudeAccount"))
+        or (meta.get("harness") in ("claude", "codex") and not harness_accounts.account_from_meta(meta))
         or (meta.get("outcome") == "question" and not meta.get("sessionBackend")
             and not meta.get("herdrPane"))
         or (meta.get("harness") == "codex" and not meta.get("codexThreadId")
@@ -13416,17 +13725,51 @@ def _entry_verdict(entry, meta, index, entries):
     if conflict_resolution_pending(meta):
         blocker = find_merge_blocker(entry["runId"])
         conflict = meta["mergeConflict"]
+        head = entry.get("head")
+        early = early_resolution.current(os.path.join(RUNS, entry["runId"]), head) if head else None
+        with FAST_RESOLUTION_LOCK:
+            fast_inflight = entry["runId"] in FAST_RESOLUTION_INFLIGHT
+        if fast_inflight or (early and early["state"] == "preparing"):
+            return {
+                "state": "waiting-conflict-resolution",
+                "detail": "Resolving merge conflicts off-queue",
+                **_conflict_wait_notice("Fixing merge conflicts", "Merges by itself once fixed",
+                                        active=True),
+                "earlyResolution": {"state": "preparing", "detail": early.get("detail") if early else None},
+            }
+        if head and early and early["state"] == "ready" and _prepared_fix_ready(entry["runId"], meta, entry):
+            return {
+                "state": "waiting-conflict-resolution",
+                "detail": "Conflict fix ready; waiting to merge",
+                **_conflict_wait_notice("Conflict fix ready", "Merges when its turn comes"),
+                "earlyResolution": {"state": "ready", "detail": None},
+            }
         retry_at = _local_clock(conflict.get("resolutionRetryAt"))
+        if blocker:
+            name = blocker.get("title") or blocker["runId"]
+            return {
+                "state": "waiting-conflict-resolution",
+                "detail": "Waiting on %s to finish merging before resolving conflicts" % name,
+                **_conflict_wait_notice("Waiting to fix merge conflicts",
+                                        "Starts once %s finishes merging" % name),
+            }
+        if conflict.get(merge_queue.RESOLUTION_LOST):
+            return {
+                "state": "waiting-conflict-resolution",
+                "detail": "Orc restarted while sending the conflict fix. Sending it again now",
+                **_conflict_wait_notice("Fixing merge conflicts",
+                                        "Orc restarted, so it is sending the fix again", active=True),
+            }
+        if retry_at:
+            return {
+                "state": "waiting-conflict-resolution",
+                "detail": "The conflict fix stopped early. Sending it again at %s" % retry_at,
+                **_conflict_wait_notice("Conflict fix stopped early", "Trying again at %s" % retry_at),
+            }
         return {
             "state": "waiting-conflict-resolution",
-            "detail": ("Waiting on %s to finish merging before resolving conflicts"
-                       % (blocker.get("title") or blocker["runId"])
-                       if blocker else
-                       "Orc restarted while sending the conflict fix. Sending it again now"
-                       if conflict.get(merge_queue.RESOLUTION_LOST) else
-                       "The conflict fix stopped early. Sending it again at %s" % retry_at
-                       if retry_at else
-                       "Waiting for session to resolve merge conflicts automatically"),
+            "detail": "Waiting for session to resolve merge conflicts automatically",
+            **_conflict_wait_notice("Waiting to fix merge conflicts", "Starts once the session is ready"),
         }
     if (status == "escalated"
             and isinstance(meta.get("mergeConflict"), dict)
@@ -13435,6 +13778,10 @@ def _entry_verdict(entry, meta, index, entries):
                 "detail": "Blocked by merge conflicts"}
     if entry.get("checkoutWait") and not entry.get("claimToken"):
         return {"state": "waiting-checkout", "detail": entry["checkoutWait"]}
+    origin = None if entry.get("claimToken") else _origin_sync_record(meta)
+    if origin is not None and not origin_sync.resolved(origin):
+        view = origin_sync_view(origin)
+        return {"state": view["state"], "detail": view["detail"]}
     if entry.get("dispatchError"):
         if entry.get("claimToken"):
             return {"state": "recovery-blocked",
@@ -13487,6 +13834,14 @@ def _entry_verdict(entry, meta, index, entries):
         }
     wait_label = "Waiting behind %d queued run%s" % (ahead, "" if ahead == 1 else "s")
     return {"state": "waiting", "detail": wait_label, **trial_fields}
+
+
+def _conflict_wait_notice(headline, note, active=False):
+    """The Ship bar's heading and note for a conflict Orc is fixing or waits to fix.
+
+    ``active`` marks the dot as work under way (blue); a wait keeps it amber.
+    """
+    return {"headline": headline, "note": note, "tone": "active" if active else "waiting"}
 
 
 def _conflict_headline(trial_fields):
@@ -13876,6 +14231,18 @@ def retry_merge_queue_recovery(run_id):
         meta = run_meta(run_id)
         if not meta:
             return None, "run not found"
+        origin = _origin_sync_record(meta)
+        if origin is not None:
+            # Retry now on a merge held by a conflict with origin hands that
+            # conflict back to a session; the merge itself still waits on it.
+            try:
+                origin_sync.update(RUNS, origin["repo"], releasedAt=None, reason=None,
+                                   sentAt=None, sendFailedAt=None, claim=None)
+                state = _queue_state_from(meta, _merge_protocol(meta).read())
+            except (OSError, merge_queue.ProtocolError) as exc:
+                return None, str(exc)
+            _wake_merge_queue()
+            return state, None
         try:
             data = _merge_protocol(meta).retry(run_id)
             state = _queue_state_from(meta, data)
@@ -13889,6 +14256,44 @@ def _entry_stalled(entry):
     return merge_queue.entry_stalled(entry, run_meta(entry["runId"]) or {})
 
 
+def _fast_resolver_limit():
+    with contextlib.suppress(Exception):
+        if power_mode.mode(read_config()[0]) == "low":
+            return 1
+    return MAX_FAST_RESOLVERS_PER_REPO
+
+
+def _prepared_fix_ready(run_id, meta, entry):
+    head = entry.get("head")
+    repo = meta.get("mainRepoPath") or meta.get("repoPath")
+    if not head or not repo or not collision_radar.git_dirs(repo)[1]:
+        return False
+    _branch, target_head = collision_radar.merge_target_head(repo, meta, CONFIG_DIR)
+    if not target_head:
+        return False
+    fix = early_resolution.prepared_fix(repo, os.path.join(RUNS, run_id), head, target_head)
+    return bool(fix) and not _queue_trial(meta, fix).get("conflictsWithMain")
+
+
+def _off_queue_resolution_active(run_id, meta, entry):
+    with FAST_RESOLUTION_LOCK:
+        if run_id in FAST_RESOLUTION_INFLIGHT:
+            return True
+    head = entry.get("head")
+    if not head:
+        return False
+    state = early_resolution.current(os.path.join(RUNS, run_id), head)
+    if not state or state["state"] != "preparing":
+        return False
+    resolver = state.get("resolver")
+    if resolver == "fast":
+        return False
+    if resolver == "session":
+        return (_session_still_working(run_id, meta)
+                or not merge_queue._older_than(state.get("updatedAt"), merge_queue.RESOLUTION_START_SECONDS))
+    return True
+
+
 def dispatch_merge_queue_for_run(run_id):
     with run_mutation_lock(run_id), RUN_STATUS_LOCK:
         try:
@@ -13900,7 +14305,8 @@ def dispatch_merge_queue_for_run(run_id):
                         run_id, meta, digest,
                         require_expected_digest=meta.get("lifecycleVersion") in (3, 4)),
                     blocker=find_merge_blocker, session_working=_session_still_working,
-                    resolution_sending=RESOLUTION_SENDS_INFLIGHT.__contains__),
+                    resolution_sending=RESOLUTION_SENDS_INFLIGHT.__contains__,
+                    prepared_fix_ready=_prepared_fix_ready),
                 inflight=run_id in MERGE_DISPATCH_INFLIGHT)
         except (OSError, merge_queue.ProtocolError):
             return "pinned"
@@ -14207,6 +14613,184 @@ def conflict_resolution_text(action_label, run_id):
             helper, run_id, helper, run_id, helper, run_id))
 
 
+def _off_queue_session_fallback_text(run_id, meta, reason):
+    helper = os.path.join(ORC_REPO_ROOT, "bin", "orc-merge-main")
+    summary = " ".join(str(reason or "fast conflict resolution could not finish").split())[:180]
+    return (
+        "Off-queue conflict resolution fallback (%s): the fast conflict resolver stopped (%s). "
+        "Resolve this conflict off-queue in a scratch checkout without blocking the merge queue: "
+        "run `%s %s --prepare-early-resolution`, resolve the conflicts in the scratch checkout "
+        "following %s (use `%s %s --regenerate-generated` for configured generated files, and run "
+        "ONLY checks scoped strictly to the conflicted files), commit the merge, then run `%s %s "
+        "--save-early-resolution`. Do not change the run branch or its worktree, edit meta.json, "
+        "touch the merge queue, or reopen the Ship gate. If intent is genuinely ambiguous or "
+        "scoped checks fail, abort the merge in the scratch checkout and run `%s %s "
+        "--release-early-resolution --reason '<why>'` (add `--superseded` if nothing on the "
+        "branch should land); the user's Close run and Remove from queue buttons follow from it, "
+        "so end without a Next step for them." % (
+            run_id, summary, helper, run_id,
+            skill_commands.SKILLS / "_shared" / "resolve-conflicts.md",
+            helper, run_id, helper, run_id, helper, run_id))
+
+
+def _dispatch_off_queue_session_fallback(run_id, meta, entry, target_head, reason):
+    direct_codex = (meta.get("harness") == "codex" and bool(session_owner_id(meta))
+                    and not headless_session.is_headless(meta))
+    pane = None if direct_codex else session_pane(run_id)
+    if not direct_codex and not pane_sendable(pane):
+        if _mark_conflict_resolution_pending(run_id):
+            _append_merge_log(run_id, "off-queue session fallback waiting for its session; "
+                              "orc-ui sends it when that session returns")
+        return False
+    run_dir = os.path.join(RUNS, run_id)
+    with run_mutation_lock(run_id), RUN_STATUS_LOCK:
+        latest = run_meta(run_id) or {}
+        conflict = latest.get("mergeConflict")
+        if latest.get("status") != "escalated" or not isinstance(conflict, dict) \
+                or conflict.get("target") != "main":
+            return False
+        early_resolution.write_state(
+            run_dir, "preparing", entry["head"],
+            targetHead=target_head, resolver="session", forConflict=True,
+        )
+        conflict["resolutionMode"] = "session"
+        _write_run_meta(run_id, latest)
+    text = _off_queue_session_fallback_text(run_id, latest, reason)
+    try:
+        delivery = _merge_session_delivery(run_id, text)
+    except Exception as exc:                        # noqa: BLE001 - delivery path
+        delivery = session_commands.Delivery("uncertain", (500, str(exc)))
+    if delivery.error:
+        detail = ("the message to the session may not have arrived"
+                  if delivery.certainty == "uncertain" else "the session did not take the message")
+        early_resolution.write_state(
+            run_dir, "failed", entry["head"],
+            targetHead=target_head, resolver="session", forConflict=True, detail=detail,
+        )
+        with run_mutation_lock(run_id), RUN_STATUS_LOCK:
+            latest = run_meta(run_id) or {}
+            conflict = latest.get("mergeConflict")
+            if isinstance(conflict, dict):
+                conflict.pop("resolutionMode", None)
+                if delivery.certainty != "definitely_unsent":
+                    conflict.pop("resolutionPending", None)
+                _write_run_meta(run_id, latest)
+        _append_merge_log(run_id, "off-queue session fallback not dispatched: %s" % delivery.error[1])
+        return False
+    _append_merge_log(run_id, "dispatched off-queue conflict resolution fallback to %s" % (
+        session_owner_id(latest) if direct_codex else pane))
+    return True
+
+
+def _run_fast_conflict_resolver(run_id, source_head, target_branch, target_head, for_conflict):
+    try:
+        ok, commit, reason = conflict_resolver.resolve_in_scratch(
+            RUNS, run_id,
+            source_head=source_head,
+            target_branch=target_branch,
+            target_head=target_head,
+            config_dir=CONFIG_DIR,
+            for_conflict=for_conflict,
+        )
+        if ok:
+            _append_merge_log(
+                run_id,
+                "fast off-queue conflict resolution ready (%s)" % (commit[:7] if commit else "ok"),
+            )
+            if for_conflict:
+                with run_mutation_lock(run_id), RUN_STATUS_LOCK:
+                    latest = run_meta(run_id) or {}
+                    conflict = latest.get("mergeConflict")
+                    if (latest.get("status") == "escalated"
+                            and isinstance(conflict, dict)
+                            and conflict.get("target") == "main"):
+                        conflict["resolutionMode"] = "ready"
+                        _write_run_meta(run_id, latest)
+        else:
+            _append_merge_log(
+                run_id,
+                "fast off-queue conflict resolution stopped: %s" % (reason or "unknown error"),
+            )
+            if for_conflict:
+                fallback_args = None
+                with run_mutation_lock(run_id), RUN_STATUS_LOCK:
+                    latest = run_meta(run_id) or {}
+                    conflict = latest.get("mergeConflict")
+                    if (latest.get("status") == "escalated"
+                            and isinstance(conflict, dict)
+                            and conflict.get("target") == "main"):
+                        attempts = conflict.get("fastAttempts")
+                        attempts = attempts + 1 if isinstance(attempts, int) and attempts >= 0 else 1
+                        conflict["fastAttempts"] = attempts
+                        conflict["fastAttempted"] = {
+                            "sourceHead": source_head,
+                            "targetHead": target_head,
+                            "reason": reason or "fast conflict resolution failed",
+                            "at": merge_queue.now(),
+                        }
+                        _write_run_meta(run_id, latest)
+                        data, err = _read_merge_queue(latest)
+                        _idx, entry = _queue_entry(data, run_id) if not err and data else (None, None)
+                        if entry is not None and entry.get("head") == source_head:
+                            fallback_args = (latest, entry)
+                if fallback_args is not None:
+                    _dispatch_off_queue_session_fallback(
+                        run_id, fallback_args[0], fallback_args[1], target_head, reason
+                    )
+    finally:
+        with FAST_RESOLUTION_LOCK:
+            FAST_RESOLUTION_INFLIGHT.pop(run_id, None)
+        invalidate_runs_body(queue_changed=True)
+        _wake_merge_queue()
+
+
+def _start_off_queue_fast_resolution(run_id, meta, entry, *, for_conflict=False):
+    if IS_PREVIEW or meta.get("host") not in (None, LOCAL_HOST):
+        return False
+    repo = meta.get("mainRepoPath") or meta.get("repoPath")
+    if not repo or not collision_radar.git_dirs(repo)[1]:
+        return False
+    target_branch, target_head = collision_radar.merge_target_head(repo, meta, CONFIG_DIR)
+    if not target_branch or not target_head:
+        return False
+    if conflict_resolver.select_fast_agent(meta) is None:
+        return False
+    canonical = collision_radar.canonical_repo(repo) or str(repo)
+    with FAST_RESOLUTION_LOCK:
+        if run_id in FAST_RESOLUTION_INFLIGHT:
+            return False
+        active_for_repo = sum(1 for r in FAST_RESOLUTION_INFLIGHT.values() if r == canonical)
+        if active_for_repo >= _fast_resolver_limit():
+            return False
+        FAST_RESOLUTION_INFLIGHT[run_id] = canonical
+    try:
+        run_dir = os.path.join(RUNS, run_id)
+        early_resolution.write_state(
+            run_dir, "preparing", entry["head"],
+            targetHead=target_head, resolver="fast", forConflict=for_conflict,
+        )
+        if for_conflict:
+            with run_mutation_lock(run_id), RUN_STATUS_LOCK:
+                latest = run_meta(run_id) or {}
+                conflict = latest.get("mergeConflict")
+                if (latest.get("status") == "escalated"
+                        and isinstance(conflict, dict)
+                        and conflict.get("target") == "main"):
+                    conflict["resolutionMode"] = "fast"
+                    _write_run_meta(run_id, latest)
+        threading.Thread(
+            target=_run_fast_conflict_resolver,
+            args=(run_id, entry["head"], target_branch, target_head, for_conflict),
+            daemon=True,
+        ).start()
+    except Exception:
+        with FAST_RESOLUTION_LOCK:
+            FAST_RESOLUTION_INFLIGHT.pop(run_id, None)
+        raise
+    invalidate_runs_body(queue_changed=True)
+    return True
+
+
 def dispatch_conflict_resolution(run_id):
     """skills/orc-pr/SKILL.md grants a main merge one resolution attempt.
     Automatic merges run outside an agent turn, so the owning conversation
@@ -14217,6 +14801,39 @@ def dispatch_conflict_resolution(run_id):
     if meta.get("status") != "escalated" \
             or not isinstance(conflict, dict) or conflict.get("target") != "main":
         return False
+    repo = meta.get("mainRepoPath") or meta.get("repoPath")
+    has_real_repo = bool(repo and collision_radar.git_dirs(repo)[1])
+    if has_real_repo and not conflict.get(merge_queue.RESOLUTION_LOST):
+        data, err = _read_merge_queue(meta)
+        _idx, entry = _queue_entry(data, run_id) if not err and data else (None, None)
+        if entry is not None and not entry.get("claimToken"):
+            _branch, target_head = collision_radar.merge_target_head(repo, meta, CONFIG_DIR)
+            if target_head:
+                if _prepared_fix_ready(run_id, meta, entry) or _off_queue_resolution_active(run_id, meta, entry):
+                    return False
+                run_dir = os.path.join(RUNS, run_id)
+                attempts = conflict.get("fastAttempts")
+                attempts = attempts if isinstance(attempts, int) and attempts >= 0 else 0
+                attempted = conflict.get("fastAttempted")
+                already_tried = (
+                    isinstance(attempted, dict)
+                    and attempted.get("sourceHead") == entry["head"]
+                    and attempted.get("targetHead") == target_head
+                )
+                early_failed = early_resolution.failed_for(run_dir, entry["head"], target_head)
+                if (attempts < conflict_resolver.MAX_FAST_ATTEMPTS
+                        and not already_tried
+                        and not early_failed
+                        and conflict_resolver.select_fast_agent(meta) is not None):
+                    if _start_off_queue_fast_resolution(run_id, meta, entry, for_conflict=True):
+                        return True
+                    _mark_conflict_resolution_pending(run_id)
+                    return False
+                return _dispatch_off_queue_session_fallback(
+                    run_id, meta, entry, target_head,
+                    (attempted.get("reason") if isinstance(attempted, dict) else None)
+                    or "fast conflict resolution was unavailable",
+                )
     direct_codex = (meta.get("harness") == "codex" and bool(session_owner_id(meta))
                     and not headless_session.is_headless(meta))
     pane = None if direct_codex else session_pane(run_id)
@@ -14523,29 +15140,153 @@ def _queue_file_entries(path):
             if isinstance(entry, dict)] if isinstance(entries, list) else []
 
 
+def _check_abandoned_off_queue_session(run_id, meta, entry):
+    head = entry.get("head")
+    if not head:
+        return False
+    run_dir = os.path.join(RUNS, run_id)
+    state = early_resolution.current(run_dir, head)
+    if not state or state["state"] != "preparing":
+        return False
+    if state.get("resolver") != "session" or state.get("forConflict") is not True:
+        return False
+    if _session_still_working(run_id, meta):
+        return False
+    if not merge_queue._older_than(state.get("updatedAt"), merge_queue.RESOLUTION_START_SECONDS):
+        return False
+    early_resolution.write_state(
+        run_dir, "failed", head,
+        targetHead=state.get("targetHead"),
+        resolver="session", forConflict=True,
+        detail="session stopped before saving the off-queue conflict fix",
+    )
+    _append_merge_log(run_id, "off-queue conflict resolution session stopped early; scheduling retry")
+    _schedule_conflict_retry(run_id)
+    return True
+
+
+def _auto_start_early_resolutions(path):
+    """Automatically start off-queue fast resolution for waiting runs that conflict."""
+    if IS_PREVIEW:
+        return
+    for entry in _queue_file_entries(path):
+        run_id = entry.get("runId")
+        head = entry.get("head")
+        if not isinstance(run_id, str) or not head or entry.get("claimToken"):
+            continue
+        meta = run_meta(run_id) or {}
+        if meta.get("status") != "awaiting-gate" or meta.get("host") not in (None, LOCAL_HOST):
+            continue
+        repo = meta.get("mainRepoPath") or meta.get("repoPath")
+        if not repo or not collision_radar.git_dirs(repo)[1]:
+            continue
+        trial = _queue_trial(meta, head)
+        if not trial.get("conflictsWithMain"):
+            continue
+        if _off_queue_resolution_active(run_id, meta, entry) or _prepared_fix_ready(run_id, meta, entry):
+            continue
+        if early_resolution.failed_for(os.path.join(RUNS, run_id), head, trial.get("targetHead")):
+            continue
+        _start_off_queue_fast_resolution(run_id, meta, entry, for_conflict=False)
+
+
+def _run_flush_push(digest, run_id, run_ids):
+    try:
+        _merge_helper_attempt(run_id, ["--flush-push"])
+        for r_id in run_ids:
+            finished_meta = run_meta(r_id) or {}
+            if finished_meta.get("settleAfterMerge") is True:
+                settle_yeeted_run(r_id, finished_meta)
+    finally:
+        with FLUSH_PUSH_LOCK:
+            FLUSH_PUSH_INFLIGHT.discard(digest)
+        invalidate_runs_body(queue_changed=True)
+        _wake_merge_queue()
+
+
+def _flush_pending_pushes_for_idle_repos(active_digests):
+    """Flush any deferred burst pushes whose repository queue is now idle."""
+    try:
+        batch_paths = glob.glob(os.path.join(RUNS, ".origin-batch-*.json"))
+    except OSError:
+        return
+    for batch_path in batch_paths:
+        digest = os.path.basename(batch_path)[len(".origin-batch-"):-len(".json")]
+        if digest in active_digests or deploys.deploying(RUNS, digest):
+            continue
+        queue_path = os.path.join(RUNS, ".merge-queue-%s.json" % digest)
+        if os.path.exists(queue_path):
+            if _origin_sync_holds_queue(queue_path):
+                continue
+            q_entries = _queue_file_entries(queue_path)
+            if any(e.get("claimToken") or e.get("runId") in MERGE_DISPATCH_INFLIGHT for e in q_entries):
+                continue
+        try:
+            with open(batch_path) as handle:
+                data = json.load(handle)
+        except (OSError, ValueError):
+            continue
+        pending = data.get("pendingPushes") if isinstance(data, dict) else None
+        if not isinstance(pending, dict) or not pending:
+            continue
+        pending_run_ids = []
+        for bucket in pending.values():
+            if not isinstance(bucket, dict):
+                continue
+            for item in bucket.get("runs") or []:
+                if isinstance(item, dict) and isinstance(item.get("runId"), str):
+                    pending_run_ids.append(item["runId"])
+        flush_run_id = next((rid for rid in pending_run_ids if _existing_run_id(rid)), None)
+        if not flush_run_id:
+            continue
+        with FLUSH_PUSH_LOCK:
+            if digest in FLUSH_PUSH_INFLIGHT:
+                continue
+            FLUSH_PUSH_INFLIGHT.add(digest)
+        threading.Thread(
+            target=_run_flush_push,
+            args=(digest, flush_run_id, list(pending_run_ids)),
+            daemon=True,
+        ).start()
+
+
 def dispatch_merge_queues():
     """One scheduler tick per persisted repository queue."""
     try:
         paths = glob.glob(os.path.join(RUNS, ".merge-queue-*.json"))
     except OSError:
         return
+    active_digests = set()
     for path in paths:
         # A merge would change the project's checkout under a running deploy
         # (ui/deploys.py), so the queue waits for it to end.
         digest = os.path.basename(path)[len(".merge-queue-"):-len(".json")]
         if deploys.deploying(RUNS, digest):
+            active_digests.add(digest)
+            continue
+        if _origin_sync_holds_queue(path):
+            active_digests.add(digest)
             continue
         # A conflict that found the merge slot taken is owed its resolution
         # before any later entry takes the slot again.
         for entry in _queue_file_entries(path):
             run_id = entry.get("runId")
-            meta = run_meta(run_id) or {} if isinstance(run_id, str) else {}
+            if not isinstance(run_id, str):
+                continue
+            meta = run_meta(run_id) or {}
             # A merge helper this process started sends its own conflict's fix
             # when it returns; only a fix owed to nobody in this process is sent here.
-            if (conflict_resolution_pending(meta) and _conflict_retry_due(meta)
-                    and run_id not in MERGE_DISPATCH_INFLIGHT):
-                dispatch_conflict_resolution(run_id)
-                break
+            if (conflict_resolution_pending(meta) and run_id not in MERGE_DISPATCH_INFLIGHT):
+                if _prepared_fix_ready(run_id, meta, entry):
+                    continue
+                if _check_abandoned_off_queue_session(run_id, meta, entry):
+                    continue
+                if _off_queue_resolution_active(run_id, meta, entry):
+                    continue
+                if _conflict_retry_due(meta):
+                    dispatch_conflict_resolution(run_id)
+                    if (run_meta(run_id) or {}).get("status") == "merging":
+                        break
         # Walk from the head until something can actually move. A stalled entry
         # -- one waiting on a person, not on work -- used to freeze every run
         # behind it; now it keeps its place while its successors merge. The walk
@@ -14571,6 +15312,111 @@ def dispatch_merge_queues():
             if entry is None or not _entry_stalled(entry):
                 break
             position += 1
+        if any(e.get("claimToken") or e.get("runId") in MERGE_DISPATCH_INFLIGHT
+               for e in _queue_file_entries(path)):
+            active_digests.add(digest)
+        _auto_start_early_resolutions(path)
+    _flush_pending_pushes_for_idle_repos(active_digests)
+
+
+def _origin_sync_holds_queue(path):
+    """A conflict between the default branch and origin stops every merge in
+    the repository, and retrying never clears it. Hand it to a session once,
+    hold the queue while it works, and let the queue go the moment the default
+    branch contains origin. A claimed entry still runs: it owns recovery."""
+    record = origin_sync.read_for_queue(path)
+    if record is None:
+        return False
+    entries = _queue_file_entries(path)
+    if origin_sync.resolved(record):
+        owner = record.get("owner")
+        lock = (run_mutation_lock(owner) if _existing_run_id(owner)
+                else contextlib.nullcontext())
+        with lock:
+            origin_sync.clear(RUNS, record["repo"])
+        if _existing_run_id(owner):
+            _append_merge_log(owner, "the default branch now contains origin; "
+                              "queued merges carry on")
+        invalidate_runs_body(queue_changed=True)
+        return False
+    owner = record.get("owner")
+    owner_meta = (run_meta(owner) or {}) if _existing_run_id(owner) else {}
+    working = bool(owner_meta) and _session_still_working(owner, owner_meta)
+    if origin_sync.state(record, session_working=working) == "send":
+        dispatch_origin_sync(record, entries)
+    return not any(entry.get("claimToken") for entry in entries)
+
+
+def origin_sync_text(run_id, record):
+    """The fix, on one line so a pane paste cannot submit early."""
+    helper = os.path.join(ORC_REPO_ROOT, "bin", "orc-merge-main")
+    branch = record.get("branch") or "main"
+    return (
+        "Merge queue (%s): %s and origin/%s have both moved and conflict in %s, so no "
+        "merge in this repository can land. Resolve it in this turn without asking: run "
+        "`%s %s --claim-origin-sync`, resolve the conflicts in the scratch checkout it "
+        "prints (keep both sides' intent; rebuild generated files with the project's own "
+        "command instead of merging them by hand), run the checks the touched files need, "
+        "commit, then run `%s %s --land-origin-sync` to move %s there and push it. Do not "
+        "edit the run branch, meta.json or the Ship gate. If it cannot be resolved safely, "
+        "run `%s %s --release-origin-sync --reason '<why>'` and end." % (
+            run_id, branch, branch, origin_sync.describe_files(record),
+            helper, run_id, helper, run_id, branch, helper, run_id))
+
+
+def dispatch_origin_sync(record, entries):
+    """Send the fix to the run that found the conflict, else the first queued
+    run whose session takes it. A run with no live session cannot own it."""
+    candidates = [record.get("owner")] + [entry.get("runId") for entry in entries]
+    tried = []
+    for run_id in candidates:
+        if not _existing_run_id(run_id) or run_id in tried:
+            continue
+        tried.append(run_id)
+        delivery = _merge_session_delivery(run_id, origin_sync_text(run_id, record))
+        if delivery.error and delivery.certainty == "definitely_unsent":
+            continue
+        with run_mutation_lock(run_id):
+            stamp = merge_queue.now()
+            origin_sync.update(RUNS, record["repo"], owner=run_id,
+                               sentAt=None if delivery.error else stamp,
+                               sendFailedAt=stamp if delivery.error else None)
+        _append_merge_log(run_id, "the default branch and origin conflict; %s" % (
+            "sent the fix to this run's session" if not delivery.error
+            else "sending the fix was not confirmed: %s" % delivery.error[1]))
+        if not delivery.error:
+            unsettle_messaged_run(run_id)
+        invalidate_runs_body(queue_changed=True)
+        return True
+    owner = record.get("owner")
+    if _existing_run_id(owner):
+        with run_mutation_lock(owner):
+            origin_sync.update(RUNS, record["repo"], sendFailedAt=merge_queue.now())
+        _append_merge_log(owner, "the default branch and origin conflict; no run's "
+                          "session could take the fix, trying again shortly")
+    return False
+
+
+def _origin_sync_record(meta):
+    repo = meta.get("mainRepoPath") if isinstance(meta, dict) else None
+    if not isinstance(repo, str) or not repo.strip():
+        return None
+    try:
+        return origin_sync.read(RUNS, repo)
+    except (OSError, merge_queue.ProtocolError):
+        return None
+
+
+def origin_sync_view(record):
+    """{state, detail, owner} for a recorded conflict with origin."""
+    owner = record.get("owner")
+    owner_meta = (run_meta(owner) or {}) if _existing_run_id(owner) else {}
+    working = bool(owner_meta) and _session_still_working(owner, owner_meta)
+    stopped = origin_sync.state(record, session_working=working) == "stopped"
+    return {"state": "origin-sync-stopped" if stopped else "waiting-origin-sync",
+            "detail": origin_sync.waiting_detail(
+                record, owner_meta.get("title") or owner, stopped=stopped),
+            "owner": owner}
 
 
 SHIP_LAUNCH_CLEAN = {}
@@ -15132,7 +15978,8 @@ def set_design_model(run_id, model):
         meta.setdefault("planBuildLead", {"agent": agent, **{
             key: meta[field] for key, field in (
                 ("model", "launchModel"), ("effort", "launchEffort"), ("fast", "launchFast"),
-                ("permissionMode", "launchPermissionMode"), ("claudeAccount", "claudeAccount"))
+                ("permissionMode", "launchPermissionMode"), ("account", "agentAccount"),
+                ("claudeAccount", "claudeAccount"))
             if field in meta}})
         meta["launchModel"] = model
         if not valid_launch_effort(agent, meta.get("launchEffort"), model, "orc-plan"):
@@ -16507,9 +17354,11 @@ def _ensure_headless_launch(run_id, meta):
     if not cwd:
         return "the run's checkout directory is unavailable"
     try:
+        saved_account = run_account(meta)
         headless_session.save_launch(run_dir, agent=agent, cwd=cwd,
                                      extra_args=_headless_launch_args(run_id, meta, agent, cwd),
-                                     claude_account=run_claude_account(meta) if agent == "claude" else None)
+                                     claude_account=saved_account if agent == "claude" else None,
+                                     account=saved_account)
     except (OSError, ValueError) as error:
         return str(error)
     return None
@@ -16543,10 +17392,15 @@ def refresh_headless_launch(run_id, meta):
     if not launch:
         return _ensure_headless_launch(run_id, meta)
     try:
+        saved_account = (
+            harness_accounts.account_from_launch(launch)
+            or harness_accounts.account_from_meta(meta)
+        )
         headless_session.save_launch(
             run_dir, agent=launch["agent"], cwd=launch["cwd"],
             extra_args=_headless_launch_args(run_id, meta, launch["agent"], launch["cwd"]),
-            claude_account=launch.get("claudeAccount"), first_turn=launch.get("firstTurn") or 1)
+            claude_account=saved_account if launch["agent"] == "claude" else None,
+            account=saved_account, first_turn=launch.get("firstTurn") or 1)
     except (OSError, ValueError) as error:
         return str(error)
     claude_warm_worker.retire(run_dir)
@@ -16734,6 +17588,8 @@ def _follow_up_hold(data):
         hold["held"] = True
         if data.get("runPause") in ("manual", "until-idle"):
             hold["runPause"] = data["runPause"]
+            if isinstance(data.get("runPausedAt"), str):
+                hold["runPausedAt"] = data["runPausedAt"]
         if isinstance(data.get("focusPaused"), str):
             hold["focusPaused"] = data["focusPaused"]
     if isinstance(data.get("lastError"), str):
@@ -16750,6 +17606,7 @@ def _follow_up_state(data):
         state["held"] = state["uncertain"] = True
         state.pop("focusPaused", None)
         state.pop("runPause", None)
+        state.pop("runPausedAt", None)
     if isinstance(data.get("lastAttemptAt"), (int, float)):
         state["lastAttemptAt"] = data["lastAttemptAt"]
     return state
@@ -16983,9 +17840,11 @@ def set_run_pause(run_id, mode):
         interrupt = (not state.get("held") and not focus_needs_input(run_id, meta)
                      and _terminal_session_activity(run_id) == "running")
         previous = dict(state)
+        now_iso = _feedback_now()
         state.update(held=True, runPause=mode)
+        state.setdefault("runPausedAt", state.get("focusPaused") or now_iso)
         if interrupt:
-            state["focusPaused"] = _feedback_now()
+            state.setdefault("focusPaused", now_iso)
         if not write_follow_ups(run_id, state, "pause"):
             return 500, "Could not save the pause."
         if interrupt:
@@ -17000,10 +17859,20 @@ def set_run_pause(run_id, mode):
 
 
 def release_run_pause(run_id, state):
+    paused_at = state.pop("runPausedAt", None)
     state.pop("runPause")
-    if not state.get("focusPaused"):
+    limit_record = None
+    if state.get("focusPaused"):
+        state["focusPaused"] = _earliest_iso(state["focusPaused"], paused_at) or state["focusPaused"]
+    else:
         state.pop("held", None)
-    return write_follow_ups(run_id, state, "release-to-scheduler" if state.get("focusPaused") else "release")
+        limit_line, limit_record = _plan_persistent_time_limit_update(run_id, paused_at)
+        if limit_line and state["items"]:
+            _queue_focus_note(state, limit_line=limit_line)
+    if not write_follow_ups(run_id, state, "release-to-scheduler" if state.get("focusPaused") else "release"):
+        return False
+    _commit_persistent_time_limit(run_id, limit_record)
+    return True
 
 
 def focus_waiting(run_id, meta, queue, resumed=False):
@@ -17240,28 +18109,38 @@ def _defer_focus_pause(run_id):
         return write_follow_ups(run_id, state, "schedule")
 
 
-def _queue_focus_note(state):
-    if any(item["text"] == run_chat.RESUME_NOTE for item in state["items"]):
-        return
+def _queue_focus_note(state, limit_line=None):
+    text = f"{run_chat.RESUME_NOTE}\n{limit_line}" if limit_line else run_chat.RESUME_NOTE
+    for item in state["items"]:
+        if (item["text"] == run_chat.RESUME_NOTE
+                or item["text"].startswith(run_chat.RESUME_NOTE + "\nTime limit updated: ")):
+            if limit_line:
+                item["text"] = text
+            return
     if len(state["items"]) < FOLLOW_UPS_MAX:
-        state["items"].insert(0, {"id": secrets.token_hex(6), "text": run_chat.RESUME_NOTE,
+        state["items"].insert(0, {"id": secrets.token_hex(6), "text": text,
                                   "queuedAt": _feedback_now(), "source": "chat", "orc": True})
 
 
 def focus_resume(run_id, *, note=True):
+    limit_record = None
     with follow_up_lock(run_id):
         state = read_follow_ups(run_id)
         if state.get("runPause") or not state.get("focusPaused"):
             return False
         state.pop("held", None)
         since = state.pop("focusPaused")
+        paused_at = state.pop("runPausedAt", None)
+        earliest = _earliest_iso(since, paused_at)
+        limit_line, limit_record = _plan_persistent_time_limit_update(run_id, earliest) if note else (None, None)
         # A message that waited for its turn interrupted nothing, so there is
         # nothing to pick up again but the message itself.
         interrupted = any(pause["at"] >= since for pause in run_pauses(run_id))
-        if note and (interrupted or not state["items"]):
-            _queue_focus_note(state)
+        if note and (interrupted or not state["items"] or limit_line):
+            _queue_focus_note(state, limit_line=limit_line)
         if not write_follow_ups(run_id, state, "release"):
             return False
+    _commit_persistent_time_limit(run_id, limit_record)
     if note:
         flush_follow_ups(run_id)
     return True
@@ -17408,6 +18287,7 @@ def _schedule_focus_locked(names=None, *, prioritise=None, start=None, metas=Non
             with follow_up_lock(name):
                 current = read_follow_ups(name)
                 if current.pop("runPause", None) and not focus_queue_member(run_meta(name)):
+                    current.pop("runPausedAt", None)
                     current.pop("focusPaused", None)
                     if not current["items"]:
                         current.pop("held", None)
@@ -17422,9 +18302,13 @@ def _schedule_focus_locked(names=None, *, prioritise=None, start=None, metas=Non
                 if current.get("runPause") == "until-idle" and release_run_pause(name, current):
                     held[name] = current
                     invalidate_runs_body()
-    lanes, lane_limits = {}, {}
+    lanes, member_lanes, lane_limits = {}, {}, {}
     if low:
         queued = [name for name in queued if power_mode.queues_in_low(metas[name], config)]
+        for name in queued:
+            lane, limit = focus_lane(metas[name])
+            if lane:
+                member_lanes[name], lane_limits[lane] = lane, limit
     else:
         for name in queued:
             lane, limit = focus_lane(metas[name])
@@ -17450,7 +18334,8 @@ def _schedule_focus_locked(names=None, *, prioritise=None, start=None, metas=Non
 
     def member(name):
         meta, queue, again = metas[name], held[name], name in resumed or name == defer_pause
-        row = {"id": name, "started": _focus_started(name), "lane": lanes.get(name)}
+        row = {"id": name, "started": _focus_started(name),
+               "lane": member_lanes.get(name) if low else lanes.get(name)}
         if not low:
             return {**row, "waiting": focus_waiting(name, meta, queue, again)}
         active = name in prev_active
@@ -17464,8 +18349,8 @@ def _schedule_focus_locked(names=None, *, prioritise=None, start=None, metas=Non
 
     members = [member(name) for name in queued]
     state = power_mode.plan(members, state, priority=priority, prioritise=prioritise,
-                            start=start, limit=1 if low else None, lane_limits=lane_limits,
-                            exempt=exempt if low else [])
+                            start=start, limit=power_mode.runs_at_once(config) if low else None,
+                            lane_limits=lane_limits, exempt=exempt if low else [])
     _save_queue_places(queued, state, places)
     waiting = {member["id"] for member in members if member["waiting"]}
     runnable = {*state["active"], *state["beside"]}
@@ -17522,11 +18407,11 @@ def schedule_focus(names=None, *, prioritise=None, start=None, metas=None, exemp
                    defer_pause=None):
     """One pass of run-queue scheduling.
 
-    In Queue mode only the top-priority working run (plus any run explicitly
-    started `beside` it, or exempt existing runs under `new-only` scope) stays
-    runnable, and other working runs pause until their turn. The working run
-    keeps its place until Ship, and runs that build nothing do not queue unless
-    `ui.queueBuildsOnly` is off. In Standard only
+    In Queue mode up to `ui.queueRunsAtOnce` top-priority working runs (plus
+    any run explicitly started `beside` them, or exempt existing runs under
+    `new-only` scope) stay runnable, and other working runs pause until their
+    turn. Each working run keeps its place until Ship, and runs that build
+    nothing do not queue unless `ui.queueBuildsOnly` is off. In Standard only
     projects with a run queue (`runsAtOnce`) queue: each lets that many of its
     runs work and pauses the rest. A pass also releases holds that no queue
     needs any more.
@@ -17572,6 +18457,10 @@ def project_focus_queue(meta, name, focus):
     meta.pop("runPause", None)
     meta.pop("focusQueue", None)
     meta.pop("messageHeld", None)
+    if isinstance(meta.get("launchTimeLimit"), dict) and "pausedAt" in meta["launchTimeLimit"]:
+        limit = dict(meta["launchTimeLimit"])
+        limit.pop("pausedAt", None)
+        meta["launchTimeLimit"] = limit
     if not focus_queue_member(meta):
         return
     queue = read_follow_ups(name)
@@ -17582,6 +18471,10 @@ def project_focus_queue(meta, name, focus):
         meta["focusQueue"] = focus[name]
     elif not pause and queue.get("held") and any(not item.get("orc") for item in (queue.get("items") or ())):
         meta["messageHeld"] = True
+    if persistent_time_limit_hours(meta) is not None:
+        paused_at = _persistent_paused_since(meta, queue)
+        if paused_at:
+            meta["launchTimeLimit"] = {**meta["launchTimeLimit"], "pausedAt": paused_at}
 
 
 def schedule_focus_for_watch_tick(names=None, metas=None):
@@ -17605,6 +18498,91 @@ def kick_focus_schedule():
     threading.Thread(target=schedule_focus_for_watch_tick, daemon=True).start()
 
 
+_COMPACTION_HANDOFF_INFLIGHT = set()
+_COMPACTION_HANDOFF_LOCK = threading.Lock()
+
+
+def maybe_auto_handoff(run_id, *, interrupt_running=False):
+    """Rotate a persistent Build run to a fresh epoch-0 context when thresholds trigger."""
+    if IS_PREVIEW or DEMO.active:
+        return None
+    run_dir = os.path.join(RUNS, run_id)
+    if not os.path.isdir(run_dir):
+        return None
+    with _COMPACTION_HANDOFF_LOCK:
+        if run_id in _COMPACTION_HANDOFF_INFLIGHT:
+            return None
+        _COMPACTION_HANDOFF_INFLIGHT.add(run_id)
+    try:
+        meta = run_meta(run_id)
+        if not meta or compaction_handoff.safety_block_reason(run_dir, meta) is not None:
+            return None
+        if read_follow_ups(run_id).get("runPause"):
+            return None
+        if meta.get("orchestration") is True:
+            active_tasks = [
+                row for row in run_tasks.list_tasks(CONFIG_DIR, run_id)
+                if row.get("state") in ("queued", "launching", "running", "waiting")
+            ]
+            if active_tasks:
+                return None
+        evaluation = compaction_handoff.evaluate(run_dir, meta, config_dir=CONFIG_DIR)
+        if not evaluation.get("shouldHandoff"):
+            return None
+        result = compaction_handoff.rotate_session(
+            run_dir,
+            reason=evaluation["reason"],
+            compactions=evaluation["compactions"],
+            visual_cycles=evaluation["visualCycles"],
+            interrupt_running=interrupt_running,
+            start_turn=not _follow_ups_exists(run_id),
+            submit_fn=lambda rd, txt, on_exit=None: session_commands.submit_from_orc(
+                rd, txt, on_exit=on_exit),
+            on_exit=flush_follow_ups_on_exit,
+            config_dir=CONFIG_DIR,
+        )
+        if result.get("state") == "handed-off":
+            invalidate_runs_body()
+            broadcast_ui({"type": "chat", "runId": run_id}, run_id=run_id)
+        return result
+    except Exception:
+        return None
+    finally:
+        with _COMPACTION_HANDOFF_LOCK:
+            _COMPACTION_HANDOFF_INFLIGHT.discard(run_id)
+
+
+def compaction_handoffs_for_watch_tick(names, metas):
+    """Trigger background compaction handoffs for persistent Build runs past threshold."""
+    if IS_PREVIEW or DEMO.active:
+        return
+    for run_id in names:
+        meta = metas.get(run_id) if isinstance(metas, dict) else run_meta(run_id)
+        if (not meta or meta.get("phase") != "build" or meta.get("status") != "running"
+                or not headless_session.is_headless(meta)
+                or not delegation_policy.is_persistent_run(meta)):
+            continue
+        with _COMPACTION_HANDOFF_LOCK:
+            if run_id in _COMPACTION_HANDOFF_INFLIGHT:
+                continue
+        run_dir = os.path.join(RUNS, run_id)
+        if compaction_handoff.safety_block_reason(run_dir, meta) is not None:
+            continue
+        if read_follow_ups(run_id).get("runPause"):
+            continue
+        try:
+            evaluation = compaction_handoff.evaluate(run_dir, meta, config_dir=CONFIG_DIR)
+        except Exception:
+            continue
+        if evaluation.get("shouldHandoff"):
+            threading.Thread(
+                target=maybe_auto_handoff,
+                args=(run_id,),
+                kwargs={"interrupt_running": True},
+                daemon=True,
+            ).start()
+
+
 def flush_follow_ups_on_exit(run_dir):
     """Try this run after its result is saved. The watcher recovers missed exits."""
     run_id = os.path.basename(os.path.normpath(run_dir))
@@ -17613,11 +18591,23 @@ def flush_follow_ups_on_exit(run_dir):
         _mark_watch_run_dirty(run_id)
         invalidate_runs_body()
         broadcast_ui({"type": "chat", "runId": run_id}, run_id=run_id)
-    if IS_PREVIEW or not _follow_ups_exists(run_id):
+    if IS_PREVIEW:
         return
     meta = run_meta(run_id)
+    has_follow_ups = _follow_ups_exists(run_id)
+    persistent_build = bool(
+        meta and not DEMO.active and delegation_policy.is_persistent_run(meta)
+        and meta.get("phase") == "build" and meta.get("status") == "running"
+    )
+    if not has_follow_ups and not persistent_build:
+        return
     turn = headless_session.turn_state(run_dir)
     if not turn or turn["outcome"] != "completed":
+        return
+    if persistent_build:
+        maybe_auto_handoff(run_id, interrupt_running=False)
+        meta = run_meta(run_id)
+    if not has_follow_ups:
         return
     if runs_schedules() and focus_queue_member(meta):
         config = read_config()[0]
@@ -18376,8 +19366,16 @@ def run_chat_payload(run_id, cursor=None):
     meta = run_meta(run_id)
     payload = run_chat.timeline(meta, cursor, tail_first=True)
     payload["items"] = [chat_answer_item(run_id, item) for item in payload.get("items", [])]
-    if run_chat.harness_of(meta) == "claude":
-        payload["claudeAccount"] = run_claude_account(meta) or claude_accounts.DEFAULT
+    harness = run_chat.harness_of(meta)
+    default_acc = harness_accounts.default_account(harness)
+    if harness == "claude":
+        account = run_claude_account(meta) or default_acc
+        payload["claudeAccount"] = account
+        payload["agentAccount"] = account
+    elif default_acc or harness_accounts.available(harness):
+        account = run_account(meta) or default_acc
+        if account:
+            payload["agentAccount"] = account
     failure = meta.get("launchFailure")
     if meta.get("status") == "escalated" and isinstance(failure, dict):
         payload["launch"] = {"state": "failed", "error": failure.get("error")}
@@ -18529,21 +19527,66 @@ def follow_up_runs(step):
     return standing
 
 
-def manual_steps_view(run_id, meta):
+def _follow_up_prompt_reader():
+    cache = {}
+
+    def read(run_id):
+        if run_id in cache:
+            return cache[run_id]
+        text = ""
+        try:
+            with open(os.path.join(RUNS, run_id, "inputs", "start-prompt.txt"),
+                      encoding="utf-8", errors="replace") as handle:
+                text = handle.read(4096)
+        except OSError:
+            pass
+        cache[run_id] = text
+        return text
+
+    return read
+
+
+def manual_steps_view(run_id, meta, *, rel_children=None, metas=None):
     """The steps a run left for the user, shown until the run is settled, so a
     merged run lists them too. A cancelled run's steps no longer apply."""
     if meta.get("status") == "cancelled":
         return []
     run_dir = os.path.join(RUNS, run_id)
     import_follow_up_steps(run_dir, meta)
-    return [{"id": step["id"], "title": step["title"], "command": step.get("command") or "",
-             "detail": step.get("detail") or "", "state": step.get("state"),
-             "doneBy": step.get("doneBy"),
-             **({"run": step["run"]} if step.get("doneBy") == "run" and step.get("run") else {}),
-             **({"kind": "follow-up", "task": step.get("task") or step["title"],
-                 "runs": follow_up_runs(step)}
-                if step.get("kind") == "follow-up" else {})}
-            for step in manual_steps.steps(run_dir)]
+    raw_steps = manual_steps.steps(run_dir)
+    if not raw_steps:
+        return []
+    needs_auto_link = any(
+        step.get("kind") == "follow-up"
+        and manual_steps.is_open(step)
+        and not step.get("autoLinkDisabled")
+        and not follow_up_runs(step)
+        for step in raw_steps
+    )
+    if needs_auto_link:
+        if rel_children is None:
+            rel_children = _relationship_rows() or ()
+        if metas is None:
+            metas = {entry["id"]: entry["meta"] for entry in run_metas()}
+    return follow_up_links.resolve_steps(
+        run_id, meta, raw_steps,
+        standing_runs_of=follow_up_runs,
+        rel_children=rel_children,
+        metas=metas,
+        read_prompt=_follow_up_prompt_reader(),
+    )
+
+
+def manual_steps_open_count(run_id, meta, *, rel_children=None, metas=None):
+    """Count open steps for a run after auto-linking open follow-ups."""
+    if not isinstance(meta, dict) or meta.get("status") == "cancelled":
+        return 0
+    run_dir = os.path.join(RUNS, run_id)
+    if not manual_steps.has_open_follow_up(run_dir):
+        return manual_steps.open_count(run_dir)
+    return follow_up_links.open_count(
+        manual_steps_view(run_id, meta, rel_children=rel_children, metas=metas)
+    )
 
 
 def launch_follow_up(value, prompt):
@@ -18606,9 +19649,10 @@ def note_follow_up_run(follow_up, run_id):
 
 def settle_blocker(run_id):
     """Why this run cannot be settled yet, or None."""
-    import_follow_up_steps(os.path.join(RUNS, run_id), run_meta(run_id))
-    count = manual_steps.open_count(os.path.join(RUNS, run_id))
-    if not count or run_meta(run_id).get("status") == "cancelled":
+    meta = run_meta(run_id)
+    import_follow_up_steps(os.path.join(RUNS, run_id), meta)
+    count = manual_steps_open_count(run_id, meta)
+    if not count or meta.get("status") == "cancelled":
         return None
     return ("Tick off the %d step%s left for you in this run's Chat before settling it."
             % (count, "" if count == 1 else "s"))
@@ -18673,7 +19717,8 @@ def prepare_codex_resume(run_id, meta, argv):
     orchestration_launch.read_instructions(CONFIG_DIR, run_id)
     if "--remote" in argv:
         scoped_args = orchestration_launch.codex_resume_args(CONFIG_DIR, run_id, PORT, ORC_REPO_ROOT)
-        with codex_rpc.Client() as client:
+        codex_home = codex_accounts.launch_env(run_account(meta)).get("CODEX_HOME")
+        with codex_rpc.Client(home=codex_home) as client:
             client.call("thread/resume", {"threadId": meta["codexThreadId"], "excludeTurns": True,
                 "config": codex_rpc.scoped_thread_params(scoped_args, meta.get("repoPath"))["config"]})
 
@@ -18684,30 +19729,51 @@ def run_claude_account(meta):
     counts too."""
     transcript = (run_chat.claude_transcript(meta.get("sessionId"))
                   or run_chat.claude_transcript(meta.get("forkSessionFrom")))
-    return transcript.parents[2].name if transcript else meta.get("claudeAccount")
+    fallback = (harness_accounts.account_from_meta(meta)
+                if run_chat.harness_of(meta) in (None, "claude")
+                else meta.get("claudeAccount"))
+    return transcript.parents[2].name if transcript else fallback
+
+
+def run_account(meta):
+    """The account a run's session lives under for any agent."""
+    harness = run_chat.harness_of(meta)
+    if harness == "claude":
+        return run_claude_account(meta)
+    if harness == "codex":
+        home, _ = codex_questions.rollout_home(meta.get("codexThreadId"))
+        return home.name if home else harness_accounts.account_from_meta(meta)
+    return harness_accounts.account_from_meta(meta)
 
 
 def child_account_kwargs(source_meta, agent):
-    """A Claude child launched from a run stays on that run's account."""
-    if agent != "claude":
+    """A child launched from a run stays on that run's account when its agent has accounts."""
+    source_harness = run_chat.harness_of(source_meta)
+    if agent == "claude" and source_harness != "claude":
+        return launch_account_kwargs(agent, {"claudeAccount": run_claude_account(source_meta)})[0]
+    if agent != source_harness:
         return {}
-    return launch_account_kwargs(agent, {"claudeAccount": run_claude_account(source_meta)})[0]
+    account = run_account(source_meta)
+    return launch_account_kwargs(agent, {"account": account})[0] if account else {}
 
 
 def follow_up_selection_mismatch(child_id, child_meta, data):
     """Why a follow-up must not be forwarded to an active child, or None.
     Forwarding reuses the child's session, so a message that asks for another
-    agent or Claude account would run where it asked to leave."""
-    account, model = data.get("claudeAccount"), data.get("model")
-    wanted = data.get("agent") or ("claude" if account else None) or (
+    agent or account would run where it asked to leave."""
+    account = harness_accounts.account_from_data(data, data.get("agent") or child_meta.get("harness"))
+    model = data.get("model")
+    wanted = data.get("agent") or ("claude" if data.get("claudeAccount") and not data.get("account") else None) or (
         launch_model_agent(model) if valid_launch_model(model) else None)
     harness = child_meta.get("harness")
-    current = run_claude_account(child_meta) or claude_accounts.DEFAULT
+    current = run_account(child_meta) or harness_accounts.default_account(harness)
     if wanted and wanted != harness:
         where = "runs on " + AGENT_LABELS.get(harness, "another agent")
-    elif harness == "claude" and account and account != current:
-        where = "uses the " + ("default Claude account" if current == claude_accounts.DEFAULT
-                               else current + " Claude account")
+    elif account and current and account != current:
+        label = AGENT_LABELS.get(harness, harnesses.label(harness) if harness else "agent")
+        where = "uses the " + (f"default {label} account"
+                               if current == harness_accounts.default_account(harness)
+                               else f"{current} {label} account")
     else:
         return None
     return ("Active child %s %s, so forwarding would not move this work. To move that "
@@ -18875,7 +19941,7 @@ NEW_CONV_PASTE_VERIFY_ATTEMPTS = 20
 
 # A follow-up that names any of these needs a launch of its own, so an
 # answered question never continues in place for it.
-FOLLOW_UP_LAUNCH_CHOICES = ("agent", "claudeAccount", "model", "effort", "orchestration")
+FOLLOW_UP_LAUNCH_CHOICES = ("agent", "account", "claudeAccount", "model", "effort", "orchestration")
 
 
 def _schedule_continued_run(run_id, *, beside):
@@ -18956,8 +20022,8 @@ def reopen_merged_run(run_id, text, project):
 
 # What the plan page's Builds with row may choose for the run Start work
 # launches. Any it leaves out comes from the plan run.
-PLAN_BUILD_CHOICES = ("agent", "model", "effort", "fast", "permissionMode", "claudeAccount",
-                      "orchestration", "orchestrationPreset")
+PLAN_BUILD_CHOICES = ("agent", "model", "effort", "fast", "permissionMode", "account", "claudeAccount",
+                      "orchestration", "orchestrationPreset", "timeLimitHours")
 
 
 def context_child_mode(data):
@@ -18976,12 +20042,15 @@ TYPED_ENTRIES = (
 )
 
 
-def typed_review_entry(mode, prompt):
+def typed_review_entry(mode, prompt, pr_review=True):
     """A review, planning or run command typed into the plain composer, or a
     PR link with at most a short ask to review it, launches its dedicated
     entry so the stub carries the right route from the start.
     Start sends the plan mode unless Auto merge or a build-only draft sends the
-    run mode; a typed command wins over either."""
+    run mode; a typed command wins over either. `pr_review=False` is the
+    composer saying its button did not read Review, as when the user picked
+    Plan first for a link they only meant as a reference: the link then starts
+    what the button said."""
     if mode not in ("orc", "orc-plan"):
         return mode, prompt
     normalized = skill_commands.normalize_entry(prompt)
@@ -18992,7 +20061,7 @@ def typed_review_entry(mode, prompt):
     # A PR link alone, or with "help me review this", asks for nothing but its
     # review, so it starts one, as `/orc-review <link>` would. Before this, the
     # link plus words started a plan run that only opened the review run.
-    if run_pull_request.pr_review_ask(run_chat.split_attachments(prompt.strip())[0]):
+    if pr_review and run_pull_request.pr_review_ask(run_chat.split_attachments(prompt.strip())[0]):
         return "orc-review", prompt
     return mode, prompt
 
@@ -19237,6 +20306,21 @@ def launch_effort_capabilities():
     return capabilities
 
 
+PERSISTENT_ON_NO_MODEL = "Codex offers Persistent effort on no model right now"
+
+
+def launch_effort_refusal(agent, effort, model=None):
+    """Why a launch cannot use ``effort``: Codex's Persistent names the models
+    that offer it, or that none does; anything else is an unknown level."""
+    if agent != "codex" or effort != "persistent" or harnesses.get(agent) is not None:
+        return "unknown effort level"
+    offered = (launch_effort_capabilities().get(agent) or {}).get("persistentModels") or []
+    if not offered:
+        return PERSISTENT_ON_NO_MODEL
+    model = model or model_defaults.launch_default(agent)
+    return "%s does not offer Persistent effort; models that do: %s" % (model, ", ".join(offered))
+
+
 def valid_launch_effort(agent, effort, model=None, mode="orc"):
     if effort is None:
         return True
@@ -19269,7 +20353,7 @@ def launch_model_effort_args(agent, data, mode="orc"):
         if error:
             raise ValueError(error)
     if not valid_launch_effort(agent, effort, model, mode):
-        raise ValueError("unknown effort level")
+        raise ValueError(launch_effort_refusal(agent, effort, model))
     args = ["--model", model] if model is not None else []
     if effort is not None:
         args += (["-c", 'model_reasoning_effort="%s"' % effort]
@@ -19279,42 +20363,177 @@ def launch_model_effort_args(agent, data, mode="orc"):
 
 # Codex's Persistent effort keeps working for a day at a time unless the
 # prompt sets a limit: its instructions say to respect any the user names.
-PERSISTENT_TIME_LIMITS = (1, 4, 8, 24)
-
-
 def persistent_time_limit(agent, data):
-    """The hours a launch's `timeLimitHours` asks for, or None. Raises
-    ValueError for a value the composer does not offer, or a limit on a launch
-    other than Codex at Persistent effort, where nothing would read it."""
+    """Accept whole minutes, expressed in hours for existing clients and runs."""
     hours = data.get("timeLimitHours")
     if hours is None:
         return None
-    if type(hours) is not int or hours not in PERSISTENT_TIME_LIMITS:
+    if (type(hours) not in (int, float) or not 0 < hours <= 24
+            or round(hours * 60) / 60 != hours):
         raise ValueError("unknown time limit")
     if agent != "codex" or data.get("effort") != "persistent":
         raise ValueError("a time limit needs Codex at Persistent effort")
     return hours
 
 
+def _format_time_limit_duration(minutes):
+    minutes = max(1, int(minutes))
+    whole, remainder = divmod(minutes, 60)
+    return " ".join(f"{n} {unit}{'s' if n != 1 else ''}"
+                    for n, unit in ((whole, "hour"), (remainder, "minute")) if n)
+
+
 def persistent_time_limit_note(hours, now=None):
     """The line a time-limited launch adds to its prompt, and the
     `launchTimeLimit` its run records, counted from `now`."""
-    deadline = (now or datetime.now().astimezone()) + timedelta(hours=hours)
-    line = "Time limit: finish within %d hour%s, by %s." % (
-        hours, "" if hours == 1 else "s", deadline.strftime("%Y-%m-%d %H:%M %Z").strip())
+    minutes = round(hours * 60)
+    deadline = (now or datetime.now().astimezone()) + timedelta(minutes=minutes)
+    duration = _format_time_limit_duration(minutes)
+    line = f"Time limit: finish within {duration}, by {deadline.strftime('%Y-%m-%d %H:%M %Z').strip()}."
     return line, {"hours": hours, "deadline": deadline.isoformat(timespec="seconds")}
 
 
+PERSISTENT_TIME_LIMIT_LINE_RE = re.compile(r"\n\nTime limit: finish within [^\n]+\.\Z")
+PERSISTENT_TIME_LIMIT_NOTIFY_SECONDS = 60
+
+
+def _parse_iso_datetime(value):
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else None
+
+
+def _earliest_iso(*values):
+    best_value = None
+    best_dt = None
+    for value in values:
+        parsed = _parse_iso_datetime(value)
+        if parsed is not None and (best_dt is None or parsed < best_dt):
+            best_dt = parsed
+            best_value = value
+    return best_value
+
+
+def persistent_time_limit_hours(meta):
+    if not isinstance(meta, dict) or meta.get("launchEffort") != "persistent":
+        return None
+    limit = meta.get("launchTimeLimit")
+    if not isinstance(limit, dict):
+        return None
+    hours = limit.get("hours")
+    if type(hours) not in (int, float) or not 0 < hours <= 24:
+        return None
+    return hours
+
+
+def persistent_time_limit_update(meta, paused_since, now=None):
+    """Shift a paused/deferred Persistent time limit by the time spent waiting,
+    returning `(line, record)` or `(None, None)`."""
+    hours = persistent_time_limit_hours(meta)
+    if hours is None:
+        return None, None
+    limit = meta.get("launchTimeLimit") or {}
+    now_dt = now or datetime.now().astimezone()
+    if limit.get("deadline") is None:
+        line, record = persistent_time_limit_note(hours, now_dt)
+        return line.replace("Time limit: ", "Time limit updated: ", 1), record
+    old_deadline = _parse_iso_datetime(limit.get("deadline"))
+    paused_at = _parse_iso_datetime(paused_since)
+    if old_deadline is None or paused_at is None:
+        return None, None
+    now_dt = now_dt.astimezone(old_deadline.tzinfo)
+    paused_delta = now_dt - paused_at
+    if paused_delta <= timedelta(0):
+        return None, None
+    remaining = old_deadline - paused_at
+    if remaining <= timedelta(0):
+        return None, None
+    remaining = min(remaining, timedelta(minutes=round(hours * 60)))
+    new_deadline = now_dt + remaining
+    if new_deadline <= old_deadline:
+        return None, None
+    record = {"hours": hours, "deadline": new_deadline.isoformat(timespec="seconds")}
+    if paused_delta >= timedelta(seconds=PERSISTENT_TIME_LIMIT_NOTIFY_SECONDS):
+        remaining_minutes = max(1, round(remaining.total_seconds() / 60))
+        duration = _format_time_limit_duration(remaining_minutes)
+        line = f"Time limit updated: finish within {duration}, by {new_deadline.strftime('%Y-%m-%d %H:%M %Z').strip()}."
+    else:
+        line = None
+    return line, record
+
+
+def _plan_persistent_time_limit_update(run_id, paused_since, now=None):
+    if not paused_since:
+        return None, None
+    return persistent_time_limit_update(run_meta(run_id), paused_since, now=now)
+
+
+def _commit_persistent_time_limit(run_id, record):
+    if record is None:
+        return
+    with RUN_STATUS_LOCK:
+        meta = run_meta(run_id)
+        if not meta or persistent_time_limit_hours(meta) is None:
+            return
+        meta["launchTimeLimit"] = record
+        _write_run_meta(run_id, meta)
+    invalidate_runs_body()
+
+
+def _apply_persistent_time_limit_to_launch_args(launch_arguments, hours, now=None):
+    limit_line, record = persistent_time_limit_note(hours, now)
+    try:
+        parts = shlex.split(launch_arguments)
+    except ValueError:
+        return launch_arguments, record
+    for index, part in enumerate(parts):
+        if part == "--quoted-prompt" and index + 1 < len(parts):
+            base_prompt = PERSISTENT_TIME_LIMIT_LINE_RE.sub("", parts[index + 1].rstrip())
+            parts[index + 1] = f"{base_prompt}\n\n{limit_line}"
+            return shlex.join(parts), record
+    return launch_arguments, record
+
+
+def _persistent_paused_since(meta, queue):
+    if persistent_time_limit_hours(meta) is None:
+        return None
+    if isinstance(meta.get("startAfter"), dict) and meta["startAfter"].get("waiting") is True:
+        return None
+    candidates = []
+    if queue.get("held") and isinstance(queue.get("focusPaused"), str):
+        candidates.append(queue.get("focusPaused"))
+    if queue.get("held") and queue.get("runPause") and isinstance(queue.get("runPausedAt"), str):
+        candidates.append(queue.get("runPausedAt"))
+    wait = run_wait.active(meta)
+    if wait and isinstance(wait.get("since"), str):
+        candidates.append(wait.get("since"))
+    return _earliest_iso(*candidates)
+
+
 def launch_account_kwargs(agent, data):
-    """Spawn kwargs for a request's `claudeAccount`, or an error message.
-    The client names an account directory; only one found under home passes,
-    so no client string becomes a path. The default adds nothing."""
-    account = data.get("claudeAccount")
-    if account is None or account == claude_accounts.DEFAULT:
+    """Spawn kwargs for a request's `account` / `claudeAccount`, or an error message.
+    The client names an account identifier; only one found in the agent's
+    available accounts passes, so no client string becomes a path."""
+    account = data.get("account")
+    if isinstance(account, str) and account:
+        available = harness_accounts.available(agent)
+        default = harness_accounts.default_account(agent)
+        if account == default and account in available:
+            return {}, None
+        if not available or account not in available:
+            label = harnesses.label(agent) if harnesses.known(agent) else str(agent)
+            return {}, f"unknown {label} account"
+        return ({"claude_account": account} if agent == "claude" else {"account": account}), None
+    legacy = data.get("claudeAccount")
+    if legacy is None or legacy == claude_accounts.DEFAULT:
         return {}, None
-    if agent != "claude" or account not in claude_accounts.available():
+    if agent != "claude" or legacy not in claude_accounts.available():
         return {}, "unknown Claude account"
-    return {"claude_account": account}, None
+    return {"claude_account": legacy}, None
 
 
 def configured_repo_cwd(repo):
@@ -19431,18 +20650,75 @@ def catch_up_pr_updates(review):
     threading.Thread(target=catch_up, daemon=True).start()
 
 
+# The listener to the pull request relay an enabled plugin names, on the
+# instance that owns Orc.app only, so a preview or fixture server never
+# connects with the person's GitHub token.
+PR_RELAY = None
+PR_RELAY_LOCK = threading.Lock()
+PR_NUDGES = None
+
+
+def _relay_token():
+    try:
+        return run_pull_request._gh_token()
+    except run_pull_request.PullRequestError:
+        return None
+
+
+def pr_relay_for_watch_tick(config):
+    """Connect to the relay a plugin names, follow a change of relay, and let
+    go when the plugin or GitHub is turned off. Polling carries on beside it."""
+    global PR_RELAY, PR_NUDGES
+    wanted = None
+    if OWNS_NATIVE_APP and not IS_PREVIEW and integrations.enabled(config, "github"):
+        wanted = (APP_PLUGINS.pull_request_relay() or {}).get("url")
+    with PR_RELAY_LOCK:
+        if PR_RELAY is not None and (PR_RELAY.url != wanted or not PR_RELAY.alive()):
+            PR_RELAY.stop()
+            PR_RELAY = None
+        if wanted and PR_RELAY is None:
+            if PR_NUDGES is None:
+                PR_NUDGES = pr_relay.Batch(pr_changed)
+            PR_RELAY = pr_relay.Listener(
+                wanted, _relay_token, lambda repo, number: PR_NUDGES.add(run_pull_request.pr_key(repo, number)),
+                log=lambda line: print(line, file=sys.stderr)).start()
+
+
+def pr_changed(keys):
+    """A relay said these pull requests (keyed like key_for_url) changed on
+    GitHub. Drop what Orc cached about them, read them again with the
+    person's own gh, and tell open pages, so the run's Pull request panel,
+    Ship gate, Zerohands row and needs-you cards move now rather than at the
+    next poll. A PR no run links to still refreshes the Pull requests page."""
+    moment = time.time()
+    run_pull_request.forget(keys)
+    zerohands_review.forget()
+    names = run_pull_request.runs_linking(RUNS, keys)
+    if names and _gh_ready():
+        poll_prs(names)
+    service = pr_manager_service()
+    if service is not None:
+        try:
+            if service.read_after(moment):
+                note_pr_updates()
+        except (ValueError, OSError):
+            pass
+    invalidate_runs_body()
+    broadcast_ui({"type": "pr-changed", "prs": sorted(keys), "runs": names})
+
+
 def app_plugin_service(identifier):
     """The running service of app plugin ``identifier``, or None while it is
     absent or disabled — the same answer that makes its routes 404."""
     return APP_PLUGIN_RUNTIME._routes().get(identifier)
 
 
-def record_github_chat_alert(url, kind, message, target, event_key):
+def record_github_chat_alert(url, kind, message, target, event_key, event_at=None):
     service = app_plugin_service("github")
     if service:
         origin = service.pr_manager.orc_runs_by_pr(RUNS).get(service.pr_manager.key_for_url(url))
         if origin and not origin.get("review"):
-            pr_updates.github_alert(os.path.join(RUNS, origin["runId"]), url, kind, message, target, event_key)
+            pr_updates.github_alert(os.path.join(RUNS, origin["runId"]), url, kind, message, target, event_key, event_at)
             invalidate_runs_body()
 
 
@@ -19450,6 +20726,20 @@ def pr_manager_service():
     """The enabled Pull requests plugin's manager, or None while disabled."""
     service = app_plugin_service("pull-requests")
     return service.manager() if service is not None and github_provider.enabled(APP_PLUGINS.home) else None
+
+
+def approved_review_slack(url, after_approve=False):
+    """What the review card offers about the PR's Slack post once you approve
+    it (pr_manager.done_offer), or None while Pull requests or Slack can't
+    tell. after_approve adds the done reaction when you turned that on."""
+    try:
+        service = pr_manager_service()
+        if service is None or not url:
+            return None
+        # A preview offers the reaction but never adds one by itself.
+        return service.after_approve(url) if after_approve and not IS_PREVIEW else service.done_offer(url)
+    except Exception:  # Slack's state never stands in the way of the review
+        return None
 
 
 def slack_link_service():
@@ -20021,9 +21311,15 @@ def orchestrator_continue_run(run_id, prompt, launch=None):
         token = (meta.get("sessionRescue") or {}).get("token")
         if token:
             data["expectedGeneration"] = token
-        account = launch.get("account") or (meta.get("claudeAccount") if meta.get("harness") == "claude" else None)
-        if launch["agent"] == "claude" and account:
-            data["claudeAccount"] = account
+        same_agent = launch["agent"] == run_chat.harness_of(meta)
+        account = harness_accounts.account_from_data(launch, launch["agent"])
+        if not account and same_agent:
+            account = harness_accounts.account_from_meta(meta)
+        if account:
+            if launch["agent"] == "claude":
+                data["claudeAccount"] = account
+            else:
+                data["account"] = account
         action, path = "rescue_session", "/runs/%s/rescue" % run_id
     request = operations.application_request(globals(), "POST", path, json.dumps(data).encode())
     getattr(request, action)(run_id, data)
@@ -20039,13 +21335,14 @@ def _same_runner(meta, launch):
     agent = meta.get("harness") or ("claude" if meta.get("sessionId") else None)
     if launch.get("agent") != agent:
         return False
-    if (launch.get("model") or None) != (meta.get("launchModel") or meta.get("orchestratorModel") or meta.get("model") or None):
+    if (launch.get("model") or None) != recorded_run_model(meta):
         return False
     if launch.get("effort") and launch["effort"] != meta.get("launchEffort"):
         return False
     if (launch.get("fast") or False) != (meta.get("launchFast") or False):
         return False
-    return not launch.get("account") or launch["account"] == (meta.get("claudeAccount") or claude_accounts.DEFAULT)
+    current = harness_accounts.account_from_meta(meta) or harness_accounts.default_account(agent)
+    return not launch.get("account") or launch["account"] == current
 
 
 def orchestrator_start_run(project, kind, prompt, launch, continue_run=None, parent_run=None, pr=None, source=None):
@@ -20078,7 +21375,9 @@ def orchestrator_start_run(project, kind, prompt, launch, continue_run=None, par
         repo = repos[0]
     choice = {key: launch[key] for key in ("agent", "model", "effort", "fast") if key in launch}
     if launch.get("account"):
-        choice["claudeAccount"] = launch["account"]
+        choice["account"] = launch["account"]
+        if launch.get("agent") == "claude":
+            choice["claudeAccount"] = launch["account"]
     data = {**choice, "mode": orchestrator_run_mode(kind, review=bool(cwd), follows=bool(parent_run or pr)),
             "prompt": prompt, "repo": repo}
     if parent_run and not (run_relationships.valid_run_id(parent_run) and os.path.isdir(os.path.join(RUNS, parent_run))):
@@ -20284,11 +21583,21 @@ def _reserve_launch(cwd, agent, mode, prompt, permission_args, launch_action,
             design_policy = (design_orchestration_policy(design_config)
                              if design and isinstance(design_config, dict) and design_config.get("mixedModels")
                              else None)
+            persistent_mission = (
+                not worker
+                and (
+                    run_chat.launch_effort(permission_args or []) == "persistent"
+                    or bool(stub.get("launchTimeLimit"))
+                )
+            )
             launch_args, orchestration_instructions = orchestration_launch.launch_configuration(
                 CONFIG_DIR, run_id, PORT, ORC_REPO_ROOT, agent, worker=worker,
-                policy=None if worker else (design_policy or orchestrate_rules.policy(orchestration_rules(stub))))
+                policy=None if worker else (design_policy or orchestrate_rules.policy(orchestration_rules(stub))),
+                persistent=persistent_mission)
             permission_args = list(permission_args or []) + launch_args
             stub['orchestration'] = True
+            if persistent_mission:
+                stub['missionCoordinator'] = True
             stub['launchFast'] = run_chat.launch_fast(permission_args)
             if '--model' in permission_args:
                 stub['launchModel'] = permission_args[permission_args.index('--model') + 1]
@@ -20387,7 +21696,7 @@ def _launch_project_turn(run_id, meta, run_dir, entry, arguments, **options):
 def spawn_headless_conversation(cwd, agent, mode, prompt, permission_args=None,
                                 on_window=None, on_injecting=None,
                                 on_reserved=None, on_attention=None, launch_action="start",
-                                claude_account=None, orchestration=False, worker=None,
+                                claude_account=None, account=None, orchestration=False, worker=None,
                                 evals=None, meeting=None, auto_merge=False, qa=None,
                                 composer_request=None, design=False, design_config=None):
     if cwd and not os.path.isdir(cwd):
@@ -20396,7 +21705,10 @@ def spawn_headless_conversation(cwd, agent, mode, prompt, permission_args=None,
         return None, (409, agent + " not found on PATH")
     label = (os.path.basename(cwd.rstrip("/")) or "orc") if cwd else "No project"
     command = agent_skill_command(agent, mode)
-    account_env = claude_accounts.launch_env(claude_account) if agent == "claude" else {}
+    chosen_account = account or claude_account
+    account_env = harness_accounts.launch_env(agent, chosen_account) if chosen_account else {}
+    default_account = harness_accounts.default_account(agent)
+    explicit_account = chosen_account if (chosen_account and chosen_account != default_account) else None
     run_id, run_dir, permission_args, error = _reserve_launch(
         cwd, agent, mode, prompt, permission_args, launch_action, orchestration, worker,
         **({"auto_merge": True} if auto_merge else {}),
@@ -20434,8 +21746,10 @@ def spawn_headless_conversation(cwd, agent, mode, prompt, permission_args=None,
                 stub["launchModel"] = launch_model
             if permission_fallback:
                 stub["launchPermissionFallback"] = permission_fallback
-            if account_env:
-                stub["claudeAccount"] = claude_account
+            if account_env or explicit_account:
+                stub["agentAccount"] = chosen_account
+                if agent == "claude" and account_env:
+                    stub["claudeAccount"] = chosen_account
             wrote_stub = _write_run_meta(run_id, stub)
         if not wrote_stub:
             message = "could not save headless launch"
@@ -20449,8 +21763,11 @@ def spawn_headless_conversation(cwd, agent, mode, prompt, permission_args=None,
                          "command": command,
                          "run": stub_run_entry(run_id, run_dir)})
         try:
-            headless_session.save_launch(run_dir, agent=agent, cwd=cwd, extra_args=extra_args,
-                                         claude_account=claude_account if account_env else None)
+            saved_account = chosen_account if (account_env or explicit_account) else None
+            headless_session.save_launch(
+                run_dir, agent=agent, cwd=cwd, extra_args=extra_args,
+                claude_account=saved_account if agent == "claude" else None,
+                account=saved_account)
         except OSError as exc:
             message = "could not save headless launch: %s" % exc
             record_launch_failure(run_id, "agent-start", message)
@@ -20481,7 +21798,8 @@ def spawn_headless_conversation(cwd, agent, mode, prompt, permission_args=None,
                 env=headless_session.child_env(os.environ, {"ORC_RUN_ID": run_id, **account_env,
                                                              **power_mode.turn_env(run_id)}),
                 warm=(agent == "claude" and claude_warm_worker.eligible_meta(stub)),
-                session_id=session_id)
+                session_id=session_id,
+                account=chosen_account if (account_env or explicit_account) else None)
         except headless_session.HeadlessError as exc:
             message = "headless launch failed: " + str(exc)
             record_launch_failure(run_id, "agent-start", message)
@@ -20540,6 +21858,15 @@ def release_start_after_run(run_id, *, manual=False):
             if manual:
                 start_after["startedManually"] = True
             meta["startAfter"] = start_after
+            had_limit = "launchTimeLimit" in meta
+            previous_limit = meta.get("launchTimeLimit")
+            hours = persistent_time_limit_hours(meta)
+            if hours is not None:
+                launch_arguments, limit_record = _apply_persistent_time_limit_to_launch_args(
+                    deferred["launchArguments"], hours)
+                meta["launchTimeLimit"] = limit_record
+            else:
+                launch_arguments = deferred["launchArguments"]
             if not _write_run_meta(run_id, meta):
                 return False, "could not update run metadata"
 
@@ -20547,11 +21874,11 @@ def release_start_after_run(run_id, *, manual=False):
             agent = launch["agent"]
             cwd = launch["cwd"]
             extra_args = session_commands.current_release_args(launch.get("extraArgs") or [])
-            claude_account = launch.get("claudeAccount")
-            account_env = claude_accounts.launch_env(claude_account) if agent == "claude" and claude_account else {}
+            saved_account = harness_accounts.account_from_launch(launch)
+            account_env = harness_accounts.launch_env(agent, saved_account) if saved_account else {}
             session_id = meta.get("sessionId")
             _launch_project_turn(
-                run_id, meta, run_dir, deferred["entry"], deferred["launchArguments"],
+                run_id, meta, run_dir, deferred["entry"], launch_arguments,
                 agent=agent, on_exit=flush_follow_ups_on_exit,
                 argv=headless_session.turn_argv(
                     agent, session_id=session_id, cwd=cwd, extra_args=extra_args,
@@ -20560,13 +21887,18 @@ def release_start_after_run(run_id, *, manual=False):
                 env=headless_session.child_env(os.environ, {
                     "ORC_RUN_ID": run_id, **account_env, **power_mode.turn_env(run_id)}),
                 warm=(agent == "claude" and claude_warm_worker.eligible_meta(meta)),
-                session_id=session_id)
+                session_id=session_id, account=saved_account)
         except Exception as exc:
             with RUN_STATUS_LOCK:
                 latest = run_meta(run_id) or {}
                 if isinstance(latest.get("startAfter"), dict):
                     latest["startAfter"]["waiting"] = True
-                    _write_run_meta(run_id, latest)
+                if hours is not None:
+                    if had_limit:
+                        latest["launchTimeLimit"] = previous_limit
+                    else:
+                        latest.pop("launchTimeLimit", None)
+                _write_run_meta(run_id, latest)
             return False, "could not start waiting run: %s" % exc
         with contextlib.suppress(OSError):
             os.unlink(deferred_path)
@@ -20645,6 +21977,12 @@ def end_run_wait(run_id, how, *, metas=None):
                 unresumed = run_wait.unresumed_reason(wait, outcomes)
             elif how == "continue":
                 prompt = run_wait.continue_prompt(wait)
+            if prompt is not None:
+                limit_line, limit_record = persistent_time_limit_update(meta, wait.get("since"))
+                if limit_record is not None:
+                    meta["launchTimeLimit"] = limit_record
+                if limit_line:
+                    prompt = f"{prompt}\n\n{limit_line}"
             meta.pop(run_wait.KEY, None)
             if not _write_run_meta(run_id, meta):
                 return False, "could not update run metadata"
@@ -21356,7 +22694,7 @@ def _git_context_provenance(meta, target_cwd):
 
 def _capture_fork_context(source_id, text, target_cwd, agent, token,
                           follow_up=False, model=None, effort=None, claude_account=None,
-                          orchestration=False, parent_id=None, step_title=None,
+                          account=None, orchestration=False, parent_id=None, step_title=None,
                           plan_title=None, seed_title=None):
     source_dir = os.path.realpath(os.path.join(RUNS, source_id))
     if not run_relationships.valid_run_id(source_id) \
@@ -21396,7 +22734,9 @@ def _capture_fork_context(source_id, text, target_cwd, agent, token,
             "source": meta.get("source"), "sourceRef": meta.get("sourceRef"),
             "sourceUrl": meta.get("sourceUrl")},
         "target": {"project": canonical_path(target_cwd) if target_cwd else NO_PROJECT, "agent": agent,
-                   "model": model, "effort": effort, "claudeAccount": claude_account,
+                   "model": model, "effort": effort,
+                   "account": account or claude_account,
+                   "claudeAccount": claude_account,
                    "orchestration": orchestration},
         "artifacts": artifacts, "gitProvenance": provenance,
     }
@@ -21533,6 +22873,14 @@ def child_transport(parent_meta):
     return "headless"
 
 
+def _context_child_reserved(record, info):
+    run_relationships.upsert_child(CONFIG_DIR, {
+        **record, "state": "launching", "childRunId": info["runId"], "error": None})
+    # Before the run is listed, so its deadline shows from the start.
+    if record.get("launchTimeLimit") and info.get("runId"):
+        note_run_meta(info["runId"], {"launchTimeLimit": record["launchTimeLimit"]})
+
+
 def _launch_context_child(record):
     task_selection = record.get("taskSelection")
     launch_selection = record
@@ -21562,7 +22910,7 @@ def _launch_context_child(record):
     _refresh_boot_live()
     transport = child_transport(run_meta(record["sourceRunId"]))
     account_selection = task_selection or (
-        record if record.get("claudeAccount") is not None else None)
+        record if (record.get("account") is not None or record.get("claudeAccount") is not None) else None)
     if account_selection:
         launch_kwargs, account_error = launch_account_kwargs(record["agent"], account_selection)
         if account_error:
@@ -21594,9 +22942,7 @@ def _launch_context_child(record):
             record["targetProject"], record["agent"],
             record.get("mode") or "orc", record["contextPath"],
             **launch_kwargs,
-            on_reserved=lambda info: run_relationships.upsert_child(CONFIG_DIR, {
-                **record, "state": "launching", "childRunId": info["runId"],
-                "error": None}),
+            on_reserved=lambda info: _context_child_reserved(record, info),
             on_window=lambda pane, name, _unused: run_relationships.upsert_child(
                 CONFIG_DIR, {"launchToken": token, "sourceRunId": record["sourceRunId"],
                              "state": "launching", "paneId": pane,
@@ -21820,7 +23166,7 @@ def _record_evals_child(parent_id, entry):
         _write_run_meta(parent_id, meta)
 
 
-def launch_evals_children(parent_id, project, shared_prompt, claude_account=None):
+def launch_evals_children(parent_id, project, shared_prompt, claude_account=None, account=None):
     """One ordinary /orc child per candidate, nested under the evals parent.
     A candidate without its own prompt takes the shared one. A child that
     fails to launch is recorded on the parent, not fatal."""
@@ -21836,12 +23182,14 @@ def launch_evals_children(parent_id, project, shared_prompt, claude_account=None
             prompt = candidate.get("prompt") or shared_prompt
             context_path, package_path, digest = _write_evals_child_brief(
                 parent_id, project, prompt, candidate, token)
+            chosen_account = account or claude_account
             record = {"launchToken": token, "sourceRunId": parent_id, "targetProject": project,
                       "agent": candidate["agent"], "model": candidate["model"],
                       "effort": candidate["effort"], "mode": "orc", "text": prompt,
                       "fast": candidate.get("fast", False),
                       "orchestration": candidate.get("orchestration") is True,
-                      "claudeAccount": claude_account if candidate["agent"] == "claude" else None,
+                      "account": chosen_account if chosen_account and chosen_account in harness_accounts.available(candidate["agent"]) else None,
+                      "claudeAccount": chosen_account if candidate["agent"] == "claude" else None,
                       "contextPath": context_path, "contextPackage": package_path,
                       "contextSha256": digest, "gitProvenance": None,
                       "requestedAt": _feedback_now()}
@@ -22052,13 +23400,89 @@ def evals_pick_winner(name, child_id):
     return state, None
 
 
+def _build_rescue_args(run_id, meta, agent, data):
+    fast = data.get("fast", False)
+    if "effort" not in data:
+        inherited = run_chat.effective_effort(meta)
+        if inherited and valid_launch_effort(agent, inherited, data.get("model")):
+            data = {**data, "effort": inherited}
+    args = run_permission_args(meta, agent) + launch_model_effort_args(agent, data)
+    if "--model" not in args:
+        args += forced_model_args(agent)
+    args += forced_effort_args(agent, args)
+    args += launch_fast_args(agent, data.get("model"), fast)
+    args += _orchestration_args_for_agent(run_id, meta, agent)
+    return devd_launch.with_run_mcp(
+        args, meta.get("repoPath") or run_terminal.terminal_cwd(meta), agent, run_id
+    )
+
+
+def unstick_run_fresh_session(run_id, *, recovery_notes=None, user_prompt=None):
+    """Replace a stalled headless run's broken session on the same agent and settings."""
+    run_dir = os.path.join(RUNS, run_id)
+    meta = run_meta(run_id)
+    launch = headless_session.read_launch(run_dir) or {}
+    agent = meta.get("harness") or launch.get("agent")
+    if agent not in NEW_CONV_AGENTS:
+        raise run_rescue.RescueError(
+            "Unknown agent." if not harnesses.known(agent) else harnesses.refusal(agent)
+        )
+    extra_args = launch.get("extraArgs") if launch.get("agent") == agent else ()
+    model = meta.get("launchModel") or run_chat.launch_model(extra_args or ())
+    effort = meta.get("launchEffort") or run_chat.effective_effort(meta)
+    fast = (
+        meta.get("launchFast")
+        if meta.get("launchFast") is not None
+        else run_chat.launch_fast(extra_args or ())
+    )
+    data = {}
+    if model and not launch_model_error(agent, model):
+        data["model"] = model
+    if effort and valid_launch_effort(agent, effort, data.get("model")):
+        data["effort"] = effort
+    if valid_launch_fast(agent, data.get("model"), fast):
+        data["fast"] = fast
+    args = _build_rescue_args(run_id, meta, agent, data)
+    if (
+        agent == "codex"
+        and effort == "persistent"
+        and "effort" not in data
+        and not any("model_reasoning_effort" in str(arg) for arg in args)
+    ):
+        args.extend(["-c", 'model_reasoning_effort="persistent"'])
+    account = (
+        meta.get("agentAccount")
+        or meta.get("claudeAccount")
+        or launch.get("agentAccount")
+        or launch.get("claudeAccount")
+    )
+    if account not in harness_accounts.available(agent):
+        account = None
+    result = run_rescue.rescue(
+        run_dir,
+        agent=agent,
+        extra_args=args,
+        claude_account=account if agent == "claude" else None,
+        account=account,
+        expected_owner=run_rescue.owner(meta),
+        expected_generation=(meta.get("sessionRescue") or {}).get("token"),
+        recovery_notes=recovery_notes,
+        user_prompt=user_prompt,
+        on_exit=flush_follow_ups_on_exit,
+    )
+    TURN_NUDGE_CLEAN.pop((RUNS, run_id), None)
+    invalidate_runs_body()
+    broadcast_ui({"type": "chat", "runId": run_id}, run_id=run_id)
+    return result
+
+
 TURN_NUDGE_CLEAN = {}
 TURN_NUDGE_CLEAN_MAX = 8192
 
 
 def request_harness_follow_ups(names, metas=None):
     """Queue the follow-up each headless run needs on turn exit: harness-specific
-    worker recovery first, then minimal-shell turn-exit nudges across all agents."""
+    worker recovery first, minimal-shell turn-exit nudges, then stalled-run auto-recovery."""
     if IS_PREVIEW:
         return []
     asked = []
@@ -22068,6 +23492,11 @@ def request_harness_follow_ups(names, metas=None):
             turn_nudges.evaluate_turn_exit_nudge,
             "turn_nudges",
             "evaluate_turn_exit_nudge",
+        )
+        and _is_unpatched_function(
+            stalled_watchdog.evaluate_auto_recovery,
+            "stalled_watchdog",
+            "evaluate_auto_recovery",
         )
         and read_follow_ups is _DEFAULT_READ_FOLLOW_UPS
     )
@@ -22089,6 +23518,8 @@ def request_harness_follow_ups(names, metas=None):
                     _meta_stamp(name),
                     stat_cache.optional_file_key(
                         os.path.join(run_dir, headless_session.STATE_DIR, headless_session.STATE_FILE)),
+                    stat_cache.optional_file_key(
+                        os.path.join(run_dir, headless_session.STATE_DIR, stalled_watchdog.STATE_FILE)),
                     stat_cache.optional_file_key(os.path.join(run_dir, "plan.mdx")),
                 )
                 if TURN_NUDGE_CLEAN.get(cache_key) == nudge_stamp:
@@ -22096,6 +23527,50 @@ def request_harness_follow_ups(names, metas=None):
             queued = read_follow_ups(name)
             if not queued.get("items") and not queued.get("held"):
                 note = turn_nudges.evaluate_turn_exit_nudge(run_dir, meta, config_dir=CONFIG_DIR)
+                if note is None:
+                    recovery = stalled_watchdog.evaluate_auto_recovery(
+                        run_dir, meta, config_dir=CONFIG_DIR, queue=queued
+                    )
+                    if recovery is not None:
+                        stalled = recovery["stalled"]
+                        if recovery["action"] == "fresh_session":
+                            if queued.get("focusPaused") or queued.get("runPause") or queued.get("held"):
+                                continue
+                            stalled_watchdog.record_auto_attempt(
+                                run_dir,
+                                user_turn=stalled["userTurn"],
+                                turn=stalled["turn"],
+                                kind=stalled["kind"],
+                                action="fresh_session",
+                            )
+                            try:
+                                unstick_run_fresh_session(
+                                    name,
+                                    recovery_notes=recovery["recoveryNotes"],
+                                    user_prompt=None,
+                                )
+                            except (run_rescue.RescueError, OSError, ValueError) as exc:
+                                stalled_watchdog.record_auto_attempt(
+                                    run_dir,
+                                    user_turn=stalled["userTurn"],
+                                    turn=stalled["turn"],
+                                    kind=stalled["kind"],
+                                    action="fresh_session",
+                                    error=str(exc),
+                                )
+                                invalidate_runs_body()
+                            else:
+                                TURN_NUDGE_CLEAN.pop((RUNS, name), None)
+                                asked.append(name)
+                            continue
+                        stalled_watchdog.record_auto_attempt(
+                            run_dir,
+                            user_turn=stalled["userTurn"],
+                            turn=stalled["turn"],
+                            kind=stalled["kind"],
+                            action="continue",
+                        )
+                        note = recovery["prompt"]
                 if note is None and use_nudge_cache and headless_session.running_turn(run_dir) is None:
                     try:
                         pending = run_tasks.pending_count(CONFIG_DIR, name)
@@ -22114,7 +23589,10 @@ def request_harness_follow_ups(names, metas=None):
 def task_agent_choices():
     choices = []
     if shutil.which("codex"):
-        choices.append({"value": "codex", "label": "Codex"})
+        for account in codex_accounts.available():
+            value = account.lstrip(".")
+            choices.append({"value": value,
+                            "label": "Codex" if account == codex_accounts.DEFAULT else value})
     if shutil.which("claude"):
         for account in claude_accounts.available():
             value = account.lstrip(".")
@@ -22174,7 +23652,7 @@ def validate_orchestration_lead(agent, data, inherited_preset=None):
 
 # What a plan run started on its preset's planner records about the lead it
 # would have run on, so its build starts there (planning_fork, plan-builds.js).
-BUILD_LEAD_KEYS = ("agent", "model", "effort", "fast", "claudeAccount", "permissionMode")
+BUILD_LEAD_KEYS = ("agent", "model", "effort", "fast", "account", "claudeAccount", "permissionMode")
 
 
 def planner_launch(agent, data, preset_id, project, design=False):
@@ -22198,6 +23676,12 @@ def planner_launch(agent, data, preset_id, project, design=False):
     if launch is None:
         return None
     lead = {key: data[key] for key in BUILD_LEAD_KEYS if data.get(key) is not None}
+    # The composer's Persistent limit is the build's, not the planner's.
+    try:
+        if persistent_time_limit(agent, data):
+            lead["timeLimitHours"] = data["timeLimitHours"]
+    except ValueError:
+        pass
     # The build must not inherit the planner's effort or speed from the plan
     # run, so the lead's are recorded even when the request left them out.
     route = orchestrate_rules.implementer_route(routes) or {}
@@ -22231,7 +23715,7 @@ def _plan_route_launch(agent, data, route, project, *, route_effort):
         swapped.pop("timeLimitHours", None)
     if to == agent:
         # The same agent keeps the composer's account and permissions.
-        swapped.update({key: data[key] for key in ("claudeAccount", "permissionMode") if key in data})
+        swapped.update({key: data[key] for key in ("account", "claudeAccount", "permissionMode") if key in data})
     try:
         launch_model_effort_args(to, swapped, "orc-plan")
     except ValueError:
@@ -22270,6 +23754,18 @@ def orchestration_refusal(agent):
     return None
 
 
+def is_persistent_mission_launch(mode, agent, effort, *, no_project=False, candidates=None, preview=False):
+    """Whether a launch auto-enables the parallel multi-lane mission coordinator."""
+    return (
+        mode == "orc"
+        and effort == "persistent"
+        and not no_project
+        and not candidates
+        and not preview
+        and orchestration_refusal(agent) is None
+    )
+
+
 def child_orchestration(data, meta, agent):
     """A context child's Orchestrate choice: its own when the request names
     one, else its parent's. An inherited choice is dropped where Orchestrate
@@ -22285,7 +23781,7 @@ def child_model_effort(data, meta, agent, mode="orc"):
     them, else its parent's where the target agent accepts them."""
     model, effort = data.get("model"), data.get("effort")
     if model is None and agent == meta.get("harness"):
-        candidate = meta.get("launchModel") or meta.get("orchestratorModel") or meta.get("model")
+        candidate = recorded_run_model(meta)
         if candidate is not None:
             try:
                 launch_model_effort_args(agent, {"model": candidate, "effort": effort}, mode)
@@ -22348,26 +23844,29 @@ def task_selection(run_id, requested, model=None, effort=None):
         active = [row for row in run_tasks.list_tasks(CONFIG_DIR, run_id)
                   if row.get("state") in ("queued", "launching", "running", "waiting")]
         def load(choice):
-            return sum(1 for row in active if row.get("selection", {}).get("agent") ==
-                       ("codex" if choice["value"] == "codex" else "claude") and
-                       (choice["value"] == "codex" or
-                        row.get("selection", {}).get("claudeAccount") == "." + choice["value"]))
+            agent_name = "codex" if (choice["value"] == "codex" or choice["value"].startswith("codex-")) else "claude"
+            return sum(1 for row in active if row.get("selection", {}).get("agent") == agent_name
+                       and (row.get("selection", {}).get("account")
+                            or row.get("selection", {}).get("claudeAccount")
+                            or ("." + agent_name)) == "." + choice["value"])
         if not choices:
             raise ValueError("no installed task agents")
         requested = min(choices, key=load)["value"]
     if requested not in [choice["value"] for choice in choices]:
         raise ValueError("unknown or unavailable task agent")
-    agent = "codex" if requested == "codex" else "claude"
+    agent = "codex" if (requested == "codex" or requested.startswith("codex-")) else "claude"
     error = None if model is None else launch_model_error(agent, model)
     if error:
         raise ValueError(error)
     selection = {"agent": agent,
-                 "model": model or model_defaults.launch_default(agent),
+                 "model": model or model_defaults.current(agent, model_defaults.TASK[agent]),
                  "effort": TASK_DEFAULT_EFFORT if effort is None else effort}
     if not valid_launch_effort(agent, selection["effort"], selection["model"]):
-        raise ValueError("unknown effort level")
+        raise ValueError(launch_effort_refusal(agent, selection["effort"], selection["model"]))
     if agent == "claude":
         selection["claudeAccount"] = "." + requested
+    else:
+        selection["account"] = "." + requested
     return selection
 
 
@@ -22490,11 +23989,72 @@ def reconcile_tasks_for_watch_tick():
             run_tasks.update_task(CONFIG_DIR, parent_id, task["taskId"],
                                   delivery={"state": "unread", "error": str(exc)})
             continue
-        deliver_task_notification(parent_id, task, pane, (
+        notification = (
             "[Orc task result %s] Delegated worker result available. "
             "This is a task notification, not a user answer, Plan approval, "
             "or delivery consent. Result: %s\nDigest: %s" % (
-                task["taskId"], result_dir / task["result"]["path"], task["result"]["sha256"])))
+                task["taskId"], result_dir / task["result"]["path"], task["result"]["sha256"]))
+        parent_run_dir = os.path.join(RUNS, parent_id)
+        if task.get("state") == "completed" and os.path.isfile(os.path.join(parent_run_dir, mission_lanes.STATE_FILE)):
+            try:
+                lane_state = mission_lanes.read_state(parent_run_dir)
+                mission, lane = mission_lanes.find_lane_by_task(lane_state, task["taskId"])
+            except (OSError, ValueError):
+                mission, lane = None, None
+            if mission and lane:
+                parent_turn = headless_session.turn_state(parent_run_dir)
+                parent_idle = not parent_turn or parent_turn.get("state") == "idle"
+                if parent_idle and mission.get("autoMergeClean", True):
+                    try:
+                        all_tasks = {row["taskId"]: row for row in run_tasks.list_tasks(CONFIG_DIR, parent_id)}
+                        lane_merge = mission_lanes.auto_merge_completed_lane(
+                            parent_run_dir, meta, task, tasks_by_id=all_tasks)
+                    except (OSError, ValueError) as exc:
+                        notification += f"\nAuto-merge check failed for lane {lane['laneId']}: {exc}"
+                        lane_merge = None
+                    if lane_merge:
+                        status = lane_merge.get("status")
+                        if status in ("merged", "already_merged", "noop"):
+                            sha = (" at " + lane_merge["mergeCommit"][:8]) if lane_merge.get("mergeCommit") else ""
+                            ready = "; all lanes merged and ready for final QA." if lane_merge.get("allLanesMerged") else "."
+                            notification += (
+                                f"\nAuto-merge: lane {lane['laneId']} ({status}) into "
+                                f"{lane_merge.get('integrationBranch')}{sha}{ready}"
+                            )
+                        elif status == "conflict":
+                            files = ", ".join(lane_merge.get("conflictFiles") or []) or "unknown files"
+                            notification += (
+                                f"\nAuto-merge skipped (conflict): lane {lane['laneId']} conflicts on {files}; "
+                                "parent checkout kept clean. Resolve or re-run merge_lanes."
+                            )
+                        else:
+                            notification += (
+                                f"\nAuto-merge status for lane {lane['laneId']}: {status}. Run merge_lanes when ready."
+                            )
+                else:
+                    parent_cwd = meta.get("repoPath") or meta.get("mainRepoPath")
+                    head_commit = (task.get("manifest") or {}).get("headCommit")
+                    branch_name = meta.get("branch") or mission.get("integrationBranch") or "integration branch"
+                    if parent_cwd and head_commit:
+                        try:
+                            cur_head = mission_lanes._git(parent_cwd, "rev-parse", "HEAD", timeout=15).stdout.strip()
+                            if mission_lanes.is_ancestor(parent_cwd, head_commit, cur_head):
+                                notification += f"\nLane {lane['laneId']} is already in {branch_name}."
+                            else:
+                                tree = mission_lanes.check_merge_tree(parent_cwd, cur_head, head_commit)
+                                if tree["clean"]:
+                                    notification += (
+                                        f"\nLane {lane['laneId']} is clean to merge into {branch_name}; "
+                                        "run merge_lanes when ready."
+                                    )
+                                else:
+                                    files = ", ".join(tree.get("conflictFiles") or []) or "unknown files"
+                                    notification += (
+                                        f"\nLane {lane['laneId']} conflicts on {files} with {branch_name}."
+                                    )
+                        except (OSError, ValueError):
+                            pass
+        deliver_task_notification(parent_id, task, pane, notification)
 
 
 USAGE_LIMIT_MARKERS = ("rate_limit_error", "usage limit", "weekly limit")
@@ -23489,6 +25049,9 @@ def project_merge_queue(meta, entry):
         return
     if entry.get("checkoutWait"):
         meta["mergeCheckoutWait"] = entry["checkoutWait"]
+    origin = _origin_sync_record(meta)
+    if origin is not None and not origin_sync.resolved(origin):
+        meta["mergeOriginSync"] = origin_sync_view(origin)
     if meta.get("status") != "merging":
         pos = entry.get("_position")
         if isinstance(pos, int) and pos >= 1:
@@ -24638,9 +26201,11 @@ def scan_cached():
         # watcher see one transition even when both requested the same refresh.
         if runs_schedules():
             try:
-                settings = event_alerts.choices(read_config()[0])
-                if event_alerts.watching(settings):
-                    notifications().observe(payload, settings)
+                config = read_config()[0]
+                settings = event_alerts.choices(config)
+                listener = run_event_listener(config)
+                if listener or event_alerts.watching(settings):
+                    notifications().observe(payload, settings, listener)
                 else:
                     notifications().previous = None
             except Exception as error:
@@ -25651,8 +27216,10 @@ def _live_row_cacheable(run_entry, pending, harness):
         return False
     if headless_session.is_headless(meta):
         turn = meta.get("headlessTurn")
+        stalled = meta.get("stalledRun")
         if (meta.get("sessionActivity") == "running"
                 or (isinstance(turn, dict) and turn.get("state") == "running")
+                or (isinstance(stalled, dict) and stalled.get("recovering"))
                 or (harness is not None and hasattr(harness, "idle_fields"))):
             return False
     else:
@@ -26011,6 +27578,7 @@ def scan():
         )
 
     row_versions = {}
+    scan_rel_children = None
     for name in scan_names:
         run_dir = runs_prefix + name
         text = raw_texts.get(name)
@@ -26101,7 +27669,8 @@ def scan():
         live_key = None
         if (reuse_key is None and text is not None and name not in queued
                 and not conflict_resolution_pending(raw_meta)
-                and not title_pending(raw_meta, run_dir)):
+                and not title_pending(raw_meta, run_dir)
+                and not manual_steps.has_open_follow_up(run_dir)):
             tasks_running = (
                 run_tasks.pending_count(CONFIG_DIR, name)
                 if (raw_meta.get("orchestration") is True
@@ -26339,7 +27908,15 @@ def scan():
         meta.pop("manualSteps", None)
         if not question_run and meta.get("status") != "cancelled":
             import_follow_up_steps(run_dir, meta)
-            steps_open = manual_steps.open_count(run_dir)
+            if manual_steps.has_open_follow_up(run_dir):
+                if scan_rel_children is None:
+                    scan_rel_children = [
+                        row for rows in children_of.values() for row in rows
+                    ]
+                steps_open = manual_steps_open_count(
+                    name, meta, rel_children=scan_rel_children, metas=raw_metas)
+            else:
+                steps_open = manual_steps.open_count(run_dir)
             if steps_open:
                 meta["manualSteps"] = steps_open  # payload-only
         # A finished plan whose notes Orc has taken and not yet answered is
@@ -26348,6 +27925,31 @@ def scan():
         if (not question_run and meta.get("status") != "cancelled" and planning_complete(meta)
                 and _has_active_feedback_batch(name, artifact_key=PLANNING_TAB)):
             meta["planRevising"] = True  # payload-only
+        meta.pop("stalledRun", None)  # payload-only
+        if (
+            not question_run
+            and headless_session.is_headless(meta)
+            and meta.get("status") == "running"
+            and meta.get("sessionActivity") == "idle"
+            and not meta.get("pendingQuestion")
+            and not meta.get("waitingOnYou")
+            and not meta.get("tasksRunning")
+            and not meta.get("messageHeld")
+            and not meta.get("runPause")
+            and not (meta.get("focusQueue") or {}).get("paused")
+            and not meta.get("orchestrationQueueHeld")
+        ):
+            queue_data = read_follow_ups(name) if _follow_ups_exists(name) else {}
+            stalled = stalled_watchdog.detect(
+                run_dir,
+                meta,
+                turn=meta.get("headlessTurn"),
+                queue=queue_data,
+                pending_tasks=meta.get("tasksRunning") or 0,
+                preview=IS_PREVIEW,
+            )
+            if stalled:
+                meta["stalledRun"] = stalled
         # Archiving moves files without touching meta.json, so the archive
         # record is part of the key: an archived run re-walks once.
         if inventory is None:
@@ -26483,6 +28085,11 @@ def scan():
                             run_dir, headless_session._turn_name(turn_no, ext))
                         if os.path.exists(tp):
                             turn_watch.append((tp, _file_stamp(tp)))
+                for wp in (
+                    headless_session._path(run_dir, stalled_watchdog.STATE_FILE),
+                    os.path.join(run_dir, turn_nudges.SHIP_NUDGE_FILE),
+                ):
+                    turn_watch.append((wp, _file_stamp(wp)))
                 recent_or_small = (
                     (wall_now - max_mtime < LIVE_DEEP_WATCH_AGE)
                     or (len(files) <= LIVE_DEEP_WATCH_FILES))
@@ -26965,7 +28572,8 @@ def run_deploy_view(run_id, meta):
     live_url = project_settings.live_url(project_settings.entry(repo, CONFIG_DIR)) if repo else ""
     if not live_url and isinstance(current.get("liveUrl"), str):
         live_url = project_settings.live_url({"liveUrl": current.get("liveUrl")})
-    return deploys.view(RUNS, run_id, meta, titles, github_slug=slug, repo=repo, live_url=live_url or None)
+    return deploys.view(RUNS, run_id, meta, titles, github_slug=slug, repo=repo,
+                        live_url=live_url or None, config_dir=CONFIG_DIR)
 
 
 def unsettle_messaged_run(run_id):
@@ -27839,10 +29447,17 @@ def pr_poll_action(states):
     return "wait"
 
 
+def pr_light_rows():
+    """The Pull requests list's light rows by PR key, {} while that plugin is
+    off or its last read is old. Never asks GitHub."""
+    service = pr_manager_service()
+    return service.light_rows() if service is not None else {}
+
+
 def _poll_pull_requests(urls):
     service = app_plugin_service("github")
     authored = service.alerts.authored() if service else None
-    return github_provider.component("deployments").pull_requests(urls, authored)
+    return github_provider.component("deployments").pull_requests(urls, authored, pr_light_rows())
 
 
 def poll_prs(names):
@@ -27852,16 +29467,27 @@ def poll_prs(names):
     leaves the run for the next sweep."""
     if not _gh_ready():
         return
-    pending = {name: urls for name in names if (urls := pr_poll_urls(run_meta(name)))}
+    pending = {}
+    for name in names:
+        meta = run_meta(name)
+        if urls := pr_poll_urls(meta):
+            pending[name] = (urls, meta.get("mainRepoPath") or meta.get("repoPath"))
     if not pending:
         return
-    pulls = _poll_pull_requests(dict.fromkeys(url for urls in pending.values() for url in urls))
-    for name, urls in pending.items():
+    pulls = _poll_pull_requests(dict.fromkeys(url for urls, _ in pending.values() for url in urls))
+    for name, (urls, repo) in pending.items():
         states = [pulls.get(url, {}).get("state") for url in urls]
         action = pr_poll_action(states)
+        merged = []
+        if action == "merge":
+            slug = repo_github_slug(repo) if repo else None
+            if slug:
+                merged = [pulls[url] for url in urls if (pulls[url].get("slug") or "").casefold() == slug.casefold()]
         with RUN_STATUS_LOCK:
             fresh = run_meta(name)
             if pr_poll_urls(fresh) != urls:
+                continue
+            if action == "merge" and repo != (fresh.get("mainRepoPath") or fresh.get("repoPath")):
                 continue
             groups, _error = validated_delivery_groups(fresh)
             changed = False
@@ -27884,18 +29510,15 @@ def poll_prs(names):
             if action == "merge":
                 fresh["status"] = "merged"
                 fresh["phase"] = "done"
-                deploys.request(fresh, "pr", CONFIG_DIR)
+                branches = {pull.get("baseRefName") for pull in merged if pull.get("baseRefName")}
+                deploys.request(fresh, "pr", CONFIG_DIR, branch=branches.pop() if len(branches) == 1 else None)
             else:
                 fresh["prState"] = "closed"
             _write_run_meta(name, fresh)
-        if action == "merge":
-            repo = fresh.get("mainRepoPath") or fresh.get("repoPath")
-            slug = repo_github_slug(repo) if repo else None
-            for url in urls:
-                pull = pulls[url]
-                sha = (pull.get("mergeCommit") or {}).get("oid")
-                if sha and slug and slug.casefold() == pull["slug"].casefold():
-                    build_progress.note(Path(RUNS) / name, repo, pull.get("baseRefName"), sha)
+        for pull in merged:
+            sha = (pull.get("mergeCommit") or {}).get("oid")
+            if sha:
+                build_progress.note(Path(RUNS) / name, repo, pull.get("baseRefName"), sha)
         print("pr-poll: %s %s" % (
             name, "merged on GitHub" if action == "merge"
             else "PR closed without merge — polling stopped"), file=sys.stderr)
@@ -28438,19 +30061,47 @@ def _teardown_worktree(
             path, expected_branch, integrated_into)):
         ok, err = False, guard.encode("utf-8")
     elif main_repo:
-        try:
-            res = subprocess.run(
-                ["git", "-C", main_repo, "worktree", "remove", path],
-                capture_output=True, timeout=120)
-            ok, err = res.returncode == 0, res.stderr
-            if not ok and allow_disposable_cleanup \
-                    and _discard_disposable_dirt(path):
+        config, _, _ = read_config()
+        if worktree_pool.should_fast_release(Path(main_repo), config):
+            try:
+                st = subprocess.run(
+                    ["git", "-C", path, "status", "--porcelain"],
+                    capture_output=True, timeout=60)
+                dirty = st.returncode != 0 or bool(st.stdout.strip())
+                if dirty and allow_disposable_cleanup and _discard_disposable_dirt(path):
+                    st = subprocess.run(
+                        ["git", "-C", path, "status", "--porcelain"],
+                        capture_output=True, timeout=60)
+                    dirty = st.returncode != 0 or bool(st.stdout.strip())
+                if dirty:
+                    ok, err = False, st.stderr or b"worktree contains modified or untracked files"
+                else:
+                    released = worktree_pool.release_worktree(
+                        Path(main_repo), Path(path),
+                        config=config, recycle=allow_disposable_cleanup)
+                    if released:
+                        ok = True
+                    else:
+                        res = subprocess.run(
+                            ["git", "-C", main_repo, "worktree", "remove", path],
+                            capture_output=True, timeout=120)
+                        ok, err = res.returncode == 0, res.stderr
+            except (OSError, subprocess.SubprocessError):
+                ok = False
+        else:
+            try:
                 res = subprocess.run(
                     ["git", "-C", main_repo, "worktree", "remove", path],
                     capture_output=True, timeout=120)
                 ok, err = res.returncode == 0, res.stderr
-        except (OSError, subprocess.SubprocessError):
-            ok = False
+                if not ok and allow_disposable_cleanup \
+                        and _discard_disposable_dirt(path):
+                    res = subprocess.run(
+                        ["git", "-C", main_repo, "worktree", "remove", path],
+                        capture_output=True, timeout=120)
+                    ok, err = res.returncode == 0, res.stderr
+            except (OSError, subprocess.SubprocessError):
+                ok = False
     if ok and _devd_id(wt):
         # After removal, so a refused teardown keeps the run's database copy.
         ok, devd_error = _devd("unregister", _devd_id(wt))
@@ -28904,6 +30555,76 @@ ARCHIVE_SWEEP_EVERY = 1200
 GIT_PLUGIN_CHECK_EVERY = 1200
 
 
+# About once a minute: a new fails-on-main row is rechecked on main and handed
+# to one shared fix run soon after the run records it (ui/main_fix.py).
+MAIN_FIX_EVERY = 20
+
+
+def fix_red_main():
+    """One pass of ui/main_fix.py over the runs in Orc's own checkout: the
+    one-off backfill of every run's rows the first time, then the live runs'
+    new fails-on-main rows while the fixRedMain setting is on."""
+    import main_fix
+    import merge_checks
+
+    source = os.path.realpath(os.path.expanduser(_orc_source_repo()))
+    if not merge_checks.is_source(source):
+        return
+    runs, live = [], []
+    for entry in run_metas():
+        meta = entry["meta"]
+        repo = meta.get("mainRepoPath") or meta.get("repoPath") if isinstance(meta, dict) else None
+        run_dir = os.path.join(RUNS, entry["id"])
+        if (not isinstance(repo, str) or not repo
+                or os.path.realpath(os.path.expanduser(repo)) != source
+                or not os.path.isfile(os.path.join(run_dir, run_checks.CHECKS_FILE))):
+            continue
+        runs.append((entry["id"], run_dir))
+        if meta.get("status") in LIVE_STATUSES:
+            live.append((entry["id"], run_dir))
+    changed = set()
+    done = main_fix.backfill(CONFIG_DIR, source, runs)
+    if done:
+        changed |= set(done["settled"]) | set(done["cleared"])
+        print("main-fix: backfill %s" % json.dumps(done), file=sys.stderr)
+    if live and main_fix.enabled(read_config()[0]):
+        settled_runs = _settled_runs()
+        result = main_fix.sweep(
+            CONFIG_DIR, source, live, start=_start_main_fix_run,
+            notify=lambda run_id, text: queue_after_busy(run_id, text, source=main_fix.SOURCE, steer=True),
+            run_state=lambda run_id: fix_run_state(
+                run_meta(run_id) or {}, settled=_is_settled_run(settled_runs, run_id)))
+        if result["status"] != "nothing":
+            print("main-fix: %s" % json.dumps(result), file=sys.stderr)
+        changed |= set(result.get("cleared") or ())
+        if result.get("runId"):
+            changed |= {run_id for run_id, _ in live}
+    for run_id in changed:
+        broadcast_ui({"type": "chat", "runId": run_id}, run_id=run_id)
+    if changed:
+        invalidate_runs_body()
+
+
+def _start_main_fix_run(prompt):
+    """Start a shared fix run as the composer would: a change run in Orc's
+    own project that stops at Ship. Returns its id, or None."""
+    import main_fix
+
+    cwd = configured_repo_cwd(os.path.realpath(os.path.expanduser(_orc_source_repo())))
+    if not cwd:
+        return None
+    reply = start_nested_run({"agent": default_launch_agent(), "mode": "orc", "repo": cwd, "prompt": prompt},
+                             None, main_fix.SOURCE)
+    return reply.get("runId")
+
+
+def _fix_red_main_safely():
+    try:
+        fix_red_main()
+    except Exception as error:  # a fault here must never cost the watch loop
+        print("main-fix: %s" % error, file=sys.stderr)
+
+
 def check_git_plugins():
     """Updates each plugin that follows its Git branch to the branch's tip,
     and notes how far behind each pinned one is. A failure keeps the working
@@ -28925,6 +30646,7 @@ def measure_orc_storage():
 
 
 def sweep_settled_run_assets():
+    run_scratch.sweep(RUNS)
     try:
         archived = run_archive.sweep(
             RUNS, RUN_ARCHIVE_BIN, lambda: read_config()[0], run_meta,
@@ -29073,6 +30795,8 @@ def watch_runs():
     archive_thread = None  # in-flight settled-run archive, ditto
     git_plugin_thread = None  # in-flight Git plugin branch check, ditto
     storage_thread = None  # in-flight daily measure of ~/.orc, ditto
+    pool_thread = None  # in-flight CoW worktree pool warm/trash sweep, ditto
+    main_fix_thread = None  # in-flight recheck of red main and its fix run, ditto
     update_process = None
     settle_since = superseded_settle_since()
     initialized = False
@@ -29219,7 +30943,7 @@ def watch_runs():
                     invalidate_runs_body()
                 # Use the same write counter as the sidebar. A write during a
                 # scan stays outstanding, and idle ticks need no extra scan.
-                if (runs_schedules() and event_alerts.watching(event_alerts.choices(config))
+                if (runs_schedules() and (event_alerts.watching(event_alerts.choices(config)) or run_event_listener(config))
                         and (alert_thread is None or not alert_thread.is_alive())
                         and (full_tick or notifications().previous is None
                              or SCAN_CACHE.get("writes") != RUN_WRITES["count"])):
@@ -29265,6 +30989,10 @@ def watch_runs():
                 schedule_focus_for_watch_tick(watch_names, metas)
                 flush_follow_up_queues_for_watch_tick(watch_names)
                 try:
+                    compaction_handoffs_for_watch_tick(watch_names, metas)
+                except Exception:
+                    pass
+                try:
                     start_waiting_plan_steps_for_watch_tick(tuple(opened_ids))
                     if OWNS_NATIVE_APP and not IS_PREVIEW and not DEMO.active:
                         STACK_HEALTH.observe(metas, removed)
@@ -29294,6 +31022,11 @@ def watch_runs():
                         note_pr_updates()
                     except (ValueError, OSError):
                         pass
+                try:
+                    if tick % WORKTREE_APP_HEALTH_EVERY == 0:
+                        pr_relay_for_watch_tick(config)
+                except Exception as error:  # the relay is extra: never let it cost the tick
+                    print("pr-relay: %s" % error, file=sys.stderr)
                 if tick % PR_POLL_EVERY == 0 and harness_compat_config_dir():
                     harness_compat.tick(CONFIG_DIR)
                 if OWNS_NATIVE_APP and tick % CLOUD_SYNC_EVERY == 0:
@@ -29332,6 +31065,23 @@ def watch_runs():
                         RUN_SEARCH.refresh_soon()
                     except Exception:
                         pass
+
+                if (OWNS_NATIVE_APP and not IS_PREVIEW and not DEMO.active
+                        and (tick == 5 or (tick > 0 and tick % 100 == 0))
+                        and (pool_thread is None or not pool_thread.is_alive())):
+                    def _sweep_pools(cfg=config):
+                        try:
+                            worktree_pool.sweep_configured_pools(cfg)
+                        except Exception:
+                            pass
+                    pool_thread = threading.Thread(target=_sweep_pools, name="orc-worktree-pool", daemon=True)
+                    pool_thread.start()
+
+                if (OWNS_NATIVE_APP and not IS_PREVIEW and not DEMO.active
+                        and tick > 0 and tick % MAIN_FIX_EVERY == 0
+                        and (main_fix_thread is None or not main_fix_thread.is_alive())):
+                    main_fix_thread = threading.Thread(target=_fix_red_main_safely, name="orc-main-fix", daemon=True)
+                    main_fix_thread.start()
 
                 if (OWNS_NATIVE_APP and not IS_PREVIEW and tick % GIT_PLUGIN_CHECK_EVERY == 0
                         and (git_plugin_thread is None or not git_plugin_thread.is_alive())):
@@ -30304,6 +32054,7 @@ def config_saved(before, after):
     failures = apply_attribution_changes(before, after)
     if (power_mode.mode(before) != power_mode.mode(after)
             or power_mode.builds_only(before) != power_mode.builds_only(after)
+            or power_mode.runs_at_once(before) != power_mode.runs_at_once(after)
             or run_queue_limits(before) != run_queue_limits(after)):
         kick_focus_schedule()
     return failures
@@ -31983,7 +33734,7 @@ ATTACHMENTS_SERVICE = _LazyObject(
         config_dir=lambda: CONFIG_DIR, runs=lambda: RUNS,
         run_directory=lambda run_id: operations.run_directory(globals(), run_id),
         mutation_lock=lambda run_id: run_mutation_lock(run_id), merged=merged_to_parent_read_only,
-        answered=lambda run_id: has_question_outcome(run_meta(run_id))),
+        answered=lambda run_id: chat_read_only(run_meta(run_id))),
 )
 TICKETS_SERVICE = _LazyObject(
     "TICKETS_SERVICE",
@@ -32419,7 +34170,7 @@ class ApplicationHandler:
             "/orc-aliases.css", "/orchestrate.css", "/plan-page.css", "/project-home.css", "/provider-usage.css",
             "/qa-window.css", "/qa-director.css", "/qa-inspector.css", "/ready-fanfare.wav", "/run-content.css", "/run-header.css", "/run-sidebar.css",
             "/run-terminal.css", "/screen-transitions.css", "/settings.css", "/shell-base.css", "/shell-dialogs.css",
-            "/sidebar-footer.css", "/skills.css", "/table-resize.js", "/theme-preview.css", "/waterfall.css", "/yeet-preview.html",
+            "/sidebar-footer.css", "/skills.css", "/table-resize.js", "/theme-preview.css", "/toast.css", "/waterfall.css", "/yeet-preview.html",
         ):
             return self.send_viewer_asset(os.path.join(HERE, path.lstrip("/")))
         if path.startswith("/sounds/"):
@@ -32563,10 +34314,11 @@ class ApplicationHandler:
                 else:
                     entry = {}
             config = read_config()[0]
-            headers = {"ETag": etag, "X-Orc-Build": UI_BUILD,
+            headers = {"ETag": etag, **_ui_build_headers(),
                        "Vary": "X-Orc-Runs-Part, " + runs_delta.DELTA_BASE_HEADER,
                        "X-Orc-Power-Mode": power_mode.mode(config),
                        "X-Orc-Queue-Builds-Only": str(power_mode.builds_only(config)).lower(),
+                       "X-Orc-Queue-Runs-At-Once": str(power_mode.runs_at_once(config)),
                        "X-Orc-Priority-Runs": json.dumps(power_mode.read_priority(CONFIG_DIR)),
                        "X-Orc-Sidebar-Settled-Etag": sidebar_settled_etag(config),
                        "X-Orc-Live-Events": "1"}
@@ -32747,6 +34499,8 @@ class ApplicationHandler:
                 return self.json_error(409, str(exc), False)
             if card is None:
                 return self.json_error(404, "this run has no drafted review", False)
+            if (card.get("posted") or {}).get("event") == "APPROVE":
+                card["slack"] = approved_review_slack(card["pr"])
             return self.send_body(json.dumps(card).encode(), "application/json")
         run_id, full = api_run_dir(path, "/review-round-news")
         if isinstance(full, int):
@@ -32982,14 +34736,17 @@ class ApplicationHandler:
             watched_run = raw_run if (isinstance(raw_run, str) and run_relationships.valid_run_id(raw_run)) else None
             return self.serve_events(channel="ui", run_id=watched_run)
         if path == "/api/app":
+            probe_headers = {"Cache-Control": "no-store", **_ui_build_headers()}
             if not OWNS_NATIVE_APP:
-                return self.send_body(b'{"connected": false, "browserOnly": true}',
-                                      "application/json")
+                return self._respond(200, b'{"connected": false, "browserOnly": true}',
+                                      "application/json", probe_headers)
             with SUBSCRIBERS_LOCK:
                 connected = len(SUBSCRIBERS) > 0
-            return self.send_body(
+            return self._respond(
+                200,
                 json.dumps({"connected": connected}).encode(),
-                "application/json")
+                "application/json",
+                probe_headers)
         if path.startswith("/api/needs-you/"):
             run_id = path[len("/api/needs-you/"):]
             if not run_relationships.valid_run_id(run_id) \
@@ -33104,7 +34861,7 @@ class ApplicationHandler:
             config, config_mtime, config_error = read_config()
             slim = (self.headers.get("X-Orc-Config-Scope") or "").strip().lower() == "slim"
             resp = {
-                "config": without_asset_secrets(config),
+                "config": webhooks.public(without_asset_secrets(config)),
                 "configMtime": config_mtime,
                 "projects": _config_projects(config, include_last_edited=not slim),
                 "defaultPrBodyInstructions": project_settings.DEFAULT_PR_BODY_INSTRUCTIONS,
@@ -33113,6 +34870,8 @@ class ApplicationHandler:
                 "claudeAccounts": claude_accounts.available(),
                 "claudeAccountNames": AGENT_ACCOUNTS.claude_names(),
                 "claudeFastUnavailable": claude_accounts.fast_unavailable(),
+                "agentAccounts": harness_accounts.available_by_agent(),
+                "agentAccountNames": AGENT_ACCOUNTS.all_names(),
                 "version": orc_version(),
                 "desktopUpdate": desktop_update_status(),
                 "customSounds": custom_sounds.listing(CONFIG_DIR),
@@ -34147,6 +35906,7 @@ class ApplicationHandler:
     def _with_host_state(self, body):
         """A page's bytes with this instance and the host's theme choice filled
         in, for the pages that read them before first paint."""
+        dist_version = _ui_dist_version()
         instance = json.dumps({
             "kind": INSTANCE_KIND, "id": INSTANCE_ID, "build": UI_BUILD, "windows": windows_host.WSL,
             "preview": IS_PREVIEW,
@@ -34156,6 +35916,7 @@ class ApplicationHandler:
             "httpsUrl": tailscale_phone_url() if self._on_lan() else None,
             "root": PREVIEW_ROOT, "port": PORT,
             "runsDir": os.path.abspath(RUNS),
+            **({"distVersion": dist_version} if dist_version else {}),
             **({"demo": DEMO.browser()} if DEMO.active else {}),
         }).encode()
         body = body.replace(b"window.ORC_INSTANCE = null;",
@@ -34512,6 +36273,9 @@ class ApplicationHandler:
             full, content_type, is_playlist = run_streams.resolve_live_file(run_dir, session_id, filename)
         except run_streams.StreamError as error:
             return self.json_error(error.status, error.message, False)
+        return self.serve_stream_file(full, content_type, is_playlist)
+
+    def serve_stream_file(self, full, content_type, is_playlist):
         if is_playlist:
             try:
                 with open(full, "rb") as handle:
@@ -34702,7 +36466,7 @@ class ApplicationHandler:
         if url not in linked:
             return self.json_error(404, "this run has no such pull request", False)
         try:
-            detail = run_pull_request.fetch(url, run_terminal.terminal_cwd(meta))
+            detail = run_pull_request.fetch(url, run_terminal.terminal_cwd(meta), light_rows=pr_light_rows)
         except run_pull_request.PullRequestError as error:
             return self.json_error(error.status, error.message, False)
         catch_up_pr_updates(detail.get("zerohands"))
@@ -34810,6 +36574,11 @@ class ApplicationHandler:
         if channel == "app":
             q = subscribe_events()
             try:
+                # Orc.app's SSEClient triggers daemonDidRestart() on the first
+                # received body bytes, so flush immediately on connect instead
+                # of waiting up to 15s for the first heartbeat comment.
+                self.wfile.write(b": connected\n\n")
+                self.wfile.flush()
                 while True:
                     try:
                         payload = q.get(timeout=15)
@@ -35532,17 +37301,25 @@ class ApplicationHandler:
             state = "done" if data["done"] else "open"
         if data is None or not isinstance(data.get("id"), str) or state not in manual_steps.STATES:
             return self.json_error(400, "expected a step id and a state of open, done or skipped")
+        was_auto_linked = False
+        if state == "open":
+            current_steps = manual_steps_view(run_id, run_meta(run_id))
+            was_auto_linked = any(
+                item.get("id") == data["id"] and item.get("autoLinked")
+                for item in current_steps
+            )
         try:
-            manual_steps.set_state(run_dir, data["id"], state)
+            manual_steps.set_state(run_dir, data["id"], state, disable_auto_link=was_auto_linked)
         except manual_steps.StepError as exc:
             return self.json_error(409, str(exc), False)
         except OSError:
             return self.json_error(503, "Could not save the step.", True)
         invalidate_runs_body()
         broadcast_ui({"type": "chat", "runId": run_id}, run_id=run_id)
+        updated_steps = manual_steps_view(run_id, run_meta(run_id))
         return self.send_body(json.dumps({
-            "ok": True, "steps": manual_steps_view(run_id, run_meta(run_id)),
-            "open": manual_steps.open_count(run_dir),
+            "ok": True, "steps": updated_steps,
+            "open": follow_up_links.open_count(updated_steps),
         }).encode(), "application/json")
 
     def post_pr_updates_seen(self, run_id):
@@ -35761,6 +37538,18 @@ class ApplicationHandler:
             return self.post_model_mark("hidden")
         if path == "/api/model-pin":
             return self.post_model_mark("pinned")
+        if path == "/api/webhooks/test":
+            data = self.read_json_object(65536)
+            try:
+                hook, = webhooks.resolve([(data or {}).get("webhook")], read_config()[0])
+            except ValueError as error:
+                return self.json_error(400, str(error))
+            if IS_PREVIEW or DEMO.active:
+                return self.json_error(403, "Test webhooks from the main Orc instance.")
+            error = webhooks.deliver(hook, webhooks.sample(), retry=False)
+            if error:
+                return self.json_error(502, error)
+            return self.send_body(b'{"ok":true}', "application/json")
         if path == "/api/config":
             return self.post_config()
         if path == "/api/theme":
@@ -35939,7 +37728,18 @@ class ApplicationHandler:
         if result.returncode:
             message = result.stderr.strip().removeprefix("orc-pr-review: ")
             return self.json_error(409, message or "could not post the review", False)
-        return self.send_body(result.stdout.strip().encode() or b"{}", "application/json")
+        try:
+            posted = json.loads(result.stdout or "{}")
+        except ValueError:
+            posted = None
+        if not isinstance(posted, dict) or event != "APPROVE":
+            return self.send_body(result.stdout.strip().encode() or b"{}", "application/json")
+        try:
+            draft = pr_review_draft.load(run_dir)
+        except pr_review_draft.DraftError:
+            draft = None
+        posted["slack"] = approved_review_slack(draft["pr"] if draft else None, after_approve=True)
+        return self.send_body(json.dumps(posted).encode(), "application/json")
 
     def post_custom_sound(self):
         """Keep a copy of a sound file chosen in Settings → Sounds. The body is
@@ -37129,6 +38929,82 @@ class ApplicationHandler:
             return self.json_error(409, "the failed turn's message is no longer saved", False)
         return self.chat_send(run_id, {"text": orc_context.strip(prompt)}, retry=True)
 
+    def chat_unstick(self, run_id, data):
+        """Continue or unstick a stalled headless run (one-click action)."""
+        if IS_PREVIEW:
+            return self.json_error(409, "Unsticking runs is unavailable in preview.", False)
+        mode = data.get("mode", "auto") if isinstance(data, dict) else None
+        if mode not in ("auto", "continue", "fresh_session"):
+            return self.json_error(400, "unknown unstick mode")
+        run_dir = os.path.join(RUNS, run_id)
+        meta = run_meta(run_id)
+        if not headless_session.is_headless(meta):
+            return self.json_error(409, "this run has no headless session", False)
+        if meta.get("status") in (
+            "complete",
+            "merged",
+            "merged-to-parent",
+            "cancelled",
+            "merging",
+            "merging-to-parent",
+        ):
+            return self.json_error(409, "this run has already finished", False)
+        turn = headless_session.turn_state(run_dir)
+        if turn and turn.get("state") == "running":
+            return self.json_error(409, "the agent is already working", False)
+        queue = read_follow_ups(run_id)
+        if queue.get("runPause"):
+            return self.json_error(409, "Resume the run before continuing.", False)
+        stalled = stalled_watchdog.detect(
+            run_dir,
+            meta,
+            turn=turn,
+            queue={},
+            grace_seconds=0.0,
+            preview=IS_PREVIEW,
+        )
+        effective_mode = (
+            "fresh_session"
+            if mode == "fresh_session"
+            or (mode == "auto" and stalled and stalled.get("action") == "fresh_session")
+            else "continue"
+        )
+        if effective_mode == "fresh_session":
+            notes = stalled_watchdog.fresh_session_notes(meta, stalled)
+            try:
+                result = unstick_run_fresh_session(
+                    run_id,
+                    recovery_notes=notes,
+                    user_prompt=(
+                        "Continue from the rescue checkpoint, verify the workspace, "
+                        "finish remaining work, and open Ship."
+                    ),
+                )
+            except (run_rescue.RescueError, OSError, ValueError) as exc:
+                invalidate_runs_body()
+                return self.json_error(409, str(exc), False)
+            return self.send_body(
+                json.dumps({"ok": True, "mode": "fresh_session", **result}).encode(),
+                "application/json",
+            )
+        if queue.get("held") and not queue.get("runPause") and not queue.get("focusPaused"):
+            if follow_up_queue.projection(queue) == "uncertain":
+                return self.json_error(
+                    409,
+                    queue.get("lastError") or "Resolve the uncertain message delivery in Chat first.",
+                    False,
+                )
+            with follow_up_lock(run_id):
+                state = read_follow_ups(run_id)
+                if state.get("held") and not state.get("runPause") and not state.get("focusPaused"):
+                    state.pop("held", None)
+                    state.pop("lastError", None)
+                    state.pop("lastAttemptAt", None)
+                    if not write_follow_ups(run_id, state, "resume"):
+                        return self.json_error(500, "could not resume the queue")
+        prompt = stalled_watchdog.continuation_prompt(run_id, meta, stalled, automatic=False)
+        return self.chat_send(run_id, {"text": prompt})
+
     def chat_send_now(self, run_id, data):
         """Send one queued message now rather than when the turn ends.
 
@@ -37154,8 +39030,12 @@ class ApplicationHandler:
             if item.get("source") == "artifact-feedback":
                 return self.json_error(409, "feedback notes stay with the active revision", False)
             event = "edit"
+            limit_line = limit_record = None
+            if state.get("focusPaused"):
+                limit_line, limit_record = _plan_persistent_time_limit_update(run_id, state.get("focusPaused"))
+            send_text = f"{run_chat.RESUME_NOTE}\n{limit_line}\n\n{item['text']}" if limit_line else item["text"]
             if headless_session.is_target(pane):
-                delivery, event = _submit_queued_command(run_id, state, pane, item["text"], immediate=True)
+                delivery, event = _submit_queued_command(run_id, state, pane, send_text, immediate=True)
                 error = delivery.error
                 if error and not write_follow_ups(run_id, state, event):
                     return self.json_error(
@@ -37164,7 +39044,7 @@ class ApplicationHandler:
                 if error:
                     return self.json_error(*error, delivery.certainty == "definitely_unsent")
             else:
-                error = prompt_now(pane, item["text"])
+                error = prompt_now(pane, send_text)
             if error:
                 return self.json_error(*error)
             state["items"] = [entry for entry in state["items"] if entry is not item]
@@ -37177,6 +39057,7 @@ class ApplicationHandler:
                 return self.json_error(
                     500, "Message sent, but the queue could not be updated. Check the conversation before retrying.",
                     False)
+        _commit_persistent_time_limit(run_id, limit_record)
         if started:
             # Sending now starts the run, as Start does.
             schedule_focus(start=run_id)
@@ -37186,19 +39067,29 @@ class ApplicationHandler:
         return self.send_body(json.dumps(payload).encode(), "application/json")
 
     def chat_resume_queue(self, run_id):
+        limit_record = None
         with follow_up_lock(run_id):
             state = read_follow_ups(run_id)
             if not resume_orchestration_after_user_input(run_id):
                 return self.json_error(500, "could not resume the queue")
             state.pop("runPause", None)
-            if state.pop("focusPaused", None) and not focus_needs_input(run_id, run_meta(run_id)):
-                _queue_focus_note(state)
+            paused_at = state.pop("runPausedAt", None)
+            focus_paused = state.pop("focusPaused", None)
+            earliest = _earliest_iso(focus_paused, paused_at)
+            needs_input = focus_needs_input(run_id, run_meta(run_id))
+            limit_line, limit_record = (
+                _plan_persistent_time_limit_update(run_id, earliest)
+                if earliest and not needs_input else (None, None)
+            )
+            if (focus_paused or limit_line) and not needs_input:
+                _queue_focus_note(state, limit_line=limit_line)
             state.pop("held", None)
             state.pop("lastError", None)
             state.pop("uncertain", None)
             state.pop("lastAttemptAt", None)
             if not write_follow_ups(run_id, state, "resume"):
                 return self.json_error(500, "could not resume the queue")
+        _commit_persistent_time_limit(run_id, limit_record)
         # Without start=, the next watch tick would pause the run again.
         schedule_focus(start=run_id)
         sent = flush_follow_ups(run_id)
@@ -37232,6 +39123,7 @@ class ApplicationHandler:
             state = read_follow_ups(run_id)
             state["held"] = True
             state.pop("runPause", None)
+            state.pop("runPausedAt", None)
             state.pop("focusPaused", None)
             if not write_follow_ups(run_id, state, "stop"):
                 return self.json_error(500, "could not hold queued messages")
@@ -37352,24 +39244,15 @@ class ApplicationHandler:
         fast = data.get('fast', False)
         if not valid_launch_fast(agent, data.get("model"), fast):
             return self.json_error(400, 'fast mode is not available')
-        if 'effort' not in data:
-            inherited = run_chat.effective_effort(meta)
-            if inherited and valid_launch_effort(agent, inherited, data.get('model')):
-                data = {**data, 'effort': inherited}
         try:
-            args = run_permission_args(meta, agent) + launch_model_effort_args(agent, data)
-            if '--model' not in args:
-                args += forced_model_args(agent)
-            args += forced_effort_args(agent, args)
-            args += launch_fast_args(agent, data.get("model"), fast)
-            args += _orchestration_args_for_agent(run_id, meta, agent)
-            args = devd_launch.with_run_mcp(args, meta.get('repoPath') or run_terminal.terminal_cwd(meta), agent, run_id)
-            account = data.get('claudeAccount')
-            _, account_error = launch_account_kwargs(agent, data)
-            if account_error or (account is not None and agent != 'claude'):
-                return self.json_error(400, account_error or 'Only Claude uses an account selector.')
+            args = _build_rescue_args(run_id, meta, agent, data)
+            account_kwargs, account_error = launch_account_kwargs(agent, data)
+            if account_error:
+                return self.json_error(400, account_error)
+            account = account_kwargs.get('account') or account_kwargs.get('claude_account') or harness_accounts.account_from_data(data, agent)
             result = run_rescue.rescue(os.path.join(RUNS, run_id), agent=agent,
-                extra_args=args, claude_account=account,
+                extra_args=args, claude_account=account if agent == 'claude' else None,
+                account=account,
                 expected_owner=data.get('expectedOwner'),
                 expected_generation=data.get('expectedGeneration'),
                 recovery_notes=data.get('recoveryNotes'),
@@ -37459,12 +39342,14 @@ class ApplicationHandler:
         fast = data.get("fast", False)
         if not valid_launch_fast(agent, model, fast):
             return self.json_error(400, "fast mode is not available")
+        chosen_account = harness_accounts.account_from_data(data, agent)
         token = secrets.token_hex(12)
         try:
             _package, context_path, package_path, digest, provenance = \
                 _capture_fork_context(run_id, text.strip(), cwd, agent, token,
                                       model=model, effort=effort,
-                                      claude_account=data.get("claudeAccount"),
+                                      claude_account=chosen_account if agent == "claude" else None,
+                                      account=chosen_account,
                                       orchestration=orchestration_enabled)
         except (OSError, ValueError) as exc:
             return self.json_error(409, str(exc), False)
@@ -37473,7 +39358,8 @@ class ApplicationHandler:
                   "mode": mode,
                   "model": model, "effort": effort,
                   "fast": fast,
-                  "claudeAccount": data.get("claudeAccount"),
+                  "account": chosen_account,
+                  "claudeAccount": chosen_account if agent == "claude" else None,
                   "orchestration": orchestration_enabled,
                   "contextPath": context_path, "contextPackage": package_path,
                   "contextSha256": digest, "gitProvenance": provenance,
@@ -37751,13 +39637,15 @@ class ApplicationHandler:
         if orchestration_enabled and IS_PREVIEW:
             return self.json_error(409, "orchestrated launches are unavailable in preview")
         model, effort = child_model_effort(data, meta, agent, mode)
+        chosen_account = harness_accounts.account_from_data(data, agent)
         token = secrets.token_hex(12)
         try:
             _package, context_path, package_path, digest, provenance = \
                 _capture_fork_context(run_id, text.strip(), cwd, agent, token,
                                       follow_up=not question,
                                       model=model, effort=effort,
-                                      claude_account=data.get("claudeAccount"),
+                                      claude_account=chosen_account if agent == "claude" else None,
+                                      account=chosen_account,
                                       orchestration=orchestration_enabled)
         except (OSError, ValueError) as exc:
             return self.json_error(409, str(exc), False)
@@ -37765,7 +39653,8 @@ class ApplicationHandler:
                   "targetProject": cwd, "agent": agent, "text": text.strip(),
                   "mode": mode,
                   "model": model, "effort": effort,
-                  "claudeAccount": data.get("claudeAccount"),
+                  "account": chosen_account,
+                  "claudeAccount": chosen_account if agent == "claude" else None,
                   "orchestration": orchestration_enabled,
                   **child_launch_flags(meta, agent, model, mode),
                   "contextPath": context_path, "contextPackage": package_path,
@@ -37855,14 +39744,26 @@ class ApplicationHandler:
         if data.get("list") is True:
             return self.send_body(json.dumps({
                 "ok": True, "runs": runs_opened_by(run_id)}).encode(), "application/json")
+        ship_when_done = data.get("shipWhenDone", False)
+        if ship_when_done is True and (isinstance(self, operations.ApplicationRequest)
+                                       or not _origin_may_mutate(getattr(self, "headers", None) or {})):
+            return self.json_error(403, "Turn Ship when done on from Orc or orc-start-run.")
         project = data.get("project")
         if project is not None and (not isinstance(project, str) or not project.strip()
                                     or len(project) > 400):
             return self.json_error(400, "name the project the runs are for")
-        result, error = open_child_runs(run_id, data.get("items"), data.get("kind", "plan"),
-                                        project and project.strip(), data.get("plan"),
-                                        data.get("build"))
+        result, error = open_child_runs(
+            run_id, data.get("items"), data.get("kind", "plan"),
+            project and project.strip(), data.get("plan"), data.get("build"),
+            persistent_minutes=data.get("persistentMinutes"),
+            ship_when_done=ship_when_done,
+            images=data.get("images"),
+            allow_duplicate=data.get("allowDuplicate", False),
+        )
         if error:
+            if isinstance(result, dict):
+                return self._respond(error[0], json.dumps({"error": error[1], **result}).encode(),
+                                     "application/json")
             return self.json_error(*error)
         return self.send_body(json.dumps(result).encode(), "application/json")
 
@@ -38087,7 +39988,8 @@ class ApplicationHandler:
         if existing:
             return self.send_body(json.dumps({"ok": True, "runId": existing["id"], "state": "started",
                                               "alreadyStarted": True}).encode(), "application/json")
-        launch = {name: data[name] for name in ("agent", "claudeAccount") if name in data and data[name]}
+        launch = {name: data[name] for name in ("agent", "account", "claudeAccount")
+                  if name in data and data[name]}
         if "agent" not in launch:
             launch["agent"] = default_launch_agent(
                 probe=not self._on_lan() if hasattr(self, "headers") else True)
@@ -38483,7 +40385,8 @@ class ApplicationHandler:
                               qa={"brief": qa_brief(pr, checkout, linked), "body": pr.get("body"),
                                   "project": launch.get("repo")})
 
-    def start_run(self, data, cwd=None, extra=None, qa=None, composer=False, meta_fields=None):
+    def start_run(self, data, cwd=None, extra=None, qa=None, composer=False, meta_fields=None,
+                  auto_merge=False):
         """Launch a conversation in the configured project `data["repo"]`.
         Callers inside the server may pass `cwd`, a worktree of that project,
         to run there while the run still files under the project. `qa` makes
@@ -38512,7 +40415,9 @@ class ApplicationHandler:
             prompt = meeting_prep.prompt(meeting, meeting_note)
         if not isinstance(prompt, str) or (not prompt.strip() and not data.get("tickets")):
             return self.json_error(400, "prompt is empty")
-        mode, prompt = typed_review_entry(mode, prompt)
+        if data.get("prReview") not in (None, False):
+            return self.json_error(400, "prReview must be false when given")
+        mode, prompt = typed_review_entry(mode, prompt, pr_review=data.get("prReview") is not False)
         raw_design = data.get("design")
         design = raw_design is True or isinstance(raw_design, dict)
         if design and mode != "orc-plan":
@@ -38585,10 +40490,23 @@ class ApplicationHandler:
         if (any(key in data for key in ('worker', 'orchestrationWorker'))
                 or data.get('route') == 'orchestration-worker'):
             return self.json_error(400, 'worker identity is reserved for delegated launches')
+        has_explicit_orchestration = 'orchestration' in data
         orchestration_enabled = data.get('orchestration', False)
         if type(orchestration_enabled) is not bool:
             return self.json_error(400, 'orchestration must be boolean')
+        explicit_orchestration = orchestration_enabled if has_explicit_orchestration else None
         design_orchestrated = bool(design_config and design_config.get("mixedModels"))
+        persistent_orchestrated = (
+            explicit_orchestration is not False
+            and is_persistent_mission_launch(
+                mode,
+                agent,
+                data.get("effort"),
+                no_project=(data.get("repo") == "" and cwd is None and qa is None),
+                candidates=candidates,
+                preview=IS_PREVIEW,
+            )
+        )
         if design_orchestrated:
             if data.get("repo") == "" and cwd is None and qa is None:
                 return self.json_error(400, "Choose a project to use multiple Design models.")
@@ -38597,26 +40515,36 @@ class ApplicationHandler:
             if orchestration_refusal(agent):
                 return self.json_error(400, orchestration_refusal(agent))
             orchestration_enabled = True
+        elif persistent_orchestrated:
+            orchestration_enabled = True
         if orchestration_enabled and orchestration_refusal(agent):
             return self.json_error(400, orchestration_refusal(agent))
         if orchestration_enabled and IS_PREVIEW:
             return self.json_error(409, 'orchestrated launches are unavailable in preview')
         if orchestration_enabled and not design_orchestrated and mode not in ('orc', 'orc-review'):
             return self.json_error(400, 'orchestration requires a change or review run')
-        auto_merge = data.get('autoMerge', False)
-        if type(auto_merge) is not bool:
+        requested_auto_merge = data.get('autoMerge', False)
+        if type(requested_auto_merge) is not bool:
             return self.json_error(400, 'autoMerge must be boolean')
-        refusal = auto_merge and auto_merge_refusal(self, mode, candidates, meeting)
+        refusal = requested_auto_merge and auto_merge_refusal(self, mode, candidates, meeting)
         if refusal:
             return self.json_error(*refusal)
+        auto_merge = bool(auto_merge or requested_auto_merge)
+        # The composer's Start now: in Queue mode the run works beside the
+        # queue at once instead of waiting its turn.
+        start_now = data.get("now", False)
+        if type(start_now) is not bool:
+            return self.json_error(400, 'now must be boolean')
         parent = LAUNCH_PARENT.get()
         if orchestration_enabled and not design_orchestrated:
             inherited_preset = orchestration_preset(run_meta(parent)) if parent else None
-            try:
-                launch_preset = validate_orchestration_lead(agent, data, inherited_preset)
-            except ValueError as exc:
-                return self.json_error(400, str(exc))
+            if not persistent_orchestrated or data.get("orchestrationPreset") is not None:
+                try:
+                    launch_preset = validate_orchestration_lead(agent, data, inherited_preset)
+                except ValueError as exc:
+                    return self.json_error(400, str(exc))
             if (orchestration_enabled and mode != "orc-review"
+                    and not persistent_orchestrated
                     and not orchestrate_rules.has_task_routes(
                         orchestration_rules({"orchestrationPreset": launch_preset}))):
                 orchestration_enabled = False
@@ -38769,9 +40697,13 @@ class ApplicationHandler:
                 409, agent + " not found on PATH")
         if time_limit:
             # After the repeat check, whose digest a changing deadline would break.
-            limit_line, limit_record = persistent_time_limit_note(time_limit)
-            prompt = "%s\n\n%s" % (prompt.rstrip(), limit_line)
-            meta_fields = {**(meta_fields or {}), "launchTimeLimit": limit_record}
+            if (isinstance(collision_choice, dict) and collision_choice.get("kind") == "start-after"
+                    and collision_choice.get("waiting")):
+                meta_fields = {**(meta_fields or {}), "launchTimeLimit": {"hours": time_limit}}
+            else:
+                limit_line, limit_record = persistent_time_limit_note(time_limit)
+                prompt = "%s\n\n%s" % (prompt.rstrip(), limit_line)
+                meta_fields = {**(meta_fields or {}), "launchTimeLimit": limit_record}
         permission_args = NEW_CONV_PERMISSION_MODES[agent][permission] + model_effort_args + fast_args
         evals = None
         if candidates:
@@ -38821,7 +40753,7 @@ class ApplicationHandler:
             # Before the parent's first turn, so it starts with its children.
             if evals and info.get("runId"):
                 launch_evals_children(info["runId"], project, evals["prompt"],
-                                      data.get("claudeAccount"))
+                                      data.get("claudeAccount"), data.get("account"))
             # The app first: it is what the person needs soonest.
             if qa and info.get("runId"):
                 begin_qa_review(info["runId"], cwd)
@@ -38872,6 +40804,8 @@ class ApplicationHandler:
                     result = dict(result, **consume_tickets(live_tickets))
                 if "reserved" not in outcome:
                     note_follow_up_run(follow_up, result.get("runId"))
+                if start_now:
+                    start_beside_queue([result.get("runId")])
                 _record_launch(launch_id, state="started", **result)
             outcome["result"], outcome["err"] = result, err
             reserved.set()
@@ -39017,6 +40951,10 @@ class ApplicationHandler:
         raw_scope = data.get("scope")
         if raw_scope is not None and raw_scope not in power_mode.QUEUE_SCOPES:
             return self.json_error(400, "expected {scope: %s}" % "|".join(power_mode.QUEUE_SCOPES))
+        has_runs_at_once = "runsAtOnce" in data and data.get("runsAtOnce") is not None
+        parsed_runs_at_once = power_mode.parse_runs_at_once(data.get("runsAtOnce")) if has_runs_at_once else None
+        if has_runs_at_once and parsed_runs_at_once is None:
+            return self.json_error(400, "expected {runsAtOnce: 1..%d}" % power_mode.MAX_RUNS_AT_ONCE)
         scope = raw_scope or "all"
         try:
             with power_mode.focus_lock(CONFIG_DIR):
@@ -39033,6 +40971,11 @@ class ApplicationHandler:
                         ui.pop("powerMode", None)
                     else:
                         ui["powerMode"] = data["mode"]
+                    if parsed_runs_at_once is not None:
+                        if parsed_runs_at_once == power_mode.DEFAULT_RUNS_AT_ONCE:
+                            ui.pop("queueRunsAtOnce", None)
+                        else:
+                            ui["queueRunsAtOnce"] = parsed_runs_at_once
                     config["ui"] = ui
                     config_mtime, write_error = _write_config_atomic(config)
                     if write_error:
@@ -39048,7 +40991,7 @@ class ApplicationHandler:
         except OSError:
             return self.json_error(500, "could not lock config.json")
         invalidate_runs_body()
-        payload = {"mode": data["mode"], "configMtime": config_mtime}
+        payload = {"mode": data["mode"], "runsAtOnce": power_mode.runs_at_once(config), "configMtime": config_mtime}
         if data["mode"] == "low":
             payload["scope"] = scope
         return self.send_body(json.dumps(payload).encode(), "application/json")
@@ -39287,7 +41230,7 @@ class ApplicationHandler:
             return self.json_error(400, "expected a JSON object")
         try:
             if action == "add":
-                started = AGENT_ACCOUNTS.add_claude(data.get("name"))
+                started = AGENT_ACCOUNTS.add_account(data.get("provider") or "claude", data.get("name"))
             elif action in ("disconnect", "remove", "restore", "forget"):
                 getattr(AGENT_ACCOUNTS, action)(data.get("provider"), data.get("account"))
                 started = None
@@ -39333,6 +41276,13 @@ class ApplicationHandler:
                         409, "config.json has a syntax error on disk — refusing to overwrite; fix it by hand and retry")
                 keep_asset_secrets(current, data["config"])
                 to_write = data["config"]
+                if "webhooks" in current and to_write.get("webhooks") == webhooks.public(current)["webhooks"]:
+                    to_write["webhooks"] = current["webhooks"]
+                elif "webhooks" in to_write:
+                    try:
+                        to_write["webhooks"] = webhooks.resolve(to_write["webhooks"], current)
+                    except ValueError as error:
+                        return self.json_error(400, str(error))
                 if sidebar_settled.store_exists(CONFIG_DIR) and isinstance(to_write.get("ui"), dict):
                     to_write = _strip_legacy_settled_from_config(to_write)
                 config_mtime, write_error = _write_config_atomic(to_write)
@@ -39591,6 +41541,43 @@ KEEP_ALIVE_TIMEOUT = 100
 class Handler(ApplicationHandler, BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     disable_nagle_algorithm = True
+
+    def do_GET(self):
+        if self.path.split("?", 1)[0] == "/api/mcp/operations":
+            return self.mcp_operations()
+        return super().do_GET()
+
+    def do_POST(self):
+        if self.path.split("?", 1)[0] == "/api/mcp/operations":
+            return self.mcp_operations()
+        return super().do_POST()
+
+    def mcp_operations(self):
+        try:
+            peer_local = ipaddress.ip_address(self.client_address[0]).is_loopback
+            listener_local = ipaddress.ip_address(self.server.server_address[0]).is_loopback
+        except (ValueError, AttributeError, IndexError):
+            peer_local = listener_local = False
+        origin = self.headers.get("Origin")
+        port = self.server.server_address[1]
+        local_origins = {"http://127.0.0.1:%s" % port, "http://localhost:%s" % port,
+                         "http://[::1]:%s" % port}
+        if (not peer_local or not listener_local or self._on_lan()
+                or origin is not None and origin not in local_origins
+                or self.headers.get("Sec-Fetch-Site") == "cross-site"
+                or not bridge_credential.authorized(self.headers, Path(CONFIG_DIR) / "mcp/bridge-token")):
+            return self.json_error(403, "MCP bridge credential and loopback transport required", False)
+        if not APP_PLUGINS.bridge_enabled():
+            return self.json_error(404, "Operation bridge is not enabled.", False)
+        service = operations.OperationService(globals())
+        if self.command == "GET":
+            return self.send_body(json.dumps({"operations": service.catalog()}).encode(), "application/json")
+        payload = self.read_json_object(15 * 1024 * 1024)
+        if (payload is None or set(payload) != {"operation", "arguments", "scopes"}
+                or not isinstance(payload["scopes"], list)):
+            return self.json_error(400, "expected operation, arguments and scopes", False)
+        result = service.call(payload["operation"], payload["arguments"], payload["scopes"])
+        return self.send_body(json.dumps(result.envelope()).encode(), "application/json")
 
     def handle_one_request(self):
         # Release an idle keep-alive thread without timing out an active transfer.

@@ -1,0 +1,6 @@
+.mcp-reach:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.mcp-owner-value { font-size: 15px; letter-spacing: 0; overflow-wrap: anywhere; user-select: all; }
+.mcp-settings [data-mcp-action]:empty { display: none; }
+.mcp-settings .tailscale-url a { color: var(--accent); text-decoration: none; }
+.mcp-settings .tailscale-url a:hover { text-decoration: underline; }
+.tailscale-channel p.mcp-switch-hint { margin: -4px 0 0 44px; }

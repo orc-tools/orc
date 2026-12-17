@@ -3,9 +3,9 @@
 // offer the same actions and never drift apart.
 
 import { refresh } from './panel-navigation.js';
-import { announce, isReadOnlyRun, runs, toast } from './core.js';
+import { announce, isReadOnlyRun, queueRunsAtOnce, runs, toast } from './core.js';
 import { openRunRename } from './run-rename.js';
-import { isOrchestrationWorker, runPauseActions } from './run-presentation.js';
+import { isOrchestrationWorker, runPauseActions, stalledRun } from './run-presentation.js';
 import { changeRunPause, deleteRun } from './dialogs.js';
 import {
   clearPriorityRoot, clearRunWarning, isSettledByHand, movePriorityRoot, priorityPosition, renderList, setRunWarning, toggleSettle,
@@ -71,6 +71,23 @@ async function detachFromParent(id) {
   renderList();
 }
 
+async function unstickRun(id) {
+  clearRunWarning(id, { kind: 'action', render: true });
+  const data = await postJson(`/runs/${encodeURIComponent(id)}/chat-unstick`, { mode: 'auto' });
+  if (data.error) {
+    setRunWarning(id, `Could not continue: ${data.error}`);
+    toast('Could not continue', { tone: 'error', description: data.error });
+    return;
+  }
+  clearRunWarning(id);
+  const title = runTitle(id);
+  const verb = data.mode === 'fresh_session' ? 'Started a fresh session for' : 'Continued';
+  announce(`${verb} ${title}`);
+  toast(data.mode === 'fresh_session' ? 'Fresh session started' : 'Run continued', { tone: 'success', description: title });
+  try { await refresh({ force: true }); } catch {}
+  renderList();
+}
+
 // The run's actions in menu order, with `{ separator: true }` between groups.
 // `paletteLabel` is the name a row needs out of the menu's context, where
 // "Rename…" alone would not say what it renames.
@@ -78,7 +95,14 @@ export function runActionItems(id) {
   const meta = runs.find(run => run.id === id)?.meta || {};
   const readOnly = isReadOnlyRun(meta);
   const settled = isSettledByHand(id);
+  const stalled = stalledRun(meta);
   const items = [
+    ...(stalled && !readOnly ? [{
+      key: 'unstick',
+      label: stalled.action === 'fresh_session' ? 'Unstick session' : 'Continue run',
+      paletteLabel: stalled.action === 'fresh_session' ? 'Unstick stalled session' : 'Continue stalled run',
+      sub: stalled.dirty ? `${stalled.dirtyFiles} uncommitted edit${stalled.dirtyFiles === 1 ? '' : 's'}` : 'Resume mid-work',
+    }] : []),
     { key: 'rename', label: 'Rename…', paletteLabel: 'Rename run…', disabled: readOnly, sub: readOnly ? 'read-only run' : '' },
     settled
       ? { key: 'unsettle', label: 'Unsettle run', sub: 'Put it back in the list' }
@@ -95,7 +119,7 @@ export function runActionItems(id) {
   if (focus) {
     items.push({ separator: true },
       { key: 'prioritise', label: 'Prioritise', paletteLabel: 'Prioritise run', sub: focus.position === 1 ? 'Already number 1' : focus.position ? `Number ${focus.position} → 1` : 'Move to the front', disabled: focus.position === 1 });
-    if (focus.paused && !meta.runPause) items.push({ key: 'start', label: 'Start', paletteLabel: 'Start run now', sub: focus.scope === 'project' ? 'Run now, beside the project’s active runs' : 'Run now, beside the active run' });
+    if (focus.paused && !meta.runPause) items.push({ key: 'start', label: 'Start', paletteLabel: 'Start run now', sub: focus.scope === 'project' ? 'Run now, beside the project’s active runs' : queueRunsAtOnce > 1 ? 'Run now, beside the active runs' : 'Run now, beside the active run' });
   }
   if (pauseActions.length) items.push({ separator: true }, ...pauseActions);
   const priority = priorityPosition(id);
@@ -126,7 +150,8 @@ export function runActionCopy(id, key) {
 
 // Does every non-copy action. Returns false for a key it does not know.
 export function runAction(id, key) {
-  if (key === 'rename') openRunRename(id);
+  if (key === 'unstick') unstickRun(id);
+  else if (key === 'rename') openRunRename(id);
   else if (key === 'settle' || key === 'unsettle') toggleSettle(id, { unsettle: key === 'unsettle' });
   else if (key === 'detach-parent') detachFromParent(id);
   else if (key === 'delete') deleteRun(id);

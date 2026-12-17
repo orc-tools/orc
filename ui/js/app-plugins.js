@@ -1,4 +1,5 @@
 import { registerRunTab } from './plugin-run-tabs.js';
+import { clearPluginViewGroups, registerViewGroup, syncPluginViewGroups, viewGroupFamily } from './plugin-view-groups.js';
 import { afterFirstPaint } from './core.js';
 import { availableThemes, defaultTheme, chooseFunMode, paintedFunMode, pendingFunMode, previewFunMode, savedFunMode, setThemeLoader } from './fun-modes.js';
 import { clearThemeComponents, registerThemeComponents, unregisterThemeComponents } from './theme-components.js';
@@ -16,6 +17,7 @@ const pairedSettings = new Set();
 const settingsSlots = new Map();
 const wideSettings = new Set();
 const views = new Map();
+const assetsExplorers = new Map();
 const notesProviders = new Map();
 const planToolRenderers = new Set();
 const planToolListeners = new Set();
@@ -107,6 +109,7 @@ const matchesView = (view, hash) => view.hash === hash || Boolean(view.subroutes
 
 export function hidePluginViews(hash) {
   for (const view of views.values()) if (!matchesView(view, hash)) view.hide();
+  syncPluginViewGroups(hash);
 }
 
 export function showPluginView(hash) {
@@ -117,7 +120,19 @@ export function showPluginView(hash) {
 }
 
 export function pluginViewFamily(hash) {
-  return [...views.values()].find(item => matchesView(item, hash))?.hash;
+  return viewGroupFamily(hash) || [...views.values()].find(item => matchesView(item, hash))?.hash;
+}
+
+export function runAssetsExplorer(run) {
+  if (!run) return null;
+  for (const entry of assetsExplorers.values()) {
+    try {
+      if (!entry.when || entry.when(run)) return entry;
+    } catch (error) {
+      console.warn('Could not check assets explorer', entry.pluginId, error);
+    }
+  }
+  return null;
 }
 
 // A view being left may hold the move (unsaved edits) through `leave`, and
@@ -236,6 +251,29 @@ function pluginContext(plugin, running) {
       if (wide) wideSettings.add(plugin.id);
     },
     view: value => { if (!controller.signal.aborted) views.set(plugin.id, value); },
+    viewGroup: spec => registerViewGroup(plugin.id, spec, controller.signal),
+    assetsExplorer: spec => {
+      if (controller.signal.aborted) return;
+      if (!spec) {
+        assetsExplorers.delete(plugin.id);
+        return;
+      }
+      if (typeof spec !== 'object') throw new Error('Invalid assets explorer');
+      const rawHash = typeof spec.hash === 'string' ? spec.hash.trim().replace(/^#/, '') : '';
+      const action = typeof spec.action === 'function' ? spec.action : null;
+      if ((!rawHash && !action) || (spec.when != null && typeof spec.when !== 'function')) {
+        throw new Error('Invalid assets explorer');
+      }
+      assetsExplorers.set(plugin.id, {
+        pluginId: plugin.id,
+        label: typeof spec.label === 'string' && spec.label.trim() ? spec.label.trim() : 'Assets Explorer',
+        title: typeof spec.title === 'string' && spec.title.trim() ? spec.title.trim() : '',
+        itemsLabel: typeof spec.itemsLabel === 'string' && spec.itemsLabel.trim() ? spec.itemsLabel.trim() : 'checkout targets',
+        hash: rawHash || null,
+        action,
+        when: spec.when || null,
+      });
+    },
     notes: factory => {
       if (controller.signal.aborted) return;
       notesProviders.set(plugin.id, factory);
@@ -262,6 +300,7 @@ async function stopPlugin(id, running) {
   pairedSettings.delete(id);
   wideSettings.delete(id);
   views.delete(id);
+  assetsExplorers.delete(id);
   if (notesProviders.delete(id)) syncNotesMount();
 }
 
@@ -483,7 +522,7 @@ export const notePluginChange = () => { pluginChanges++; lastPluginsEtag = null;
 
 export function refreshAppPlugins({ force = false } = {}) {
   if (!force && refreshing?.changes === pluginChanges) return refreshing.promise;
-  const entry = { changes: pluginChanges };
+  const entry = { changes: pluginChanges, harnesses: window.ORC_BUILTIN_HARNESSES };
   entry.promise = (async () => {
     lastPollAt = Date.now();
     const headers = (!force && lastPluginsEtag) ? { 'If-None-Match': lastPluginsEtag } : undefined;
@@ -497,7 +536,10 @@ export function refreshAppPlugins({ force = false } = {}) {
     if (etag) lastPluginsEtag = etag;
     pluginsPushedByServer = response.headers?.get?.('X-Orc-Live-Events') === '1';
     const { builtinHarnesses = [], claudeSignedIn: claudeReady, codexSignedIn: codexReady, ...state } = await response.json();
-    for (const harness of builtinHarnesses) setBuiltinSignedIn(harness.id, harness.signedIn);
+    // An account action or newer poll may have replaced the sign-in state mid-request.
+    if (refreshing === entry && entry.harnesses === window.ORC_BUILTIN_HARNESSES) {
+      for (const harness of builtinHarnesses) setBuiltinSignedIn(harness.id, harness.signedIn);
+    } else lastPluginsEtag = null;
     if (typeof claudeReady === 'boolean') setClaudeSignedIn(claudeReady);
     if (typeof codexReady === 'boolean') setCodexSignedIn(codexReady);
     if (JSON.stringify(state) !== JSON.stringify(window.ORC_APP_PLUGINS)) await applyAppPlugins(state);
@@ -552,7 +594,8 @@ export async function startAppPlugins({ deferNonThemes } = {}) {
     for (const running of active.values()) { running.controller.abort(); running.dispose?.(); }
     mountedNotes = null;
     clearThemeComponents();
-    for (const registry of [active, commands, statuses, accountCards, settingsCards, pairedSettings, wideSettings, views, notesProviders]) registry.clear();
+    clearPluginViewGroups();
+    for (const registry of [active, commands, statuses, accountCards, settingsCards, pairedSettings, wideSettings, views, assetsExplorers, notesProviders]) registry.clear();
     // A reloading webview can keep drawing this document until the next one paints.
     previewFunMode(theme);
   });

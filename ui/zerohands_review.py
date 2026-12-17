@@ -28,6 +28,7 @@ from typing import Any
 
 import app_plugins
 import integrations
+import linked_pr
 from app_plugins import Registry
 from stat_cache import keep_recent
 
@@ -48,7 +49,7 @@ REVIEWER_RE = re.compile(r"\bwith (Claude|Codex)\b")
 _lock = threading.Lock()
 _runs_cache: tuple[float, tuple[str, str], list[dict[str, Any]] | None] | None = None
 _jobs_cache: dict[int, tuple[float, list[str]]] = {}
-_comment_counts: dict[str, int | None] = {}
+_review_links: dict[str, tuple[int, list[str]]] = {}
 _ORIG_REGISTRY = Registry
 _registry_cache: tuple[tuple[str, str], Registry] | None = None
 
@@ -107,6 +108,15 @@ def _runs(repo: str, workflow: str, now: float) -> list[dict[str, Any]] | None:
     return runs
 
 
+def forget() -> None:
+    """Drop the cached workflow runs, so the next status reads them again:
+    a relay said a pull request changed."""
+    global _runs_cache
+    with _lock:
+        _runs_cache = None
+        _jobs_cache.clear()
+
+
 def _running_reviewers(repo: str, run_id: int, now: float) -> list[str]:
     with _lock:
         hit = _jobs_cache.get(run_id)
@@ -128,36 +138,44 @@ def _running_reviewers(repo: str, run_id: int, now: float) -> list[str]:
     return names
 
 
-def _comment_count(review_id: str) -> int | None:
+def _comment_details(review_id: str) -> tuple[int | None, list[str]]:
     """Inline comments on a posted review, reused while it is in the cache."""
     with _lock:
-        if review_id in _comment_counts:
-            return _comment_counts[review_id]
+        if review_id in _review_links:
+            return _review_links[review_id]
     data = _gh(["api", "graphql", "-f",
-                "query=query($id:ID!){node(id:$id){... on PullRequestReview{comments{totalCount}}}}",
+                "query=query($id:ID!){node(id:$id){... on PullRequestReview{url comments(first:100){totalCount nodes{url}}}}}",
                 "-f", f"id={review_id}"])
     try:
-        count = int(data["data"]["node"]["comments"]["totalCount"])
+        node = data["data"]["node"]
+        comments = node["comments"]
+        count = int(comments["totalCount"])
+        urls = [node.get("url")] + [item.get("url") for item in comments.get("nodes") or []]
+        details = count, [url for url in urls if url]
     except (KeyError, TypeError, ValueError):
-        return None
+        return None, []
     with _lock:
-        keep_recent(_comment_counts, review_id, count, RUN_LIMIT)
-    return count
+        keep_recent(_review_links, review_id, details, RUN_LIMIT)
+    return details
 
 
-def _verdict(reviews: Any, login: str, since: str) -> dict[str, Any]:
-    """What the reviewer's newest review posted since `since` says."""
+def _newest_review(reviews: Any, login: str, since: str) -> dict[str, Any] | None:
+    """The reviewer's newest review posted since `since`, or None."""
     mine = [review for review in (reviews if isinstance(reviews, list) else [])
             if isinstance(review, dict) and isinstance(review.get("author"), dict)
             and str(review["author"].get("login") or "").lower().startswith(login.lower())
             and (review.get("submittedAt") or "") >= since]
-    if not mine:
+    return max(mine, key=lambda item: item.get("submittedAt") or "") if mine else None
+
+
+def _verdict(review: dict[str, Any] | None) -> dict[str, Any]:
+    """What the reviewer's review says; no review is a run that posted none."""
+    if review is None:
         return {"state": "done"}
-    review = max(mine, key=lambda item: item.get("submittedAt") or "")
     if (review.get("body") or "").lstrip().startswith(PASS):
         return {"state": "passed"}
-    count = _comment_count(review["id"]) if review.get("id") else None
-    return {"state": "commented", "comments": count}
+    count, urls = _comment_details(review["id"]) if review.get("id") else (None, [])
+    return {"state": "commented", "comments": count, "reviewer": review["author"]["login"], "feedbackUrls": urls}
 
 
 def status(owner_repo: str, number: int | str, reviews: Any = None,
@@ -188,12 +206,18 @@ def status(owner_repo: str, number: int | str, reviews: Any = None,
     if state in QUEUED:
         return {**out, "state": "queued"}
     if state != "completed":
+        # The run posts its one review in its last job and finishes some
+        # seconds later. The review's own webhook is the nudge Orc hears, so
+        # a posted review is the verdict now, not when the run ends.
+        posted = _newest_review(reviews, config["login"], started)
+        if posted is not None:
+            return {**out, "finishedAt": posted.get("submittedAt") or None, **_verdict(posted)}
         return {**out, "state": "reviewing", "running": _running_reviewers(repo, run_id, now)}
     # A finished run's last update is when it finished.
     out["finishedAt"] = str(run.get("updatedAt") or "") or None
     if (run.get("conclusion") or "").lower() not in DONE:
         return {**out, "state": "failed"}
-    return {**out, **_verdict(reviews, config["login"], started)}
+    return {**out, **_verdict(_newest_review(reviews, config["login"], started))}
 
 
 def request_comment(config: dict[str, str] | None = None) -> str:
@@ -275,12 +299,15 @@ def request_review(pr_url: str, config: dict[str, str] | None = None) -> str | N
     comment = request_comment(config)
     if not comment:
         return "No reviewer that takes a review request is enabled."
-    if not pr_url.startswith("https://"):
+    if not linked_pr.PASTED_PULL_URL_RE.fullmatch(pr_url or ""):
         return "This run has no pull request."
     env = dict(os.environ, GH_PROMPT_DISABLED="1", GIT_TERMINAL_PROMPT="0")
     integrations.note("actions")
     try:
-        result = subprocess.run(["gh", "pr", "comment", pr_url, "--body", comment], env=env,
+        # REST, not `gh pr comment`: that is GraphQL, whose hour the Pull
+        # requests screen spends, and this runs right after a push.
+        result = subprocess.run(["gh", "api", "--method", "POST", linked_pr.comments_endpoint(pr_url),
+                                 "-f", "body=" + comment], env=env,
                                 capture_output=True, text=True, timeout=POST_TIMEOUT, check=False)
     except FileNotFoundError:
         return "The GitHub CLI (gh) is not installed."

@@ -200,6 +200,47 @@ export function mediaKind(path) {
   return MEDIA_FILES.find(([, pattern]) => pattern.test(path))?.[0] || null;
 }
 
+// Media images published by a turn's completed `orc-publish-question` call,
+// in the order the helper reported them, so Chat can display them inline even
+// if the assistant reply omitted markdown image embeds.
+export function publishedMediaImages(body) {
+  if (!Array.isArray(body) || !body.length) return [];
+  const seen = new Set();
+  const images = [];
+  const collect = parsed => {
+    if (!Array.isArray(parsed?.media)) return;
+    for (const entry of parsed.media) {
+      if (typeof entry !== 'string') continue;
+      const clean = entry.trim().replace(/^\.\//, '');
+      if (!clean.startsWith('media/') || mediaKind(clean) !== 'image' || seen.has(clean)) continue;
+      seen.add(clean);
+      images.push(clean);
+    }
+  };
+  for (const item of body) {
+    if (item?.kind !== 'tool' || item.status !== 'done' || typeof item.output !== 'string') continue;
+    if (!String(item.detail || item.title || '').includes('orc-publish-question')) continue;
+    if (!item.output.includes('"media"')) continue;
+    let parsedAny = false;
+    for (const rawLine of item.output.split('\n')) {
+      const line = rawLine.trim();
+      if (!line.startsWith('{')) continue;
+      try {
+        collect(JSON.parse(line));
+        parsedAny = true;
+      } catch {}
+    }
+    if (!parsedAny) {
+      const start = item.output.indexOf('{');
+      const end = item.output.lastIndexOf('}');
+      if (start !== -1 && end > start) {
+        try { collect(JSON.parse(item.output.slice(start, end + 1))); } catch {}
+      }
+    }
+  }
+  return images;
+}
+
 // A media path Chat, PR bodies, or rendered documents can open in Assets:
 // local `file://` URLs unwrap to their path, while web/unsafe URLs, shell
 // command snippets, traversal (`..` / `.git`), and bare filenames (unless
@@ -666,6 +707,7 @@ export function groupRows(items, { live = false, afterNotice = null, switchedAft
 //   queueStranded  the run's status no longer lets the queue go
 //   queueError     why the last attempt to send the queue failed
 //   turnFailure    {turn, error} when the latest turn failed, offered for Retry
+//   stalled        stalledRun payload when a build or Persistent run stalled
 //   permissionFallback {requested, effective, reason} when Claude settings
 //                  stepped the launch's permission mode down
 //   answer         a published answer.md, the reply to show when the
@@ -676,20 +718,47 @@ export function groupRows(items, { live = false, afterNotice = null, switchedAft
 //   detailed       false keeps a live turn to what the agent said and the
 //                  step it is on now
 //   now            clock ms used to tell whether a quota reset time has passed
-//   prUpdates      what happened on the run's pull request, each placed
-//                  before the first prompt sent after it
+//   prCards        where each of the run's pull requests stands
+//                  (pr-status.js), one card each after the conversation
 //   settingChanges Orc settings this run changed (ui/chat_settings.py),
 //                  placed the same way, each with its Undo
 //   autoMergeChanges  each time Auto merge was turned on or off, placed where
 //                  it happened, inside a turn too
+//   buildProgress  watched builds no PR card holds, one card each after it
 //   deploy         the run's Deploy after merge (ui/deploys.py), shown after
 //                  the conversation while it runs and once it has ended
+const HEX_SHA_RE = /^[0-9a-f]{4,64}$/i;
+const DEPLOY_PROVIDER_RES = [
+  ['cloudflare', /(?:^|[\s&·])cloudflare(?=$|[\s&·])/i],
+  ['vercel', /(?:^|[\s&·])vercel(?=$|[\s&·])/i],
+];
+
+function sameCommit(a, b) {
+  const left = typeof a === 'string' ? a.trim().toLowerCase() : '';
+  const right = typeof b === 'string' ? b.trim().toLowerCase() : '';
+  if (!HEX_SHA_RE.test(left) || !HEX_SHA_RE.test(right)) return false;
+  return left === right || left.startsWith(right) || right.startsWith(left);
+}
+
+function deployCoversBuild(deploy, build) {
+  if (!deploy?.state || !build || build.pr) return false;
+  const provider = typeof build.provider === 'string' ? build.provider.trim().toLowerCase() : '';
+  const match = DEPLOY_PROVIDER_RES.find(([name]) => name === provider);
+  if (!match || typeof deploy.command !== 'string' || !match[1].test(deploy.command)) return false;
+  if (build.branch && deploy.branch && build.branch !== deploy.branch) return false;
+  if (deploy.commit && build.sha) return sameCommit(deploy.commit, build.sha);
+  if (deploy.state === 'queued' && !deploy.commit && deploy.branch && build.branch) {
+    return deploy.branch === build.branch;
+  }
+  return false;
+}
+
 export function chatRows(items, {
   working = false, expanded = new Set(), startPrompt = null, launch = null,
   queued = [], outbox = [], supported = true, transcriptState = 'ready',
   agentName = 'The agent', hasDiff = false, diffFiles = null, folderClips = [], waitingOnYou = false,
-  queueStranded = false, queueError = null, answer = null, turnFailure = null,
-  permissionFallback = null, detailed = true, now = Date.now(), prUpdates = [], settingChanges = [], pluginIntro = {},
+  queueStranded = false, queueError = null, answer = null, turnFailure = null, stalled = null,
+  permissionFallback = null, detailed = true, now = Date.now(), prCards = [], settingChanges = [], pluginIntro = {},
   autoMergeChanges = [], mergeConfirmation = null, background = null,
   deploy = null, buildProgress = [], pauses = [], cache = null,
 } = {}) {
@@ -716,7 +785,6 @@ export function chatRows(items, {
   }
   const updates = [
     ...(mergeConfirmation ? [{ kind: 'merge-confirmation', item: mergeConfirmation }] : []),
-    ...prUpdates.map(item => ({ kind: 'pr-update', item })),
     ...settingChanges.map(item => ({ kind: 'setting-change', item })),
     ...autoMergeChanges.map(change => ({ kind: 'auto-merge', item: { ...change, kind: 'auto-merge' } })),
   ].sort((a, b) => Date.parse(a.item.at) - Date.parse(b.item.at));
@@ -815,6 +883,7 @@ export function chatRows(items, {
     // paused it, in place of a line of its own.
     const stop = pausedBy ? body.find(item => item.kind === 'interrupt') : null;
     const terminal = pausedBy ? null : [...body].reverse().find(item => item.kind === 'assistant') || null;
+    const publishedMedia = terminal ? publishedMediaImages(body) : [];
     const foldable = body.filter(item => item !== stop && !staysVisible(item, terminal));
     const shown = foldable.length && stop ? body.filter(item => item !== stop) : body;
     // The fold line always shows when the final reply landed, so that reply
@@ -848,6 +917,7 @@ export function chatRows(items, {
       if (row.kind === 'assistant' && row.item === terminal) {
         row.terminal = true;
         if (foldAt) row.timeOnFold = true;
+        if (publishedMedia.length) row.publishedMedia = publishedMedia;
       }
       rows.push(row);
     }
@@ -875,7 +945,10 @@ export function chatRows(items, {
     });
   });
   pushUpdatesBefore(null);
-  for (const build of buildProgress) rows.push({ kind: 'build-progress', id: 'build-' + build.id, build });
+  for (const status of prCards) rows.push({ kind: 'pr-card', id: `pr-card:${status.key}`, status });
+  for (const build of buildProgress) {
+    if (!deployCoversBuild(deploy, build)) rows.push({ kind: 'build-progress', id: 'build-' + build.id, build });
+  }
   if (deploy?.state) rows.push({ kind: 'deploy', id: 'deploy', deploy });
   // With nothing readable, say why rather than show a start that never ends.
   // A fresh session records its id before its first transcript write, so a
@@ -903,7 +976,9 @@ export function chatRows(items, {
   }
   if (turnFailure && !working) {
     rows.push({ kind: 'turn-failed', id: `turn-failed:${turnFailure.turn}`, turn: turnFailure.turn,
-                text: `${agentName} couldn't finish: ${turnFailure.error}` });
+                text: `${agentName} couldn't finish: ${turnFailure.error}`, stalled: stalled || null });
+  } else if (stalled && !working) {
+    rows.push({ kind: 'run-stalled', id: `run-stalled:${stalled.turn ?? 'idle'}:${stalled.kind}`, stalled });
   }
   // Active runs waiting on background tasks quietly name what Claude waits on;
   // leftover tasks after a gate, question, or finished reply also carry

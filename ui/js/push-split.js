@@ -23,10 +23,17 @@ export function setPushPick(runId, choice) {
   else picks.delete(runId);
 }
 
+// One ticked choice in a split button's menu, with its name and a line on
+// what it does: a Chat action that carries the choice in `dataKey`. Push to
+// PR's menu and Address feedback's (chat-pr-card.js) both draw them.
+export function choiceItemHtml({ action, dataKey, value, label, line, checked }) {
+  return `<button type="button" slot="menu" role="menuitemradio" aria-checked="${!!checked}" class="push-choice" data-chat-action="${esc(action)}" data-${esc(dataKey)}="${esc(value)}">${TICK}<span class="push-choice-text"><span class="push-choice-name">${esc(label)}</span><span class="push-choice-line">${esc(line)}</span></span></button>`;
+}
+
 // The menu's items, each a Chat action: `push-pick` with the choice it names,
 // then `push-settings`.
 export function pushMenuItemsHtml(choice = globalThis.ORC_PR_PUSH_ACTION) {
-  return `${prPushChoices(choice).map(item => `<button type="button" slot="menu" role="menuitemradio" aria-checked="${item.isDefault}" class="push-choice" data-chat-action="push-pick" data-push-choice="${item.value}">${TICK}<span class="push-choice-text"><span class="push-choice-name">${esc(item.label)}</span><span class="push-choice-line">${esc(item.line)}</span></span></button>`).join('')}<button type="button" slot="menu" role="menuitem" class="push-choice push-choice-settings" data-chat-action="push-settings">Change the default…</button>`;
+  return `${prPushChoices(choice).map(item => choiceItemHtml({ action: 'push-pick', dataKey: 'push-choice', value: item.value, label: item.label, line: item.line, checked: item.isDefault })).join('')}<button type="button" slot="menu" role="menuitem" class="push-choice push-choice-settings" data-chat-action="push-settings">Change the default…</button>`;
 }
 
 // The whole control, its main half labelled `label`, carrying `mainClass`,

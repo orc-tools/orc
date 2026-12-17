@@ -1,6 +1,7 @@
 """The Slack plugin: Orc's own Slack sign-in, set up on its settings screen.
 
-Pull requests reads review channels and adds 👀 with this sign-in, through
+Pull requests reads review channels and adds 👀 (and ✅ once you approve,
+when you ask) with this sign-in, through
 the ``slack_link`` core hands it while the plugin is on. Off, Pull requests
 reads nothing from Slack and these routes are gone.
 
@@ -23,7 +24,7 @@ from . import slack_link
 
 ROUTE = "/api/slack"
 CALLBACK = "/api/integrations/slack/callback"
-ACTIONS = ("save-app", "forget-app", "sign-in", "sign-out", "check")
+ACTIONS = ("save-app", "forget-app", "sign-in", "sign-out", "check", "reactions")
 # Where the sign-in lived while Pull requests owned it; the plugin comes on
 # for a Mac that has one (adoptOnUpgradeIf) and moves it on first use.
 OLD_SIGN_IN = os.path.join("pr-manager", "slack-sign-in.json")
@@ -161,6 +162,15 @@ class Service:
         preview = self.context.get("is_preview", lambda: False)() or self.context.get("is_demo", lambda: False)()
         if preview:
             return {"error": "Set Slack up from Orc itself, not from a preview."}, 409
+        if action == "reactions":
+            manager = self._manager()
+            if manager is None:
+                return {"error": "Turn on Pull requests in Settings, Plugins: the reactions are for its review posts."}, 409
+            try:
+                manager.save_reactions(data.get("reactions"), self.context["update_config"])
+            except manager.PrManagerError as error:
+                return {"error": error.message}, error.status
+            return self.status(redirect_uri), 200
         if not handler._secret_entry_local():
             return {"error": "Sign in to Slack from Orc on this Mac."}, 403
         link = self.link()

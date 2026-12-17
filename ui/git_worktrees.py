@@ -5,6 +5,8 @@ from pathlib import Path
 import subprocess
 import threading
 
+import worktree_pool
+
 # A repo's list is kept while its git metadata looks unchanged, so a Servers
 # poll across many projects stats files instead of running git per project.
 _CACHE = {}
@@ -33,7 +35,7 @@ def checkouts(repo):
     for record in output.split('\0\0'):
         fields = record.split('\0')
         path = next((field[9:] for field in fields if field.startswith('worktree ')), None)
-        if path:
+        if path and not worktree_pool.is_pool_path(path, Path(repo)):
             branch = next((field[7:] for field in fields if field.startswith('branch ')), '')
             rows.append({'path': path, 'branch': branch.removeprefix('refs/heads/') or 'Detached HEAD'})
     return rows
@@ -63,6 +65,8 @@ def fingerprint(repo):
     except FileNotFoundError:
         names = []
     for name in names:
+        if worktree_pool.is_pool_admin_name(name):
+            continue
         base = os.path.join(git, 'worktrees', name)
         parts.append((name, _stamp(os.path.join(base, 'HEAD')),
                       _stamp(os.path.join(base, 'gitdir'))))

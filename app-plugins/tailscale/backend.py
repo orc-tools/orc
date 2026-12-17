@@ -48,9 +48,17 @@ class Service:
     def __init__(self, context):
         self.context = context
         config_dir = Path(context['config_dir']())
+        mcp_provider = context.get('mcp_provider')
+        self.mcp_provider = mcp_provider if callable(mcp_provider) else (lambda: None)
         self.shares = share_server.Store(config_dir / 'shares')
         self.manager = access.Manager(config_dir, access.Backends(
-            context['make_server'], lambda address: share_server.make_server(self.shares, address)))
+            context['make_server'],
+            config_dir,
+            context.get('orc_port', 4173),
+            lambda: (self.mcp_provider() or {}).get('command'),
+            make_share=lambda address: share_server.make_server(self.shares, address),
+            bot_provider=self.mcp_provider,
+        ))
         self.forwards = localhost_forward.ForwardManager(
             config_dir,
             blocked_ports=context.get('blocked_forward_ports') or (lambda: set()),
@@ -122,6 +130,8 @@ class Service:
                 if Path(self.context['pairing_code_path']()).exists():
                     return self.respond(handler, {'customCodeSet': True})
                 return self.respond(handler, self.context['new_pairing_code']())
+            if action == 'mcp-owner-code':
+                return self.respond(handler, {'code': self.manager.owner_code()})
             if action == 'share':
                 return self.respond(handler, self.share(self.body_run(handler)))
             if action == 'share-stop':
@@ -137,6 +147,7 @@ class Service:
             elif action == 'forwards-stop':
                 self.forwards.stop_all()
             elif action in ('phone-enable', 'phone-disable',
+                            'mcp-enable', 'mcp-disable',
                             'share-enable', 'share-disable'):
                 channel, operation = action.split('-')
                 if action == 'phone-disable':
@@ -195,10 +206,27 @@ class Service:
             handler._respond(303, b'', None, {'Location': dest, 'Cache-Control': 'no-store'})
         return True
 
+    def mcp_enable(self):
+        self.manager.change('mcp', True)
+        return self.status()
+
+    def mcp_disable(self):
+        self.manager.change('mcp', False)
+        return self.status()
+
+    def mcp_owner_code(self):
+        return self.manager.owner_code()
+
     def status(self):
         status = self.manager.status()
         status['customCodeSet'] = Path(self.context['pairing_code_path']()).exists()
         status['forwards'] = self.forwards.status()
+        provider = self.mcp_provider()
+        if isinstance(provider, dict) and provider.get('id'):
+            status['mcp']['provider'] = {
+                'id': provider['id'],
+                'name': provider.get('name') or provider['id'],
+            }
         return status
 
     @staticmethod

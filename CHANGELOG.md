@@ -7,6 +7,34 @@ Each release is a `## v<version>` section, newest first, written and reviewed
 by the publisher before it goes out. A release bundles every change since the
 one before.
 
+## v3.460.0 (2026-12-17)
+
+- Campaigns is a new plugin for running a set of related runs together, with a New split button that can start from Linear, plus notifications and Automations support.
+- Pull request board: archive a PR until something new happens on it, filter by Slack channel, type a tag or channel to add it, tag a review channel's untagged posts with a team, and use Find from my runs to tick the repositories you've worked in. To action now ends with your team's posts, and All shows posts nobody has picked up.
+- The PR card in chat can be minimized, and Address feedback is now a split button with a Fix everything choice. Fixed review threads are resolved after Orc replies to them, and a review's Review tab shows the author's PR description, folded.
+- Chat shows one PR status card in place of the stack of separate PR event cards.
+- Orc now stays in sync with a plugin's pull request relay, so PR updates show up live.
+- Integrations can now send signed webhooks when runs finish, and Automations can run webhook actions with a JSON composer, sample request and test button.
+- Stalled runs are now spotted automatically. Orc tries to recover them once, and you get Unstick and Continue buttons.
+- Every agent now supports multiple accounts, including Codex, with pickers to switch between them.
+- Queue mode has a setting for how many runs go at once, and the composer lets you queue a run or start it right now.
+- Persistent runs accept custom time limits in whole minutes, and the plan page's Builds with row offers the time limit too. Persistent runs can also split a mission into parallel lanes and hand off automatically when a long chat is compacted.
+- Pasting a PR link into the composer now offers Review, with Plan first if you want to keep it as a reference.
+- The MCP server is back as a public plugin, reachable over your local network or Tailscale, and a new Show owner code command in the palette copies its code.
+- The notification bell lets you mark rows read or unread and remove them. GitHub alerts quote the comment, and a review and its comments arrive as one alert. Vaults tell you when a page is ready or a proposal is waiting.
+- Slack settings now have a Reactions section where you choose the picked-up and done reactions, and an approved review offers Add ✅ in Slack.
+- Vaults stay in the order you made them, and you can drag them to reorder.
+- Downloads now save to your Downloads folder and stay in the bell with Show in Finder.
+- Assets Explorer plays local songs, film cues and score previews, and you can download the original preview video on Mac.
+- Chat shows images in an inline gallery with a lightbox, and agent recaps appear as collapsible sections.
+- Merging is faster. Projects can add a .orc-merge.json file for generated files, and merge conflicts in queued runs are fixed ahead of time.
+- New runs set up faster through a pool of ready worktrees.
+- The Git plugin card now keeps a log of each update and the commits it brought in.
+- Follow-up steps link themselves to existing and queued runs.
+- Codex runs now default to Astra 6.3.
+- On Windows, Orc now shows that it's starting, or why it couldn't, instead of an empty window.
+- Smaller fixes: a clicked unread run clears its badge at once, the Queue pill jumps to Run mode settings, hidden windows stay silent, a plan remembers your Start choices, local run folder links open in Finder, pushing to a PR no longer waits on GitHub's rate limits, Gemini and Codex sign-outs are handled more cleanly, and a published review's Chat takes messages again.
+
 ## v3.401.0 (2026-12-14)
 
 - New Silent Night theme: frosted composers, a candlelit fir with twinkling lights, drifting snow beside working chats, and snowy woods in light mode on project home.

@@ -17,6 +17,7 @@ import uuid
 from deployment_trial import run_cases, Unavailable
 from keychain_secrets import _locked, _write_json
 from project_verification import private_guide_path
+import project_settings
 import run_checks
 
 # A stays alive throughout. B is a second copy of A in the control.
@@ -113,6 +114,13 @@ def participants(folder):
 
 def check_id(pid):
     return "deployment" if pid == "primary" else "deployment-" + digest(pid.encode())[:12]
+
+
+def _participant_main_repo(folder, pid, repo):
+    meta = run_checks.read_object(folder)
+    entries = {r["id"]: r for r in meta.get("repositories") or [] if isinstance(r, dict) and "id" in r}
+    row = entries.get(pid, meta)
+    return row.get("mainRepoPath") or (meta.get("mainRepoPath") if repo == meta.get("repoPath") else None)
 
 
 def read_private(path):
@@ -417,7 +425,7 @@ def ensure(folder, **options):
     return True
 
 
-def _ensure(folder, *, force=False, execute=True, participant=None, expected=None):
+def _ensure(folder, *, force=False, execute=True, participant=None, expected=None, ignore_skip=False):
     """Serialize duplicate starts independently of checks.json and the Ship lock."""
     folder = Path(folder)
     for args in participants(folder):
@@ -425,6 +433,12 @@ def _ensure(folder, *, force=False, execute=True, participant=None, expected=Non
         if participant and pid != participant:
             continue
         check = check_id(pid)
+        main_repo = _participant_main_repo(folder, pid, repo)
+        if not ignore_skip and project_settings.is_check_skipped(repo, "deployment", main_repo=main_repo):
+            existing = next((r for r in run_checks.checks(str(folder)) if r["id"] == check), None)
+            if existing:
+                run_checks.remove(str(folder), check)
+            continue
         # Publication may read a running attempt. Never queue behind the runner.
         with (_locked(folder, "." + check + ".lock") if execute else nullcontext()):
             identity, config, driver = inputs(*args)
@@ -460,45 +474,16 @@ def _ensure(folder, *, force=False, execute=True, participant=None, expected=Non
             simulate(folder, args, identity, config, driver, selected, patch, error, execute)
 
 
-def ship_text(folder, body):
-    """Refresh the generated assessment, without including private replay contents."""
-    lines = []
-    for item in run_checks.view(str(folder), untested=True):
-        if item["id"].startswith("database-review-") and item["status"] == "skip":
-            lines.append(f'**Deployment safety** · Database performance · {item["detail"]}')
-        data = item.get("deployment")
-        if not data:
-            continue
-        info = data.get("identity", {})
-        if item["status"] == "skip" and all(r["status"] == "untested" for r in data["rows"]):
-            summary = f'**Deployment safety** · {item["detail"]}.'
-            if info.get("recipe") == "missing":
-                summary += " No simulation configured."
-            if info.get("source") == "Build base proxy":
-                summary += " Deployed version unknown."
-            lines.append(summary)
-            continue
-        versions = " → ".join(str(info.get(k) or "unknown")[:10] for k in ("baseline", "head"))
-        details = ", ".join(f'{CASES[r["key"]][0]} ({r["status"]})' for r in data["rows"]
-                            if r.get("key") in CASES)
-        if info.get("source") == "Build base proxy":
-            details = "Deployed version unknown. Used the build base as a proxy. " + details
-        if item["status"] == "running":
-            details = "Incomplete simulation, treat remaining scenarios as untested"
-        if not details:
-            details = "Check the local report for missing inputs"
-        if data.get("sequence"):
-            headline = "This PR requires two deployments. Move old workers off the column before removal."
-        elif item["status"] == "fail":
-            headline = "Resolve reproduced failures before rollout."
-        elif item["status"] == "pass":
-            headline = "Selected scenarios passed."
-        else:
-            headline = "Coverage is incomplete."
-        lines.append(f'**Deployment safety** · {versions} · {headline} {item["detail"]}. {details.rstrip(". ")}.')
-    text = re.sub(r"(?m)^\*\*Deployment safety\*\* · .*\n?", "", body)
-    if not lines:
-        return text
-    insert = re.search(r"(?m)^#{2,3} (?:QA|Verification|Test plan|Limitations)\b", text)
-    at = insert.start() if insert else len(text)
-    return text[:at].rstrip() + "\n\n" + "\n".join(lines) + "\n\n" + text[at:]
+GENERATED_LINE = re.compile(r"(?m)^\*\*Deployment safety\*\* · .*\n?")
+
+
+def strip_ship_text(body):
+    """Remove Deployment safety lines older Orc wrote into a PR body.
+
+    The assessment lives in the Pull request panel only. A body without such
+    lines comes back unchanged, byte for byte.
+    """
+    text = GENERATED_LINE.sub("", body)
+    if text == body:
+        return body
+    return re.sub(r"\n{3,}", "\n\n", text).rstrip("\n") + "\n"

@@ -593,13 +593,12 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
     } catch {}
   }
 
-  // An answer is read in the Chat, where the reply already holds it, so it
-  // only picks the tab when the panel has one; a flashcard opens the panel,
-  // once it is final.
+  // An answer picks the panel's Answer tab without opening the panel; a
+  // flashcard opens the panel, once it is final.
   function revealAnswer(run, ready) {
     if (ready && resultSeenByRun.get(run.id) !== '1') {
       storeSeen(run, '1');
-      if (answerTabShown(run)) chosenView = 'answer';
+      chosenView = 'answer';
       if (isFinishedCard(run)) setOpen(true);
     } else if (!ready && run.meta.status === 'running') storeSeen(run, null);
   }

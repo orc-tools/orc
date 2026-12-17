@@ -13,7 +13,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 import integrations
-from linked_pr import can_link, github_repo, linked_pr_url, query_open_pr, record_branch_pr
+from linked_pr import can_link, github_repo, linked_pr_url, list_open_prs, query_open_pr, record_branch_pr
 import project_settings
 
 SHA = re.compile(r"[0-9a-fA-F]{7,64}")
@@ -36,13 +36,17 @@ _SIG_CACHE = {}
 _REPO_SIG_MEMO = {}
 _DEPLOY_LISTS = {}
 _DEPLOY_STATUSES = {}
+# Each repository's last listing of open PRs, by owner/name, so the runs of
+# its worktrees share one: {"at", "byBranch", "complete", "pages"}.
+_OPEN_PR_LISTS = {}
 
 
 def forget_github_reads():
-    """Drop every remembered deployment list and status. For tests."""
+    """Drop every remembered deployment list, status and PR listing. For tests."""
     with LOCK:
         _DEPLOY_LISTS.clear()
         _DEPLOY_STATUSES.clear()
+        _OPEN_PR_LISTS.clear()
 
 
 def cache_generation() -> int:
@@ -264,19 +268,70 @@ def full_sha(repo, value):
     return value.lower() if len(value) == 40 else git(repo, "rev-parse", "--verify", value + "^{commit}")
 
 
-def branch_pr(repo, meta, slug):
-    """The open PR a run's branch already has when the run records none."""
+def pr_branch(meta):
+    """The branch whose open PR a run would link, or None when it has a PR
+    already, has merged, or has no branch."""
     branch = meta.get("branch")
     if meta.get("status") in ("merged", "merged-to-parent") or not isinstance(branch, str) \
             or not branch.strip() or not can_link(meta):
         return None
+    return branch.strip()
+
+
+def _one_branch_pr(repo, branch, slug):
     try:
-        return query_open_pr(repo, branch.strip(), slug)
+        return query_open_pr(repo, branch, slug)
     except subprocess.CalledProcessError as exc:
         integrations.github_refused(exc.stderr)
         return None
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
+
+
+def _listed_prs(repo, slug, wanted, now):
+    """A complete listing of `slug`'s open PRs by branch, or None when asking
+    per branch is cheaper. A failed listing reads as no open PRs, so a refusal
+    is not repeated once per branch. A listing is reused for REFRESH_SECONDS,
+    and how many pages it took decides the next choice."""
+    with LOCK:
+        listed = _OPEN_PR_LISTS.get(slug)
+    if listed is not None and now - listed["at"] < REFRESH_SECONDS:
+        return listed["byBranch"] if listed["complete"] else None
+    pages = listed["pages"] if listed is not None else 1
+    if wanted <= pages:
+        return None
+    try:
+        answer = list_open_prs(repo, slug, wanted - 1)
+    except subprocess.CalledProcessError as exc:
+        integrations.github_refused(exc.stderr)
+        return {}
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return {}
+    if answer is None:
+        return None
+    by_branch, complete, read = answer
+    with LOCK:
+        # An unfinished listing only says the repository has more pages than
+        # that, so the next one tries again only for more runs.
+        _OPEN_PR_LISTS[slug] = {"at": now, "byBranch": by_branch, "complete": complete,
+                                "pages": read if complete else read + 1}
+    return by_branch if complete else None
+
+
+def branch_prs(repo, slug, branches, now=None):
+    """The open PR of each branch, by branch, None where it has none. One
+    listing of the repository's open PRs serves every branch when it takes
+    fewer requests than asking about each; any failure reads as no PR."""
+    branches = sorted(set(branches))
+    if not branches:
+        return {}
+    now = time.time() if now is None else now
+    listed = _listed_prs(repo, slug, len(branches), now)
+    if listed is None:
+        return {branch: _one_branch_pr(repo, branch, slug) for branch in branches}
+    # Two open PRs on one branch leave the run unlinked, as a single lookup does.
+    return {branch: urls[0] if len(urls := listed.get(branch, [])) == 1 else None
+            for branch in branches}
 
 
 def _normalize_extra_deployments(raw):
@@ -372,6 +427,7 @@ def observe(repo, entries, runtime_commit=None, github=True, *, live_url=None, d
             deployed_ancestors = ancestors(repo, *deployed_shas)
     online = {}
     result = {}
+    asking = []
     for run_id, meta, run_dir in entries:
         head = resolve_head(repo, meta, branches, run_dir)
         if not head:
@@ -412,13 +468,17 @@ def observe(repo, entries, runtime_commit=None, github=True, *, live_url=None, d
         # is asked about before the run's own commits are pushed, and the run
         # records it: Ship then offers Push to PR instead of a second PR.
         tracked = meta.get("branch") in on_origin
-        if github and slug and (state["pushed"] or tracked):
-            pr = branch_pr(repo, meta, slug)
-            if pr:
-                state["prUrl"] = pr
-                if tracked and run_dir:
-                    record_branch_pr(run_dir, meta["branch"], pr)
+        branch = pr_branch(meta) if github and slug and (state["pushed"] or tracked) else None
+        if branch:
+            asking.append((run_id, branch, tracked, run_dir, meta["branch"]))
         result[run_id] = state
+    prs = branch_prs(repo, slug, [row[1] for row in asking])
+    for run_id, branch, tracked, run_dir, recorded_branch in asking:
+        pr = prs.get(branch)
+        if pr:
+            result[run_id]["prUrl"] = pr
+            if tracked and run_dir:
+                record_branch_pr(run_dir, recorded_branch, pr)
     return result
 
 

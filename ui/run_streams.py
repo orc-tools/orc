@@ -39,6 +39,7 @@ MAX_STDERR_CHARS = 1200
 
 SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 LIVE_FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+HEX_OID_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 LIVE_MIME_TYPES = {
     ".m3u8": "application/vnd.apple.mpegurl",
     ".m4s": "video/iso.segment",
@@ -115,16 +116,81 @@ def has_provider(meta: dict | None, repo_config: dict | None = None) -> bool:
     return find_provider(stream_checkout_dir(meta), repo_config) is not None
 
 
-def _checkout_head(checkout: str) -> str | None:
+def _git_stdout(checkout: str, args: list[str]) -> str | None:
     try:
         done = subprocess.run(
-            ["git", "-C", checkout, "rev-parse", "HEAD"],
+            ["git", "-C", checkout, *args],
             capture_output=True, text=True, timeout=3, check=False,
         )
         if done.returncode == 0:
             return done.stdout.strip() or None
     except (OSError, subprocess.SubprocessError):
         pass
+    return None
+
+
+def _checkout_head(checkout: str) -> str | None:
+    return _git_stdout(checkout, ["rev-parse", "HEAD"])
+
+
+def _base_branch_name(meta: dict | None) -> str:
+    if not isinstance(meta, dict):
+        return ""
+    for key in ("baseBranch", "parentBranch"):
+        value = meta.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def _resolve_base_commit(checkout: str, meta: dict | None, *, head: str | None = None) -> str | None:
+    candidates = []
+    if isinstance(meta, dict):
+        direct = meta.get("buildBaseCommit")
+        if isinstance(direct, str):
+            candidates.append(direct)
+        repos = meta.get("repositories")
+        if isinstance(repos, list):
+            for entry in repos:
+                if isinstance(entry, dict) and entry.get("primary"):
+                    cand = entry.get("buildBaseCommit")
+                    if isinstance(cand, str):
+                        candidates.append(cand)
+        base_commit = meta.get("baseCommit")
+        if isinstance(base_commit, str):
+            candidates.append(base_commit)
+
+    for cand in candidates:
+        if not HEX_OID_RE.fullmatch(cand):
+            continue
+        if head is None:
+            return cand.lower()
+        verified = _git_stdout(checkout, ["rev-parse", "--verify", f"{cand}^{{commit}}"])
+        if verified:
+            return verified
+
+    if head is not None:
+        refs = []
+        base_branch = _base_branch_name(meta)
+        if base_branch:
+            refs.extend([
+                f"refs/heads/{base_branch}",
+                f"refs/remotes/origin/{base_branch}",
+                base_branch,
+            ])
+        refs.extend([
+            "refs/remotes/origin/HEAD",
+            "refs/heads/main",
+            "refs/heads/master",
+            "refs/remotes/origin/main",
+            "refs/remotes/origin/master",
+        ])
+        for ref in refs:
+            if not _git_stdout(checkout, ["rev-parse", "--verify", f"{ref}^{{commit}}"]):
+                continue
+            merged = _git_stdout(checkout, ["merge-base", "HEAD", ref])
+            if merged:
+                return merged
     return None
 
 
@@ -175,9 +241,17 @@ def _normalize_catalog(raw: dict, run_id: str, host: str | None) -> dict:
     else:
         resolution = resolution.strip()
 
+    raw_targets = raw.get("targets") or []
+    explicit_scoped = raw.get("branchScoped") if isinstance(raw.get("branchScoped"), bool) else None
+    any_marked = any(
+        isinstance(entry, dict) and isinstance(entry.get("changed"), bool)
+        for entry in raw_targets
+    )
+    branch_scoped = explicit_scoped if explicit_scoped is not None else any_marked
+
     targets = []
     seen_ids = set()
-    for entry in raw.get("targets") or []:
+    for entry in raw_targets:
         if not isinstance(entry, dict):
             continue
         tid = entry.get("id")
@@ -198,7 +272,7 @@ def _normalize_catalog(raw: dict, run_id: str, host: str | None) -> dict:
         target_res = entry.get("resolution")
         target_res = target_res.strip() if isinstance(target_res, str) and target_res.strip() else resolution
         tags = [str(tag).strip() for tag in (entry.get("tags") or []) if isinstance(tag, str) and tag.strip()][:20]
-        targets.append({
+        target = {
             "id": tid,
             "title": title,
             "category": category,
@@ -210,7 +284,10 @@ def _normalize_catalog(raw: dict, run_id: str, host: str | None) -> dict:
             "resolution": target_res,
             "audio": bool(entry.get("audio", True)),
             "tags": tags,
-        })
+        }
+        if branch_scoped:
+            target["changed"] = bool(entry.get("changed"))
+        targets.append(target)
 
     categories = []
     seen_cats = set()
@@ -236,6 +313,7 @@ def _normalize_catalog(raw: dict, run_id: str, host: str | None) -> dict:
 
     return {
         "available": True,
+        "branchScoped": branch_scoped,
         "host": host,
         "defaults": {
             "fps": default_fps,
@@ -244,9 +322,9 @@ def _normalize_catalog(raw: dict, run_id: str, host: str | None) -> dict:
         },
         "categories": categories,
         "targets": targets,
-            "active": MANAGER.active_for_run(run_id),
-            "error": None,
-        }
+        "active": MANAGER.active_for_run(run_id),
+        "error": None,
+    }
 
 
 def _live_url(run_id: str, session_id: str, filename: str) -> str:
@@ -284,13 +362,27 @@ def _validated_saved_media(run_dir: str, raw_path) -> str | None:
     return os.path.relpath(full, os.path.realpath(run_dir)).replace(os.sep, "/")
 
 
-def _provider_env(run_id: str, run_dir: str, checkout: str, host: str | None) -> dict[str, str]:
+def _provider_env(
+    run_id: str,
+    run_dir: str,
+    checkout: str,
+    host: str | None,
+    *,
+    base_commit: str | None = None,
+    base_branch: str | None = None,
+    branch: str | None = None,
+    scope: str = "run",
+) -> dict[str, str]:
     return {
         **os.environ,
         "ORC_RUN_ID": run_id,
         "ORC_RUN_DIR": run_dir,
         "ORC_CHECKOUT": checkout,
         "ORC_HOST": host or "",
+        "ORC_STREAM_SCOPE": scope or "run",
+        "ORC_BASE_COMMIT": base_commit or "",
+        "ORC_BASE_BRANCH": base_branch or "",
+        "ORC_BRANCH": branch or "",
     }
 
 
@@ -340,6 +432,7 @@ class _StreamSession:
         self.started_at = time.time()
         self.proc: subprocess.Popen | None = None
         self.pgid: int | None = None
+        self.temporary = False
         self.stop_requested = False
         self.ready_event = threading.Event()
         self.lock = threading.Lock()
@@ -385,6 +478,7 @@ class StreamManager:
         self._lock = threading.Lock()
         self._sessions: dict[str, _StreamSession] = {}
         self._active_id: str | None = None
+        self._start_lock = threading.Lock()
         self._catalog_lock = threading.Lock()
         self._catalog_cache: dict[tuple, tuple[float, dict]] = {}
         self._on_complete_callbacks: list = []
@@ -416,12 +510,14 @@ class StreamManager:
         repo_config: dict | None = None,
         refresh: bool = False,
         host: str | None = None,
+        scope: str = "run",
     ) -> dict:
         wt = meta.get("worktree") if isinstance(meta, dict) else None
         checkout = stream_checkout_dir(meta)
         if isinstance(wt, dict) and wt.get("enabled") and checkout is None:
             return {
                 "available": True,
+                "branchScoped": False,
                 "host": host,
                 "defaults": {"fps": DEFAULT_FPS, "fpsOptions": [DEFAULT_FPS], "resolution": DEFAULT_RESOLUTION},
                 "categories": [],
@@ -433,6 +529,7 @@ class StreamManager:
         if not provider:
             return {
                 "available": False,
+                "branchScoped": False,
                 "host": host,
                 "defaults": {"fps": DEFAULT_FPS, "fpsOptions": [DEFAULT_FPS], "resolution": DEFAULT_RESOLUTION},
                 "categories": [],
@@ -445,7 +542,11 @@ class StreamManager:
         except OSError:
             provider_mtime = 0
         head = _checkout_head(checkout)
-        cache_key = (checkout, provider, provider_mtime, head)
+        branch = meta.get("branch").strip() if isinstance(meta, dict) and isinstance(meta.get("branch"), str) else ""
+        base_commit = _resolve_base_commit(checkout, meta, head=head) if scope == "run" else None
+        base_branch = _base_branch_name(meta) if scope == "run" else ""
+        # A provider may report files saved only in the caller's output folder.
+        cache_key = (checkout, provider, run_id, provider_mtime, head, base_commit, scope)
         now = time.monotonic()
         if not refresh:
             with self._catalog_lock:
@@ -456,14 +557,22 @@ class StreamManager:
                     payload["active"] = self.active_for_run(run_id)
                     return payload
         cmd = [provider, "catalog", "--checkout", checkout, "--run-dir", run_dir]
-        branch = meta.get("branch") if isinstance(meta, dict) else None
-        if isinstance(branch, str) and branch:
+        if branch:
             cmd.extend(["--branch", branch])
         try:
             done = subprocess.run(
                 cmd,
                 cwd=checkout,
-                env=_provider_env(run_id, run_dir, checkout, host),
+                env=_provider_env(
+                    run_id,
+                    run_dir,
+                    checkout,
+                    host,
+                    base_commit=base_commit,
+                    base_branch=base_branch,
+                    branch=branch,
+                    scope=scope,
+                ),
                 capture_output=True,
                 text=True,
                 timeout=CATALOG_TIMEOUT,
@@ -472,6 +581,7 @@ class StreamManager:
         except (OSError, subprocess.SubprocessError) as exc:
             return {
                 "available": True,
+                "branchScoped": False,
                 "host": host,
                 "defaults": {"fps": DEFAULT_FPS, "fpsOptions": [DEFAULT_FPS], "resolution": DEFAULT_RESOLUTION},
                 "categories": [],
@@ -484,6 +594,7 @@ class StreamManager:
             msg = detail.splitlines()[-1] if detail else f"exit {done.returncode}"
             return {
                 "available": True,
+                "branchScoped": False,
                 "host": host,
                 "defaults": {"fps": DEFAULT_FPS, "fpsOptions": [DEFAULT_FPS], "resolution": DEFAULT_RESOLUTION},
                 "categories": [],
@@ -497,6 +608,7 @@ class StreamManager:
         except (ValueError, TypeError) as exc:
             return {
                 "available": True,
+                "branchScoped": False,
                 "host": host,
                 "defaults": {"fps": DEFAULT_FPS, "fpsOptions": [DEFAULT_FPS], "resolution": DEFAULT_RESOLUTION},
                 "categories": [],
@@ -505,6 +617,7 @@ class StreamManager:
                 "error": f"Stream provider returned invalid catalog JSON: {exc}",
             }
         with self._catalog_lock:
+            self._catalog_cache = {k: v for k, v in self._catalog_cache.items() if now - v[0] < CATALOG_TTL}
             self._catalog_cache[cache_key] = (now, normalized)
         return dict(normalized)
 
@@ -628,16 +741,34 @@ class StreamManager:
         for session in sessions:
             self._stop_session(session)
 
-    def _find_target_info(self, checkout: str, provider: str, target_id: str) -> dict | None:
+    def _find_target_info(self, checkout: str, provider: str, run_id: str, target_id: str) -> dict | None:
         with self._catalog_lock:
             for key, (_, payload) in self._catalog_cache.items():
-                if key[0] == checkout and key[1] == provider:
+                if key[:3] == (checkout, provider, run_id):
                     for item in payload.get("targets") or []:
                         if item.get("id") == target_id:
                             return item
         return None
 
-    def start(
+    def release(self, owner: str, session_id: str):
+        """Drop a temporary player session without touching a newer capture."""
+        with self._lock:
+            session = self._sessions.get(session_id)
+            if not session or session.run_id != owner:
+                return
+            del self._sessions[session_id]
+            if self._active_id == session_id:
+                self._active_id = None
+        self._stop_session(session)
+
+    def start(self, run_id, run_dir, meta, target_id, **options) -> dict:
+        # Serialize replacement through process registration, not the readiness wait.
+        with self._start_lock:
+            session = self._launch(run_id, run_dir, meta, target_id, **options)
+        session.ready_event.wait(START_SYNC_WAIT)
+        return session.snapshot()
+
+    def _launch(
         self,
         run_id: str,
         run_dir: str,
@@ -647,7 +778,8 @@ class StreamManager:
         fps: int | None = None,
         repo_config: dict | None = None,
         host: str | None = None,
-    ) -> dict:
+        temporary: bool = False,
+    ) -> _StreamSession:
         if not isinstance(target_id, str):
             raise StreamError(400, "Choose a cutscene or playthrough target.")
         target_id = target_id.strip()
@@ -664,7 +796,7 @@ class StreamManager:
         if not provider:
             raise StreamError(404, "No stream provider is configured for this project.")
 
-        target_info = self._find_target_info(checkout, provider, target_id)
+        target_info = self._find_target_info(checkout, provider, run_id, target_id)
         chosen_fps = _clean_int(fps, None, minimum=1, maximum=120)
         if fps is not None and chosen_fps is None:
             raise StreamError(400, "FPS must be between 1 and 120.")
@@ -674,6 +806,8 @@ class StreamManager:
         # Stop any active stream across the host so two captures never collide.
         with self._lock:
             previous = self._sessions.get(self._active_id) if self._active_id else None
+            if temporary and previous and previous.run_id != run_id and previous.state in ("starting", "live"):
+                raise StreamError(409, "A run is streaming. Stop that stream first.")
             self._active_id = None
         if previous is not None:
             self._stop_session(previous)
@@ -709,13 +843,26 @@ class StreamManager:
             "--output-dir", run_dir,
             "--fps", str(chosen_fps),
         ]
-        branch = meta.get("branch") if isinstance(meta, dict) else None
-        if isinstance(branch, str) and branch:
+        branch = meta.get("branch").strip() if isinstance(meta, dict) and isinstance(meta.get("branch"), str) else ""
+        if branch:
             cmd.extend(["--branch", branch])
+        scope = "explorer" if temporary else "run"
+        head = _checkout_head(checkout) if scope == "run" else None
+        base_commit = _resolve_base_commit(checkout, meta, head=head) if scope == "run" else None
+        base_branch = _base_branch_name(meta) if scope == "run" else ""
 
         popen_kwargs = {
             "cwd": checkout,
-            "env": _provider_env(run_id, run_dir, checkout, host),
+            "env": _provider_env(
+                run_id,
+                run_dir,
+                checkout,
+                host,
+                base_commit=base_commit,
+                base_branch=base_branch,
+                branch=branch,
+                scope=scope,
+            ),
             "stdout": subprocess.PIPE,
             "stderr": subprocess.PIPE,
             "text": True,
@@ -730,6 +877,7 @@ class StreamManager:
             shutil.rmtree(session_dir, ignore_errors=True)
             raise StreamError(500, f"Could not start stream provider: {exc}") from None
 
+        session.temporary = temporary
         session.proc = proc
         if os.name != "nt":
             try:
@@ -745,8 +893,7 @@ class StreamManager:
         threading.Thread(target=self._watch_playlist, args=(session,), daemon=True).start()
         threading.Thread(target=self._read_events, args=(session, checkout), daemon=True).start()
 
-        session.ready_event.wait(START_SYNC_WAIT)
-        return session.snapshot()
+        return session
 
     def _watch_stderr(self, session: _StreamSession):
         stderr = session.proc.stderr if session.proc else None
@@ -871,7 +1018,8 @@ class StreamManager:
                 session.ready_event.set()
         if completed:
             self.invalidate_catalog(checkout)
-            self._notify_complete(session.run_id)
+            if not session.temporary:
+                self._notify_complete(session.run_id)
 
     def _read_events(self, session: _StreamSession, checkout: str):
         proc = session.proc

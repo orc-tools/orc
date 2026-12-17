@@ -5,9 +5,10 @@ import { deleteEvalsLineup, evalsLineupCount, evalsLineupSkipNotice, evalsLineup
 import { cliCompatLaunchNotice, cliCompatStatus } from './cli-compat.js';
 import { claudeSignedIn, cloudHarness, codexSignedIn, enabledHarnesses, harnessEffortLevels, harnessFixedEffort, harnessFor, harnessRunsIn, knownHarness } from './harnesses.js';
 import { currentLaunchPreset, launchPreset, launchPresets, pickLaunchPreset, subscribeLaunchPresets } from './launch-presets.js';
-import { browserLaunchStorage, effortLabel, fastLabel, isFastChoice, launchEffortLevels, launchFastChoice, launchFastControlState, launchPermissionMode, launchTakesEffort, launchTakesFast, launchTakesPermissions, ncAgents, NC_DEFAULT_EFFORT, NC_EFFORT_OPTIONS, ncSavedAgent, ncSavedClaudeAccount, ncSupportsUltra, permissionDefaultSkips, rememberClaudeAccount, rememberLaunchAgent, rememberTimeLimit, savedTimeLimit, timeLimitApplies, timeLimitName } from './launch-options.js';
+import { browserLaunchStorage, effortLabel, fastLabel, isFastChoice, launchEffortLevels, launchFastChoice, launchFastControlState, launchPermissionMode, launchTakesEffort, launchTakesFast, launchTakesPermissions, ncAgents, NC_DEFAULT_EFFORT, NC_EFFORT_OPTIONS, ncSavedAgent, ncSavedAgentAccount, ncSupportsUltra, normalizeAgentAccounts, permissionDefaultSkips, rememberAgentAccount, rememberLaunchAgent, parseTimeLimit, PERSISTENT_TIME_LIMITS, rememberTimeLimit, savedTimeLimit, timeLimitApplies, timeLimitName } from './launch-options.js';
 import { DESIGN_DEFAULT_VARIATION, DESIGN_MAX_VARIANTS, DESIGN_MIN_VARIANTS, validDesignVariation } from './design-state.js';
 
+const CODEX_DEFAULT = 'gpt-6.3-astra';
 const LOCAL_MODELS = {
   claude: [
     ['claude-opus-5-5', 'Opus 5.5', 'Complex reasoning', 'opus'],
@@ -17,7 +18,8 @@ const LOCAL_MODELS = {
   ],
   codex: [
     ['gpt-6.2-sol', 'Sol 6.2', 'Everyday coding', 'sun'],
-    ['gpt-6.2-astra', 'Astra 6.2', 'Complex reasoning', 'star'],
+    [CODEX_DEFAULT, 'Astra 6.3', 'Complex reasoning', 'star'],
+    ['gpt-6.2-astra', 'Astra 6.2', 'Previous complex reasoning', 'star'],
     // Codex still lists the versions 6.2 replaced, and some harnesses offer only
     // these, so saved pins and modes on them keep their name and icon.
     ['gpt-6.1-sol', 'Sol 6.1', 'Previous everyday coding', 'sun'],
@@ -96,7 +98,7 @@ export function launchExecution({ agent, model, cloud = false }) {
 
 const claudeAliases = { opus: 'claude-opus-5-5', sonnet: 'claude-sonnet-5-5', fable: 'claude-fable-5-2', haiku: 'claude-haiku-5-5' };
 const modelDefaults = {
-  'gpt-6.2-sol': 'low', 'gpt-6.2-astra': 'max', 'gpt-6.1-sol': 'low', 'gpt-6-astra': 'max', 'gpt-6-luna': 'low', 'gpt-6.1-terra': 'low',
+  'gpt-6.2-sol': 'low', [CODEX_DEFAULT]: 'max', 'gpt-6.2-astra': 'max', 'gpt-6.1-sol': 'low', 'gpt-6-astra': 'max', 'gpt-6-luna': 'low', 'gpt-6.1-terra': 'low',
   'claude-opus-5-5': 'medium', 'claude-haiku-5-5': 'low',
 };
 
@@ -227,6 +229,7 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
   // The preset picked in this selection, when it keeps its own.
   let pickedHere = null;
   let restoredPreset = null;
+  let followsCodexDefault = false;
   let agent, model, fast = false, orchestration = false;
   // Keep the chosen rows apart from the subset this project can show.
   // A launch clears task text from both panels, even the one out of view.
@@ -252,7 +255,17 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
   // False until the saved draft is read, so the opening calls cannot erase it.
   let draftRestored = false;
   let effort = NC_DEFAULT_EFFORT;
-  let account = ncSavedClaudeAccount(accounts, storage);
+  let accountsByAgent = normalizeAgentAccounts(accounts);
+  let selectedAccounts = {};
+  const accountsFor = (target = agent) => accountsByAgent[target] || [];
+  const accountFor = (target = agent) => {
+    const list = accountsFor(target);
+    if (!list.length) return null;
+    if (!list.includes(selectedAccounts[target])) {
+      selectedAccounts[target] = ncSavedAgentAccount(target, list, storage);
+    }
+    return selectedAccounts[target];
+  };
   let unavailable = {};
   // Agents this project does not offer, and the harness selection one of them
   // displaced, which returns with the agent unless something else was picked.
@@ -262,7 +275,9 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
   const write = (key, value) => { try { storage?.setItem(key, value); } catch {} };
   const savedFast = () => decodeFast(read(`orcNewConvFast:${agent}`));
   const rememberFast = () => write(`orcNewConvFast:${agent}`, encodeFast(fast));
-  const selectedFast = () => launchFastChoice({ agent, model, fast, claudeAccount: account });
+  const selectedFast = () => launchFastChoice({
+    agent, model, fast, claudeAccount: agent === 'claude' ? accountFor('claude') : null,
+  });
   const levelsFor = (agent, model) => launchEffortLevels(capabilities, agent, model);
   const ultraAvailable = () => {
     const selected = launchModelSelection({ agent, model });
@@ -513,7 +528,7 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
       effortLevels: fixed ? fixed.effortLevels : levelsFor(agent, model),
       takesEffort,
       fixedEffort: fixed?.effort || null,
-      takesFast: launchTakesFast({ agent, claudeAccount: account }),
+      takesFast: launchTakesFast({ agent, claudeAccount: agent === 'claude' ? accountFor('claude') : null }),
       effortNotice: takesEffort ? '' : harnessFor(agent)?.effortNotice || '',
       blocker: blocker(),
       fast: !evals && selectedFast(),
@@ -526,7 +541,10 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
       preset: selection.selectedPreset,
       led: isLed(),
       evalsCandidates: candidateRows(),
-      claudeAccount: account, claudeAccounts: [...accounts],
+      account: accountFor(agent),
+      accounts: [...accountsFor(agent)],
+      claudeAccount: agent === 'claude' ? accountFor('claude') : accountFor('claude'),
+      claudeAccounts: [...accountsFor('claude')],
       unavailable: { ...unavailable },
       hidden: [...hidden],
     };
@@ -562,6 +580,14 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
       : (defaultEffort && available.options.some(([key]) => key === defaultEffort) ? defaultEffort
         : modelDefaults[model] || available.value);
   }
+  function preferredModel(saved) {
+    const models = launchModels()[agent] || [];
+    const offered = id => models.some(([value]) => value === id);
+    const hasSaved = offered(saved);
+    followsCodexDefault = agent === 'codex' && !hasSaved;
+    if (hasSaved) return saved;
+    return followsCodexDefault && offered(CODEX_DEFAULT) ? CODEX_DEFAULT : models[0]?.[0];
+  }
   function restoreAgent(nextAgent, force = false) {
     if (!nextAgent) {
       agent = null;
@@ -577,8 +603,7 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
       const savedEffort = read(`orcNewConvEffort:${agent}:${saved}`);
       const legacy = resolveHarnessModel(agent, saved);
       if (legacy) saved = legacy.model;
-      const models = launchModels()[agent] || [];
-      model = models.some(([id]) => id === saved) ? saved : models[0]?.[0];
+      model = preferredModel(saved);
       fast = savedFast();
       restoreEffort(legacy?.effort ?? savedEffort);
     } else if (force) restoreEffort();
@@ -797,8 +822,8 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
         else selection.choose({ preset: options.preset }, { remember: false });
       }
       const keys = onPreset
-        ? [...(!ownPreset && typeof options.preset === 'string' ? [] : ['orchestration']), 'effort', 'fast', 'claudeAccount']
-        : ['agent', 'model', 'effort', 'fast', 'orchestration', 'claudeAccount'];
+        ? [...(!ownPreset && typeof options.preset === 'string' ? [] : ['orchestration']), 'effort', 'fast', 'account', 'claudeAccount']
+        : ['agent', 'model', 'effort', 'fast', 'orchestration', 'account', 'claudeAccount'];
       for (const key of keys) {
         if (!Object.hasOwn(options, key)) continue;
         const value = key === 'effort'
@@ -885,16 +910,26 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
         syncLead();
         return snapshot();
       }
+      if (typeof choice.account === 'string' && agent) {
+        const list = accountsFor(agent);
+        if (list.includes(choice.account)) {
+          selectedAccounts[agent] = choice.account;
+          if (remember) rememberAgentAccount(agent, choice.account, list, storage);
+        }
+        return snapshot();
+      }
       if (typeof choice.claudeAccount === 'string') {
-        if (accounts.includes(choice.claudeAccount)) {
-          account = choice.claudeAccount;
-          if (remember) rememberClaudeAccount(account, accounts, storage);
+        const list = accountsFor('claude');
+        if (list.includes(choice.claudeAccount)) {
+          selectedAccounts.claude = choice.claudeAccount;
+          if (remember) rememberAgentAccount('claude', choice.claudeAccount, list, storage);
         }
         return snapshot();
       }
       if (isFastChoice(choice.fast)) {
-        if (!launchTakesFast({ agent, claudeAccount: account })) return snapshot();
-        fast = launchFastChoice({ agent, model, fast: choice.fast, claudeAccount: account });
+        const claudeAcc = agent === 'claude' ? accountFor('claude') : null;
+        if (!launchTakesFast({ agent, claudeAccount: claudeAcc })) return snapshot();
+        fast = launchFastChoice({ agent, model, fast: choice.fast, claudeAccount: claudeAcc });
         if (isLed()) overrideLead('fast', fast === led.fast ? null : fast, remember);
         else if (remember) rememberFast();
         return snapshot();
@@ -907,6 +942,7 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
         restoreAgent(choice.agent, true);
       } else if ((launchModels()[agent] || []).some(([id]) => id === pickedModel)) {
         takeOver(remember);
+        followsCodexDefault = false;
         if (remember) write(`orcNewConvModel:${agent}`, pickedModel);
         if (pickedModel !== model) {
           model = pickedModel;
@@ -943,12 +979,25 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
       if (changed) restoreRows();
       return snapshot();
     },
+    catalogReady() {
+      if (!followsCodexDefault || agent !== 'codex' || led || displaced) return null;
+      const next = preferredModel(read('orcNewConvModel:codex'));
+      if (!next || next === model) return null;
+      model = next;
+      restoreEffort();
+      return snapshot();
+    },
     refresh(nextCapabilities, nextAccounts) {
       capabilities = nextCapabilities || {};
       if (Array.isArray(nextAccounts)) {
-        accounts = [...nextAccounts];
-        // A refresh keeps the account in use, such as the one a run runs on.
-        if (!accounts.includes(account)) account = ncSavedClaudeAccount(accounts, storage);
+        accountsByAgent = { ...accountsByAgent, claude: [...nextAccounts] };
+      } else if (nextAccounts && typeof nextAccounts === 'object') {
+        accountsByAgent = normalizeAgentAccounts(nextAccounts);
+      }
+      for (const [target, list] of Object.entries(accountsByAgent)) {
+        if (!list.includes(selectedAccounts[target])) {
+          selectedAccounts[target] = ncSavedAgentAccount(target, list, storage);
+        }
       }
       const offered = new Set(ncAgents());
       if (displaced && !offered.has(displaced.from.agent)) displaced = null;
@@ -1025,8 +1074,11 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
     },
     // Kept out of `value`: an account is who pays for the run, not part of its
     // setup.
+    get account() {
+      return accountFor(agent);
+    },
     get claudeAccount() {
-      return agent === 'claude' ? account : null;
+      return agent === 'claude' ? accountFor('claude') : null;
     },
   };
   // restore() picks an agent and then its model, so only the
@@ -1060,7 +1112,8 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
   return selection;
 }
 
-export function mountLaunchSelection(root, { capabilities = {}, presetAgent, accounts = [], loadEvalsCandidates = () => import('./evals-candidates.js'), loadDesignVariants = () => import('./design-variants.js') } = {}) {
+export function mountLaunchSelection(root, { capabilities = {}, presetAgent, accounts = [], accountNames = {}, loadEvalsCandidates = () => import('./evals-candidates.js'), loadDesignVariants = () => import('./design-variants.js') } = {}) {
+  let namesByAgent = accountNames && typeof accountNames === 'object' ? accountNames : {};
   const selection = createLaunchSelection({ capabilities, presetAgent, accounts });
   const picker = root.querySelector('#nc-model');
   const slider = root.querySelector('#nc-effort');
@@ -1213,9 +1266,11 @@ export function mountLaunchSelection(root, { capabilities = {}, presetAgent, acc
     renderEvals(state);
     renderDesign(state);
     syncPackageToggles(state);
-    accountToggle.accounts = state.claudeAccounts;
-    accountToggle.value = state.claudeAccount;
-    accountToggle.closest('.newconv-field').hidden = state.cloud || state.agent !== 'claude' || state.claudeAccounts.length < 2;
+    accountToggle.agent = state.agent;
+    accountToggle.names = namesByAgent?.[state.agent] || {};
+    accountToggle.accounts = state.accounts;
+    accountToggle.value = state.account;
+    accountToggle.closest('.newconv-field').hidden = state.cloud || state.accounts.length < 2;
     renderTimeLimit(state);
     return state;
   }
@@ -1223,16 +1278,7 @@ export function mountLaunchSelection(root, { capabilities = {}, presetAgent, acc
     if (!timeLimitMenu) return;
     const applies = timeLimitApplies(state);
     timeLimitMenu.closest('.newconv-field').hidden = !applies;
-    if (!applies) return;
-    const hours = savedTimeLimit(state.model);
-    timeLimitMenu.querySelector('.nc-time-limit-label').textContent = hours ? `Up to ${hours}h` : 'No limit';
-    timeLimitMenu.toggleAttribute('data-limited', hours > 0);
-    timeLimitMenu.setAttribute('trigger-label', hours
-      ? `Time limit: ${timeLimitName(hours)}. Codex is asked to finish within it`
-      : 'Time limit: none. Persistent keeps working until the task is done');
-    for (const item of timeLimitMenu.querySelectorAll('[data-time-limit]')) {
-      item.setAttribute('aria-checked', String(Number(item.dataset.timeLimit) === hours));
-    }
+    if (applies) drawTimeLimitMenu(timeLimitMenu, savedTimeLimit(state.model));
   }
   function renderCliNotice(state) {
     if (!cliNotice) return;
@@ -1263,7 +1309,10 @@ export function mountLaunchSelection(root, { capabilities = {}, presetAgent, acc
     render(selection.choose({ agent: execution.agent }));
     if (model || selection.cloud) render(selection.choose({ model: execution.model }));
   });
-  syncModelCatalog();
+  syncModelCatalog().then(() => {
+    const updated = selection.catalogReady();
+    if (updated) render(updated);
+  });
   cloudToggle.addEventListener('change', () => render(selection.choose({ cloud: cloudToggle.checked })));
   if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
     const onPluginsChanged = () => {
@@ -1300,15 +1349,17 @@ export function mountLaunchSelection(root, { capabilities = {}, presetAgent, acc
   }
   fastToggle.addEventListener('change', () => render(selection.choose({ fast: fastToggle.speed })));
   permissionToggle?.addEventListener('change', () => { skipPermissions = permissionToggle.checked; });
-  accountToggle.addEventListener('change', () => render(selection.choose({ claudeAccount: accountToggle.value })));
-  timeLimitMenu?.addEventListener('click', event => {
-    const item = event.target.closest?.('[data-time-limit]');
-    if (!item) return;
-    const hours = Number(item.dataset.timeLimit);
-    if (!rememberTimeLimit(selection.value.model, hours)) return;
-    renderTimeLimit({ ...selection.value, evals: selection.evals });
-    announce(`Time limit: ${timeLimitName(hours)}`);
-  });
+  accountToggle.addEventListener('change', () => render(selection.choose({ account: accountToggle.value })));
+  if (timeLimitMenu) {
+    bindTimeLimitMenu(timeLimitMenu, {
+      hours: () => savedTimeLimit(selection.value.model),
+      choose: hours => {
+        if (!rememberTimeLimit(selection.value.model, hours)) return false;
+        renderTimeLimit({ ...selection.value, evals: selection.evals });
+        return true;
+      },
+    });
+  }
   // Native range input updates the live value during a drag; change saves it.
   slider.addEventListener('input', () => render(selection.choose({ effort: slider.value }, { remember: false })));
   slider.addEventListener('change', () => render(selection.choose({ effort: slider.value })));
@@ -1349,8 +1400,9 @@ export function mountLaunchSelection(root, { capabilities = {}, presetAgent, acc
     get evalsBlocker() {
       return evalsStartBlocker({ evals: selection.evals, evalsCandidates: selection.evalsCandidates });
     },
-    refresh: (nextCapabilities, nextAccounts) => {
+    refresh: (nextCapabilities, nextAccounts, nextNames) => {
       capabilities = nextCapabilities || {};
+      if (nextNames && typeof nextNames === 'object') namesByAgent = nextNames;
       return render(selection.refresh(capabilities, nextAccounts));
     },
     setUnavailable: next => {
@@ -1362,6 +1414,7 @@ export function mountLaunchSelection(root, { capabilities = {}, presetAgent, acc
       return render(selection.lead());
     },
     get value() { return selection.value; },
+    get account() { return selection.account; },
     get claudeAccount() { return selection.claudeAccount; },
     // The hours Codex's Persistent effort is asked to finish within, or 0.
     get timeLimitHours() {
@@ -1374,4 +1427,91 @@ export function mountLaunchSelection(root, { capabilities = {}, presetAgent, acc
       return launchTakesPermissions(agent) ? launchPermissionMode(agent, skipPermissions) : undefined;
     },
   };
+}
+
+// The time limit menu beside Codex's Persistent effort, in the composer and
+// in a plan's Builds with row (plan-builds.js). `prefix` keeps the custom
+// duration's ids apart when a page draws more than one.
+export function timeLimitMenuHtml(prefix) {
+  const presets = PERSISTENT_TIME_LIMITS.map(hours =>
+    `<button type="button" role="menuitemradio" aria-checked="false" data-time-limit="${hours}">${timeLimitName(hours)}</button>`).join('');
+  return `<orc-menu id="${prefix}-time-limit" class="nc-time-limit" label="Time limit" size="compact" no-chevron>
+    <svg slot="trigger" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="9" r="5.5"/><path d="M8 6v3l2 1.5M6 1.5h4"/></svg>
+    <span slot="trigger" class="nc-time-limit-label"></span>
+    ${presets}
+    <div class="nc-duration">
+      <label for="${prefix}-duration">Custom duration</label>
+      <input id="${prefix}-duration" type="text" placeholder="1h 30m" autocomplete="off" aria-describedby="${prefix}-duration-error">
+      <button type="button">Set</button>
+      <span id="${prefix}-duration-error" class="nc-duration-error" role="alert"></span>
+    </div>
+  </orc-menu>`;
+}
+
+// Draws `hours` (0 is No limit) on a menu from timeLimitMenuHtml.
+export function drawTimeLimitMenu(menu, hours) {
+  menu.querySelector('.nc-time-limit-label').textContent = hours ? `Up to ${timeLimitName(hours, { compact: true })}` : 'No limit';
+  menu.toggleAttribute('data-limited', hours > 0);
+  menu.setAttribute('trigger-label', hours
+    ? `Time limit: ${timeLimitName(hours)}. Codex is asked to finish within it`
+    : 'Time limit: none. Persistent keeps working until the task is done');
+  for (const item of menu.querySelectorAll('[data-time-limit]')) {
+    item.setAttribute('aria-checked', String(Number(item.dataset.timeLimit) === hours));
+  }
+}
+
+// Wires a menu from timeLimitMenuHtml: `hours()` is the limit it shows, and
+// `choose(hours)` applies a pick, answering false when it did not take.
+export function bindTimeLimitMenu(menu, { hours, choose }) {
+  const input = menu.querySelector('.nc-duration input');
+  const error = menu.querySelector('.nc-duration-error');
+  const set = menu.querySelector('.nc-duration button');
+  const presets = menu.querySelectorAll('[data-time-limit]');
+  function applyLimit(value) {
+    if (choose(value)) announce(`Time limit: ${timeLimitName(value)}`);
+  }
+  function clearError() {
+    input.removeAttribute('aria-invalid');
+    error.textContent = '';
+  }
+  function submitDuration() {
+    const value = parseTimeLimit(input.value);
+    if (value === null) {
+      input.setAttribute('aria-invalid', 'true');
+      error.textContent = 'Use 1 to 1440 minutes, like 45m or 1h 30m.';
+      input.focus();
+      return;
+    }
+    applyLimit(value);
+    menu.close('item', true);
+  }
+  menu.addEventListener('open', () => {
+    clearError();
+    const current = hours();
+    input.value = current && !menu.querySelector('[aria-checked="true"]') ? timeLimitName(current, { compact: true }) : '';
+  });
+  for (const preset of presets) {
+    preset.addEventListener('click', () => applyLimit(Number(preset.dataset.timeLimit)));
+    // The shared menu dismisses on Tab. Let keyboard users reach the editor first.
+    preset.addEventListener('keydown', event => {
+      if (event.key !== 'Tab' || event.shiftKey) return;
+      event.preventDefault();
+      event.stopPropagation();
+      input.focus();
+    });
+  }
+  input.addEventListener('input', clearError);
+  input.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && !event.isComposing) {
+      event.preventDefault();
+      submitDuration();
+    } else if (event.key === 'Tab' && event.shiftKey) {
+      event.preventDefault();
+      (menu.querySelector('[aria-checked="true"]') || presets[0]).focus();
+    }
+  });
+  set.addEventListener('click', submitDuration);
+  set.addEventListener('keydown', event => {
+    if (event.key === 'Tab' && !event.shiftKey) menu.close('programmatic', true);
+  });
 }

@@ -37,7 +37,7 @@ If a runtime boundary genuinely cannot run locally (missing credentials,
 external service, or hardware), do not pretend you ran it; record the exact
 reason as a limitation.
 
-Review database costs using [database-review.md](database-review.md) on every Build, even without a deployment adapter.
+Review database costs using [database-review.md](database-review.md) on every Build, even without a deployment adapter, unless skipped by repo config.
 
 ## 3. Short blast-radius check (shared boundaries only)
 Run this check **only** when the diff touches a shared boundary: DB columns or

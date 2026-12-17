@@ -182,101 +182,6 @@ main:has(#head:not([hidden])) {
   :root:not([data-animations-off]) .orc-snooze i:nth-child(3) { animation-delay: .9s; }
 }
 @keyframes orc-snooze { 0%, 100% { opacity: .25; transform: translateY(2px); } 45% { opacity: 1; transform: translateY(-2px); } }
-/* Notifications: compact cards stacked in the bottom-right corner (see
-   js/toast.js). Collapsed, older toasts tuck behind the newest one; hovering
-   or focusing the stack fans it out. Tone only tints the icon, so every
-   toast reads as one family on the panel colour. */
-#toast-region {
-  position: fixed; right: 16px; bottom: 16px; z-index: calc(var(--z-sidebar) + 1);
-  width: min(356px, calc(100vw - 32px)); margin: 0; padding: 0; list-style: none;
-  transition: height .3s cubic-bezier(.21, 1.02, .73, 1);
-}
-#toast-region:empty { pointer-events: none; }
-.toast {
-  --index: 0; --offset: 0px; --swipe: 0px; --front-height: auto;
-  position: absolute; right: 0; bottom: 0; width: 100%; box-sizing: border-box;
-  display: grid; grid-template-columns: auto 1fr auto; align-items: start; gap: 9px;
-  padding: 10px 8px 10px 12px; border-radius: 10px;
-  font-size: 12.5px; line-height: 1.4; color: var(--text);
-  border: 1px solid var(--control-border, var(--border)); background: var(--panel);
-  box-shadow: var(--float-shadow);
-  touch-action: pan-y; user-select: none; overflow: hidden;
-  opacity: 0; transform: translate(var(--swipe), 100%);
-  transition: transform .4s cubic-bezier(.21, 1.02, .73, 1), opacity .4s, height .3s;
-}
-.toast[data-mounted] {
-  opacity: 1;
-  transform: translate(var(--swipe), calc(var(--index) * -10px)) scale(calc(1 - var(--index) * .05));
-}
-/* Collapsed toasts behind the front one take its height, so a taller one
-   never shows a different edge. */
-.toast[data-mounted]:not([data-front]) { height: var(--front-height); }
-.toast:not([data-front]) > * { opacity: 0; transition: opacity .2s; }
-#toast-region[data-expanded] .toast[data-mounted] {
-  height: auto; transform: translate(var(--swipe), calc(var(--offset) * -1));
-}
-#toast-region[data-expanded] .toast > * { opacity: 1; }
-.toast[data-hidden] { opacity: 0; pointer-events: none; }
-.toast[data-swiping] { transition: none; }
-.toast[data-removed] {
-  opacity: 0; pointer-events: none;
-  transform: translate(var(--swipe), calc(var(--index) * -10px + 30%)) scale(.96);
-}
-.toast[data-removed="swipe"] { transform: translate(calc(var(--swipe) + 110%), calc(var(--index) * -10px)); }
-.toast-icon { display: grid; place-items: center; width: 16px; height: 18px; color: var(--muted-strong); }
-.toast-icon svg { width: 16px; height: 16px; }
-.toast[data-tone="success"] .toast-icon { color: var(--green); }
-.toast[data-tone="error"] .toast-icon { color: var(--red); }
-.toast[data-tone="error"] { border-color: color-mix(in srgb, var(--red) 40%, var(--control-border, var(--border))); }
-.toast[data-tone="info"] .toast-icon { color: var(--accent); }
-.toast-spinner {
-  width: 12px; height: 12px; border-radius: 50%; border: 1.6px solid currentColor; border-right-color: transparent;
-  animation: toast-spin .7s linear infinite;
-}
-@keyframes toast-spin { to { transform: rotate(360deg); } }
-.toast-body { min-width: 0; }
-.toast-title { margin: 0; font-weight: 600; color: var(--heading); overflow-wrap: anywhere; }
-.toast-description {
-  margin: 2px 0 0; color: var(--muted-strong); font-size: 12px; overflow-wrap: anywhere;
-  font-family: "JetBrains Mono", ui-monospace, monospace;
-}
-.toast-description[hidden], .toast-actions[hidden] { display: none; }
-.toast-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-.toast-action {
-  padding: 3px 9px; border: 1px solid var(--control-border, var(--border)); border-radius: 6px;
-  background: none; color: var(--heading); font: inherit; font-size: 12px; font-weight: 600; cursor: var(--orc-cursor-pointer, pointer);
-}
-.toast-action:first-child { background: var(--accent-soft); color: var(--accent-text); border-color: transparent; }
-.toast-action:hover { background: var(--chip); }
-.toast-action:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
-.toast-close {
-  display: grid; place-items: center; width: 22px; height: 22px; padding: 0; margin: -2px 0 0;
-  border: 0; border-radius: 6px; background: none; color: var(--muted-strong); cursor: var(--orc-cursor-pointer, pointer);
-}
-.toast-close svg { width: 13px; height: 13px; }
-.toast-close:hover { background: var(--chip); color: var(--heading); }
-.toast-close:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
-.toast[data-inline-action] { align-items: center; padding-block: 8px; }
-/* A "Did you know" tip (js/shortcut-tips.js) reads as a sentence, with its
-   keys drawn as keycaps like Settings' shortcut list. */
-.toast[data-kind="tip"] .toast-description { font-family: inherit; }
-.toast-description kbd {
-  display: inline-block; padding: 0 5px; border: 1px solid var(--control-border, var(--border));
-  border-bottom-width: 2px; border-radius: 4px; background: var(--chip); color: var(--heading);
-  font: 600 11px/1.5 "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-}
-.toast[data-inline-action] .toast-body {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px;
-}
-.toast[data-inline-action] .toast-title { flex: 1 1 auto; min-width: 0; }
-.toast[data-inline-action] .toast-actions { flex: 0 0 auto; margin-top: 0; }
-.toast[data-inline-action] .toast-action { white-space: nowrap; }
-.toast[data-inline-action] .toast-close { margin-top: 0; }
-@media (prefers-reduced-motion: reduce) {
-  #toast-region, .toast, .toast > * { transition: none; }
-  .toast-spinner { animation-duration: 2s; }
-}
-@media (forced-colors: active) { .toast { border: 1px solid CanvasText; } }
 /* Typing effects (js/typing-fx.js): over the composers, which ocean mode
    raises, and under the toasts. #typing-fx-top is a popover, so these also
    undo its default box. */
@@ -730,6 +635,41 @@ main:has(#head:not([hidden])) {
 @media (prefers-reduced-motion: reduce) {
   #tabs .tab-hover-indicator { transition: none; }
 }
+/* Shared top tab bar when two or more plugin screens share a sidebar button. */
+.plugin-group-tabbar {
+  display: flex; align-items: center; padding: 0 22px; flex-shrink: 0;
+  background: var(--tab-bar-bg, transparent);
+  border-bottom: 1px solid var(--tab-bar-border-color, var(--border));
+}
+.plugin-group-tabbar[hidden] { display: none; }
+.plugin-group-tabs {
+  display: flex; align-items: center; gap: 4px; min-width: 0; overflow-x: auto;
+  padding: 5px 4px; margin: 0 -4px;
+}
+.plugin-group-tab {
+  display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px;
+  border: 1px solid transparent; border-radius: var(--tab-radius, 6px);
+  color: var(--muted-strong); font-size: 13px; font-weight: 500;
+  line-height: 1.35; text-decoration: none; white-space: nowrap;
+}
+.plugin-group-tab:hover { color: var(--text); }
+.plugin-group-tab[aria-selected="true"] {
+  background: var(--tab-indicator-color, color-mix(in srgb, var(--accent) 16%, transparent));
+  color: var(--accent-text); font-weight: 600;
+}
+.plugin-group-tab:focus-visible { outline: var(--orc-focus-ring); outline-offset: -2px; }
+.plugin-group-badge {
+  min-width: 16px; height: 16px; padding: 0 5px; box-sizing: border-box;
+  border-radius: 999px; background: var(--green); color: var(--bg);
+  font-size: 11px; font-weight: 700; line-height: 16px; text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
+  .plugin-group-tabbar { padding: 0 16px; }
+}
+@media (pointer: coarse) {
+  .plugin-group-tab { min-height: 44px; box-sizing: border-box; }
+}
 /* The design system pads the trigger 10px on both sides, which leaves the
    chevron hard against the right edge. */
 orc-select::part(trigger) { padding-inline-end: 14px; }
@@ -912,16 +852,37 @@ main:has(> #content-find), .run-panel-view:has(> #content-find) { position: rela
 #notification-inbox header { padding: 7px 11px 9px; }
 #notification-inbox header h2 { font-size: 15px; font-weight: 600; line-height: 1.4; margin: 0; color: var(--heading); }
 #notification-inbox header button { font-size: 12px; }
+#notification-inbox header .st-links { display: flex; gap: 14px; }
 #notification-inbox ol { margin: 0; padding: 0; list-style: none; }
 #notification-inbox .st-item { display: block; width: 100%; text-align: left; border-radius: 6px; padding: 10px 11px; font-size: 13px; line-height: 1.45; color: var(--text); }
 #notification-inbox .st-item:hover { text-decoration: none; background: var(--chip); }
 #notification-inbox .st-byline { color: var(--muted-strong); font-size: 12px; margin-bottom: 3px; }
 #notification-inbox time { flex: none; font-variant-numeric: tabular-nums; }
 #notification-inbox .st-unread .st-question { font-weight: 600; color: var(--heading); }
+#notification-inbox .st-detail {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+  margin-top: 2px; font-size: 12px; color: var(--muted-strong); overflow-wrap: anywhere;
+}
+#notification-inbox .st-action { display: block; margin-top: 2px; font-size: 12px; color: var(--accent-text); }
 #notification-inbox .st-unread .st-byline span { display: flex; align-items: center; gap: 6px; }
 #notification-inbox .st-unread .st-byline span::before {
   content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--accent);
 }
 @media (max-width: 540px) {
   #notification-inbox .st-bell.st-new::after { top: 11px; right: 11px; }
+}
+/* Mark read and Remove sit over the row's time while the pointer or focus is on the row. */
+#notification-inbox li { position: relative; }
+#notification-inbox .st-tools { position: absolute; top: 6px; right: 7px; display: flex; gap: 2px; opacity: 0; pointer-events: none; }
+#notification-inbox li:hover .st-tools, #notification-inbox li:focus-within .st-tools { opacity: 1; pointer-events: auto; }
+#notification-inbox .st-has-tools:hover .st-item, #notification-inbox .st-has-tools:focus-within .st-item { background: var(--chip); }
+#notification-inbox .st-has-tools:hover time, #notification-inbox .st-has-tools:focus-within time { visibility: hidden; }
+#notification-inbox .st-tools button { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 6px; color: var(--muted-strong); }
+#notification-inbox .st-tools button:hover { text-decoration: none; background: color-mix(in srgb, var(--heading) 10%, transparent); color: var(--heading); }
+/* Nothing hovers on a touch screen: keep the buttons out and the time beside them. */
+@media (hover: none) {
+  #notification-inbox .st-tools { opacity: 1; pointer-events: auto; }
+  #notification-inbox .st-has-tools .st-byline { padding-right: 58px; }
+  #notification-inbox .st-has-tools:focus-within time { visibility: visible; }
+  #notification-inbox .st-has-tools:focus-within .st-item { background: none; }
 }

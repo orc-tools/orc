@@ -165,7 +165,8 @@ function prtPaint(entry) {
   const host = view.root;
   const run = view.run;
   const model = entry.model;
-  const signature = JSON.stringify([!entry.editing && emojiReady(), model, entry.error, entry.editing, entry.editImages, entry.saving, entry.saveError, entry.posting, entry.postError]);
+  const signature = JSON.stringify([!entry.editing && emojiReady(), model, entry.error, entry.editing, entry.editImages, entry.saving, entry.saveError, entry.posting, entry.postError,
+    entry.slackAdding, entry.slackError, entry.slackDismissed]);
   if (host.dataset.signature === signature) return;
   const oldEditor = host.querySelector('#prr-edit');
   const draft = oldEditor?.value;

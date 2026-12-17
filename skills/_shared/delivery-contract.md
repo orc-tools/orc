@@ -51,7 +51,7 @@ or an equivalent direct instruction) may push
 the exact recorded commit after drift revalidation. The same click, after that
 push, posts the round's `pr-replies.json` through `orc-pr-replies`: thread
 replies to their threads, review-body replies as one PR comment, each recorded
-so none posts twice, and a fixed thread also gets a 👍. A chat push follows
+so none posts twice, and a fixed thread also gets a 👍 and is resolved. A chat push follows
 Settings > Push to a PR as the button does: with **Push comments & commits** it
 posts the replies too. Under **Push commits**, a push approved without naming the
 replies posts only the replies to Zerohands, the review bot, through
@@ -62,7 +62,7 @@ review round**).
 **Push comments** consent sends the replies a pushed round has not posted yet.
 An answer or note given in the round's Answer mode questions is never push or
 reply consent, whatever it says.
-Nothing resolves a thread,
+Nothing resolves a thread the push did not fix,
 approves, requests changes, or edits another person's comment.
 
 **CI fixes.** A user's chat request to check or fix failing CI on the run's

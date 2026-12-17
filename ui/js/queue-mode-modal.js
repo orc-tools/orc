@@ -2,7 +2,7 @@
 // can leave existing runs going or queue everything immediately.
 
 import { refresh, syncSettingsPowerMode } from './panel-navigation.js';
-import { $, RUN_MODE_LABEL, announce, isBuildRun, isQuestionRun, isReadOnlyRun, queueBuildsOnly, runs, runState, setPowerMode, waitsOnRun } from './core.js';
+import { $, RUN_MODE_LABEL, announce, isBuildRun, isQuestionRun, isReadOnlyRun, queueBuildsOnly, queueRunsAtOnce, runs, runState, setPowerMode, setQueueRunsAtOnce, waitsOnRun } from './core.js';
 
 const SCOPES = ['new-only', 'all'];
 const ACTIVE_STATUSES = new Set(['running', 'awaiting-gate', 'escalated']);
@@ -28,30 +28,53 @@ export function workingRunCount(runList = runs, buildsOnly = queueBuildsOnly) {
   return count;
 }
 
-export function queueModeScopeHints(workingCount, buildsOnly = queueBuildsOnly) {
+export function queueModeScopeHints(workingCount, buildsOnly = queueBuildsOnly, limit = 1) {
   const one = buildsOnly ? 'build' : 'run', many = `${one}s`;
   const n = Math.max(0, Number.isFinite(workingCount) ? Math.floor(workingCount) : 0);
-  if (n >= 2) {
-    const extra = n - 1;
+  const cap = Number.isInteger(limit) && limit >= 1 && limit <= 9 ? limit : 1;
+  if (cap === 1) {
+    if (n >= 2) {
+      const extra = n - 1;
+      return {
+        newOnly: `Keep ${n} ${many} currently going. New ${many} wait in the queue behind them; you can still pause existing ${many} from their menu.`,
+        all: `Pause ${extra} extra working ${extra === 1 ? one : many} now so only your top-priority ${one} continues, and queue new ${many} behind it.`,
+      };
+    }
+    if (n === 1) {
+      return {
+        newOnly: `Keep 1 ${one} currently going. New ${many} wait in the queue behind it; you can still pause existing ${many} from their menu.`,
+        all: `Keep your 1 working ${one} going and queue other existing and new ${many} behind it in priority order.`,
+      };
+    }
     return {
-      newOnly: `Keep ${n} ${many} currently going. New ${many} wait in the queue behind them; you can still pause existing ${many} from their menu.`,
-      all: `Pause ${extra} extra working ${extra === 1 ? one : many} now so only your top-priority ${one} continues, and queue new ${many} behind it.`,
+      newOnly: `No ${many} are currently working. Existing ${many} stay exempt from Queue mode; new ${many} queue one at a time in priority order.`,
+      all: `No ${many} are currently working. Existing and new ${many} queue one at a time in priority order.`,
     };
   }
-  if (n === 1) {
+  if (n > cap) {
+    const extra = n - cap;
     return {
-      newOnly: `Keep 1 ${one} currently going. New ${many} wait in the queue behind it; you can still pause existing ${many} from their menu.`,
-      all: `Keep your 1 working ${one} going and queue other existing and new ${many} behind it in priority order.`,
+      newOnly: `Keep ${n} ${many} currently going. New ${many} wait in the queue behind them; you can still pause existing ${many} from their menu.`,
+      all: `Pause ${extra} extra working ${extra === 1 ? one : many} now so your top ${cap} ${many} continue, and queue new ${many} behind them.`,
+    };
+  }
+  if (n >= 1) {
+    return {
+      newOnly: n === cap
+        ? `Keep ${n} ${many} currently going. New ${many} wait in the queue behind them; you can still pause existing ${many} from their menu.`
+        : `Keep ${n} ${n === 1 ? one : many} currently going. Up to ${cap} ${many} can work at once; extras wait in the queue.`,
+      all: `Keep your ${n} working ${n === 1 ? one : many} going and queue existing and new ${many} up to ${cap} at a time in priority order.`,
     };
   }
   return {
-    newOnly: `No ${many} are currently working. Existing ${many} stay exempt from Queue mode; new ${many} queue one at a time in priority order.`,
-    all: `No ${many} are currently working. Existing and new ${many} queue one at a time in priority order.`,
+    newOnly: `No ${many} are currently working. Existing ${many} stay exempt from Queue mode; new ${many} queue up to ${cap} at a time in priority order.`,
+    all: `No ${many} are currently working. Existing and new ${many} queue up to ${cap} at a time in priority order.`,
   };
 }
 
 let wired = false;
 let selectedScope = 'new-only';
+let selectedRunsAtOnce = 1;
 let submitting = false;
 let confirmed = false;
 let pendingCallbacks = null;
@@ -64,6 +87,7 @@ function elements() {
     dialog,
     group,
     choices,
+    runsAtOnceSelect: $('queue-mode-runs-at-once'),
     hintNewOnly: $('queue-mode-hint-new-only'),
     hintAll: $('queue-mode-hint-all'),
     error: $('queue-mode-error'),
@@ -90,11 +114,19 @@ function setError(message) {
   error.hidden = !message;
 }
 
+function refreshScopeHints() {
+  const { hintNewOnly, hintAll } = elements();
+  const hints = queueModeScopeHints(workingRunCount(runs), queueBuildsOnly, selectedRunsAtOnce);
+  if (hintNewOnly) hintNewOnly.textContent = hints.newOnly;
+  if (hintAll) hintAll.textContent = hints.all;
+}
+
 function setBusy(busy) {
   submitting = busy;
-  const { dialog, choices, cancel, confirm } = elements();
+  const { dialog, choices, runsAtOnceSelect, cancel, confirm } = elements();
   if (dialog) dialog.setAttribute('aria-busy', String(busy));
   for (const choice of choices) choice.disabled = busy;
+  if (runsAtOnceSelect) runsAtOnceSelect.disabled = busy;
   if (cancel) cancel.disabled = busy;
   if (confirm) confirm.disabled = busy;
 }
@@ -106,11 +138,12 @@ async function submitQueueMode() {
   setError('');
   setBusy(true);
   const scope = selectedScope;
+  const runsAtOnce = selectedRunsAtOnce;
   try {
     const res = await fetch('/api/power-mode', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mode: 'low', scope }),
+      body: JSON.stringify({ mode: 'low', scope, runsAtOnce }),
     });
     const body = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -121,6 +154,7 @@ async function submitQueueMode() {
     confirmed = true;
     setBusy(false);
     setPowerMode(body.mode);
+    if (Number.isInteger(body.runsAtOnce)) setQueueRunsAtOnce(body.runsAtOnce);
     syncSettingsPowerMode(body);
     pendingCallbacks?.onConfirm?.(body);
     announce(`${RUN_MODE_LABEL}: Queue mode`);
@@ -134,9 +168,16 @@ async function submitQueueMode() {
 
 function ensureWired() {
   if (wired) return;
-  const { dialog, group, choices, cancel, confirm } = elements();
+  const { dialog, group, choices, runsAtOnceSelect, cancel, confirm } = elements();
   if (!dialog) return;
   wired = true;
+
+  runsAtOnceSelect?.addEventListener('change', () => {
+    if (submitting) return;
+    const count = Number(runsAtOnceSelect.value);
+    selectedRunsAtOnce = Number.isInteger(count) && count >= 1 && count <= 9 ? count : 1;
+    refreshScopeHints();
+  });
 
   for (const choice of choices) {
     choice.addEventListener('click', () => {
@@ -194,11 +235,21 @@ function ensureWired() {
 
 export function openQueueModeModal({ onCancel = null, onConfirm = null } = {}) {
   ensureWired();
-  const { dialog, hintNewOnly, hintAll } = elements();
+  const { dialog, runsAtOnceSelect } = elements();
   if (!dialog) return;
-  const hints = queueModeScopeHints(workingRunCount(runs));
-  if (hintNewOnly) hintNewOnly.textContent = hints.newOnly;
-  if (hintAll) hintAll.textContent = hints.all;
+  selectedRunsAtOnce = Number.isInteger(queueRunsAtOnce) && queueRunsAtOnce >= 1 && queueRunsAtOnce <= 9 ? queueRunsAtOnce : 1;
+  if (runsAtOnceSelect) {
+    const strValue = String(selectedRunsAtOnce);
+    if (![...runsAtOnceSelect.querySelectorAll('option')].some(option => option.value === strValue)) {
+      const option = document.createElement('option');
+      option.value = strValue;
+      option.textContent = selectedRunsAtOnce === 1 ? 'One at a time' : `${selectedRunsAtOnce} at a time`;
+      runsAtOnceSelect.appendChild(option);
+      runsAtOnceSelect.syncCustomSelect?.();
+    }
+    runsAtOnceSelect.value = strValue;
+  }
+  refreshScopeHints();
   confirmed = false;
   pendingCallbacks = { onCancel, onConfirm };
   setError('');

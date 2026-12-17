@@ -8,9 +8,10 @@ from urllib.parse import parse_qs, urlsplit
 from . import pr_manager
 import github_provider
 
-GET_ROUTES = ("/api/prs", "/api/prs/pr", "/api/prs/repos")
+GET_ROUTES = ("/api/prs", "/api/prs/pr", "/api/prs/repos", "/api/prs/run-repos")
 POST_ROUTES = ("/api/prs/refresh", "/api/prs/review", "/api/prs/merge", "/api/prs/onboarding", "/api/prs/lists",
-               "/api/prs/reviewer", "/api/prs/eyes", "/api/prs/resolve-conflict")
+               "/api/prs/archive", "/api/prs/reviewer", "/api/prs/eyes", "/api/prs/done",
+               "/api/prs/resolve-conflict")
 
 
 def _read_disk_config(config_dir):
@@ -69,6 +70,8 @@ class Service:
                 if path == "/api/prs":
                     snapshot = manager.snapshot(query.get("refresh") == ["1"])
                     handler.send_body(json.dumps(snapshot).encode(), "application/json")
+                elif path == "/api/prs/run-repos":
+                    handler.send_body(json.dumps(manager.run_repositories()).encode(), "application/json")
                 elif path == "/api/prs/pr":
                     detail = manager.detail((query.get("url") or [""])[0])
                     handler.send_body(json.dumps(detail).encode(), "application/json")
@@ -102,6 +105,15 @@ class Service:
                 handler.send_body(json.dumps(snapshot).encode(), "application/json")
                 return True
 
+            if path == "/api/prs/archive":
+                data = handler.read_json_object(16 * 1024)
+                if data is None:
+                    handler.json_error(400, "expected a JSON object")
+                    return True
+                snapshot = self._active_manager().save_archive(data, self.context["update_config"])
+                handler.send_body(json.dumps(snapshot).encode(), "application/json")
+                return True
+
             if path == "/api/prs/merge":
                 data = handler.read_json_object(16 * 1024)
                 if data is None:
@@ -119,9 +131,13 @@ class Service:
             if data is None:
                 handler.json_error(400, "expected a JSON object")
                 return True
-            if path in ("/api/prs/reviewer", "/api/prs/eyes"):
+            if path in ("/api/prs/eyes", "/api/prs/done") and self.context.get("is_preview", lambda: False)():
+                handler.json_error(409, "React in Slack from Orc itself, not from a preview.")
+                return True
+            if path in ("/api/prs/reviewer", "/api/prs/eyes", "/api/prs/done"):
                 manager = self._active_manager()
-                act = manager.request_review if path == "/api/prs/reviewer" else manager.add_eyes
+                act = {"/api/prs/reviewer": manager.request_review, "/api/prs/eyes": manager.add_eyes,
+                       "/api/prs/done": manager.add_done}[path]
                 url = data.get("url")
                 handler.send_body(json.dumps(act(url if isinstance(url, str) else "")).encode(), "application/json")
                 return True

@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""Inspect, checkpoint, and trigger fresh-context compaction handoffs for Orc runs."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import sys
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "ui"))
+
+import compaction_handoff  # noqa: E402
+import run_dir_args  # noqa: E402
+
+
+def _config_dir_for_run(run_dir: Path) -> str:
+    env_cfg = os.environ.get("ORC_CONFIG_DIR")
+    if env_cfg:
+        return env_cfg
+    resolved = run_dir.resolve()
+    parent = resolved.parent
+    if parent.name == ".ignored" and parent.parent.name == "runs":
+        return str(parent.parent.parent)
+    if parent.name == "runs":
+        return str(parent.parent)
+    return str(Path.home() / ".orc")
+
+
+def _load_meta(run_dir: Path) -> dict:
+    try:
+        data = json.loads((run_dir / "meta.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"orc-handoff: cannot read meta.json: {exc}") from exc
+    if not isinstance(data, dict):
+        raise SystemExit("orc-handoff: meta.json must be a JSON object")
+    return data
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    run_dir, _ = run_dir_args.resolve(args, "orc-handoff")
+    meta = _load_meta(run_dir)
+    result = compaction_handoff.evaluate(run_dir, meta, config_dir=_config_dir_for_run(run_dir))
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+def cmd_checkpoint(args: argparse.Namespace) -> int:
+    run_dir, _ = run_dir_args.resolve(args, "orc-handoff")
+    meta = _load_meta(run_dir)
+    try:
+        saved = compaction_handoff.write_checkpoint(
+            run_dir,
+            meta,
+            reason=args.reason,
+            summary=args.summary,
+            next_steps=args.next,
+            config_dir=_config_dir_for_run(run_dir),
+        )
+    except compaction_handoff.HandoffError as exc:
+        raise SystemExit(f"orc-handoff: {exc}") from exc
+    payload = {k: v for k, v in saved.items() if k != "record"}
+    print(json.dumps(payload, indent=2))
+    return 0
+
+
+def cmd_trigger(args: argparse.Namespace) -> int:
+    run_dir, _ = run_dir_args.resolve(args, "orc-handoff")
+    try:
+        result = compaction_handoff.rotate_session(
+            run_dir,
+            reason=args.reason,
+            summary=args.summary,
+            next_steps=args.next,
+            interrupt_running=args.interrupt,
+            start_turn=not args.no_start,
+            config_dir=_config_dir_for_run(run_dir),
+        )
+    except compaction_handoff.HandoffError as exc:
+        raise SystemExit(f"orc-handoff: {exc}") from exc
+    print(json.dumps(result, indent=2))
+    return 0 if result.get("state") == "handed-off" else 1
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="orc-handoff",
+        description="Inspect, checkpoint, and trigger fresh-context compaction handoffs.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_status = sub.add_parser("status", help="Evaluate compaction/visual-loop handoff status for a run")
+    run_dir_args.add_arguments(p_status)
+    p_status.set_defaults(handler=cmd_status)
+
+    p_ckpt = sub.add_parser("checkpoint", help="Write a handoff checkpoint without rotating the session")
+    run_dir_args.add_arguments(p_ckpt)
+    p_ckpt.add_argument("--reason", default="manual", help="Handoff reason label")
+    p_ckpt.add_argument("--summary", help="Optional progress summary for the next context")
+    p_ckpt.add_argument("--next", help="Optional next concrete step")
+    p_ckpt.set_defaults(handler=cmd_checkpoint)
+
+    p_trig = sub.add_parser("trigger", help="Checkpoint and rotate the run to a fresh epoch-0 context")
+    run_dir_args.add_arguments(p_trig)
+    p_trig.add_argument("--reason", default="manual", help="Handoff reason label")
+    p_trig.add_argument("--summary", help="Optional progress summary for the next context")
+    p_trig.add_argument("--next", help="Optional next concrete step")
+    p_trig.add_argument("--interrupt", action="store_true", help="Interrupt an active turn before rotating")
+    p_trig.add_argument("--no-start", action="store_true", help="Rotate session identity without launching the next turn")
+    p_trig.set_defaults(handler=cmd_trigger)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return args.handler(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

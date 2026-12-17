@@ -1,4 +1,5 @@
-import { $, runById, runs, showToast } from './core.js';
+import { $, runById, runs } from './core.js';
+import { reportChunkLoadError } from './chunk-load.js';
 import { fetchConfigData } from './config-data.js';
 import { mediaKind } from './chat-timeline.js';
 import { unwrapMediaPath } from './assets-state.js';
@@ -50,7 +51,7 @@ export function toggleTerminal() {
     if (!mod.isTerminalOpen()) mod.toggleTerminal();
   }, error => {
     pendingToggle = false;
-    showToast(error.message);
+    reportChunkLoadError(error, { label: 'the terminal' });
   });
 }
 
@@ -62,7 +63,7 @@ function openTerminalTabDeferred(detail) {
   }
   loadTerminal()
     .then(mod => mod.openTerminalTab(detail))
-    .catch(error => showToast(error.message));
+    .catch(error => reportChunkLoadError(error, { label: 'the terminal', launched: detail.launchTitle || '' }));
 }
 
 function openRunTerminalIds() {
@@ -153,7 +154,7 @@ export function bindCommandPalette() {
         delete dialog.dataset.loadingPalette;
         dialog.close();
       }
-      showToast(error.message);
+      reportChunkLoadError(error, { label: 'the command palette' });
     });
   };
 
@@ -191,7 +192,7 @@ export const unmountFactory = () => factory?.unmountFactory();
 export function openYearInReview(kind) {
   return Promise.all([import('./year-in-review.js'), loadStyles(['/activity.css'])])
     .then(([module]) => module.openYearInReview(kind))
-    .catch(error => showToast(error.message));
+    .catch(error => reportChunkLoadError(error, { label: 'Year in Review' }));
 }
 
 export function bindSettingsSearch() {
@@ -205,7 +206,7 @@ export function bindSettingsSearch() {
     import('./settings-search.js').then(module => {
       search = module;
       if (requested === generation && settingsViewActive) search.openSettingsSearch({ fromShortcut });
-    }).catch(error => showToast(error.message));
+    }).catch(error => reportChunkLoadError(error, { label: 'Settings search' }));
     return true;
   }
   window.orcOpenSettingsSearch = () => open(true);
@@ -249,7 +250,7 @@ export function showServers(hash = 'servers') {
   if (serversMod) { serversMod.showServers(hash); return; }
   loadServers().then(mod => {
     if (serversShowWanted) mod.showServers(serversWantedHash);
-  }).catch(error => showToast(error.message));
+  }).catch(error => reportChunkLoadError(error, { label: 'Servers' }));
 }
 export function hideServers() {
   serversShowWanted = false;
@@ -281,7 +282,7 @@ export function showSkills(hash = '#' + SKILLS_HASH) {
   if (skillsMod) { skillsMod.showSkills(hash); return; }
   loadSkills().then(mod => {
     if (skillsShowWanted) mod.showSkills(skillsWantedHash);
-  }).catch(error => showToast(error.message));
+  }).catch(error => reportChunkLoadError(error, { label: 'Skills' }));
 }
 export function hideSkills() {
   skillsShowWanted = false;
@@ -293,7 +294,7 @@ export function interceptSkillsRoute(nextHash) {
 export function skillsCommands() {
   if (skillsMod) return skillsMod.skillsCommands();
   const runLoaded = label => loadSkills().then(mod => mod.skillsCommands().find(cmd => cmd.label === label)?.action())
-    .catch(error => showToast(error.message));
+    .catch(error => reportChunkLoadError(error, { label: 'Skills' }));
   const cmds = [
     {
       label: 'Open Skills',
@@ -350,7 +351,7 @@ export function mountMcp(run, container, options) {
     if (gen === mcpMountGen && mcpWantedRunId === run?.id && container.isConnected) {
       mod.mountMcp(mcpPendingRun || run, container, options);
     }
-  }).catch(error => showToast(error.message));
+  }).catch(error => reportChunkLoadError(error, { label: 'MCP' }));
 }
 export function unmountMcp() {
   mcpWantedRunId = null;
@@ -416,7 +417,7 @@ export function mountPlanPage(run, container, scrollTop = 0) {
     if (gen === planMountGen && planWantedId === run?.id && container.isConnected) {
       mod.mountPlanPage(planPendingRun || run, container, scrollTop);
     }
-  }).catch(error => showToast(error.message));
+  }).catch(error => reportChunkLoadError(error, { label: 'the plan' }));
 }
 export function unmountPlanPage() {
   planWantedId = null;
@@ -460,7 +461,7 @@ export function bindDocChipMenu() {
     }
     loadAssetsMenu().then(mod => {
       if (gen === docMenuGen && chip.isConnected) mod.openDocMenu(chip, x, y);
-    }).catch(error => showToast(error.message));
+    }).catch(error => reportChunkLoadError(error, { label: 'the document menu' }));
   });
 }
 
@@ -489,18 +490,18 @@ export function showAssetsPanel(run) {
   if (assetsMod) { assetsMod.showAssetsPanel(run); return; }
   loadAssets().then(mod => {
     if (assetsWantedRunId === run?.id && !$('run-panel-assets')?.hidden) mod.showAssetsPanel(run);
-  }).catch(error => showToast(error.message));
+  }).catch(error => reportChunkLoadError(error, { label: 'Assets' }));
 }
 export function openAssetClips(run, paths) {
   if (assetsMod) { assetsMod.openAssetClips(run, paths); return; }
-  loadAssets().then(mod => mod.openAssetClips(run, paths)).catch(error => showToast(error.message));
+  loadAssets().then(mod => mod.openAssetClips(run, paths)).catch(error => reportChunkLoadError(error, { label: 'Assets' }));
 }
 export function openRunAsset(run, rawPath, options) {
   if (!run?.id) return false;
   const normalized = unwrapMediaPath(rawPath);
   if (!normalized || !mediaKind(normalized)) return false;
   if (assetsMod) return assetsMod.openRunAsset(run, rawPath, options);
-  loadAssets().then(mod => mod.openRunAsset(run, rawPath, options)).catch(error => showToast(error.message));
+  loadAssets().then(mod => mod.openRunAsset(run, rawPath, options)).catch(error => reportChunkLoadError(error, { label: 'Assets' }));
   return true;
 }
 
@@ -526,11 +527,14 @@ document.addEventListener('click', event => {
   const chip = event.target.closest?.('#links .questions-chip');
   if (chip) {
     const runId = decodeURIComponent(location.hash.slice(1).split('/')[0] || '');
-    if (runId) openAnswerMode(runId, chip);
+    if (runId) openAnswerMode(runId, chip).catch(error => reportChunkLoadError(error, { label: 'Questions' }));
     return;
   }
   const button = event.target.closest?.('[data-view-questions]');
-  if (button) openAnswerMode(button.dataset.questionRun, button, button.dataset.viewQuestions);
+  if (button) {
+    openAnswerMode(button.dataset.questionRun, button, button.dataset.viewQuestions)
+      .catch(error => reportChunkLoadError(error, { label: 'Questions' }));
+  }
 });
 export function syncAnswerMode(run) {
   answerModeMod?.syncAnswerMode(run);
@@ -551,7 +555,7 @@ export function syncAnswerCard(run) {
   }
   loadAnswerMode().then(mod => {
     if (gen === answerCardSyncGen) mod.syncAnswerCard(runs.find(item => item.id === run.id) || run);
-  }).catch(error => showToast(error.message));
+  }).catch(error => reportChunkLoadError(error, { label: 'Questions' }));
 }
 
 let accountsMod = null;
@@ -574,7 +578,7 @@ export function showWelcome() {
   if (accountsMod) { accountsMod.showWelcome(); return; }
   loadAccounts().then(mod => {
     if (welcomeShowWanted) mod.showWelcome();
-  }).catch(error => showToast(error.message));
+  }).catch(error => reportChunkLoadError(error, { label: 'Welcome' }));
 }
 export function hideWelcome() {
   welcomeShowWanted = false;
@@ -677,7 +681,7 @@ export function mountReviewTab(run, container) {
     if (gen === reviewTabMountGen && reviewTabWantedId === run?.id && container.isConnected) {
       mod.mountReviewTab(reviewTabPendingRun || run, container);
     }
-  }).catch(error => showToast(error.message));
+  }).catch(error => reportChunkLoadError(error, { label: 'the review tab' }));
 }
 export function unmountReviewTab() {
   reviewTabWantedId = null;
@@ -748,7 +752,7 @@ function queueDictationToggle(area) {
     return true;
   }
   pendingDictationStart = { area, entry, owner: entry.owner() };
-  loadDictation().catch(() => {});
+  loadDictation().catch(error => reportChunkLoadError(error, { label: 'dictation' }));
   return true;
 }
 

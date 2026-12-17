@@ -14,6 +14,7 @@ import contextlib
 import fcntl
 import json
 import os
+import re
 import tempfile
 
 import run_relationships
@@ -174,3 +175,162 @@ def mark_sent(config_dir, run_id, keys):
             with contextlib.suppress(OSError):
                 os.unlink(tmp)
             raise
+
+
+PR_REF_RE = re.compile(r"https?://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)", re.I)
+_ATTACHMENT_LINE_RE = re.compile(r"^\[(?:Image|Video) attachment: [^\r\n]+\][ \t]*$", re.M)
+_TIME_LIMIT_RE = re.compile(r"\n\nTime limit: finish within [^\n]+\.\Z")
+_OPENED_BOILERPLATE_RE = re.compile(r'\n\nRun [A-Za-z0-9][A-Za-z0-9._-]* \(".*', re.S)
+_SLASH_CMD_RE = re.compile(r"^\s*[/$]orc(?::run|-plan|-plan-session|-review)?(?:\s+|$)", re.I)
+_STOP_WORDS = frozenset({
+    "a", "an", "and", "are", "as", "at", "be", "by", "can", "do", "for", "from",
+    "has", "have", "how", "if", "in", "into", "is", "it", "its", "no", "not",
+    "of", "on", "or", "our", "out", "so", "that", "the", "their", "them", "then",
+    "there", "these", "they", "this", "to", "up", "us", "was", "we", "were",
+    "what", "when", "where", "which", "who", "why", "will", "with", "you", "your",
+    "add", "build", "change", "changes", "check", "create", "fix", "implement",
+    "issue", "make", "new", "plan", "refactor", "remove", "review", "run",
+    "runs", "task", "update", "use", "using", "work",
+})
+
+
+def clean_prompt(text):
+    """Strip Orc-added attachments, deadlines, child boilerplate, and slash commands."""
+    if not isinstance(text, str):
+        return ""
+    cleaned = _TIME_LIMIT_RE.sub("", text)
+    cleaned = _ATTACHMENT_LINE_RE.sub("", cleaned)
+    cleaned = _OPENED_BOILERPLATE_RE.sub("", cleaned)
+    cleaned = _SLASH_CMD_RE.sub("", cleaned)
+    return " ".join(cleaned.split())
+
+
+def pr_refs(text):
+    """Normalized ``owner/repo#number`` pull request references found in text."""
+    if not isinstance(text, str) or not text:
+        return set()
+    return {
+        "%s/%s#%s" % (owner.lower(), repo.lower(), number)
+        for owner, repo, number in PR_REF_RE.findall(text)
+    }
+
+
+def normalize_text(text):
+    """Lowercase alphanumeric-only whitespace-collapsed text for exact/containment checks."""
+    if not isinstance(text, str) or not text:
+        return ""
+    return re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
+
+
+def meaningful_tokens(text):
+    """Significant word tokens and hyphenated identifiers from text."""
+    if not isinstance(text, str) or not text:
+        return set()
+    lowered = text.lower()
+    tokens = {
+        tok for tok in re.findall(r"[a-z0-9]+", lowered)
+        if len(tok) >= 2 and tok not in _STOP_WORDS
+    }
+    for compound in re.findall(r"[a-z0-9]+(?:-[a-z0-9]+)+", lowered):
+        parts = compound.split("-")
+        if any(part not in _STOP_WORDS for part in parts):
+            tokens.add(compound)
+    return tokens
+
+
+def match_candidate(item, candidate):
+    """Compare a candidate launch item against an active or queued run record.
+
+    Returns ``{"score": float, "reason": str}`` when they overlap, else None.
+    """
+    if not isinstance(item, str) or not item.strip() or not isinstance(candidate, dict):
+        return None
+    cleaned_prompt = clean_prompt(candidate.get("prompt"))
+    title = candidate.get("title") or ""
+
+    item_prs = pr_refs(item)
+    if item_prs:
+        cand_prs = pr_refs(candidate.get("prUrl")) | pr_refs(title) | pr_refs(cleaned_prompt)
+        if item_prs & cand_prs:
+            return {"score": 1.0, "reason": "same pull request"}
+
+    norm_item = normalize_text(item)
+    if norm_item:
+        for target_raw in (title, cleaned_prompt):
+            norm_target = normalize_text(target_raw)
+            if not norm_target:
+                continue
+            if norm_item == norm_target:
+                return {"score": 1.0, "reason": "matches active run"}
+            shorter, longer = (norm_item, norm_target) if len(norm_item) <= len(norm_target) else (norm_target, norm_item)
+            if len(shorter) >= 12 and shorter in longer and len(meaningful_tokens(shorter)) >= 2:
+                return {"score": 0.95, "reason": "matches active run"}
+
+    item_tokens = meaningful_tokens(item)
+    if not item_tokens:
+        return None
+    best = None
+    for target_raw in (title, cleaned_prompt):
+        target_tokens = meaningful_tokens(target_raw)
+        if not target_tokens:
+            continue
+        shared = item_tokens & target_tokens
+        if not shared:
+            continue
+        score = None
+        if len(item_tokens) == 1 and len(target_tokens) == 1 and len(next(iter(shared))) >= 4:
+            score = 0.85
+        elif len(shared) >= 2:
+            jaccard = len(shared) / len(item_tokens | target_tokens)
+            overlap = len(shared) / min(len(item_tokens), len(target_tokens))
+            if jaccard >= 0.4 or (overlap >= 0.65 and len(shared) >= 3) or (overlap >= 0.75 and len(shared) >= 2):
+                score = round(max(jaccard, overlap * 0.85), 2)
+        if score is not None and (best is None or score > best["score"]):
+            best = {
+                "score": score,
+                "reason": "overlapping terms: " + ", ".join(sorted(shared)[:4]),
+            }
+    return best
+
+
+def find_overlaps(items, candidates, *, limit=3):
+    """Find overlapping active/queued runs for each requested item."""
+    overlaps = []
+    for item in items or ():
+        matches = []
+        for candidate in candidates or ():
+            hit = match_candidate(item, candidate)
+            if not hit:
+                continue
+            matches.append({
+                "runId": candidate["runId"],
+                "title": candidate.get("title") or candidate["runId"],
+                "state": candidate.get("state") or candidate.get("status") or "running",
+                "status": candidate.get("status"),
+                "phase": candidate.get("phase"),
+                "score": hit["score"],
+                "reason": hit["reason"],
+            })
+        if matches:
+            matches.sort(key=lambda m: (-m["score"], m["runId"]))
+            overlaps.append({"item": item, "matches": matches[:limit]})
+    return overlaps
+
+
+def format_overlap_error(overlaps):
+    """Human-readable 409 error message describing overlapping active/queued runs."""
+    parts = []
+    for entry in overlaps or ():
+        item_label = entry.get("item") or ""
+        if len(item_label) > 60:
+            item_label = item_label[:59].rstrip() + "…"
+        match_desc = "; ".join(
+            '%s ("%s", %s — %s)' % (m["runId"], m["title"], m["state"], m["reason"])
+            for m in entry.get("matches") or ()
+        )
+        parts.append('"%s" overlaps %s' % (item_label, match_desc))
+    return (
+        "Possible duplicate or overlapping run: "
+        + "; ".join(parts)
+        + ". Re-run with --allow-duplicate to launch anyway."
+    )

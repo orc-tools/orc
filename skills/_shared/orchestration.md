@@ -108,3 +108,21 @@ recurring work; delivery follows **Delivery consent** in `delivery-contract.md`.
 The user's setup is the preset picked in the composer's model picker, and
 the routes in Settings → Orchestrate. Run Control's Automatic tasks
 section is an optional view of progress and results.
+
+## Parallel multi-lane missions
+
+For multi-target persistent missions that modify independent files or targets
+(for example, 3–5 separate modules, biomes, or endpoints), decompose into 3–5
+concurrent CoW worktree lanes using `launch_lanes` instead of working
+sequentially in one context:
+
+- Give each lane a tight 45–60 minute budget (`budgetMinutes`), strict disjoint
+  file ownership (`files`), and lane-targeted `checks`.
+- Clean completed lanes auto-merge (`autoMergeClean=true`) into the parent
+  integration branch on watch ticks when the coordinator is idle, or on demand
+  via `merge_lanes` (`dryRun=true` previews without mutating git).
+- Conflicted or dirty-checkout lanes stay isolated so the integration branch is
+  never left half-merged; inspect with `lane_status` (or `orc-lanes status`) and
+  resolve or re-run `merge_lanes`.
+- Once all lanes are merged (`readyForFinalQa=true`), run one holistic final QA
+  and verification pass on the combined integration branch before Ship.

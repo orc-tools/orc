@@ -107,8 +107,12 @@ class Service:
         data = handler.read_json_object(1024)
         if data is None or data.get('confirmed') is not True:
             return handler.json_error(400, "Confirm spending one Codex usage limit reset.")
+        account = data.get("account")
+        if account is not None and (not isinstance(account, str) or not account):
+            return handler.json_error(400, "Invalid Codex account.")
         try:
-            result = provider_usage.redeem_reset(data.get('idempotencyKey'))
+            result = (provider_usage.redeem_reset(data.get('idempotencyKey'), account=account)
+                      if account else provider_usage.redeem_reset(data.get('idempotencyKey')))
         except ValueError as error:
             return handler.json_error(400, str(error))
         except provider_usage.ProbeError as error:
@@ -155,7 +159,8 @@ class Service:
         self.name_usage(usage["providers"])
         reset = self.auto_reset()
         usage = {**usage, "excludedWindows": usage_excluded_windows(config),
-                 "codexAutoReset": reset.status() if reset else None}
+                 "codexAutoReset": reset.status() if reset else None,
+                 "codexAutoResets": reset.statuses() if reset else {}}
         handler.send_body(json.dumps(usage).encode(), "application/json")
         return True
 

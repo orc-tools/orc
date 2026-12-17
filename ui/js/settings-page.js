@@ -3,7 +3,7 @@
 import { applyUiConfig, ncSwitchProject, offerProjectVerification, refresh, route, setNewConvPendingProject, settingsCameFrom } from './activity.js';
 import { projectSettingsHash, settingsProjectForPath } from './settings-state.js';
 import { cachedConfigData, fetchConfigData, normPath } from './config-data.js';
-import { $, CONTROL_KEY, POWER_MODES, RUN_MODE_LABEL, announce, esc, powerModeOf, queueBuildsOnlyOf, runs, setSidebarProjectOrder } from './core.js';
+import { $, CONTROL_KEY, POWER_MODES, RUN_MODE_LABEL, announce, esc, powerModeOf, queueBuildsOnlyOf, queueRunsAtOnceOf, runs, setSidebarProjectOrder } from './core.js';
 import { focusControl, projectIconHtml, renderList } from './filters.js';
 import { mountRecordingSettings } from './qa-director-settings.js';
 import { qaOpensInPlaceByDefault, qaOwnWindow, setQaOwnWindow } from './qa-picker.js';
@@ -45,7 +45,7 @@ import {
   MERGE_INTO_CHOICES, PROJECT_SHIP_ACTIONS, projectMergeInto, projectMergeBranchRecent, projectShipOverride,
   ringDevServerSetup, shipActionLabel, shipDefaultCardHtml, SHIP_ACTION_SETTINGS_HASH,
   branchExample, writeDefaultShipAction, writeOfferShipWhenDone,
-  writePrPushAction, writeProjectShipAction, RUNS_AT_ONCE_OPTIONS, projectRunsAtOnce, writeProjectRunsAtOnce,
+  writePrPushAction, writeProjectShipAction, QUEUE_RUNS_AT_ONCE_OPTIONS, RUNS_AT_ONCE_OPTIONS, projectRunsAtOnce, writeProjectRunsAtOnce,
   projectGeneratedFiles, writeProjectGeneratedFiles, generatedFileRuleRowHtml, projectDeployCommand,
   writeProjectDeployCommand, projectLiveUrl, writeProjectLiveUrl, projectDeployEnvironment,
   writeProjectDeployEnvironment, projectMergeBranch, writeProjectMergeBranch, flushSettingsSave, focusSettingsHeading, keepDevServerSetupInView,
@@ -80,7 +80,8 @@ export async function loadSettings({ useCache = false } = {}) {
     const data = await fetchConfigData({ fresh: !useCache, scope: 'full' });
     if (useCache && (revision !== settingsRevision || settingsDirty || settingsSaving)) return;
     // A refresh must not replace a control while the user is editing it.
-    if (warm && $('settings-body')?.contains(document.activeElement) && !devServerSetupUnused()) return;
+    if (warm && $('settings-body')?.contains(document.activeElement)
+        && !document.activeElement.matches('.settings-card[data-settings-anchor]') && !devServerSetupUnused()) return;
     const unchanged = warm && JSON.stringify(data) === JSON.stringify(settingsData);
     // Run counts change with every new run, so a refresh nearly always differs.
     // Rebuilding the form under Themes would reload every theme preview.
@@ -241,7 +242,7 @@ function projectDetailControlsHtml(p, repos, defaultAction, defaultInstructions 
             ${runsAtOnceOptions.map(option => `<option value="${option.value}" ${runsAtOnce === option.value ? 'selected' : ''}>${esc(option.label)}</option>`).join('')}
           </orc-select>
         </div>
-        <p class="settings-hint">With a limit, this project’s other runs wait in a queue and start when a run stops for you or reaches Ship. Use it when the agent’s account would hit its usage limit or the Mac slows down with many builds at once. Queue mode still runs one at a time across all projects. Saved on this computer only: your other computers keep their own limit.</p>
+        <p class="settings-hint">With a limit, this project’s other runs wait in a queue and start when a run stops for you or reaches Ship. Use it when the agent’s account would hit its usage limit or the Mac slows down with many builds at once. Queue mode also caps total runs across all projects. Saved on this computer only: your other computers keep their own limit.</p>
       </div>
     </fieldset></div>
     <div class="settings-card"><fieldset class="settings-fieldset proj-verify" id="proj-verify" aria-describedby="hint-proj-verify">
@@ -548,16 +549,19 @@ const RUN_ALERTS = [
   ['ship', 'Ready to merge'], ['finished', 'Run finished'], ['merged', 'Merged'],
 ];
 
+// Vault alerts start on, so Settings saves them only when switched off.
+const VAULT_ALERTS = [['vaultReady', 'Vault is ready'], ['vaultProposal', 'Vault proposal waiting']];
+
 function notificationsHtml(choices) {
-  const toggle = (key, label) => `<orc-switch class="settings-check" name="set-alert-${key}" id="set-alert-${key}"
-    data-alert="${key}" label="${esc(label)}" ${choices?.[key] === true ? 'checked' : ''}></orc-switch>`;
+  const toggle = (key, label, on = choices?.[key] === true) => `<orc-switch class="settings-check" name="set-alert-${key}" id="set-alert-${key}"
+    data-alert="${key}"${on === 'default' ? ' data-alert-default="on"' : ''} label="${esc(label)}" ${on === true || (on === 'default' && choices?.[key] !== false) ? 'checked' : ''}></orc-switch>`;
   return `<fieldset class="settings-fieldset" data-settings-anchor="notifications" id="event-alerts">
     <legend class="settings-label">Notifications</legend>
     <p class="settings-hint">Choose when a pop-up appears in Orc. You can mute sounds separately.</p>
-    <div class="settings-alerts">${RUN_ALERTS.map(([key, label]) => toggle(key, label)).join('')}</div>
+    <div class="settings-alerts">${RUN_ALERTS.map(([key, label]) => toggle(key, label)).join('')}${VAULT_ALERTS.map(([key, label]) => toggle(key, label, 'default')).join('')}</div>
     <div class="settings-automute">
       ${toggle('phone', 'Also send run and vault alerts to signed-in iPhones')}
-      <p class="settings-hint">Choose which vault alerts to receive in each vault’s Automations settings.</p>
+      <p class="settings-hint">Choose which automation alerts each vault sends in its Automations settings.</p>
     </div>
   </fieldset>`;
 }
@@ -657,6 +661,10 @@ export function renderSettingsForm({ focusPlugin = null } = {}) {
   const sounds = ui.sounds !== false;
   const volume = Math.round(soundVolume() * 100);
   const prefix = branch.prefix || '';
+  const queueRunsAtOnce = String(queueRunsAtOnceOf(ui));
+  const queueRunsAtOnceOptions = QUEUE_RUNS_AT_ONCE_OPTIONS.some(option => option.value === queueRunsAtOnce)
+    ? QUEUE_RUNS_AT_ONCE_OPTIONS
+    : [...QUEUE_RUNS_AT_ONCE_OPTIONS, { value: queueRunsAtOnce, label: `${queueRunsAtOnce} at a time` }];
 
   $('settings-body').innerHTML = `
     ${settingsTabsHtml(tab)}
@@ -675,19 +683,30 @@ export function renderSettingsForm({ focusPlugin = null } = {}) {
         <p class="settings-hint" id="hint-offer-permissions">Shows a switch when you start a conversation, so one run can differ from the default. Hidden, every run uses the default, as runs started from tickets always do.</p>
       </div>
       ${fastModeSettingsHtml(ui, settingsData)}
+      <div class="settings-subblock" data-settings-anchor="fix-red-main">
+        <orc-switch class="settings-check" id="set-fix-red-main" name="set-fix-red-main" label="Fix red main by itself" aria-describedby="hint-fix-red-main" ${ui.fixRedMain !== false ? 'checked' : ''}></orc-switch>
+        <p class="settings-hint" id="hint-fix-red-main">When a run finds a test failing on Orc’s own main, Orc reruns it there. If it still fails, Orc starts one run to fix it for every run that hit it. That run stops at Ship for you.</p>
+      </div>
       <p class="settings-hint">Saved on this computer only: your other computers keep their own answer.</p>
     </fieldset>
     </div>
     <div class="settings-card" data-settings-anchor="performance">
     <fieldset class="settings-fieldset">
       <legend class="settings-label">Performance &amp; storage</legend>
-      ${settingsChoiceHtml('power-mode', RUN_MODE_LABEL, powerModeOf(ui), POWER_MODES,
-        'Queue mode follows sidebar priority order and caps test and build workers.')}
-      <div class="settings-queue-builds" id="queue-builds" ${powerModeOf(ui) === 'low' ? '' : 'hidden'}>
-        <orc-switch class="settings-check" id="set-queue-builds" name="set-queue-builds" label="Only queue build runs" aria-describedby="hint-queue-builds" ${queueBuildsOnlyOf(ui) ? 'checked' : ''}></orc-switch>
-        <p class="settings-hint" id="hint-queue-builds">Plans, questions, reviews and flashcards start straight away. Builds go one at a time, and each keeps its place until Ship.</p>
+      <div class="settings-group" data-settings-anchor="run-mode">
+        ${settingsChoiceHtml('power-mode', RUN_MODE_LABEL, powerModeOf(ui), POWER_MODES,
+          'Queue mode follows sidebar priority order and caps test and build workers.')}
+        <div class="settings-queue-builds" id="queue-builds" ${powerModeOf(ui) === 'low' ? '' : 'hidden'}>
+          <div class="settings-field">
+            <orc-select id="set-queue-runs-at-once" name="set-queue-runs-at-once" label="Runs working at once">
+              ${queueRunsAtOnceOptions.map(option => `<option value="${option.value}" ${queueRunsAtOnce === option.value ? 'selected' : ''}>${esc(option.label)}</option>`).join('')}
+            </orc-select>
+          </div>
+          <orc-switch class="settings-check" id="set-queue-builds" name="set-queue-builds" label="Only queue build runs" aria-describedby="hint-queue-builds" ${queueBuildsOnlyOf(ui) ? 'checked' : ''}></orc-switch>
+          <p class="settings-hint" id="hint-queue-builds">Plans, questions, reviews and flashcards start straight away. Builds take open slots in priority order, and each keeps its place until Ship.</p>
+        </div>
+        <p class="settings-hint">Every mode runs only the tests a change touches. A change reaches each run from its next message. Saved on this computer only: your other computers keep their own mode.</p>
       </div>
-      <p class="settings-hint">Every mode runs only the tests a change touches. A change reaches each run from its next message. Saved on this computer only: your other computers keep their own mode.</p>
       <div class="settings-subblock storage-usage" data-settings-anchor="storage-usage">
         <div id="storage-usage" class="storage-usage" aria-live="polite">${storageUsageHtml({ folders: [] })}</div>
         <p class="settings-hint">Measured once a day and when you open Settings. Orc warns you once each time the total passes the limit. It deletes nothing itself: Clean up moves old Orc versions nothing is using to the Bin.</p>
@@ -1499,13 +1518,15 @@ export function buildConfigFromForm() {
   delete cfg.ui.notifications;
   const alerts = $('event-alerts');
   if (alerts) {
-    const enabled = [...alerts.querySelectorAll('[data-alert]')].filter(control => control.checked);
-    if (enabled.length) cfg.ui.eventAlerts = Object.fromEntries(enabled.map(control => [control.dataset.alert, true]));
+    const changed = [...alerts.querySelectorAll('[data-alert]')]
+      .filter(control => control.checked !== (control.dataset.alertDefault === 'on'))
+      .map(control => [control.dataset.alert, control.checked]);
+    if (changed.length) cfg.ui.eventAlerts = Object.fromEntries(changed);
     else delete cfg.ui.eventAlerts;
   }
   // Only the answer that differs from the default is persisted — same rule as
   // writeProjectBoolean() applies to the project booleans.
-  for (const [id, key, fallback] of [['set-sounds', 'sounds', true], ['set-offer-fast', 'offerFastMode', true], ['set-offer-permissions', 'offerPermissionSwitch', false], ['set-show-usage', 'showUsage', true], ['set-queue-builds', 'queueBuildsOnly', true], ['set-auto-update', 'autoUpdate', false], ['set-shortcut-tips', 'shortcutTips', true]]) {
+  for (const [id, key, fallback] of [['set-sounds', 'sounds', true], ['set-offer-fast', 'offerFastMode', true], ['set-offer-permissions', 'offerPermissionSwitch', false], ['set-show-usage', 'showUsage', true], ['set-queue-builds', 'queueBuildsOnly', true], ['set-auto-update', 'autoUpdate', false], ['set-fix-red-main', 'fixRedMain', true], ['set-shortcut-tips', 'shortcutTips', true]]) {
     const control = $(id);
     if (!control) continue;
     if (control.checked === fallback) delete cfg.ui[key];
@@ -1540,6 +1561,12 @@ export function buildConfigFromForm() {
     const modeValue = $('queue-mode-dialog')?.open ? 'standard' : $('set-power-mode').value;
     if (modeValue === 'standard') delete cfg.ui.powerMode;
     else cfg.ui.powerMode = modeValue;
+  }
+  const queueRunsControl = $('set-queue-runs-at-once');
+  if (queueRunsControl) {
+    const count = Number(queueRunsControl.value);
+    if (Number.isInteger(count) && count >= 2 && count <= 9) cfg.ui.queueRunsAtOnce = count;
+    else delete cfg.ui.queueRunsAtOnce;
   }
   if ($('set-storage-limit')) writeStorageLimit(cfg, $('set-storage-limit').value);
   const archiveAssets = $('set-archive-assets');
@@ -1665,12 +1692,29 @@ export function syncSettingsPowerMode(body) {
   const mode = powerModeOf({ powerMode: body?.mode });
   const control = $('set-power-mode');
   if (control) control.value = mode;
+  const runsControl = $('set-queue-runs-at-once');
+  const hasRunsAtOnce = Number.isInteger(body?.runsAtOnce) && body.runsAtOnce >= 1 && body.runsAtOnce <= 9;
+  if (runsControl && hasRunsAtOnce) {
+    const strValue = String(body.runsAtOnce);
+    if (![...runsControl.querySelectorAll('option')].some(option => option.value === strValue)) {
+      const option = document.createElement('option');
+      option.value = strValue;
+      option.textContent = body.runsAtOnce === 1 ? 'One at a time' : `${body.runsAtOnce} at a time`;
+      runsControl.appendChild(option);
+      runsControl.syncCustomSelect?.();
+    }
+    runsControl.value = strValue;
+  }
   showQueueBuildsSwitch(mode);
   if (settingsData?.config) {
     settingsData.config.ui = settingsData.config.ui || {};
     delete settingsData.config.ui.highPower;
     if (mode === 'standard') delete settingsData.config.ui.powerMode;
     else settingsData.config.ui.powerMode = mode;
+    if (hasRunsAtOnce) {
+      if (body.runsAtOnce === 1) delete settingsData.config.ui.queueRunsAtOnce;
+      else settingsData.config.ui.queueRunsAtOnce = body.runsAtOnce;
+    }
     if (typeof body?.configMtime === 'number') settingsData.configMtime = body.configMtime;
   }
   if (control && !settingsDirty) paintSettingsSaved();

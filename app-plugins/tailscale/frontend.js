@@ -148,6 +148,11 @@ const SETUP_HTML = `<div class="ts-setup">
       <p class="settings-hint tailscale-switch-hint" aria-hidden="true" data-ts-hint="share">Public through Funnel · port 10000</p>
       <p class="settings-note tailscale-channel-status" data-ts-note="share" role="status"></p>
     </section>
+    <section class="ts-use tailscale-channel" aria-label="MCP server" data-ts-bot hidden>
+      <p class="settings-hint" data-ts-bot-link></p>
+      <p class="settings-note" data-ts-bot-orphan hidden>Tailnet MCP access is still on, but the MCP server plugin is off.</p>
+      <div class="lan-actions"><button type="button" class="settings-btn-inline" data-ts-bot-off hidden>Turn off Tailnet MCP access</button></div>
+    </section>
   </fieldset>
   <p class="settings-note" data-ts-status role="status" aria-live="polite"></p>
 </div>`;
@@ -226,6 +231,16 @@ function mountSetup(slot) {
     part('pair').textContent = custom ? 'Use a random code instead' : 'Show pairing code';
     part('custom-status').textContent = custom ? 'Custom code saved and hidden. Enter a new code to replace it.' : '';
     if (custom) part('custom').open = true;
+    const mcp = status?.mcp || {};
+    const provider = mcp.provider || (mcp.available === false ? null : { id: 'mcp', name: 'MCP server' });
+    const orphan = mcp.available === false && !!(mcp.enabled || mcp.owned);
+    part('bot').hidden = !eligible || (mcp.available === false && !orphan);
+    part('bot-link').hidden = mcp.available === false || !provider?.id;
+    if (provider?.id) {
+      part('bot-link').innerHTML = `Tailnet MCP access is in <a href="#settings/plugin/${esc(provider.id)}">${esc(provider.name || provider.id)} settings</a>.`;
+    }
+    part('bot-orphan').hidden = !orphan;
+    part('bot-off').hidden = !orphan;
   };
 
   const refresh = async () => paint(await call('/api/tailscale/setup'));
@@ -277,6 +292,7 @@ function mountSetup(slot) {
       perform();
     } else if (target.matches('[data-ts-retry]')) run('phone-enable');
     else if (target.matches('[data-ts-remove]')) run('phone-disable');
+    else if (target.matches('[data-ts-bot-off]')) run('mcp-disable');
     else if (target.matches('[data-ts-forwards-stop]')) {
       trackUsage('tailscale.channel', 'Tailscale › Stop forwarded localhost ports');
       perform(async () => {

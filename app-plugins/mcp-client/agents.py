@@ -22,6 +22,7 @@ from pathlib import Path
 
 import agent_accounts
 import claude_accounts
+import codex_accounts
 import keychain_secrets
 import stat_cache
 from . import servers as store_module
@@ -228,20 +229,28 @@ class Reader:
 
     def _agents(self) -> list[dict]:
         logins = claude_accounts.available(self.home)
-        names = (agent_accounts.Accounts(self.config_dir, home=self.home).claude_names()
-                 if self.config_dir else {})
+        acct = agent_accounts.Accounts(self.config_dir, home=self.home) if self.config_dir else None
+        claude_names = acct.claude_names() if acct else {}
+        codex_names = acct.provider_names("codex") if acct else {}
         found = [{"id": "claude:%s" % login, "login": login,
-                  "label": names.get(login) or agent_accounts.label("claude", login)} for login in logins]
-        if self.codex_dir.is_dir():
-            found.append({"id": CODEX, "label": "Codex"})
+                  "label": claude_names.get(login) or agent_accounts.label("claude", login)} for login in logins]
+        for login in codex_accounts.available(self.home):
+            codex_folder = self.codex_dir if login == codex_accounts.DEFAULT else self.home / login
+            if codex_folder.is_dir():
+                found.append({
+                    "id": CODEX if login == codex_accounts.DEFAULT else "codex:%s" % login,
+                    "login": login,
+                    "label": codex_names.get(login) or agent_accounts.label("codex", login),
+                })
         return found
 
     def _claude(self, login) -> dict:
         folder = self.home if login == claude_accounts.DEFAULT else self.home / login
         return self.files.read(folder / ".claude.json", parse_claude)
 
-    def _codex(self) -> dict:
-        return self.files.read(self.codex_dir / "config.toml", parse_codex)
+    def _codex(self, login=None) -> dict:
+        codex_dir = self.codex_dir if not login or login == codex_accounts.DEFAULT else self.home / login
+        return self.files.read(codex_dir / "config.toml", parse_codex)
 
     def _codex_project(self, project) -> dict:
         """The servers a folder's own ``.codex/config.toml`` adds. The home
@@ -258,9 +267,9 @@ class Reader:
                          for name, entry in servers.items())
         shared = {} if project == GLOBAL else self.files.read(Path(project) / ".mcp.json", parse_shared)
         for agent in self.agents():
-            if agent["id"] == CODEX:
+            if agent["id"] == CODEX or agent["id"].startswith("codex:"):
                 take(agent, "global" if project == GLOBAL else "project",
-                     self._codex()["servers"] if project == GLOBAL else self._codex_project(project))
+                     self._codex(agent.get("login"))["servers"] if project == GLOBAL else self._codex_project(project))
                 continue
             claude = self._claude(agent["login"])
             if project == GLOBAL:
@@ -280,11 +289,14 @@ class Reader:
         ``.mcp.json`` or ``.codex/config.toml`` is found only for a folder
         that is named: one Codex trusts, or one in ``also``."""
         found = set()
+        codex_trusted = set()
         for agent in self.agents():
-            if agent["id"] != CODEX:
+            if agent["id"] == CODEX or agent["id"].startswith("codex:"):
+                codex_trusted.update(self._codex(agent.get("login"))["trusted"])
+            else:
                 found.update(path for path, folder in self._claude(agent["login"])["folders"].items()
                              if folder["servers"])
-        for path in {*self._codex()["trusted"], *also} - found:
+        for path in {*codex_trusted, *also} - found:
             if self.files.read(Path(path) / ".mcp.json", parse_shared) or self._codex_project(path):
                 found.add(path)
         return found

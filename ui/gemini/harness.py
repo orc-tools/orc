@@ -5,6 +5,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 import chat_skills
 import headless_session
@@ -83,18 +84,37 @@ def signed_in():
         # that from a background check can deadlock with harnesses' lock.
         help_text = subprocess.run([binary, 'login', '--help'], stdin=subprocess.DEVNULL, capture_output=True,
                                    text=True, timeout=5)
-        has_status = '--status' in (help_text.stdout or '') + (help_text.stderr or '')
-        if has_status:
-            result = subprocess.run([binary, 'login', '--status'], stdin=subprocess.DEVNULL,
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+        if help_text.returncode:
+            return None
+        if '--status' in (help_text.stdout or '') + (help_text.stderr or ''):
+            answer = _login_status(binary)
+            if answer is False:
+                # A temporarily inaccessible Keychain gives the same reply as logout.
+                time.sleep(0.25)
+                answer = _login_status(binary)
+                if answer is True:
+                    print('Gemini sign-in recovered on retry', file=sys.stderr)
+            return answer
     except (OSError, subprocess.SubprocessError):
         return None
-    if has_status:
-        return {0: True, 1: False}.get(result.returncode)
     if sys.platform != 'darwin':
         # The folder survives logout, but is all an old agy leaves to read.
         return True
     return _saved_sign_in()
+
+
+def _login_status(binary):
+    result = subprocess.run([binary, 'login', '--status'], stdin=subprocess.DEVNULL,
+                            capture_output=True, text=True, errors='replace', timeout=5)
+    if result.returncode == 0:
+        return True
+    # A shim or the CLI itself can exit 1 before reaching the account check.
+    if result.returncode == 1 and any(
+        re.fullmatch(r"(?:error: )?not signed in(?:; run 'agy login' to sign in)?[.]?", line.strip(), re.I)
+        for line in (result.stdout + '\n' + result.stderr).splitlines()
+    ):
+        return False
+    return None
 
 
 def _saved_sign_in():

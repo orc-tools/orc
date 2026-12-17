@@ -32,7 +32,7 @@ GITHUB_REPOSITORY = re.compile(r'[a-z0-9-]+/[a-z0-9_.-]+\Z')
 # worktreeServers is still accepted so a package an older Orc installed keeps
 # loading, but core runs its own dev servers and never loads one from a package.
 KINDS = {'theme', 'frontend', 'backend', 'commands', 'railsHelpers', 'skills', 'externalService', 'harness', 'worktreeServers', 'sendOffs', 'repositoryRules',
-         'githubDeploymentWorkflows', 'buildGuides', 'verificationGuides', 'qaGregGuides', 'qaReproduction', 'qaAccess', 'qaBrowser', 'qaWindow', 'qaSetupFixes', 'pullRequestReviewer', 'terminal', 'turnPolicy'}
+         'githubDeploymentWorkflows', 'buildGuides', 'verificationGuides', 'qaGregGuides', 'qaReproduction', 'qaAccess', 'qaBrowser', 'qaWindow', 'qaSetupFixes', 'pullRequestReviewer', 'pullRequestRelay', 'terminal', 'turnPolicy'}
 # A QA browser host pattern: host labels, where `*` stands for one or more
 # characters of a single label (ui/js/qa-plugins.js matches them).
 QA_HOST = re.compile(r'(?:[a-z0-9*](?:[a-z0-9*-]{0,61}[a-z0-9*])?\.)+[a-z0-9*](?:[a-z0-9*-]{0,61}[a-z0-9*])?\Z')
@@ -78,7 +78,6 @@ def saved_theme(theme):
 # longer run, so its record goes on upgrade too. Its files stay on disk.
 REMOVED_PACKAGES = {
     **RETIRED_THEMES,
-    'mcp': 'MCP server',
     'memory-bank': 'Memory bank',
     'radio': 'Radio',
     # Part of core now: a pinned or linked copy would offer a second set of
@@ -581,6 +580,8 @@ def manifest(root):
         _validate_deployment_workflows(contributions['githubDeploymentWorkflows'])
     if 'pullRequestReviewer' in contributions:
         _validate_pull_request_reviewer(contributions['pullRequestReviewer'])
+    if 'pullRequestRelay' in contributions:
+        _validate_pull_request_relay(contributions['pullRequestRelay'])
     skills = contributions.get('skills', [])
     if not isinstance(skills, list):
         raise PluginError('Skills must be a list of package directories')
@@ -663,6 +664,30 @@ def _validate_pull_request_reviewer(value):
     if request is not None and not valid_review_request(request):
         raise PluginError('Pull request reviewer requestComment must be one line of at most %d characters'
                           % REVIEW_REQUEST_MAX)
+
+
+# Plain ws:// reaches only this machine, for a relay under test; a real one is wss://.
+RELAY_LOCAL_HOSTS = ('127.0.0.1', 'localhost', '::1')
+
+
+def relay_url_ok(url):
+    """Whether ``url`` may name a pull request relay: wss:// with a host and
+    no credentials, query or fragment, or ws:// to this machine."""
+    if not isinstance(url, str) or len(url) > 512 or any(ch.isspace() for ch in url):
+        return False
+    try:
+        parts = urlsplit(url)
+        parts.port
+    except ValueError:
+        return False
+    if parts.username or parts.password or parts.query or parts.fragment or not parts.hostname:
+        return False
+    return parts.scheme == 'wss' or (parts.scheme == 'ws' and parts.hostname in RELAY_LOCAL_HOSTS)
+
+
+def _validate_pull_request_relay(value):
+    if not isinstance(value, dict) or set(value) != {'url'} or not relay_url_ok(value['url']):
+        raise PluginError('Pull request relay requires a wss:// url with no credentials, query or fragment')
 
 
 # A plugin zip dropped on Settings -> Plugins. The cap on the zip is the one
@@ -799,6 +824,9 @@ def zip_adds(data):
         rows.append({'text': 'Fixes for app setup failures in QA:', 'code': [fix['id'] for fix in contributes['qaSetupFixes']]})
     if contributes.get('pullRequestReviewer'):
         rows.append({'text': 'Pull request reviews from:', 'code': [contributes['pullRequestReviewer']['repository']]})
+    if contributes.get('pullRequestRelay'):
+        rows.append({'text': 'Live pull request updates through:',
+                     'code': [urlsplit(contributes['pullRequestRelay']['url']).hostname]})
     if contributes.get('githubDeploymentWorkflows'):
         rows.append({'text': 'Track deployment workflows for:', 'code': sorted(contributes['githubDeploymentWorkflows'])})
     if contributes.get('sendOffs'):
@@ -1235,6 +1263,12 @@ class Registry:
         providers = self.contributions('pullRequestReviewer')
         return dict(providers[0][1]) if providers else None
 
+    def pull_request_relay(self):
+        """The first enabled package's relay that nudges Orc when a pull
+        request changes, as ``{'url'}``, or None while no enabled package
+        names one."""
+        providers = self.contributions('pullRequestRelay')
+        return dict(providers[0][1]) if providers else None
     def qa_reproduction(self, repo):
         """A project can have just one enabled provider. Never import from its checkout."""
         slug = github_origin(repo)
@@ -1279,11 +1313,14 @@ class Registry:
                 found.append([str(cmd), *spec[1:]])
         return found
 
+    def bridge_enabled(self):
+        """Whether the MCP server package provides the local operation bridge."""
+        return self.command('orc-mcp') is not None
+
     def browser_state(self):
         state = self.list()
         for row in state['plugins']:
             # Only release-owned catalog policy can supply UI before activation.
-            row.pop('catalogIntro', None)
             row.pop('catalogShortcuts', None)
             if not row['error'] and self._policy and hasattr(self._policy, 'catalog_ui'):
                 row.update(self._policy.catalog_ui(self, row))
@@ -1311,12 +1348,6 @@ class Registry:
         state = self._state_readonly()
         rows = (self._row(identifier, state, self.catalog()),
                 self._retired_row(identifier, state))
-        current = rows[0]
-        if (current and current['digest'] == revision and not current['error']
-                and self._policy and hasattr(self._policy, 'catalog_ui_asset')):
-            asset = self._policy.catalog_ui_asset(self, current, name)
-            if asset:
-                return asset
         row = next((item for item in rows if item and item['digest'] == revision
                     and not item['error']
                     and (item['enabled'] or self._hub_icon(item, name) or self._theme_preview(item, name))), None)
@@ -2257,9 +2288,10 @@ class Registry:
                                ('refs/heads/' + branch if branch else ref) + '^{commit}').stdout.decode().strip()
             package = self._package_at(clone, commit, subdir, tmp)
             git_source = {'url': source, 'subdir': subdir, 'branch': branch, 'follow': bool(follow)} if branch else None
+            commits = self._branch_commits(clone, commit, subdir) if branch else []
             result = self.install_over(package, source_revision=commit, git_source=git_source, **kwargs)
         if branch:
-            self._note_git_check(result['installedId'], latest=commit, behind=0)
+            self._note_git_check(result['installedId'], latest=commit, behind=0, commits=commits, updates=[])
             result = {**self.list(), **{key: result[key] for key in ('installedId', 'message') if key in result}}
         result['sourceRevision'] = commit
         return result
@@ -2286,10 +2318,31 @@ class Registry:
             raise PluginError('Plugin state cannot escape its home: ' + str(path))
         with self.GIT_CHECK_LOCK:
             checks = self._git_checks()
+            previous = checks.get(identifier) or {}
+            # The branch's recent commits and the update log outlive each check.
             checks[identifier] = {'checkedAt': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
-                                  'latest': None, 'behind': None, 'error': None, **fields}
+                                  'latest': None, 'behind': None, 'error': None,
+                                  'commits': previous.get('commits', []), 'updates': previous.get('updates', []), **fields}
             path.parent.mkdir(parents=True, exist_ok=True)
             atomic_json(path, checks)
+
+    # How many of the branch's newest commits a check keeps, and how many
+    # updates the log keeps, per package.
+    GIT_COMMITS_KEPT = 30
+    GIT_UPDATES_KEPT = 20
+
+    def _branch_commits(self, clone, tip, subdir):
+        """The newest commits up to ``tip`` that touch the package's folder,
+        newest first: full SHA, commit date and the message's first line."""
+        listed = self._git('-C', str(clone), 'log', '-n', str(self.GIT_COMMITS_KEPT), '--format=%H%x1f%cI%x1f%s',
+                           tip, '--', subdir or '.').stdout.decode(errors='replace')
+        return [dict(zip(('sha', 'date', 'subject'), line.split('\x1f', 2)))
+                for line in listed.splitlines() if line.count('\x1f') >= 2]
+
+    @staticmethod
+    def _compare_url(slug, older, newer):
+        return ('https://github.com/%s/compare/%s...%s' % (slug, older[:12], newer[:12])
+                if slug and older and newer and older != newer else None)
 
     @staticmethod
     def _github_slug(url):
@@ -2306,11 +2359,26 @@ class Registry:
         latest = check.get('latest')
         slug = self._github_slug(source['url'])
         behind = check.get('behind')
+        commits = check.get('commits') or []
+        where = {item.get('sha'): index for index, item in enumerate(commits)}
+
+        def between(newer, older):
+            # The kept commits from ``newer`` back to, not including, ``older``.
+            start = where.get(newer)
+            return [] if start is None else commits[start:where.get(older, len(commits))]
+
+        updates = [{**update, 'commits': between(update.get('to'), update.get('from')),
+                    'compareUrl': self._compare_url(slug, update.get('from'), update.get('to'))}
+                   for update in check.get('updates') or []]
         return {**source, 'repo': slug, 'commit': commit,
                 'checkedAt': check.get('checkedAt'), 'latest': latest, 'behind': behind,
                 'error': check.get('error'),
-                'compareUrl': ('https://github.com/%s/compare/%s...%s' % (slug, commit[:12], latest[:12])
-                               if slug and commit and latest and latest != commit else None)}
+                'compareUrl': self._compare_url(slug, commit, latest),
+                # Commits on the branch not installed yet, the log of updates
+                # installed (newest first) and, before the first update, the
+                # commits that led to the installed one.
+                'pending': between(latest, commit) if latest != commit else [],
+                'updates': updates, 'recent': [] if updates else between(commit, None)[:5]}
 
     def _git_record(self, identifier):
         record = self._state()['installed'].get(identifier)
@@ -2367,8 +2435,9 @@ class Registry:
                                    'refs/heads/%s^{commit}' % source['branch']).stdout.decode().strip()
                 counted = self._git('-C', str(clone), 'rev-list', '--count', '%s..%s' % (commit, latest), check=False)
                 behind = int(counted.stdout) if not counted.returncode else None
+                commits = self._branch_commits(clone, latest, source['subdir'])
                 if latest == commit or not update:
-                    self._note_git_check(identifier, latest=latest, behind=0 if latest == commit else behind)
+                    self._note_git_check(identifier, latest=latest, behind=0 if latest == commit else behind, commits=commits)
                     return '%s is at %s' % (name, commit[:7]) if latest == commit else (
                         '%s is pinned at %s; the branch is at %s' % (name, commit[:7], latest[:7]))
                 package = self._package_at(clone, latest, source['subdir'], tmp)
@@ -2380,7 +2449,13 @@ class Registry:
                     replace_running=True), run, sleep)
                 if done is None:
                     raise PluginError('turn it on again first: it is being turned off')
-            self._note_git_check(identifier, latest=latest, behind=0)
+            installed = self._state()['installed'].get(identifier) or {}
+            logged = {'at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'from': commit, 'to': latest,
+                      'fromVersion': current['manifest'].get('version'),
+                      'toVersion': (installed.get('manifest') or {}).get('version')}
+            earlier = (self._git_checks().get(identifier) or {}).get('updates') or []
+            self._note_git_check(identifier, latest=latest, behind=0, commits=commits,
+                                 updates=[logged, *earlier][:self.GIT_UPDATES_KEPT])
             return '%s updated to %s%s' % (name, latest[:7], done)
         except (PluginError, OSError, subprocess.SubprocessError, ValueError) as error:
             previous = self._git_checks().get(identifier) or {}

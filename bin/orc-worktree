@@ -28,6 +28,7 @@ import clarification_files
 import merge_target
 import project_setup
 import worktree_monitor
+import worktree_pool
 from worktree_checkout import (
     TERMINAL_RUN_STATUSES, WorktreeError, canonical_repo, command_mentions_path,
     expand_path, home, listed_worktrees, normalized, read_json, run_git,
@@ -1301,14 +1302,32 @@ def setup_generic(run_dir: Path, repo_id: str | None = None,
         branch_exists = ref_commit(repo, "refs/heads/%s" % branch) is not None
         recorded = participant_value(meta, participant, "worktree")
         own_tree = isinstance(recorded, dict) and normalized(recorded.get("path", "")) == target
-        if branch_exists:
-            # Recreating this run's own tree: the branch holds this run's work.
-            if not (pr_run or own_tree):
-                existing = bring_up(repo, run_dir, existing_branch(repo, branch, details["baseCommit"]))
-            run_git(repo, "worktree", "add", str(target), branch)
+        if branch_exists and not (pr_run or own_tree):
+            existing = bring_up(repo, run_dir, existing_branch(repo, branch, details["baseCommit"]))
+        config = load_config()
+        claimed = worktree_pool.claim_worktree(
+            repo, target, branch, details["baseCommit"],
+            branch_exists=branch_exists, config=config,
+        )
+        if claimed:
+            details["pool"] = claimed
         else:
-            run_git(repo, "worktree", "add", "-b", branch, str(target),
-                    details["baseCommit"])
+            if branch_exists:
+                # Recreating this run's own tree: the branch holds this run's work.
+                run_git(repo, "worktree", "add", str(target), branch)
+            else:
+                run_git(repo, "worktree", "add", "-b", branch, str(target),
+                        details["baseCommit"])
+            cfg = worktree_pool.pool_config(repo, config)
+            if cfg["seedPaths"] and worktree_pool.cow_supported(target):
+                seeded, _ = worktree_pool.seed_paths_into_worktree(
+                    repo, target, cfg["seedPaths"],
+                )
+                if seeded:
+                    details["seeded"] = seeded
+            worktree_pool.ensure_git_acceleration(repo, write_commit_graph=False, config=config)
+            if cfg["enabled"] and worktree_pool.cow_supported(target):
+                worktree_pool.trigger_background_warm(repo)
     actual_branch = git_value(target, "symbolic-ref", "--quiet", "--short", "HEAD")
     if actual_branch != branch:
         raise WorktreeError("created worktree has branch %s, expected %s" %
@@ -1434,6 +1453,7 @@ def teardown_generic(run_dir: Path, repo_id: str | None = None) -> dict:
             (target, managed_root))
     listed = listed_worktrees(repo)
     removed = False
+    pool_action = None
     if target in listed:
         # A linked worktree keeps a `.git` file pointing at the main
         # checkout's gitdir; a `.git` directory means a full checkout that
@@ -1449,7 +1469,11 @@ def teardown_generic(run_dir: Path, repo_id: str | None = None) -> dict:
         status = run_git(target, "status", "--porcelain").stdout.strip()
         if status:
             raise WorktreeError("worktree is dirty; refusing teardown: %s" % target)
-        run_git(repo, "worktree", "remove", str(target))
+        released = worktree_pool.release_worktree(repo, target)
+        if released is None:
+            run_git(repo, "worktree", "remove", str(target))
+        else:
+            pool_action = released["action"]
         removed = True
     elif target.exists():
         raise WorktreeError("worktree path exists but is not registered: %s" % target)
@@ -1470,6 +1494,7 @@ def teardown_generic(run_dir: Path, repo_id: str | None = None) -> dict:
     write_meta(meta_path, meta, caller="orc-worktree")
     return {"ok": True, "enabled": False, "removed": removed,
             "path": str(target), "branch": state.get("branch"),
+            **({"poolAction": pool_action} if pool_action else {}),
             **({"repoId": participant["id"]} if participant is not None else {})}
 
 
@@ -1968,8 +1993,36 @@ def parser() -> argparse.ArgumentParser:
     # detection and the main checkout's server concern a repo, not a run
     for command in ("detect-server", "start-main-server", "stop-main-server"):
         subs.add_parser(command).add_argument("--repo", required=True)
+    pool = subs.add_parser(
+        "pool", help="manage a repository's CoW worktree pool and git acceleration")
+    pool_subs = pool.add_subparsers(dest="pool_command", required=True)
+    for sub_name in ("status", "warm", "prune", "drain-trash", "finalize-recycle",
+                     "accelerate-git"):
+        sub = pool_subs.add_parser(sub_name)
+        sub.add_argument("--repo", required=True)
+        if sub_name == "finalize-recycle":
+            sub.add_argument("--dir", required=True, type=Path)
     worktree_monitor.add_parser(subs)
     return result
+
+
+def run_pool_command(args: argparse.Namespace) -> dict:
+    repo = canonical_repo(args.repo)
+    if args.pool_command == "status":
+        return worktree_pool.pool_status(repo)
+    if args.pool_command == "warm":
+        return worktree_pool.warm_pool(repo, blocking=True)
+    if args.pool_command == "prune":
+        return worktree_pool.pool_prune(repo)
+    if args.pool_command == "drain-trash":
+        return worktree_pool.drain_trash(repo)
+    if args.pool_command == "finalize-recycle":
+        return worktree_pool.finalize_recycle(repo, args.dir)
+    if args.pool_command == "accelerate-git":
+        return {"ok": True, **worktree_pool.ensure_git_acceleration(
+            repo, write_commit_graph=True, force_commit_graph=True,
+        )}
+    raise WorktreeError("unknown pool command: %s" % args.pool_command)
 
 
 def record_setup_failure(run_dir: Path, repo_id: str | None, error: str) -> None:
@@ -2037,6 +2090,8 @@ def main() -> int:
             result = start_main_server(args.repo)
         elif args.command == "stop-main-server":
             result = stop_main_server(args.repo)
+        elif args.command == "pool":
+            result = run_pool_command(args)
         else:
             result = teardown_generic(args.run_dir, args.repo_id)
     except (WorktreeError, OSError, RefusedTransition) as exc:

@@ -1,4 +1,5 @@
 """Personal alerts for the signed-in viewer's open pull requests."""
+import re
 from typing import NamedTuple
 from urllib.parse import urlsplit
 
@@ -22,16 +23,35 @@ class Event(NamedTuple):
     message: str
     url: str
     category: str
+    actor: str = ""
+    snippet: str = ""
 
 
+BURST_SECONDS = 120
+SNIPPET_CHARS = 140
+# Markdown images, HTML tags and comments say nothing a notification can show.
+NOISE = re.compile(r"<!--.*?-->|!\[[^\]]*\]\([^)]*\)|<[^>]+>", re.S)
 FAILURES = {"FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"}
+
+
+def snippet(text):
+    """The start of a comment as one line: quoted reply lines, images and tags
+    dropped, whitespace collapsed, cut at a word with an ellipsis."""
+    if not isinstance(text, str):
+        return ""
+    lines = (line for line in NOISE.sub(" ", text).splitlines() if not line.lstrip().startswith(">"))
+    flat = " ".join(" ".join(lines).split())
+    if len(flat) <= SNIPPET_CHARS:
+        return flat
+    cut = flat[:SNIPPET_CHARS - 1]
+    return (cut.rsplit(" ", 1)[0] if " " in cut[SNIPPET_CHARS // 2:] else cut).rstrip(" ,.;:") + "\u2026"
 
 
 def nodes(connection):
     return (connection or {}).get("nodes") or []
 
 
-COMMENT_FIELDS = "id url createdAt author {login __typename}"
+COMMENT_FIELDS = "id url createdAt bodyText author {login __typename}"
 THREAD_FIELDS = "id comments(last:10) {pageInfo {hasPreviousPage startCursor} nodes {" + COMMENT_FIELDS + "}}"
 CHECK_FIELDS = ("... on CheckRun {id databaseId name status conclusion completedAt detailsUrl url checkSuite {app {slug}}} "
                 "... on StatusContext {id context state createdAt targetUrl description}")
@@ -49,7 +69,7 @@ INDEX = """query($cursor:String) {
     }
   } }
 }""" % CHECK_FIELDS
-REVIEW_FIELDS = "id url submittedAt state author {login __typename}"
+REVIEW_FIELDS = "id url submittedAt state bodyText author {login __typename}"
 DETAILS = """query($ids:[ID!]!) {
   viewer { login }
   nodes(ids:$ids) { ... on PullRequest {
@@ -108,7 +128,7 @@ def discussion_events(pull, viewer):
             continue
         verb = "reviewed your PR" if item.get("submittedAt") else "commented on your PR"
         yield Event(item["id"], when, pr, "github-discussion", f"{login} {verb}", github_url(item.get("url"), pr),
-                    "reviews" if item.get("submittedAt") else "comments")
+                    "reviews" if item.get("submittedAt") else "comments", login, snippet(item.get("bodyText")))
 
 
 def check_contexts(rollup, job):
@@ -157,7 +177,8 @@ def delivery_event(event, payload):
         return {"repo": repo, "number": pull.get("number"), "actor": login, "key": item["node_id"],
                 "category": "reviews" if review else "comments",
                 "at": item.get("submitted_at") or item.get("created_at"), "kind": "github-discussion",
-                "message": login + (" reviewed your PR" if review else " commented on your PR"), "url": item.get("html_url")}
+                "message": login + (" reviewed your PR" if review else " commented on your PR"), "url": item.get("html_url"),
+                "snippet": snippet(item.get("body"))}
     if event == "check_run" and action == "completed":
         job = payload.get("check_run") or {}
         if (job.get("conclusion") or "").upper() in FAILURES and job.get("node_id"):
@@ -190,7 +211,43 @@ def matched_delivery(item, pull, viewer):
         key = item["key"]
     pr = pull["url"]
     return Event(key, item["at"], pr, item["kind"], item["message"], github_url(item.get("url"), pr),
-                 item.get("category", "checks"))
+                 item.get("category", "checks"), item.get("actor") or "", item.get("snippet") or "")
+
+
+def bursts(events, window=BURST_SECONDS):
+    """Group (event, stamp, ...) tuples into one alert per person per PR per burst.
+
+    A review and the comments sent with it land within seconds of each other,
+    so a person's discussion events on one PR within `window` of the burst's
+    first one become one group. Other events stay on their own."""
+    groups, open_burst = [], {}
+    for item in sorted(events, key=lambda item: item[1]):
+        event, stamp = item[0], item[1]
+        if event.kind != "github-discussion" or not event.actor:
+            groups.append([item])
+            continue
+        who = (event.pr, event.actor.casefold())
+        burst = open_burst.get(who)
+        if burst and stamp - burst[0][1] <= window:
+            burst.append(item)
+        else:
+            open_burst[who] = burst = [item]
+            groups.append(burst)
+    return groups
+
+
+def combined(events):
+    """One alert for a burst: the review leads, and its wording names both parts.
+    It quotes the review's text, or the first comment's when the review has none."""
+    lead = next((event for event in events if event.category == "reviews"), events[0])
+    if len(events) == 1:
+        return lead
+    if not lead.snippet:
+        lead = lead._replace(snippet=next((event.snippet for event in events if event.snippet), ""))
+    categories = {event.category for event in events}
+    if categories == {"reviews", "comments"}:
+        return lead._replace(message=f"{lead.actor} reviewed and commented on your PR")
+    return lead
 
 
 def scan(deliveries=(), previous=None):

@@ -128,6 +128,16 @@ allowance rows and the Usage card that opens Settings → Account, whose Show in
 sidebar switch hides the rows. The first start of a release without the
 package drops its old registry record, as it does for the retired MSN theme.
 
+The bundled **MCP server** package (`app-plugins/mcp`) is opt-in and off by
+default. It owns `orc-mcp`, the isolated Python MCP SDK runtime, LAN-only HTTP
+access, OAuth consent, and static tokens, and coordinates optional Tailnet-only
+routing with the Tailscale plugin (`mcp_provider` and `/api/tailscale/mcp-*`).
+Core keeps the operation catalog (`ui/operations.py`) and bridge credential
+check (`ui/bridge_credential.py`), and answers the bridge only while `mcp` is
+enabled.
+
+## Package contract, API 2
+
 Installer output is concise; it prints the full log's location, and
 `--verbose` streams details. No redirected input waits for a terminal prompt.
 
@@ -381,7 +391,7 @@ checkout). Swamp's palette generator remains `bin/orc-theme --write`.
 
 Other supported contributions:
 
-- `frontend`: ES module exporting `activate({signal, base, commands, status, accounts, settings, view, runTab, setupMcp})`.
+- `frontend`: ES module exporting `activate({signal, base, commands, status, accounts, settings, view, viewGroup, runTab, assetsExplorer, setupMcp})`.
   Return a disposal function. Own and remove all DOM, timers, audio, observers,
   channels and listeners. Abortable work uses `signal`. `commands(read)` supplies
   palette entries; `status(value)` supplies a sidebar status.
@@ -390,6 +400,11 @@ Other supported contributions:
   to the same screen, and `show(hash)` receives the routed hash (see Pull requests).
   The package owns its navigation, DOM and styles;
   its disposal must hide the screen and navigate away if it is open (see Calendar).
+  `viewGroup({id, buttonId, badgeId, caption, ariaLabel, icon, tab})` joins a
+  shared sidebar footer button with other views under the same group `id`. When
+  only one registered tab is visible, the footer button opens it directly with
+  no tab bar; when two or more are visible, Orc renders a top tab strip above
+  the active screen and returns `{update({visible, keep, badge, label})}`.
   A package reads the run list as `runs` from `/js/core.js` and redraws on the
   `orc:runs` event, which `document` receives after every change to that list
   (see Calendar's meeting flashcards).
@@ -397,6 +412,7 @@ Other supported contributions:
   whenever the manifest declares another contribution such as `buildGuides`.
   Selecting the theme loads its styles and components without starting the
   frontend again. Packages with just `theme` and `frontend` load on first use.
+  `assetsExplorer({label, title, itemsLabel, hash, action, when})` registers a project's standalone Assets Explorer link for a run's **Assets** tab when unchanged stream targets are hidden. Pass `hash` or `action(run)` and an optional synchronous `when(run)` predicate; `itemsLabel` names the hidden items (for example `"cutscenes and playthroughs"`).
   `runTab({id, label, icon, when, mount})` adds a side panel tab beside
   Pull request. Use a lowercase slug unique within the package, a short
   label, an optional SVG element and an optional synchronous `when(run)`
@@ -537,7 +553,12 @@ Other supported contributions:
   `production`, optional `ref` and `verified`) for delivery status tracking, and
   `deploy_providers()` returning `{repo: {"label", "argv", "liveUrl"}}` to
   register automatic post-merge deploy trackers when a project sets no
-  `deployCommand`.
+  `deployCommand`. A tracker can limit automatic tracking with
+  `"branchFilter": {"provider": "cloudflare", "productionBranch": "web", "rules": [{"include": ["web"], "exclude": []}]}`.
+  A branch qualifies if any rule includes it without excluding it. Patterns
+  are case-sensitive globs. The optional `productionBranch` labels watches.
+  A combined tracker can supply a `fallback` tracker with its own `label`,
+  `argv` and `liveUrl` for branches the filtered provider skips.
 - `externalService`: passive cleanup evidence, not a launch or uninstall hook.
   `files` lists home-relative presence markers; `pidFiles` lists home-relative
   JSON files containing a positive integer `pid`; `stopCommand` is an argument
@@ -568,6 +589,25 @@ Other supported contributions:
   optional `requestComment` (one line, such as `/zerohands review`) adds a
   Request review button to the PR comments tab, which posts that line on the
   PR as the person who clicks it.
+- `pullRequestRelay`: a relay that tells Orc the moment a pull request
+  changes on GitHub, as `{"url": "wss://<host>/<path>"}` (`ws://` only to
+  `127.0.0.1` or `localhost`, for a relay under test). A GitHub webhook feeds
+  the relay; Orc, on the instance behind Orc.app and while GitHub is on under
+  Integrations, keeps one WebSocket open to it (`ui/pr_relay.py`). The first
+  enabled package's relay wins. The upgrade request carries
+  `Authorization: Bearer <the person's gh token>`; the relay answers 401 or
+  403 to refuse someone, and Orc tries again an hour later. Each message is a
+  text frame of JSON, and only `{"type": "pr", "repo": "owner/name",
+  "number": 123}` means anything: a nudge with no PR content. Orc drops what
+  it cached about that PR, reads it again with the person's own `gh`, and
+  pushes `pr-changed` to open pages, so the run's Pull request panel, Ship
+  gate, Zerohands row and needs-you cards move within a couple of seconds
+  (`pr_changed` in `ui/serve.py`). Orc sends the text frame `ping` every 30
+  seconds and expects `pong`, drops a connection silent for 90 seconds, and
+  reconnects with a growing wait; close code 4401 or 4403 refuses the person
+  as 401 and 403 do. Polling carries on underneath, so a relay that is down
+  only makes Orc slower. An Orc older than this contribution refuses a
+  package that declares it.
 - `qaBrowser`: buttons and a page script for the QA window's browser, as
   `{"hosts": [...], "script": "<file>.js", "buttons": [{"id", "label"}]}`.
   `hosts` are host names where `*` stands for part of one label

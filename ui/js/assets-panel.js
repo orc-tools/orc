@@ -6,9 +6,10 @@ import {
   setClipsMuted, setClipsPaused, setClipsPlaybackRate, setClipsVolume,
   stepClipFrame, stopClips,
 } from './clip-player.js';
-import { attachLiveStream } from './assets-stream-player.js';
+import { attachLiveStream, ICON_MUTE_ON, ICON_MUTE_OFF, ICON_FULLSCREEN, targetMatchesFilter } from './assets-stream-player.js';
 import { revealDiffPanel } from './panel-navigation.js';
-import { assetsMenuAvailable, openAssetMenu } from './assets-menu.js';
+import { assetsMenuAvailable, openAssetMenu, openVideoMenu } from './assets-menu.js';
+import { runAssetsExplorer } from './app-plugins.js';
 import {
   ASSET_ICONS, assetGroup, assetPathOnDisk, assetUrl, assetsTab,
   clipUrl, clockTime, hasAssets, hasStreamCatalog, loadRunDiffFiles,
@@ -27,11 +28,8 @@ const STREAM_POLL_STARTING_MS = 500;
 const STREAM_POLL_LIVE_MS = 1500;
 const STREAM_PREFIX = '__stream__:';
 
-const ICON_MUTE_ON = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 5a10 10 0 0 1 0 14"/></svg>';
-const ICON_MUTE_OFF = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="m22 9-6 6"/><path d="m16 9 6 6"/></svg>';
 const ICON_FRAME_BACK = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 6v12"/><path d="m18 7-7 5 7 5z" fill="currentColor"/></svg>';
 const ICON_FRAME_FWD = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 6v12"/><path d="m6 7 7 5-7 5z" fill="currentColor"/></svg>';
-const ICON_FULLSCREEN = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>';
 const ICON_EXIT_FULLSCREEN = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/></svg>';
 
 const isImagePair = asset => Boolean(asset?.built || (asset?.prShot && asset.before && asset.before.media === 'image' && asset.after?.media === 'image'));
@@ -46,6 +44,8 @@ function getStreamState(runId) {
       loaded: false,
       loading: false,
       available: false,
+      branchScoped: false,
+      showAllTargets: false,
       host: null,
       defaults: { fps: 30, fpsOptions: [30], resolution: '1080p' },
       categories: [],
@@ -241,13 +241,6 @@ function assetMatchesFilter(asset, query, category, targets) {
   return hay.includes(query);
 }
 
-function targetMatchesFilter(target, query, category) {
-  if (category !== 'all' && target.category !== category) return false;
-  if (!query) return true;
-  const hay = `${target.id} ${target.title} ${target.kindLabel || ''} ${target.category} ${(target.tags || []).join(' ')}`.toLowerCase();
-  return hay.includes(query);
-}
-
 function recordedAssetRowHtml(asset, selected, runId, playing) {
   if (asset.isLiveStream) {
     const session = asset.streamSession;
@@ -298,11 +291,71 @@ function recordedAssetRowHtml(asset, selected, runId, playing) {
   </button></li>`;
 }
 
-function listHtml(assets, selected, runId, playing, streamState) {
-  if (!streamState?.available) {
+function activeStreamTargetId(streamState) {
+  const active = streamState?.active;
+  return active && (active.state === 'starting' || active.state === 'live') ? active.target : null;
+}
+
+function checkoutTargetsForState(streamState) {
+  if (!streamState?.available) return { visible: [], hiddenCount: 0 };
+  const activeTarget = activeStreamTargetId(streamState);
+  const all = (streamState.targets || []).filter(target => target.id !== activeTarget);
+  if (!streamState.branchScoped || streamState.showAllTargets) return { visible: all, hiddenCount: 0 };
+  const visible = all.filter(target => target.changed === true);
+  return { visible, hiddenCount: all.length - visible.length };
+}
+
+function explorerActionHtml(explorer, { allowToggle, showAll }) {
+  if (explorer) {
+    const titleAttr = explorer.title ? ` title="${esc(explorer.title)}"` : '';
+    if (explorer.hash && !explorer.action) {
+      return `<a class="assets-explorer-link" href="#${esc(explorer.hash)}"${titleAttr} data-focus-key="assets-explorer">${esc(explorer.label)}</a>`;
+    }
+    return `<button type="button" class="assets-explorer-link" data-assets-action="open-explorer"${titleAttr} data-focus-key="assets-explorer">${esc(explorer.label)}</button>`;
+  }
+  if (showAll) {
+    return '<button type="button" class="assets-explorer-link" data-assets-action="hide-unchanged-targets" data-focus-key="hide-unchanged-targets">Show only changed targets</button>';
+  }
+  if (allowToggle) {
+    return '<button type="button" class="assets-explorer-link" data-assets-action="show-all-targets" data-focus-key="show-all-targets">Show all checkout targets</button>';
+  }
+  return '';
+}
+
+function explorerNoteHtml(run, streamState, hiddenCount, { empty = false, visibleCount = 0 } = {}) {
+  const explorer = runAssetsExplorer(run);
+  if (empty) {
+    if (explorer) {
+      return `No assets changed on this branch. Unchanged ${esc(explorer.itemsLabel)} are in ${explorerActionHtml(explorer, { allowToggle: false, showAll: false })}.`;
+    }
+    if (hiddenCount > 0) {
+      return `No assets changed on this branch. ${explorerActionHtml(null, { allowToggle: true, showAll: false })}`;
+    }
+    return 'No assets or streamable targets changed on this branch.';
+  }
+  if (!streamState?.available || !streamState.branchScoped) return '';
+  if (explorer && !streamState.showAllTargets && (hiddenCount > 0 || visibleCount === 0)) {
+    return `Unchanged ${esc(explorer.itemsLabel)} are in ${explorerActionHtml(explorer, { allowToggle: false, showAll: false })}`;
+  }
+  if (streamState.showAllTargets) {
+    return `Showing all checkout targets · ${explorerActionHtml(null, { allowToggle: false, showAll: true })}`;
+  }
+  if (hiddenCount > 0) {
+    return `Unchanged checkout targets are hidden · ${explorerActionHtml(null, { allowToggle: true, showAll: false })}`;
+  }
+  return '';
+}
+
+function listHtml(assets, selected, run, playing, streamState) {
+  const runId = run.id;
+  const { visible: visibleTargets, hiddenCount } = checkoutTargetsForState(streamState);
+  const showStreamSection = Boolean(
+    streamState?.available && (visibleTargets.length > 0 || (streamState.loading && !streamState.targets.length)),
+  );
+  if (!showStreamSection) {
     const showGroups = assets.some(asset => asset.prShot);
     let lastGroup = null;
-    return assets.map(asset => {
+    const rows = assets.map(asset => {
       const group = assetGroup(asset);
       let heading = '';
       if (showGroups && group !== lastGroup) {
@@ -311,16 +364,18 @@ function listHtml(assets, selected, runId, playing, streamState) {
         heading = `<li class="assets-group${next}" role="presentation">${esc(GROUP_LABELS[group])}</li>`;
       }
       return `${heading}${recordedAssetRowHtml(asset, selected, runId, playing)}`;
-    }).join('');
+    });
+    if (streamState?.available && streamState.branchScoped) {
+      const note = explorerNoteHtml(run, streamState, hiddenCount, { empty: false, visibleCount: 0 });
+      if (note) rows.push(`<li class="assets-explorer-note">${note}</li>`);
+    }
+    return rows.join('');
   }
 
   const query = (streamState.filterText || '').trim().toLowerCase();
   const category = streamState.filterCategory || 'all';
-  const activeTarget = streamState.active && (streamState.active.state === 'starting' || streamState.active.state === 'live')
-    ? streamState.active.target
-    : null;
   const filteredAssets = assets.filter(asset => assetMatchesFilter(asset, query, category, streamState.targets));
-  const filteredTargets = streamState.targets.filter(target => target.id !== activeTarget && targetMatchesFilter(target, query, category));
+  const filteredTargets = visibleTargets.filter(target => targetMatchesFilter(target, query, category));
 
   const parts = [];
   if (filteredAssets.length) {
@@ -358,6 +413,10 @@ function listHtml(assets, selected, runId, playing, streamState) {
       ? 'No matching cutscenes or playthroughs.'
       : (streamState.error || 'No streamable targets on this branch.');
     parts.push(`<li class="assets-list-empty" role="status">${esc(emptyMsg)}</li>`);
+  }
+  if (streamState.branchScoped) {
+    const note = explorerNoteHtml(run, streamState, hiddenCount, { empty: false, visibleCount: visibleTargets.length });
+    if (note) parts.push(`<li class="assets-explorer-note">${note}</li>`);
   }
   return parts.join('');
 }
@@ -458,10 +517,10 @@ function paintAssetsTime() {
   }
 }
 
-function renderFilterBar(body, streamState) {
+function renderFilterBar(body, streamState, visibleTargets) {
   const bar = body.querySelector('.assets-filter-bar');
   if (!bar) return;
-  const show = Boolean(streamState?.available);
+  const show = Boolean(streamState?.available && (visibleTargets.length > 0 || (streamState.loading && !streamState.loaded)));
   bar.hidden = !show;
   if (!show) return;
 
@@ -470,8 +529,19 @@ function renderFilterBar(body, streamState) {
     input.value = streamState.filterText || '';
   }
 
+  let catList = streamState.categories || [];
+  if (streamState.branchScoped && !streamState.showAllTargets) {
+    const presentCats = new Set(visibleTargets.map(target => target.category).filter(Boolean));
+    const narrowed = catList.filter(cat => presentCats.has(cat.id));
+    if (narrowed.length) catList = narrowed;
+  }
+  if (streamState.filterCategory && streamState.filterCategory !== 'all'
+      && !catList.some(cat => cat.id === streamState.filterCategory)) {
+    streamState.filterCategory = 'all';
+  }
+
   const group = bar.querySelector('.diff-tool-group');
-  const categories = [{ id: 'all', label: 'All' }, ...(streamState.categories || [])];
+  const categories = [{ id: 'all', label: 'All' }, ...catList];
   const sig = categories.map(c => `${c.id}:${c.label}`).join('|') + '::' + (streamState.filterCategory || 'all');
   if (group.dataset.sig !== sig) {
     group.dataset.sig = sig;
@@ -554,6 +624,21 @@ function renderAssets() {
   if (!assets.length && !catalogAvailable) {
     body.innerHTML = '<p class="run-diff-note" role="status">No images, audio or video in this run.</p>';
     return;
+  }
+
+  if (!assets.length && catalogAvailable) {
+    if (!streamState?.loaded && !streamState?.error) {
+      body.innerHTML = '<p class="assets-empty-note" role="status">Loading stream catalog…</p>';
+      return;
+    }
+    const { visible: visibleTargets, hiddenCount } = checkoutTargetsForState(streamState);
+    if (!visibleTargets.length) {
+      const emptyMsg = streamState?.error
+        ? esc(streamState.error)
+        : explorerNoteHtml(run, streamState, hiddenCount, { empty: true });
+      body.innerHTML = `<p class="assets-empty-note" role="status">${emptyMsg}</p>`;
+      return;
+    }
   }
 
   const playing = assetPlayback(run.id);
@@ -649,7 +734,15 @@ function renderAssets() {
     } else if (selected?.media === 'video') {
       // An idle video shows its first frame until it plays.
       const video = media || Object.assign(document.createElement('video'), { preload: 'metadata', muted: true, src: assetUrl(run.id, selected) });
-      video.setAttribute('aria-label', selected.path.split('/').pop());
+      const filename = selected.path.split('/').pop();
+      video.setAttribute('aria-label', filename);
+      // WebKit's own video menu bypasses Orc's download delegate. Keep
+      // the file URL and name together even if playback advances mid-menu.
+      video.oncontextmenu = event => {
+        if (!window.webkit?.messageHandlers?.orcDownloads) return;
+        event.preventDefault();
+        openVideoMenu(video, event, assetUrl(run.id, selected), filename);
+      };
       stage.append(video);
     }
   }
@@ -754,8 +847,9 @@ function renderAssets() {
   if (error.textContent !== message) error.textContent = message;
   error.hidden = !message;
 
-  renderFilterBar(body, streamState);
-  body.querySelector('.assets-list').innerHTML = listHtml(assets, selected, run.id, live ? playing : null, streamState);
+  const { visible: visibleTargets } = checkoutTargetsForState(streamState);
+  renderFilterBar(body, streamState, visibleTargets);
+  body.querySelector('.assets-list').innerHTML = listHtml(assets, selected, run, live ? playing : null, streamState);
   paintAssetsTime();
 
   if (hadFocus && !view.contains(document.activeElement) && !assetsTab.videoFullscreen) {
@@ -786,7 +880,11 @@ async function fetchStreamCatalog(run, { refresh = false } = {}) {
     state.defaults = data.defaults || state.defaults;
     if (!state.fps) state.fps = state.defaults.fps || 30;
     state.categories = Array.isArray(data.categories) ? data.categories : [];
-    state.targets = Array.isArray(data.targets) ? data.targets : [];
+    const targets = Array.isArray(data.targets) ? data.targets : [];
+    state.branchScoped = typeof data.branchScoped === 'boolean'
+      ? data.branchScoped
+      : targets.some(target => typeof target?.changed === 'boolean');
+    state.targets = targets;
     state.error = data.error || '';
     if (data.active && (data.active.state === 'starting' || data.active.state === 'live')) {
       applyStreamSession(run, data.active);
@@ -1007,6 +1105,7 @@ function createVideoModal() {
 
   document.addEventListener('keydown', event => {
     if (modal.hidden || event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.target.closest('#assets-menu')) return;
     if (!modal.contains(event.target) && event.target !== document.body) return;
     if (event.key === ' ' && event.target.closest('button')) return;
     if (event.key === 'Tab') {
@@ -1358,6 +1457,9 @@ onClipChange(() => {
 });
 onClipTime(() => { if (assetsTab.run && !$('run-panel-assets').hidden) paintAssetsTime(); });
 onRunDiffFiles(runId => { if (assetsTab.run?.id === runId && !$('run-panel-assets').hidden) renderAssets(); });
+window.addEventListener('orc-plugins-changed', () => {
+  if (assetsTab.run && !$('run-panel-assets').hidden) renderAssets();
+});
 
 (() => {
   const view = $('run-panel-assets');
@@ -1421,6 +1523,30 @@ onRunDiffFiles(runId => { if (assetsTab.run?.id === runId && !$('run-panel-asset
     else if (action === 'fullscreen') { openVideoFullscreen(); return; }
     else if (action === 'stop-stream') { stopActiveStream(assetsTab.run); return; }
     else if (action === 'toggle-fps') { toggleStreamFps(); return; }
+    else if (action === 'show-all-targets' && assetsTab.run) {
+      const state = getStreamState(assetsTab.run.id);
+      state.showAllTargets = true;
+      renderAssets();
+      const target = body.querySelector('.assets-filter-input')
+        || body.querySelector('[data-stream-target]')
+        || view;
+      target.focus({ preventScroll: true });
+      return;
+    } else if (action === 'hide-unchanged-targets' && assetsTab.run) {
+      const state = getStreamState(assetsTab.run.id);
+      state.showAllTargets = false;
+      state.filterText = '';
+      state.filterCategory = 'all';
+      renderAssets();
+      const target = body.querySelector('[data-assets-action="show-all-targets"]') || view;
+      target.focus({ preventScroll: true });
+      return;
+    } else if (action === 'open-explorer' && assetsTab.run) {
+      const explorer = runAssetsExplorer(assetsTab.run);
+      if (explorer?.action) explorer.action(assetsTab.run);
+      else if (explorer?.hash) location.hash = explorer.hash;
+      return;
+    }
     const button = body.querySelector(`[data-assets-action="${CSS.escape(action)}"]`);
     (button && !button.disabled ? button : view).focus({ preventScroll: true });
   });

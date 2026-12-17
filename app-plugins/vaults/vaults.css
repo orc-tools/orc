@@ -91,6 +91,14 @@ a.vault-stat:hover { border-color: var(--orange); }
 .vault-card::before { content: ""; position: absolute; inset: 0 0 auto; height: 3px; background: linear-gradient(90deg, var(--vault-tint), color-mix(in srgb, var(--vault-tint) 20%, transparent)); }
 .vault-card.is-waiting::before { background: linear-gradient(90deg, var(--orange), var(--vault-tint)); }
 .vault-card:is(:hover, :focus-visible) { border-color: var(--vault-tint); }
+/* Dragging a card to reorder: it lifts and follows the pointer, and an
+   outline holds the place it will drop into. */
+.vault-card { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.vault-cards.is-reordering { cursor: grabbing; }
+.vault-cards > li.is-held { position: relative; z-index: 2; }
+.vault-cards > li.is-held::before { content: ""; position: absolute; inset: 0; border: 2px dashed color-mix(in srgb, var(--accent) 60%, var(--border)); border-radius: 12px;
+  background: color-mix(in srgb, var(--accent) 6%, transparent); }
+.vault-cards > li.is-held > .vault-card { position: relative; border-color: var(--vault-tint); pointer-events: none; filter: drop-shadow(var(--float-shadow)); }
 .vault-card-text { display: grid; gap: 5px; min-width: 0; flex: 1; }
 /* A page drawn at two fifths of its size, as the card's picture. */
 .vault-card.has-preview { flex-wrap: wrap; padding-top: 0; }

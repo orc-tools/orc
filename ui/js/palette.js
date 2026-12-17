@@ -146,6 +146,24 @@ function openCurrentPageInBrowser() {
       phoneAccess = null;
     }
   }
+  // Whether MCP network access can mint an owner code from this browser:
+  // 'on' when LAN or Tailnet HTTP is running, 'off' when the plugin or
+  // network access is off, 'host-only' on a paired remote browser, and null
+  // before /api/mcp-server answers.
+  let mcpAccess = null;
+  async function loadMcpAccess() {
+    try {
+      const res = await fetch('/api/mcp-server', { cache: 'no-store' });
+      if (res.status === 404) { mcpAccess = 'off'; return; }
+      if (!res.ok) { mcpAccess = null; return; }
+      const status = await res.json();
+      if (status?.eligible === false) { mcpAccess = 'host-only'; return; }
+      const running = Boolean((status?.mode === 'tailnet' && status?.tailnet?.running) || status?.lan?.running);
+      mcpAccess = running ? 'on' : 'off';
+    } catch {
+      mcpAccess = null;
+    }
+  }
   async function loadDemoAvailability() {
     let answer = null;
     try {
@@ -667,22 +685,35 @@ function openCurrentPageInBrowser() {
   }
   let pairingGeneration = 0;
   let pairingCode = '';
-  function pairingCurrent(generation) {
-    return dialog.open && tier === 'pairing' && generation === pairingGeneration;
+  let shownCodeKind = 'pairing';
+  const isCodeTier = value => value === 'pairing' || value === 'owner-code';
+  function codeViewCurrent(expectedTier, generation) {
+    return dialog.open && tier === expectedTier && generation === pairingGeneration;
+  }
+  function openCodeView(nextTier, kind, title, statusText) {
+    shownCodeKind = kind;
+    const panel = $('cmdk-pairing');
+    if (panel.dataset) {
+      if (kind === 'owner') panel.dataset.kind = 'owner';
+      else delete panel.dataset.kind;
+    }
+    if ($('cmdk-pairing-title')) $('cmdk-pairing-title').textContent = title;
+    $('cmdk-pairing-code').setAttribute?.('aria-label', title);
+    resetTier(nextTier);
+    $('cmdk-pairing-code').textContent = '';
+    $('cmdk-pairing-status').textContent = statusText;
+    $('cmdk-pairing-copy').disabled = true;
+    $('cmdk-pairing-copy').textContent = 'Copy code';
   }
   async function showPairingCode() {
     const generation = ++pairingGeneration;
     pairingCode = '';
-    resetTier('pairing');
-    $('cmdk-pairing-code').textContent = '';
-    $('cmdk-pairing-status').textContent = 'Getting pairing code…';
-    $('cmdk-pairing-copy').disabled = true;
-    $('cmdk-pairing-copy').textContent = 'Copy code';
+    openCodeView('pairing', 'pairing', 'Pairing code', 'Getting pairing code…');
     try {
       const response = await fetch('/api/lan');
       if (!response.ok) throw new Error('status unavailable');
       let status = await response.json();
-      if (!pairingCurrent(generation)) return;
+      if (!codeViewCurrent('pairing', generation)) return;
       if (!status.running) {
         $('cmdk-pairing-status').textContent = 'Turn on the Tailscale plugin and its Phone access to show a pairing code.';
         return;
@@ -696,7 +727,7 @@ function openCurrentPageInBrowser() {
         if (!created.ok) throw new Error('code unavailable');
         status = await created.json();
       }
-      if (!pairingCurrent(generation)) return;
+      if (!codeViewCurrent('pairing', generation)) return;
       pairingCode = status.pairing?.code;
       if (!pairingCode) throw new Error('code unavailable');
       $('cmdk-pairing-code').textContent = pairingCode;
@@ -704,21 +735,56 @@ function openCurrentPageInBrowser() {
       $('cmdk-pairing-copy').disabled = false;
       $('cmdk-pairing-copy').focus();
     } catch {
-      if (pairingCurrent(generation)) {
+      if (codeViewCurrent('pairing', generation)) {
         $('cmdk-pairing-status').textContent = 'Could not get a pairing code. Go back and try again.';
+      }
+    }
+  }
+  async function showOwnerCode() {
+    const generation = ++pairingGeneration;
+    pairingCode = '';
+    openCodeView('owner-code', 'owner', 'Owner code', 'Creating owner code…');
+    try {
+      const response = await fetch('/api/mcp-server/owner-code', { method: 'POST' });
+      let data = {};
+      try { data = await response.json(); } catch {}
+      if (!codeViewCurrent('owner-code', generation)) return;
+      if (response.status === 404) {
+        $('cmdk-pairing-status').textContent = 'Turn on the MCP server plugin and its Network access to create an owner code.';
+        return;
+      }
+      if (response.status === 403) {
+        $('cmdk-pairing-status').textContent = 'Owner codes can only be created in Orc on the computer running Orc.';
+        return;
+      }
+      if (!response.ok) {
+        $('cmdk-pairing-status').textContent = data.error || 'Could not create an owner code. Go back and try again.';
+        return;
+      }
+      const code = typeof data.code === 'string' ? data.code.trim() : '';
+      if (!code) throw new Error('code unavailable');
+      pairingCode = code;
+      $('cmdk-pairing-code').textContent = code;
+      $('cmdk-pairing-status').textContent = 'Use once within five minutes to approve MCP access.';
+      $('cmdk-pairing-copy').disabled = false;
+      $('cmdk-pairing-copy').focus();
+    } catch {
+      if (codeViewCurrent('owner-code', generation)) {
+        $('cmdk-pairing-status').textContent = 'Could not create an owner code. Go back and try again.';
       }
     }
   }
   $('cmdk-pairing-back').addEventListener('click', () => pop());
   $('cmdk-pairing-copy').addEventListener('click', async () => {
     const generation = pairingGeneration;
+    const expectedTier = shownCodeKind === 'owner' ? 'owner-code' : 'pairing';
     try {
       await navigator.clipboard.writeText(pairingCode);
-      if (!pairingCurrent(generation)) return;
+      if (!codeViewCurrent(expectedTier, generation)) return;
       $('cmdk-pairing-copy').textContent = 'Copied';
-      $('cmdk-pairing-status').textContent = 'Pairing code copied.';
+      $('cmdk-pairing-status').textContent = shownCodeKind === 'owner' ? 'Owner code copied.' : 'Pairing code copied.';
     } catch {
-      if (pairingCurrent(generation)) {
+      if (codeViewCurrent(expectedTier, generation)) {
         $('cmdk-pairing-status').textContent = 'Copy failed. Select the code above to copy it manually.';
       }
     }
@@ -857,6 +923,7 @@ function openCurrentPageInBrowser() {
         `open ${plugin.id} settings`,
         `open ${plugin.id.replace(/-/g, ' ')} settings`,
         ...words.map(word => `open ${word} settings`),
+        ...(plugin.id === 'mcp' ? ['mcp owner code'] : []),
       ],
       action: () => openSettingsPage(targetHash),
     };
@@ -918,6 +985,42 @@ function openCurrentPageInBrowser() {
       keywords: [...PHONE_KEYWORDS, 'open tailscale settings', 'phone access'],
       action: () => openTailscaleSettings(false),
     }, off(pairingRow)];
+  }
+  const MCP_OWNER_KEYWORDS = ['owner code', 'one-time owner code', 'one-time', 'mcp', 'mcp server', 'bot', 'your bot', 'consent', 'oauth', 'authorize'];
+  const NEEDS_MCP_NETWORK = "Needs MCP server's Network access";
+  const MCP_HOST_ONLY = 'Only on the computer running Orc';
+  function mcpPlugin() {
+    return (globalThis.ORC_APP_PLUGINS?.plugins || []).find(plugin => plugin.id === 'mcp') || null;
+  }
+  const mcpPluginOn = plugin => Boolean(plugin?.enabled && plugin.state === 'enabled');
+  function mcpSettingsHash() {
+    return mcpAccess === 'on' || mcpPluginOn(mcpPlugin()) ? 'settings/plugin/mcp' : 'settings/plugins/plugin-mcp';
+  }
+  function mcpOwnerRows() {
+    const ownerRow = {
+      label: 'Show owner code',
+      sub: 'Approve an MCP client or bot',
+      keywords: MCP_OWNER_KEYWORDS,
+      action: showOwnerCode,
+    };
+    if (mcpAccess === 'host-only') {
+      return [{
+        ...ownerRow, disabled: true, sub: MCP_HOST_ONLY,
+        title: 'Manage MCP server in Orc on the host machine.',
+      }];
+    }
+    if (mcpAccess !== 'off') return [ownerRow];
+    const pluginOn = mcpPluginOn(mcpPlugin());
+    return [{
+      ...ownerRow, disabled: true, sub: NEEDS_MCP_NETWORK,
+      title: 'Turn on Network access in MCP server settings to create an owner code.',
+    }, {
+      label: 'Open MCP server settings',
+      sub: pluginOn ? 'Turn on Network access' : 'Turn on the MCP server plugin',
+      track: 'Open plugin settings',
+      keywords: [...MCP_OWNER_KEYWORDS, 'open mcp server settings', 'network access'],
+      action: () => openSettingsPage(mcpSettingsHash()),
+    }];
   }
   // A Settings page already on screen gets its heading focused; going to the
   // hash it already holds would do nothing.
@@ -1029,6 +1132,7 @@ function openCurrentPageInBrowser() {
       action: () => { closePalette(); openCurrentPageInBrowser(); },
     });
     cmds.push(...phoneRows());
+    cmds.push(...mcpOwnerRows());
     cmds.push({ label: 'Settings', shortcut: 'settings', action: () => { location.hash = 'settings'; closePalette(); } });
     cmds.push(settingsPageRow({
       label: 'Open instructions',
@@ -1048,10 +1152,12 @@ function openCurrentPageInBrowser() {
     cmds.push({ label: 'Open changelog', sub: 'What changed in each Orc release', keywords: ['release notes', 'what’s new', 'version'], action: () => { location.hash = 'changelog'; closePalette(); } });
     cmds.push({ label: 'Add plugin…', sub: 'Install from a Git link', keywords: ['install plugin', 'plugin from git'], action: () => { closePalette(); requestPluginGitInstall(); } });
     cmds.push({ label: 'Browse plugins', sub: 'Manage plugins in Settings', action: () => { location.hash = 'settings/plugins'; closePalette(); } });
-    // With Phone access off, Open Tailscale settings already sits beside the
-    // greyed phone commands.
+    // With Phone access or MCP Network access off, the matching settings row
+    // already sits beside the greyed command.
     for (const plugin of configurablePlugins()) {
-      if (plugin.id !== 'tailscale' || phoneAccess !== false) cmds.push(pluginSettingsRow(plugin));
+      if ((plugin.id !== 'tailscale' || phoneAccess !== false) && (plugin.id !== 'mcp' || mcpAccess !== 'off')) {
+        cmds.push(pluginSettingsRow(plugin));
+      }
     }
     const queueModeOn = powerMode === 'low';
     const nextMode = POWER_MODES.find(mode => mode.value === (queueModeOn ? 'standard' : 'low'));
@@ -1632,7 +1738,7 @@ function openCurrentPageInBrowser() {
     return groups.filter(g => g.rows.length);
   }
   function render(resetSelection = false) {
-    const pairing = tier === 'pairing';
+    const pairing = isCodeTier(tier);
     const pickingAccent = tier === 'basics-accent';
     if (pickingAccent) combo.setAttribute('basics-accent', '');
     else combo.removeAttribute('basics-accent');
@@ -1709,7 +1815,7 @@ function openCurrentPageInBrowser() {
     row.action();
   }
   function resetTier(next, initialQuery = '') {
-    if (tier === 'pairing' && next !== 'pairing') pairingGeneration++;
+    if (isCodeTier(tier) && next !== tier) { pairingGeneration++; pairingCode = ''; }
     if (next !== 'basics-accent' && next !== 'fun-theme' && (tier === 'fun-theme' || tier === 'basics-accent')) endFunThemePreview();
     if (tier === 'theme' && next !== 'theme') endThemeModePreview();
     insideLimit = 0;
@@ -1719,7 +1825,12 @@ function openCurrentPageInBrowser() {
   }
   function focusPaletteInput() {
     requestAnimationFrame(() => {
-      if (dialog.open) (tier === 'pairing' ? $('cmdk-pairing-back') : combo).focus();
+      if (!dialog.open) return;
+      if (isCodeTier(tier)) {
+        ($('cmdk-pairing-copy').disabled ? $('cmdk-pairing-back') : $('cmdk-pairing-copy')).focus();
+      } else {
+        combo.focus();
+      }
     });
   }
   // Escape returns to the parent tier, or closes at the floor. Backspace
@@ -1743,14 +1854,14 @@ function openCurrentPageInBrowser() {
     resetTier(initialTier, initialQuery);
     (async () => {
       try {
-        await Promise.all([refresh({ force: true }), loadInstallerAvailability(), loadDemoAvailability(), loadPhoneAccess()]);
+        await Promise.all([refresh({ force: true }), loadInstallerAvailability(), loadDemoAvailability(), loadPhoneAccess(), loadMcpAccess()]);
       } catch (_) {
         // The palette's local commands remain useful while the viewer is
         // disconnected. refresh() owns connection-state reporting.
       }
       if (!dialog.open || generation !== openGeneration) return;
       render();
-      if (tier !== 'pairing') focusPaletteInput();
+      if (!isCodeTier(tier)) focusPaletteInput();
     })();
   };
   const openPalette = () => { openPaletteAt('root'); };
@@ -1760,6 +1871,7 @@ function openCurrentPageInBrowser() {
     endThemeModePreview();
     openGeneration++;
     pairingGeneration++;
+    pairingCode = '';
     if (dialog.open) dialog.close();
   };
   dialog.addEventListener('close', () => {
@@ -1856,7 +1968,7 @@ function openCurrentPageInBrowser() {
   combo.addEventListener('cancel', () => { pop(); });
   // Fires even with an input/textarea focused — modifier-based, not a bare key.
   document.addEventListener('keydown', e => {
-    if (e.key === 'Escape' && dialog.open && tier === 'pairing') {
+    if (e.key === 'Escape' && dialog.open && isCodeTier(tier)) {
       e.preventDefault(); pop(); return;
     }
     const palette = shortcutMatches('command-palette', e);

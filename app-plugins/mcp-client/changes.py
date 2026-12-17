@@ -17,6 +17,7 @@ import shlex
 from pathlib import Path
 
 import claude_accounts
+import codex_accounts
 import keychain_secrets
 import project_trust
 from . import agents as agents_module
@@ -141,10 +142,13 @@ class Changes:
         folder = None if project == agents_module.GLOBAL else project
         found = {}
         for agent in self.reader.agents():
-            if agent["id"] == agents_module.CODEX:
-                path = self.reader.codex_dir / "config.toml" if folder is None \
+            if agent["id"] == agents_module.CODEX or agent["id"].startswith("codex:"):
+                login = agent.get("login")
+                codex_dir = (self.reader.codex_dir if not login or login == codex_accounts.DEFAULT
+                             else self.reader.home / login)
+                path = codex_dir / "config.toml" if folder is None \
                     else Path(folder) / config_files.CODEX_PROJECT_FILE
-                if folder is None or path.parent != self.reader.codex_dir:
+                if folder is None or path.parent != codex_dir:
                     found[agent["id"]] = _List(agent, path, codex=True, beside=folder is None)
             else:
                 home = self.reader.home

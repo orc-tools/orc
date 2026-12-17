@@ -125,9 +125,6 @@ startChatSettings();
   await startAppPlugins();
   // After plugins, so the first usage check already knows which plugin rows to expect.
   import('./provider-usage.js').then(mod => mod.startProviderUsage()).catch(() => {});
-  for (const plugin of window.ORC_APP_PLUGINS?.plugins || []) {
-    if (plugin.catalogIntro) import(plugin.base + plugin.catalogIntro).then(mod => mod.offer()).catch(() => {});
-  }
   window.orcScenes = hostScenes;
   arriveFromLaptop(() => lastRunsStr !== null && Boolean(linkMod?.linkChecked()));
 })();

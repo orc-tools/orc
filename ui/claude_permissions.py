@@ -103,12 +103,15 @@ def effective_args(args, cwd, config_dir=None, managed_dirs=MANAGED_DIRS):
 LOCAL_HELPERS = {
     "orc-app-plugin": ("repository-rules", "verification-guides", "build-guides"),
     "orc-browser-failures": ("list", "check", "check-report"),
-    # `orc-check run` runs the command it is given, so only the reporting forms.
+    # `orc-check run` and `orc-batch` execute arbitrary supplied commands, so never list
+    # `orc-batch` here and keep `orc-check` limited to its reporting forms.
     "orc-check": ("start", "pass", "fail", "skip"),
     "orc-clarification-done": (),
     "orc-decision": (),
     "orc-delivery-authority": ("review", "ship-template", "validate", "freeze-build-spec"),
     "orc-escalate": (),
+    "orc-handoff": ("status", "checkpoint"),
+    "orc-lanes": ("status", "validate"),
     "orc-local-review": ("init", "scope", "publish", "close"),
     "orc-manual-step": (),
     "orc-phase-handoff": ("start", "claim", "complete"),
@@ -123,6 +126,7 @@ LOCAL_HELPERS = {
     "orc-setting": ("list", "set"),
     "orc-ship-hold": (),
     # Reads git; --stamp writes only the run's shots/manifest.json.
+    "orc-scratch": (),
     "orc-shots-stale": (),
     "orc-split-children": (),
     "orc-sync-main": (),
@@ -131,7 +135,7 @@ LOCAL_HELPERS = {
     "orc-validate-shots": (),
     "orc-verification-guides": (),
     # Not start-server: it runs the project's own server command.
-    "orc-worktree": ("start-minimal", "link-pr", "add-repo", "resolve", "setup-generic", "setup-devd"),
+    "orc-worktree": ("start-minimal", "link-pr", "add-repo", "resolve", "setup-generic", "setup-devd", "pool"),
 }
 DELIVERY_HELPERS = ("orc-pr", "orc-merge-main", "orc-pr-replies", "orc-pr-review",
                     "orc-bring-to-main", "orc-record-delivery")

@@ -18,7 +18,7 @@ def transcripts(thread_id):
     main = run_chat.codex_rollout(thread_id)
     if main is None:
         return {}
-    root = (codex_questions.home() / "sessions").resolve()
+    roots = [(codex_home / "sessions").resolve() for codex_home in codex_questions.homes()]
     candidates = {thread_id: main, **dict(run_subagents.codex_children(thread_id))}
     sources = {}
     pending = list(candidates)
@@ -29,7 +29,7 @@ def transcripts(thread_id):
         if candidate is None:
             continue
         path = Path(candidate).resolve()
-        if not path.is_relative_to(root) or not path.is_file():
+        if not any(path.is_relative_to(root) for root in roots) or not path.is_file():
             continue
         reader = run_chat.summary_reader("codex", path)
         with reader.lock:

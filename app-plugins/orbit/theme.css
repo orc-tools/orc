@@ -110,7 +110,7 @@
   --orbit-stripe: inset 0 5px 0 var(--orbit-flare);
   --orbit-rule: 3px double var(--border);
   /* The few stars that twinkle at the window's edge print as crosses, and
-     the satellite and the comets come out only at night. */
+     the satellite and the meteors come out only at night. */
   --orbit-star: #14110d;
   --orbit-star-paint:
     linear-gradient(var(--orbit-star), var(--orbit-star)) center / 100% 1px no-repeat,
@@ -535,7 +535,7 @@
 :root[data-orbit] #cmdk-footer::after { content: " · go for launch 🚀"; content: " · go for launch 🚀" / ""; }
 
 /* A few stars twinkle down the window's right edge, over the transcript's
-   margin, a satellite drifts among them, and now and then a comet falls past.
+   margin, a satellite drifts among them, and now and then a meteor falls past.
    By day the stars print as crosses and the rest stays away. */
 #orbit-sky {
   position: fixed; inset: 0; z-index: 0; overflow: hidden; pointer-events: none;
@@ -557,13 +557,13 @@
   background: var(--orbit-satellite) center / contain no-repeat;
   animation: orbit-drift var(--dur) ease-in-out var(--delay) infinite alternate;
 }
-/* The tail points back up the way the comet came: the turn here and the fall
-   in orbit-comet are the same slope. */
-.orbit-comet {
+/* The tail points back up the way the meteor came: the turn here and the fall
+   in orbit-meteor are the same slope. */
+.orbit-meteor {
   display: var(--orbit-night-only);
   height: 1.5px; border-radius: 1px; rotate: 115deg; opacity: 0;
   background: linear-gradient(90deg, transparent, #dfe8ff);
-  animation: orbit-comet var(--dur) linear var(--delay) infinite;
+  animation: orbit-meteor var(--dur) linear var(--delay) infinite;
 }
 
 /* Project home's own sky (frontend.js's orbitHomeLayer), at night and wider
@@ -755,9 +755,9 @@
   from { translate: -50% -50%; rotate: -8deg; }
   to { translate: -50% calc(-50% + 60px); rotate: 8deg; }
 }
-/* A comet waits out of sight for nearly all of its turn, then falls in the
+/* A meteor waits out of sight for nearly all of its turn, then falls in the
    last twentieth of it. */
-@keyframes orbit-comet {
+@keyframes orbit-meteor {
   0%, 95% { translate: -50% -50%; opacity: 0; }
   96% { opacity: 1; }
   100% { translate: calc(-50% - 80px) calc(-50% + 172px); opacity: 0; }
@@ -830,7 +830,7 @@
   to { translate: -50% -50%; scale: 2.4; opacity: 0; }
 }
 @media (max-width: 640px) {
-  .orbit-star:nth-child(n + 8), .orbit-satellite, .orbit-comet { display: none; }
+  .orbit-star:nth-child(n + 8), .orbit-satellite, .orbit-meteor { display: none; }
 }
 /* A phone keeps the new galaxy but not project home's planet or motion. */
 @media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {

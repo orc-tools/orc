@@ -447,8 +447,77 @@ const manifest = {
 
 writeFileSync(path.join(distDir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
 
+if (process.argv.includes('--sync-public-files')) {
+  syncPublicFilesInventory(emittedFiles);
+}
+
 const mainJsSize = readFileSync(path.join(distDir, 'main.js')).length;
 console.log(`Built ui/dist (${emittedFiles.length} assets, core.css=${coreCssBytes.length}B, main.js=${mainJsSize}B, version=${manifest.version})`);
 for (const [k, v] of Object.entries(chunks)) {
   console.log(`  chunk ${k}: ${v} (${readFileSync(path.join(here, v.slice(1))).length}B)`);
+}
+
+function cleanGitEnv() {
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (key.startsWith('GIT_')) delete env[key];
+  }
+  return env;
+}
+
+function gitText(args) {
+  return execFileSync('git', args, {
+    cwd: root,
+    encoding: 'utf8',
+    env: cleanGitEnv(),
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+}
+
+function tryGitText(args) {
+  try {
+    return gitText(args);
+  } catch {
+    return null;
+  }
+}
+
+function readPublicFilesLines(rev) {
+  const raw = tryGitText(['show', `${rev}:distribution/public-files.txt`]);
+  if (raw === null) return new Set();
+  return new Set(raw.split(/\r?\n/).filter(Boolean));
+}
+
+function syncPublicFilesInventory(distFiles) {
+  const inventoryPath = path.join(root, 'distribution', 'public-files.txt');
+  if (!existsSync(inventoryPath)) return;
+
+  const mergeHead = tryGitText(['rev-parse', '--verify', '--quiet', 'MERGE_HEAD']);
+  const kept = new Set();
+
+  if (mergeHead && mergeHead.trim()) {
+    const baseRev = tryGitText(['merge-base', 'HEAD', 'MERGE_HEAD'])?.trim() || '';
+    const base = baseRev ? readPublicFilesLines(baseRev) : new Set();
+    const ours = readPublicFilesLines('HEAD');
+    const theirs = readPublicFilesLines('MERGE_HEAD');
+    for (const entry of new Set([...base, ...ours, ...theirs])) {
+      if (entry.startsWith('ui/dist/')) continue;
+      if (base.has(entry) && (!ours.has(entry) || !theirs.has(entry))) continue;
+      kept.add(entry);
+    }
+  } else {
+    for (const entry of readFileSync(inventoryPath, 'utf8').split(/\r?\n/)) {
+      if (entry && !entry.startsWith('ui/dist/')) {
+        kept.add(entry);
+      }
+    }
+  }
+
+  for (const name of distFiles) {
+    kept.add(`ui/dist/${name}`);
+  }
+  kept.add('ui/dist/manifest.json');
+
+  const sorted = [...kept].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  writeFileSync(inventoryPath, `${sorted.join('\n')}\n`);
 }

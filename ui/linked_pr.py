@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+from urllib.parse import quote
 
 import integrations
 
@@ -100,30 +101,114 @@ def open_pr_for_branch(repo, branch):
         return None
 
 
+# Delivery and the run checks read PRs over GitHub's REST API, never GraphQL:
+# the Pull requests screen spends the GraphQL hour, and a push must not wait
+# for it to reset. REST has its own hourly limit.
+def open_prs_endpoint(branch, slug=None):
+    """The REST listing of open PRs whose head is `branch`. Without `slug`, gh
+    fills {owner}/{repo} from the checkout's origin."""
+    owner = slug.split("/", 1)[0] if slug else "{owner}"
+    return "repos/%s/pulls?state=open&per_page=10&head=%s:%s" % (
+        slug or "{owner}/{repo}", owner, quote(branch, safe=""))
+
+
+def same_repo_heads(rows):
+    """(head branch, link) of each listed PR whose head is in the PR's own
+    repository, from GitHub's REST answer. Forks are never a run's PR."""
+    if not isinstance(rows, list):
+        raise ValueError("GitHub returned an invalid PR list")
+    heads = []
+    for row in rows:
+        head = row.get("head") if isinstance(row, dict) else None
+        base = row.get("base") if isinstance(row, dict) else None
+        if not (isinstance(head, dict) and isinstance(base, dict)) or not isinstance(head.get("ref"), str):
+            continue
+        head_repo, base_repo = head.get("repo"), base.get("repo")
+        same = (isinstance(head_repo, dict) and isinstance(base_repo, dict)
+                and isinstance(head_repo.get("full_name"), str)
+                and head_repo["full_name"].casefold() == str(base_repo.get("full_name") or "").casefold())
+        url = row.get("html_url")
+        if same and isinstance(url, str) and GITHUB_PULL_URL_RE.fullmatch(url):
+            heads.append((head["ref"], url))
+    return heads
+
+
+def same_repo_head_urls(rows, branch):
+    """The links of the listed PRs whose head is `branch` in the PR's own
+    repository, from GitHub's REST answer."""
+    return [url for ref, url in same_repo_heads(rows) if ref == branch]
+
+
+def _pull_parts(url):
+    match = PASTED_PULL_URL_RE.fullmatch((url or "").strip())
+    if not match:
+        raise ValueError("%s is not a GitHub pull request link" % url)
+    return match.groups()
+
+
+def pr_endpoint(url):
+    """The REST path of the PR at `url`."""
+    return "repos/%s/%s/pulls/%s" % _pull_parts(url)
+
+
+def comments_endpoint(url):
+    """The REST path that posts a conversation comment on the PR at `url`:
+    GitHub keeps those on the PR's issue."""
+    return "repos/%s/%s/issues/%s/comments" % _pull_parts(url)
+
+
+def pr_fields(data):
+    """state, headRefName, headRefOid and body of a PR from GitHub's REST
+    answer, named and valued as `gh pr view --json` gives them."""
+    if not isinstance(data, dict):
+        raise ValueError("GitHub returned an invalid pull request")
+    head = data.get("head") if isinstance(data.get("head"), dict) else {}
+    state = "MERGED" if data.get("merged_at") else str(data.get("state") or "").upper()
+    return {"state": state, "headRefName": head.get("ref"), "headRefOid": head.get("sha"),
+            "body": data.get("body") or ""}
+
+
+def _gh_api(repo, endpoint):
+    """GitHub's REST answer at `endpoint`, counted as a run check. Raises
+    CalledProcessError when gh fails, so the caller can read a refusal."""
+    integrations.note("run-prs")
+    result = subprocess.run(["gh", "api", endpoint], cwd=repo,
+                            env=dict(os.environ, GH_PROMPT_DISABLED="1"),
+                            capture_output=True, text=True, timeout=GH_TIMEOUT, check=True)
+    return json.loads(result.stdout)
+
+
 def query_open_pr(repo, branch, slug=None):
     from github_provider import enabled
     if not enabled():
         return None
-    command = ["gh", "pr", "list", "--head", branch, "--state", "open",
-               "--json", "url,headRefName,isCrossRepository"]
-    if slug:
-        command.extend(["--repo", slug])
-    integrations.note("run-prs")
-    result = subprocess.run(command, cwd=repo, env=dict(os.environ, GH_PROMPT_DISABLED="1"),
-                            capture_output=True, text=True, timeout=GH_TIMEOUT, check=True)
-    rows = json.loads(result.stdout)
-    if not isinstance(rows, list):
-        raise ValueError("GitHub returned an invalid PR list")
-    matches = []
-    for row in rows:
-        if (isinstance(row, dict) and row.get("headRefName") == branch
-                and row.get("isCrossRepository") is False
-                and isinstance(row.get("url"), str)
-                and GITHUB_PULL_URL_RE.fullmatch(row["url"])):
-            matches.append(row["url"])
+    matches = same_repo_head_urls(_gh_api(repo, open_prs_endpoint(branch, slug)), branch)
     if len(matches) > 1:
         raise ValueError("multiple open PRs use the run branch")
     return next(iter(matches), None)
+
+
+# One page of a repository's open PRs, the most GitHub's REST API gives.
+OPEN_PRS_PAGE = 100
+
+
+def list_open_prs(repo, slug, max_pages):
+    """(links by head branch, complete, pages read) for `slug`'s open
+    same-repository PRs, read a page at a time and at most `max_pages` pages.
+    `complete` is False when more pages remain: a branch missing from that
+    listing may still have a PR. None when the GitHub switch is off."""
+    from github_provider import enabled
+    if not enabled():
+        return None
+    by_branch = {}
+    for page in range(1, max_pages + 1):
+        rows = _gh_api(repo, "repos/%s/pulls?state=open&per_page=%d&page=%d"
+                       % (slug, OPEN_PRS_PAGE, page))
+        for ref, url in same_repo_heads(rows):
+            by_branch.setdefault(ref, []).append(url)
+        if len(rows) < OPEN_PRS_PAGE:
+            return by_branch, True, page
+    return by_branch, False, max_pages
 
 
 def can_link(meta):

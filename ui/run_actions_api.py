@@ -30,6 +30,10 @@ JSON_ACTIONS = {
     "artifact-feedback-submit": "artifact_feedback_submit",
 }
 
+# Chat on a run's own session: sending, stopping, retrying and its queue.
+CHAT_ACTIONS = ("chat-send", "chat-stop", "chat-send-now", "chat-retry",
+                "chat-unstick", "chat-resume-queue")
+
 RUN_ACTIONS = {
     "plan-reveal": "plan_reveal",
     "push-main": "push_main",
@@ -41,7 +45,7 @@ RUN_ACTIONS = {
 }
 
 SPECIAL_ACTIONS = {
-    "chat-send", "chat-stop", "chat-send-now", "chat-retry",
+    "chat-send", "chat-stop", "chat-send-now", "chat-retry", "chat-unstick",
     "chat-resume-queue", "focus", "start-now", "run-wait", "plan-review-submit",
     "clarification-review-submit", "question-set-submit", "open-session",
     "reopen-session", "open-terminal", "terminal-tab", "run-script",
@@ -110,8 +114,8 @@ class Service:
                 # Shell tabs also leave the published answer intact.
                 # Chat hands the answering agent a follow-up to judge, and
                 # writes nothing back to the answer either.
-                and not (action in ("open-session", "session", "open-terminal", "terminal-tab",
-                                      "chat-send", "chat-stop", "chat-send-now", "chat-retry", "chat-resume-queue")
+                and not (action in ("open-session", "session", "open-terminal", "terminal-tab")
+                         + CHAT_ACTIONS
                          and self.runtime["is_question_run"](meta, run_dir=run_dir))
                 # Opening a file the Chat links writes nothing to any settled run.
                 and action != "open-in"
@@ -121,6 +125,9 @@ class Service:
                          and action in ("open-session", "planning-start", "session"))
                 and not (local_review.is_review(meta)
                          and action == "open-session")
+                # A published PR review's Chat asks its agent for another
+                # round or a plain answer; the verdict itself stays as it is.
+                and not (local_review.published(meta) and action in CHAT_ACTIONS)
                 and not (self.runtime["published_evals_parent"](meta)
                          and action in self.runtime["EVALS_PARENT_ACTIONS"])):
             return handler.json_error(
@@ -130,7 +137,7 @@ class Service:
         if (action not in ("link", "fork", "follow-up", "cancel", "session", "detach-parent")
                 and run_relationships.retired_lifecycle(meta)):
             return handler.json_error(409, self.runtime["LEGACY_READ_ONLY_ERROR"], False)
-        if action in ("chat-send", "chat-stop", "chat-send-now", "chat-retry", "chat-resume-queue"):
+        if action in CHAT_ACTIONS:
             # Typing into a live pane, so a page on another origin must not
             # reach it. No run lock is held across the send: the woken agent
             # may run an Orc helper that takes this run's lock before the
@@ -151,6 +158,8 @@ class Service:
                 return handler.chat_send_now(run_id, options)
             if action == "chat-retry":
                 return handler.chat_retry(run_id, options)
+            if action == "chat-unstick":
+                return handler.chat_unstick(run_id, options)
             if "databaseFix" in options:
                 import database_review
                 try:

@@ -8,6 +8,7 @@ import {
   DEFAULT_LISTS, DESCRIPTION_MAX, NAME_MAX, addBackDefault, addList, arrangeList, boardLists, deleteList, deletedDefaults, describeList, duplicateList, filterList,
   LISTS_MAX, isDefault, listFilters, listLook, listName, placeBefore, renameList, restoreList, stepList,
 } from './board-lists.js';
+import { ARCHIVED_TAB, archiveEntry, archivedEntry, archivedRows, prKey, withPending } from './archive.js';
 import { mountBoardSetup, slackBlocked } from './board-setup.js';
 import { bindDragReorder, bindLongPress, openListEditor } from './list-editor.js';
 import { hideContextMenu, placeContextMenu, bindContextMenu } from '/js/context-menu.js';
@@ -83,6 +84,7 @@ const ICON_PATHS = {
   tree: '<path d="M8 1.8 3.8 7.2h2.3L3 11.4h10L9.9 7.2h2.3z"/><path d="M8 11.4v2.8"/>',
   star: '<path d="m8 2 1.8 3.8 4.2.5-3.1 2.9.8 4.1L8 11.3l-3.7 2 .8-4.1L2 6.3l4.2-.5z"/>',
   tick: '<path d="m3 8.5 3.2 3L13 4.5"/>',
+  archive: '<rect x="2" y="3" width="12" height="3" rx="1"/><path d="M3 6v6.5a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V6M6.5 9h3"/>',
 };
 // Drawn on a 40px grid. An outline says what kind of thing sits in it before
 // the words are read; its colour is the tone.
@@ -156,6 +158,12 @@ let pendingLists = null;
 // Moves on with every list save, so a poll that started before one keeps
 // the lists the page has rather than the ones it fetched.
 let listsEpoch = 0;
+// Archives and put-backs not yet confirmed, by pull request key: the board
+// hides or shows the row at once. The epoch does for them what listsEpoch
+// does for lists.
+const archiveOps = new Map();
+let archiveEpoch = 0;
+let savingArchive = false;
 let listMenu = null;
 let listMenuFor = null;
 const frames = new Map();
@@ -346,7 +354,9 @@ function slackSignal(row) {
   if (!slackOn()) return '';
   if (!row.slack) return signal('neutral', 'Not posted in Slack');
   const [tone, text, mark] = SLACK_STATES[row.slack.state] || ['neutral', 'Posted in Slack', ''];
-  const counted = name => (row.slack.state === 'approved' ? name.includes('check') : name === 'eyes');
+  // The reactions behind the state, as Slack settings' Reactions section names them.
+  const marks = row.slack.marks || (row.slack.state === 'approved' ? null : ['eyes']);
+  const counted = name => (marks ? marks.includes(name) : name.includes('check'));
   const count = (row.slack.reactions || []).reduce((sum, reaction) => sum + (counted(String(reaction.name)) ? reaction.count || 0 : 0), 0);
   const by = slackBy(row.slack);
   const label = row.slack.byYou && row.slack.state === 'picked-up' ? 'Picked up by you'
@@ -541,9 +551,12 @@ async function sendLists(done) {
   try {
     while (pendingLists) {
       const sending = pendingLists;
+      const archiveAt = archiveEpoch;
       const response = await fetch('/api/prs/lists', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ boardLists: sending }) });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.error || 'Try again.');
+      // An archive saved while this was on its way is newer than its answer.
+      if ((archiveAt !== archiveEpoch || savingArchive) && snapshot) data.archived = snapshot.archived;
       snapshot = data;
       if (pendingLists === sending) pendingLists = null;
     }
@@ -559,7 +572,75 @@ async function sendLists(done) {
   }
 }
 
-const shownListIds = () => visibleTabs().map(tab => tab.dataset.tab);
+// The archive as the page shows it: the server's, with unconfirmed changes on top.
+const currentArchive = () => withPending(snapshot?.archived, new Map([...archiveOps].map(([key, op]) => [key, op.entry])));
+
+// Archives a row from the list `from`, or puts it back, at once on the page
+// and then on the server, one save at a time as saveLists does.
+function setArchived(url, archived, from = '', button = null) {
+  const row = allPullRequests().find(item => item.url === url);
+  if (!row) return;
+  // The row's button leaves with it, so focus goes to the same button on the
+  // row after it, else the one before.
+  const buttons = button ? [...(button.closest('[role="tabpanel"]')?.querySelectorAll(archived ? '[data-archive]' : '[data-unarchive]') || [])] : [];
+  const at = buttons.indexOf(button);
+  const nextKey = (buttons[at + 1] || buttons[at - 1])?.dataset.focusKey;
+  archiveOps.set(prKey(row), { url, entry: archived ? archiveEntry(row, from) : null });
+  archiveEpoch += 1;
+  renderDashboard();
+  if (button) settleArchiveFocus(nextKey);
+  if (archived) {
+    toast('Archived', {
+      description: `${row.title}. It comes back here when something new happens on it.`,
+      kind: 'prose',
+      actions: [{ label: 'Undo', onClick: () => setArchived(url, false) }],
+    });
+  } else announce(`Put ${prRef(row)} back on its list.`);
+  if (!savingArchive) sendArchive();
+}
+
+// A list emptied by the change can leave the page, taking focus with it:
+// then the open tab, else the page's heading, takes it.
+function settleArchiveFocus(key) {
+  const target = key && [...document.querySelectorAll('#pr-manager-view [data-focus-key]')]
+    .find(node => node.dataset.focusKey === key && node.getClientRects().length);
+  if (target) {
+    target.focus({ preventScroll: true });
+    return;
+  }
+  const focused = document.activeElement;
+  if (focused && focused !== document.body && focused.isConnected && focused.getClientRects().length) return;
+  (visibleTabs().find(tab => tab.getAttribute('aria-selected') === 'true') || $('pr-manager-title'))?.focus({ preventScroll: true });
+}
+
+async function sendArchive() {
+  savingArchive = true;
+  try {
+    while (archiveOps.size) {
+      const [key, sending] = archiveOps.entries().next().value;
+      const { url, entry } = sending;
+      const listsAt = listsEpoch;
+      const body = { url, archived: !!entry, seen: entry?.seen || '', from: entry?.from || '' };
+      const response = await fetch('/api/prs/archive', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || 'Try again.');
+      // Lists saved while this was on its way are newer than its answer.
+      if ((listsAt !== listsEpoch || savingLists) && snapshot) data.boardLists = snapshot.boardLists;
+      snapshot = data;
+      if (archiveOps.get(key) === sending) archiveOps.delete(key);
+    }
+  } catch (error) {
+    archiveOps.clear();
+    showToast(`Could not save your archive. ${error.message}`);
+  } finally {
+    savingArchive = false;
+    archiveEpoch += 1;
+    renderDashboard();
+  }
+}
+
+// Your lists on the page, in order; Archived is none of them.
+const shownListIds = () => visibleTabs().map(tab => tab.dataset.tab).filter(id => id !== ARCHIVED_TAB);
 
 // After an action on a list its tab opens and takes focus: a redraw sends
 // focus on any other tab to the open one. A list that is not showing hands
@@ -792,6 +873,7 @@ function editList(id) {
     rows: allPullRequests(),
     viewer: snapshot.viewer?.login || '',
     scope: snapshot.repoScope,
+    channels: snapshot.slack?.channels || [snapshot.slack?.channel].filter(Boolean),
     focus: entry ? 'filters' : 'name',
     arrange: !narrows,
     count,
@@ -862,12 +944,21 @@ function reviewHash(row) {
   return `${prHash(row)}/review`;
 }
 
+function githubLink(row) {
+  return `<a class="prs-icon-link" href="${esc(row.url)}" target="_blank" rel="noopener noreferrer" aria-label="Open ${esc(prRef(row))} on GitHub" title="Open on GitHub" data-focus-key="github:${esc(row.url)}">${GITHUB_MARK_SVG}</a>`;
+}
+
+// Shows while the pointer is on the row or focus is in it, and always on a phone.
+function archiveButton(row) {
+  return `<button type="button" class="prs-icon-link prs-archive" data-archive="${esc(row.url)}" aria-label="Archive ${esc(prRef(row))} until something new happens" title="Archive until something new happens" data-focus-key="archive:${esc(row.url)}">${icon('archive')}</button>`;
+}
+
 function rowLinks(row, lead = '') {
   const ref = esc(prRef(row));
   const slack = row.slack?.permalink
     ? `<a class="prs-icon-link" href="${esc(row.slack.permalink)}" target="_blank" rel="noopener noreferrer" aria-label="Open the Slack post for ${ref}" title="Open the Slack post" data-focus-key="slack:${esc(row.url)}">${SLACK_MARK_SVG}</a>`
     : '';
-  return `<div class="prs-row-links">${lead}${slack}<a class="prs-icon-link" href="${esc(row.url)}" target="_blank" rel="noopener noreferrer" aria-label="Open ${ref} on GitHub" title="Open on GitHub" data-focus-key="github:${esc(row.url)}">${GITHUB_MARK_SVG}</a></div>`;
+  return `<div class="prs-row-links">${lead}${archiveButton(row)}${slack}${githubLink(row)}</div>`;
 }
 
 function rowTitle(row) {
@@ -969,7 +1060,7 @@ function staleRow(row) {
   return `<li class="prs-row prs-row-stale"><div class="prs-age" data-tone="${old ? 'fail' : 'warn'}"><b>${esc(age || '')}</b><span>no reaction</span></div>
     <div class="prs-row-body">${rowTitle(row)}
       ${meta([...boardFields(row, ['repo', 'author', 'size', 'ticket', 'checks']), tag])}</div>
-    <div class="prs-row-links">${open}<a class="prs-icon-link" href="${esc(row.url)}" target="_blank" rel="noopener noreferrer" aria-label="Open ${ref} on GitHub" title="Open on GitHub" data-focus-key="github:${esc(row.url)}">${GITHUB_MARK_SVG}</a></div></li>`;
+    <div class="prs-row-links">${open}${archiveButton(row)}${githubLink(row)}</div></li>`;
 }
 
 const STATUS_MARKS = {
@@ -977,6 +1068,7 @@ const STATUS_MARKS = {
   draft: ['squircle', 'pencil'], approved: ['circle', 'active'], ready: ['seal', 'ok'], 'slack-approved': ['circle', 'ok'],
   chase: ['hexagon', 'bell'], reviewing: ['circle', 'eye'], ask: ['hexagon', 'megaphone'], waiting: ['circle', 'active'],
   open: ['seal', 'launch'], cancelling: ['seal', 'spinner'], cancelled: ['circle', 'fail'], rereview: ['shield', 'gate'], replied: ['bubble', 'dots'], pushed: ['circle', 'commit'], author: ['circle', 'active'],
+  archived: ['circle', 'archive'],
 };
 
 function statusHtml(status) {
@@ -1031,6 +1123,8 @@ function ownRow(row, near, doNext = false) {
 }
 
 const nextRow = (row, near) => ownRow(row, near, true);
+// A review post nobody has picked up, shown as the team list shows it.
+const unpickedRow = (row, near) => reviewRow(row, near, true);
 
 // One line says each fact about your PR once: a reason the server gives
 // (row.actionReasons) lends its fuller wording to the signal for the same
@@ -1142,6 +1236,23 @@ function reviewedRow(row, near) {
     <div class="prs-row-body">${rowTitle(row)}
       ${meta([...boardFields(row, ['repo', 'author']), reviewed ? `you reviewed ${reviewed} ago` : '', ...boardFields(row, ['size', 'ticket']), ...relations(row, near), ...boardFields(row, ['checks'])])}</div>
     ${rowLinks(row)}</li>`;
+}
+
+// The list a pull request was archived from, by the name its tab has now.
+function archivedFrom(id) {
+  const entry = (pendingLists || currentLists()).find(item => item.id === id);
+  return entry ? listName(entry) : '';
+}
+
+function archivedRow({ row, entry }) {
+  const ago = shortAge(entry.at);
+  const from = archivedFrom(entry.from);
+  const when = ago ? `archived ${ago} ago` : 'archived just now';
+  const unarchive = `<button type="button" class="settings-btn-inline prs-link-btn" data-unarchive="${esc(row.url)}" aria-label="Unarchive ${esc(prRef(row))}" data-focus-key="unarchive:${esc(row.url)}">Unarchive</button>`;
+  return `<li class="prs-row prs-row-own prs-row-archived">${statusHtml({ id: 'archived', tone: 'neutral', text: 'Archived', detail: 'quiet since you archived it' })}
+    <div class="prs-row-body">${rowTitle(row)}
+      ${meta([...boardFields(row, ['repo', 'author']), from ? `${when} from ${esc(from)}` : when])}</div>
+    <div class="prs-row-links">${unarchive}${githubLink(row)}</div></li>`;
 }
 
 const EMPTY_ART = {
@@ -1475,8 +1586,10 @@ const keepRun = run => matchesRunQuery(run) && matchesRunFilters(run, filters);
 // draws one pass with the search and your filters, and counts another with
 // the search alone to say what the filters hide. A list of your own draws
 // from every pull request Orc follows.
-function collectLists(keep, keepRuns, { team, splitActions, usesTeamList, entries }) {
+function collectLists(keepIn, keepRuns, { team, splitActions, usesTeamList, entries }) {
   const context = filterContext();
+  const archived = currentArchive();
+  const keep = row => !archivedEntry(row, archived) && keepIn(row);
   const own = new Map(entries.map(entry => [entry.id, listFilters(entry)]));
   const narrow = (id, base = keep) => {
     const rule = own.get(id);
@@ -1521,6 +1634,10 @@ function collectLists(keep, keepRuns, { team, splitActions, usesTeamList, entrie
     rereview: (snapshot.reviewed || []).filter(row => keep(row) && backFromNow(row)),
     approved: top('ready').filter(row => !mergeable(row)),
     chase: others.flatMap(section => section.items.filter(row => keep(row) && chasing(row))),
+    // Last in Do next: others' review posts for your team or All that nobody
+    // has picked up in Slack yet.
+    unpicked: doNext ? (snapshot.posted || []).filter(row => keep(row) && forNow(row) && !isMine(row) && !row.isDraft
+      && row.slack?.state === 'waiting' && (tagged(row, 'All') || (!!team && tagged(row, team)))) : [],
     quiet: reviewed.filter(row => !backFromNow(row)),
     stale: (snapshot.stale || []).filter(narrow('stale')),
     team: teamRows,
@@ -1533,13 +1650,14 @@ function collectLists(keep, keepRuns, { team, splitActions, usesTeamList, entrie
   const everything = allPullRequests();
   for (const entry of entries) {
     if (isDefault(entry.id)) continue;
-    // A list that picks Slack tags lists review requests: others' open
-    // pull requests, as the team list does, never your own or a draft.
-    const pool = listFilters(entry).tag.length ? everything.filter(row => !isMine(row) && !row.isDraft) : everything;
+    // A list that picks Slack tags or channels lists review requests:
+    // others' open pull requests, as the team list does, never your own or a draft.
+    const picked = listFilters(entry);
+    const pool = picked.tag.length || picked.channel.length ? everything.filter(row => !isMine(row) && !row.isDraft) : everything;
     lists.custom[entry.id] = sortRows(pool.filter(narrow(entry.id)), entry.sort);
   }
   lists.counts = {
-    now: lists.ready.length + lists.action.length + lists.opening.length + lists.rereview.length + lists.approved.length + lists.chase.length,
+    now: lists.ready.length + lists.action.length + lists.opening.length + lists.rereview.length + lists.approved.length + lists.chase.length + lists.unpicked.length,
     stale: lists.stale.length,
     'team-reviews': lists.team.length,
     waiting: lists.requested.length + lists.open.length,
@@ -1628,7 +1746,7 @@ function renderDashboard() {
   renderNotices();
   renderFilterControls();
   const entries = pendingLists || currentLists();
-  syncListShell(entries);
+  syncListShell([...entries, { id: ARCHIVED_TAB }]);
   const onTab = document.activeElement?.parentElement === $('prs-tabs') && document.activeElement.matches('.prs-tab');
   const loading = snapshot.refreshing && !snapshot.fetchedAt;
   const searching = !!query.trim();
@@ -1671,9 +1789,9 @@ function renderDashboard() {
   };
   for (const entry of entries) count(entry.id, labels[entry.id], lists.counts[entry.id]);
 
-  fill('now', `<ul class="prs-rows">${rowsHtml(lists.ready, nextRow)}${rowsHtml(lists.action, nextRow)}${lists.opening.map(readyToOpenRow).join('')}${rowsHtml(lists.rereview, reviewedRow)}${rowsHtml(lists.approved, nextRow)}${rowsHtml(lists.chase, nextRow)}</ul>`,
+  fill('now', `<ul class="prs-rows">${rowsHtml(lists.ready, nextRow)}${rowsHtml(lists.action, nextRow)}${lists.opening.map(readyToOpenRow).join('')}${rowsHtml(lists.rereview, reviewedRow)}${rowsHtml(lists.approved, nextRow)}${rowsHtml(lists.chase, nextRow)}${rowsHtml(lists.unpicked, unpickedRow)}</ul>`,
     loading ? '' : empty('now', 'Nothing that needs you matches your search.',
-      emptyHtml('Nothing needs you right now.', ' No merges, conflicts, new feedback, runs to open, re-reviews or quiet reviews to chase.', 'clear')));
+      emptyHtml('Nothing needs you right now.', ' No merges, conflicts, new feedback, runs to open, re-reviews, quiet reviews to chase or review posts to pick up.', 'clear')));
 
   const days = snapshot.slack?.lookbackDays;
   const checked = ` Checked ${channelNames()}${days ? ` for the last ${plural(days, 'day')}` : ''}`;
@@ -1715,11 +1833,24 @@ function renderDashboard() {
   const visible = available.filter(id => searching || narrowed || ownFilters(id) || !quietWhenEmpty.includes(id) || lists.counts[id] !== 0);
   if (!visible.length && available.length) visible.push(available[0]);
   for (const entry of entries) tab(entry.id).hidden = !visible.includes(entry.id);
+
+  // Archived sits last, and only while something is archived.
+  const archived = archivedRows(allPullRequests(), currentArchive());
+  const shownArchived = archived.filter(item => keepRow(item.row));
+  tab(ARCHIVED_TAB).dataset.tone = 'neutral';
+  tab(ARCHIVED_TAB).innerHTML = `${icon('archive')}Archived <span class="prs-count">${shownArchived.length}</span>`;
+  tab(ARCHIVED_TAB).hidden = !archived.length;
+  // Only what your filters hide: a search that finds nothing says so itself.
+  const archivedHidden = archived.filter(item => matchesQuery(item.row)).length - shownArchived.length;
+  replaceHtml($(`prs-${ARCHIVED_TAB}`), shownArchived.length
+    ? `<ul class="prs-rows">${shownArchived.map(archivedRow).join('')}</ul>${hiddenNote(archivedHidden, 'Archived')}
+      <p class="prs-hidden-note">A new comment, review, push or Slack post sends a pull request back to its list.</p>`
+    : !archived.length ? '' : searching ? emptyHtml('Nothing archived matches your search.', '', 'search') : filteredEmpty(archivedHidden, 'Archived'));
   $('prs-no-lists').textContent = entries.length
     ? 'Your lists need Slack. Connect Slack, or add a list from Settings, New list.'
     : 'You have no lists. Add one from Settings, New list.';
   $('prs-no-lists').hidden = !!visible.length;
-  $('prs-panels').hidden = !visible.length;
+  $('prs-panels').hidden = !visible.length && !archived.length;
   showTab(onTab);
 }
 
@@ -1746,12 +1877,14 @@ async function refreshDashboard() {
   request = controller;
   const deadline = setTimeout(() => controller.abort(), 15000);
   const epoch = listsEpoch;
+  const archiveAt = archiveEpoch;
   try {
     const response = await fetch('/api/prs', { signal: controller.signal, cache: 'no-store' });
     if (!response.ok) throw new Error('Pull requests request failed');
     const data = await response.json();
     if (request === controller) {
       if ((epoch !== listsEpoch || savingLists) && snapshot) data.boardLists = snapshot.boardLists;
+      if ((archiveAt !== archiveEpoch || savingArchive) && snapshot) data.archived = snapshot.archived;
       snapshot = data;
       loadError = false;
       renderPluginSettingsCard();
@@ -2266,6 +2399,7 @@ function slackHtml(slack) {
   const [tone, text, mark] = SLACK_STATES[slack.state] || ['neutral', 'Posted', ''];
   return `<dl class="prs-facts">
       <dt>Tag</dt><dd>${esc(slack.tag || 'None')}</dd>
+      ${slack.channel ? `<dt>Channel</dt><dd>#${esc(slack.channel)}</dd>` : ''}
       <dt>Posted by</dt><dd>${esc(slack.postedBy || 'Unknown')}${posted ? `, ${posted} ago` : ''}</dd>
       <dt>Reactions</dt><dd>${reactions || 'None'}</dd>
       <dt>State</dt><dd>${signal(tone, esc(slackBy(slack) ? `${text} ${slackBy(slack)}` : text), emoji(mark))}</dd></dl>
@@ -2710,6 +2844,8 @@ function wireView(view) {
     else if (button.id === 'prs-merge') startMerge(button);
     else if (button.id === 'prs-conflict') startConflictRun(button);
     else if (button.dataset.cancelRun) cancelReadyRun(button.dataset.cancelRun);
+    else if (button.dataset.archive) setArchived(button.dataset.archive, true, button.closest('[role="tabpanel"]')?.id.replace(/^prs-panel-/, '') || '', button);
+    else if (button.dataset.unarchive) setArchived(button.dataset.unarchive, false, '', button);
     else if (button.dataset.tab) pickTab(button);
     else if (button.id === 'prs-filters') {
       if ($('prs-filter-menu').hidden) openFilterMenu();
@@ -2735,6 +2871,8 @@ function wireView(view) {
     axis: 'x',
     idOf: tab => tab.dataset.tab,
     drop(id, before) {
+      // Archived is no list of yours, so it stays last.
+      if (id === ARCHIVED_TAB) return;
       const lists = pendingLists || currentLists();
       const moved = placeBefore(lists, id, before);
       if (moved.map(entry => entry.id).join() === lists.map(entry => entry.id).join()) return;

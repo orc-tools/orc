@@ -7,7 +7,7 @@
 // `agents` on the modules and `cli-compat` on Claude Code's module.
 import { $, esc, focusTemporarily } from './core.js';
 import { harnessMark } from './agent-marks.js';
-import { accountDetailText, accountFactsHtml, defaultLoginNoteHtml, accountFolderHtml, accountInstallHtml, accountParts, accountStateHtml, addClaudeButtonHtml, agentAccounts, cancelAccountRename, mountAgentAccounts, removedAccountsHtml } from './agent-accounts.js';
+import { accountDetailText, accountFactsHtml, defaultLoginNoteHtml, accountFolderHtml, accountInstallHtml, accountParts, accountStateHtml, addAccountButtonHtml, agentAccounts, cancelAccountRename, mountAgentAccounts, removedAccountsHtml } from './agent-accounts.js';
 import { checkCliCompatNow, cliCompatCheckError, cliCompatCheckedText, cliCompatHeadingHtml, cliCompatLines, cliCompatStatus, cliCompatTextHtml, refreshCliCompat } from './cli-compat.js';
 import { allowanceHtml, isPluginUsage, mountUsageSettings, refreshProviderUsage, showSidebarUsage, usageExhausted, usageLoginKey, usageMeterHtml, usageName, usageSnapshot, usageStripHtml, usageWindowsHtml } from './provider-usage.js';
 import { settingsAnchorFromHash } from './settings.js';
@@ -38,7 +38,7 @@ let root = null;
 // Cards start closed. These survive every redraw, as the name and renewal
 // drafts do in their own modules.
 const openLogins = new Set();
-let showRemoved = false;
+const showRemoved = new Set();
 let anchored = null;
 const painted = new WeakMap();
 
@@ -196,15 +196,19 @@ function loginHtml(login, agent, usageState) {
   </li>`;
 }
 
-// Claude Code is the one agent with several logins: the foot of its module
-// adds one and brings back those taken off the list.
-function claudeFootHtml(accounts) {
-  const removed = accounts?.removed || [];
+// Multi-account providers (Claude Code, Codex) get a footer to add another
+// login and bring back any taken off the list.
+function moduleFootHtml(agent, accounts) {
+  const removed = (accounts?.removed || []).filter(row => row.provider === agent.accounts);
+  const open = showRemoved.has(agent.id);
   const summary = removed.length ? `<span>${removed.length === 1 ? '1 login removed from Orc is' : `${removed.length} logins removed from Orc are`} still signed in on this computer.</span>
-    <button type="button" class="login-link" data-removed-toggle data-track="Show removed logins" aria-expanded="${showRemoved}" aria-label="${showRemoved ? 'Hide' : 'Show'} removed logins">${showRemoved ? 'Hide' : 'Show'}</button>` : '';
-  if (remote()) return '<div class="login-quiet"><span>Manage on the host machine to sign in or add a Claude subscription.</span></div>';
-  return `<div class="login-quiet">${summary}<span class="login-quiet-end">${addClaudeButtonHtml()}</span></div>
-    ${removedAccountsHtml('settings-accounts', removed, !removed.length || !showRemoved)}`;
+    <button type="button" class="login-link" data-removed-toggle="${esc(agent.id)}" data-track="Show removed logins" aria-expanded="${open}" aria-label="${open ? 'Hide' : 'Show'} removed logins">${open ? 'Hide' : 'Show'}</button>` : '';
+  if (remote()) {
+    const noun = agent.id === 'claude' ? 'a Claude subscription' : 'a Codex account';
+    return `<div class="login-quiet"><span>Manage on the host machine to sign in or add ${noun}.</span></div>`;
+  }
+  return `<div class="login-quiet">${summary}<span class="login-quiet-end">${addAccountButtonHtml(agent.accounts)}</span></div>
+    ${removedAccountsHtml(`settings-accounts-${agent.id}`, removed, !removed.length || !open)}`;
 }
 
 function moduleBodyHtml(agent, logins, line, accounts, usageState) {
@@ -213,7 +217,7 @@ function moduleBodyHtml(agent, logins, line, accounts, usageState) {
   const list = logins.length
     ? `<ul class="login-list" aria-label="${esc(agent.label)} logins">${logins.map(login => loginHtml(login, agent, usageState)).join('')}</ul>`
     : `<p class="settings-note">${accounts ? `No ${agent.label} login yet.` : 'Checking accounts…'}</p>`;
-  return `${warning}${list}${agent.id === 'claude' ? claudeFootHtml(accounts) : ''}`;
+  return `${warning}${list}${agent.single ? '' : moduleFootHtml(agent, accounts)}`;
 }
 
 function paintHeading(element, line, checked) {
@@ -372,8 +376,10 @@ function onClick(event) {
     render();
     return;
   }
-  if (event.target.closest('[data-removed-toggle]')) {
-    showRemoved = !showRemoved;
+  const removedToggle = event.target.closest('[data-removed-toggle]');
+  if (removedToggle) {
+    const provider = removedToggle.dataset.removedToggle || 'claude';
+    if (!showRemoved.delete(provider)) showRemoved.add(provider);
     render();
     return;
   }

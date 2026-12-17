@@ -37,6 +37,7 @@ import claude_accounts
 import claude_permissions
 import claude_warm_worker
 import codex_rpc
+import harness_accounts
 import stat_cache
 import harnesses
 import run_checks
@@ -113,7 +114,48 @@ def available(agent=None):
     return any(shutil.which(agent_binary(name)) for name in agents)
 
 
-def codex_exec_args(args):
+CODEX_EXEC_YIELD_KEY = "features.code_mode.default_exec_yield_time_ms"
+CODEX_DEFAULT_EXEC_YIELD_MS = 180_000
+CODEX_MIN_EXEC_YIELD_MS = 1_000
+CODEX_MAX_EXEC_YIELD_MS = 600_000
+
+
+def codex_exec_yield_ms(env=None):
+    """Default Codex code_mode exec yield_time_ms for headless turns, or None."""
+    source = os.environ if env is None else env
+    raw = source.get("ORC_CODEX_EXEC_YIELD_TIME_MS")
+    if raw is None or not str(raw).strip():
+        return CODEX_DEFAULT_EXEC_YIELD_MS
+    text = str(raw).strip()
+    if text.lower() in ("0", "off", "default", "none"):
+        return None
+    try:
+        value = int(text)
+    except ValueError:
+        return CODEX_DEFAULT_EXEC_YIELD_MS
+    if value <= 0:
+        return None
+    return max(CODEX_MIN_EXEC_YIELD_MS, min(CODEX_MAX_EXEC_YIELD_MS, value))
+
+
+def _has_codex_config_key(args, key):
+    index = 0
+    while index < len(args):
+        item = args[index]
+        if item in ("-c", "--config") and index + 1 < len(args):
+            if args[index + 1].split("=", 1)[0].strip() == key:
+                return True
+            index += 2
+            continue
+        if item.startswith("--config=") and item[len("--config="):].split("=", 1)[0].strip() == key:
+            return True
+        if item.startswith("-c") and len(item) > 2 and item[2:].split("=", 1)[0].strip() == key:
+            return True
+        index += 1
+    return False
+
+
+def codex_exec_args(args, *, env=None):
     """Interactive Codex launch flags rewritten for ``codex exec``.
 
     ``exec resume`` accepts only ``-c``, ``-m`` and the bypass flag, so the
@@ -122,6 +164,8 @@ def codex_exec_args(args):
     records that flag, and gets today's auto mode.
     ``--remote`` points the TUI at the shared app-server, which exec never
     uses, and the working directory is set by the turn itself.
+    Headless turns also raise Codex's ``code_mode`` exec yield default to 180s
+    so builds and tests finish in one turn without async polling loops.
     """
     out = []
     items = list(args or [])
@@ -139,6 +183,9 @@ def codex_exec_args(args):
         else:
             out.append(item)
         index += 1
+    yield_ms = codex_exec_yield_ms(env)
+    if yield_ms is not None and not _has_codex_config_key(out, CODEX_EXEC_YIELD_KEY):
+        out += ["-c", "%s=%d" % (CODEX_EXEC_YIELD_KEY, yield_ms)]
     return out
 
 
@@ -290,18 +337,22 @@ TEST_BUDGET_SECONDS = "480"
 # discovery cache starts from the last list (refreshed in the background,
 # kept per account) and leaves the request byte-for-byte the same.
 MCP_DISCOVERY_CACHE = "1"
+# Headless turns run longer builds/tests synchronously so agents avoid
+# polling loops; Claude Code defaults Bash to 120s unless raised here.
+BASH_DEFAULT_TIMEOUT_MS = "180000"
 
 
 def child_env(base, extra=None):
     """The turn's environment: orc-ui's own, without another agent session's
     identity, plus Orc's Claude label, bin/test's per-command budget, Claude's
-    MCP discovery cache (unless orc-ui's environment chose) and the run's
-    (ORC_RUN_ID, the Claude account)."""
+    MCP discovery cache (unless orc-ui's environment chose), Bash blocking
+    default, and the run's (ORC_RUN_ID, the Claude account)."""
     env = {key: value for key, value in (base or {}).items()
            if not _SESSION_ENV.fullmatch(key)}
     env["CLAUDE_CODE_ENTRYPOINT"] = CLAUDE_ENTRYPOINT
     env.setdefault("ORC_TEST_BUDGET_SECONDS", TEST_BUDGET_SECONDS)
     env.setdefault("MCP_DISCOVERY_CACHE", MCP_DISCOVERY_CACHE)
+    env.setdefault("BASH_DEFAULT_TIMEOUT_MS", BASH_DEFAULT_TIMEOUT_MS)
     env.update(extra or {})
     return env
 
@@ -352,6 +403,15 @@ def _locked(run_dir, name=".lock"):
     with open(_path(run_dir, name), "a+") as handle:
         fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
         yield
+
+
+@contextlib.contextmanager
+def after_exit(run_dir):
+    """Exclude a new turn while disposing of a finished turn's copies."""
+    with _locked(run_dir, ".turn.lock"):
+        state = _read_state(run_dir)
+        yield bool(state and state.get("runId") == os.path.basename(run_dir)
+                   and state.get("status") == "exited" and "cleanupMembers" not in state)
 
 
 def _read_state(run_dir):
@@ -613,15 +673,18 @@ def _log_outcome(path, agent=None):
     return None, None
 
 
-def save_launch(run_dir, *, agent, cwd, extra_args, claude_account=None, first_turn=1):
+def save_launch(run_dir, *, agent, cwd, extra_args, claude_account=None, account=None, first_turn=1):
     """Record what every later turn repeats: the agent, its launch
     directory, and the launch flags (permission mode, model, effort, MCP
     config), since each turn is a fresh process."""
     with _locked(run_dir):
         record = {"schemaVersion": 1, "agent": agent, "cwd": cwd,
                   "extraArgs": list(extra_args or [])}
-        if claude_account:
-            record["claudeAccount"] = claude_account
+        chosen = account or claude_account
+        if chosen:
+            record["agentAccount"] = chosen
+            if agent == "claude":
+                record["claudeAccount"] = chosen
         if isinstance(first_turn, int) and first_turn > 1:
             record["firstTurn"] = first_turn
         fd, temporary = tempfile.mkstemp(dir=_dir(run_dir), prefix=".launch-")
@@ -937,7 +1000,7 @@ def steer_refusal(run_dir):
 
 
 def start_turn(run_dir, *, agent, argv, prompt, cwd, env, popen=subprocess.Popen, turn_base=None,
-               user_turn=True, on_exit=None, warm=False, session_id=None):
+               user_turn=True, on_exit=None, warm=False, session_id=None, account=None):
     """Start the run's next turn and return its state. Raises HeadlessBusy
     while the current turn is still running. The reaper calls ``on_exit(run_dir)``
     after saving the current turn's exit and diff, outside its state locks.
@@ -1017,10 +1080,13 @@ def start_turn(run_dir, *, agent, argv, prompt, cwd, env, popen=subprocess.Popen
             worker.activate_turn(turn=turn, turn_log_path=log_path, turn_err_path=err_path,
                                  on_exit=on_exit)
             return state
+        selected_account = (account if account is not None
+                            else harness_accounts.account_from_launch(read_launch(run_dir)))
         spawned = time.time()
         try:
             with _prompt_input(prompt_path, module) as stdin, open(log_path, "wb") as stdout, \
-                    open(err_path, "wb") as stderr:
+                    open(err_path, "wb") as stderr, \
+                    harness_accounts.prepare_launch(agent, selected_account):
                 process = popen(argv, stdin=stdin, stdout=stdout, stderr=stderr,
                                 cwd=cwd, env=env, start_new_session=True,
                                 close_fds=True)

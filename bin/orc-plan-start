@@ -63,9 +63,13 @@ def payload(args):
     if args.each:
         body["each"] = True
     for key, value in (("agent", args.agent), ("model", args.model), ("effort", args.effort),
-                       ("permissionMode", args.permission_mode), ("claudeAccount", args.account)):
+                       ("permissionMode", args.permission_mode)):
         if value:
             body[key] = value
+    if args.account:
+        body["account"] = args.account
+        if args.agent == "claude" or (args.agent is None and args.account.startswith(".claude")):
+            body["claudeAccount"] = args.account
     if args.fast is not None:
         body["fast"] = args.fast if args.fast == "ultrafast" else args.fast == "on"
     if args.orchestration is not None:
@@ -85,7 +89,7 @@ def main(argv=None):
     parser.add_argument("--effort")
     parser.add_argument("--fast", choices=("on", "off", "ultrafast"))
     parser.add_argument("--permission-mode")
-    parser.add_argument("--account", help="the Claude account the build runs on")
+    parser.add_argument("--account", help="the agent account the build runs on")
     parser.add_argument("--orchestration", dest="orchestration", action="store_true", default=None)
     parser.add_argument("--no-orchestration", dest="orchestration", action="store_false")
     args = parser.parse_args(argv)

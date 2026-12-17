@@ -58,11 +58,21 @@ _CONFIG_CACHE = None  # (path, mtime_ns, size, enabled_bool)
 _POOL_LOCK = threading.Lock()
 _WORKERS = {}  # norm_run_dir -> _WarmWorker
 _IDLE_ORDER = collections.OrderedDict()  # norm_run_dir -> _WarmWorker (LRU order)
+_RETIRING = {}  # norm_run_dir -> set of _WarmWorker finishing watch_loop
 _SYNC_LOCK = threading.Lock()
 
 
 def _norm_dir(run_dir):
     return os.path.normpath(os.fspath(run_dir))
+
+
+def _mark_retiring_locked(worker):
+    if _WORKERS.get(worker.run_dir) is worker:
+        del _WORKERS[worker.run_dir]
+    if _IDLE_ORDER.get(worker.run_dir) is worker:
+        del _IDLE_ORDER[worker.run_dir]
+    if worker.thread is not None and not worker.watch_done:
+        _RETIRING.setdefault(worker.run_dir, set()).add(worker)
 
 
 def idle_ttl_seconds():
@@ -326,6 +336,7 @@ class _WarmWorker:
         self.stopping = False
         self.retired = False
         self.detached = False
+        self.watch_done = False
         self.idle_since = None
         self.last_ended_wall = spawned_at
         self.transcript_snapshot = None
@@ -446,10 +457,7 @@ class _WarmWorker:
 
     def _drop_from_pool(self):
         with _POOL_LOCK:
-            if _WORKERS.get(self.run_dir) is self:
-                del _WORKERS[self.run_dir]
-            if _IDLE_ORDER.get(self.run_dir) is self:
-                del _IDLE_ORDER[self.run_dir]
+            _mark_retiring_locked(self)
 
     def _complete_active_turn(self, info):
         import headless_session
@@ -490,10 +498,7 @@ class _WarmWorker:
         evicted = []
         if retire_now:
             with _POOL_LOCK:
-                if _WORKERS.get(self.run_dir) is self:
-                    del _WORKERS[self.run_dir]
-                if _IDLE_ORDER.get(self.run_dir) is self:
-                    del _IDLE_ORDER[self.run_dir]
+                _mark_retiring_locked(self)
             with self.cond:
                 self.retired = True
                 self.active_turn = None
@@ -508,6 +513,7 @@ class _WarmWorker:
         with _POOL_LOCK:
             with self.cond:
                 if self.retired or self.stopping or _WORKERS.get(self.run_dir) is not self:
+                    _mark_retiring_locked(self)
                     self.retired = True
                     self.active_turn = None
                     self.finishing = False
@@ -520,9 +526,8 @@ class _WarmWorker:
                     _IDLE_ORDER[self.run_dir] = self
                     _IDLE_ORDER.move_to_end(self.run_dir)
                     while len(_IDLE_ORDER) > cap:
-                        oldest_dir, oldest = _IDLE_ORDER.popitem(last=False)
-                        if _WORKERS.get(oldest_dir) is oldest:
-                            del _WORKERS[oldest_dir]
+                        _, oldest = _IDLE_ORDER.popitem(last=False)
+                        _mark_retiring_locked(oldest)
                         with oldest.cond:
                             oldest.retired = True
                             oldest.cond.notify_all()
@@ -544,107 +549,113 @@ class _WarmWorker:
     def watch_loop(self):
         import headless_session
 
-        while True:
-            with self.cond:
-                if self.detached:
-                    return
-                info = self.active_turn
-                retired = self.retired
-            if info is not None:
-                self._drain_lines(info)
-                self._drain_err(info)
+        try:
+            while True:
                 with self.cond:
-                    # Decided with finishing set in one step, so a steer
-                    # either lands before it (and holds the turn open) or
-                    # is refused and queued.
-                    done = info["saw_result"] and not info["bg_tasks"] and not info["pending"]
-                    if (not done and info["saw_result"] and not info["bg_tasks"]
-                            and time.monotonic() - info["active_at"] >= steer_ack_seconds()):
-                        # The worker finished and never took these: give
-                        # them back and start the next turn on a fresh one.
-                        info["untaken"] = [entry["item"] for entry in info["pending"]]
-                        info["pending"] = []
-                        self.stopping = True
-                        done = True
-                    if done:
-                        self.finishing = True
-                if done:
-                    self._drain_err(info)
-                    keep_alive = self._complete_active_turn(info)
-                    if not keep_alive:
+                    if self.detached:
                         return
-                    continue
-                if self.process.poll() is not None:
-                    code = self.process.wait()
-                    if self.process.stdin is not None:
-                        with contextlib.suppress(OSError, ValueError):
-                            self.process.stdin.close()
-                    self._drain_lines(info, flush_partial=True)
+                    info = self.active_turn
+                    retired = self.retired
+                if info is not None:
+                    self._drain_lines(info)
                     self._drain_err(info)
+                    with self.cond:
+                        # Decided with finishing set in one step, so a steer
+                        # either lands before it (and holds the turn open) or
+                        # is refused and queued.
+                        done = info["saw_result"] and not info["bg_tasks"] and not info["pending"]
+                        if (not done and info["saw_result"] and not info["bg_tasks"]
+                                and time.monotonic() - info["active_at"] >= steer_ack_seconds()):
+                            # The worker finished and never took these: give
+                            # them back and start the next turn on a fresh one.
+                            info["untaken"] = [entry["item"] for entry in info["pending"]]
+                            info["pending"] = []
+                            self.stopping = True
+                            done = True
+                        if done:
+                            self.finishing = True
+                    if done:
+                        self._drain_err(info)
+                        keep_alive = self._complete_active_turn(info)
+                        if not keep_alive:
+                            return
+                        continue
+                    if self.process.poll() is not None:
+                        code = self.process.wait()
+                        if self.process.stdin is not None:
+                            with contextlib.suppress(OSError, ValueError):
+                                self.process.stdin.close()
+                        self._drain_lines(info, flush_partial=True)
+                        self._drain_err(info)
+                        self._drop_from_pool()
+                        with self.cond:
+                            self.retired = True
+                            self.active_turn = None
+                            untaken = [entry["item"] for entry in info["pending"]]
+                            info["pending"] = []
+                            self.cond.notify_all()
+                        recorded = False
+                        with contextlib.suppress(FileNotFoundError):
+                            with headless_session._locked(self.run_dir, ".exit.lock"):
+                                recorded = bool(
+                                    headless_session._record_exit(
+                                        self.run_dir, info["turn"], self.pid, code
+                                    )
+                                )
+                        # After the exit, so a queue lock held elsewhere cannot
+                        # delay it; before on_exit, whose flush may send them.
+                        _requeue(self.run_dir, untaken)
+                        on_exit = info["on_exit"]
+                        if recorded and on_exit is not None:
+                            on_exit(self.run_dir)
+                        return
+                    time.sleep(POLL_INTERVAL_SECONDS)
+                    continue
+
+                if retired or self.process.poll() is not None:
                     self._drop_from_pool()
                     with self.cond:
                         self.retired = True
-                        self.active_turn = None
-                        untaken = [entry["item"] for entry in info["pending"]]
-                        info["pending"] = []
                         self.cond.notify_all()
-                    recorded = False
-                    with contextlib.suppress(FileNotFoundError):
-                        with headless_session._locked(self.run_dir, ".exit.lock"):
-                            recorded = bool(
-                                headless_session._record_exit(
-                                    self.run_dir, info["turn"], self.pid, code
-                                )
-                            )
-                    # After the exit, so a queue lock held elsewhere cannot
-                    # delay it; before on_exit, whose flush may send them.
-                    _requeue(self.run_dir, untaken)
-                    on_exit = info["on_exit"]
-                    if recorded and on_exit is not None:
-                        on_exit(self.run_dir)
-                    return
-                time.sleep(POLL_INTERVAL_SECONDS)
-                continue
-
-            if retired or self.process.poll() is not None:
-                self._drop_from_pool()
-                with self.cond:
-                    self.retired = True
-                    self.cond.notify_all()
-                _stop_process(self.process, wait=True)
-                return
-
-            ttl = idle_ttl_seconds()
-            with self.cond:
-                if self.active_turn is not None:
-                    continue
-                if self.retired:
-                    break
-                elapsed = time.monotonic() - (self.idle_since or time.monotonic())
-                remaining = ttl - elapsed
-                if remaining <= 0:
-                    should_expire = True
-                else:
-                    should_expire = False
-                    self.cond.wait(timeout=min(remaining, 0.25))
-            if should_expire:
-                expired = False
-                with _POOL_LOCK:
-                    with self.cond:
-                        if self.active_turn is not None:
-                            continue
-                        if _WORKERS.get(self.run_dir) is self:
-                            del _WORKERS[self.run_dir]
-                        if _IDLE_ORDER.get(self.run_dir) is self:
-                            del _IDLE_ORDER[self.run_dir]
-                        self.retired = True
-                        self.cond.notify_all()
-                        expired = True
-                if expired:
                     _stop_process(self.process, wait=True)
                     return
 
-        self._drop_from_pool()
+                ttl = idle_ttl_seconds()
+                with self.cond:
+                    if self.active_turn is not None:
+                        continue
+                    if self.retired:
+                        break
+                    elapsed = time.monotonic() - (self.idle_since or time.monotonic())
+                    remaining = ttl - elapsed
+                    if remaining <= 0:
+                        should_expire = True
+                    else:
+                        should_expire = False
+                        self.cond.wait(timeout=min(remaining, 0.25))
+                if should_expire:
+                    expired = False
+                    with _POOL_LOCK:
+                        with self.cond:
+                            if self.active_turn is not None:
+                                continue
+                            _mark_retiring_locked(self)
+                            self.retired = True
+                            self.cond.notify_all()
+                            expired = True
+                    if expired:
+                        _stop_process(self.process, wait=True)
+                        return
+
+            self._drop_from_pool()
+        finally:
+            with _POOL_LOCK:
+                self.watch_done = True
+                bucket = _RETIRING.get(self.run_dir)
+                if bucket is not None:
+                    bucket.discard(self)
+                    if not bucket:
+                        del _RETIRING[self.run_dir]
 
 
 def _requeue(run_dir, items):
@@ -807,15 +818,22 @@ def mark_stopping(run_dir):
 
 def retire(run_dir, *, wait=True, join_thread=True):
     norm = _norm_dir(run_dir)
+    workers = []
     with _POOL_LOCK:
-        worker = _WORKERS.pop(norm, None)
-        _IDLE_ORDER.pop(norm, None)
-    if worker is None:
+        worker = _WORKERS.get(norm)
+        if worker is not None:
+            _mark_retiring_locked(worker)
+            workers.append(worker)
+        for retiring in _RETIRING.get(norm, ()):
+            if retiring is not worker:
+                workers.append(retiring)
+    if not workers:
         return False
-    with worker.cond:
-        worker.retired = True
-        worker.cond.notify_all()
-    _retire_workers([worker], wait=wait, join_thread=join_thread)
+    for target in workers:
+        with target.cond:
+            target.retired = True
+            target.cond.notify_all()
+    _retire_workers(workers, wait=wait, join_thread=join_thread)
     return True
 
 
@@ -827,13 +845,11 @@ def shutdown_idle():
     """
     idle = []
     with _POOL_LOCK:
-        for norm, worker in list(_IDLE_ORDER.items()):
+        for worker in list(_IDLE_ORDER.values()):
             with worker.cond:
                 if worker.active_turn is not None:
                     continue
-                _IDLE_ORDER.pop(norm, None)
-                if _WORKERS.get(norm) is worker:
-                    del _WORKERS[norm]
+                _mark_retiring_locked(worker)
                 worker.retired = True
                 worker.cond.notify_all()
                 idle.append(worker)
@@ -843,14 +859,24 @@ def shutdown_idle():
 
 def close_all(*, wait=True):
     workers = []
+    seen = set()
     with _POOL_LOCK:
-        for norm, worker in list(_WORKERS.items()):
-            with worker.cond:
-                worker.retired = True
-                worker.cond.notify_all()
-            workers.append(worker)
+        for worker in list(_WORKERS.values()):
+            _mark_retiring_locked(worker)
+            if id(worker) not in seen:
+                seen.add(id(worker))
+                workers.append(worker)
+        for bucket in list(_RETIRING.values()):
+            for worker in list(bucket):
+                if id(worker) not in seen:
+                    seen.add(id(worker))
+                    workers.append(worker)
         _WORKERS.clear()
         _IDLE_ORDER.clear()
+    for worker in workers:
+        with worker.cond:
+            worker.retired = True
+            worker.cond.notify_all()
     _retire_workers(workers, wait=wait)
     return len(workers)
 
@@ -882,7 +908,7 @@ def _try_reuse(norm_dir, fp, prompt_bytes):
                 worker.process.stdin.write(prompt_bytes)
                 worker.process.stdin.flush()
             except (OSError, ValueError):
-                _WORKERS.pop(norm_dir, None)
+                _mark_retiring_locked(worker)
                 worker.retired = True
                 worker.cond.notify_all()
                 return None
@@ -918,9 +944,8 @@ def dispatch(run_dir, *, turn, argv, prompt, cwd, env, session_id=None,
     evicted = []
     with _POOL_LOCK:
         while cap > 0 and len(_IDLE_ORDER) >= cap:
-            oldest_dir, oldest = _IDLE_ORDER.popitem(last=False)
-            if _WORKERS.get(oldest_dir) is oldest:
-                del _WORKERS[oldest_dir]
+            _, oldest = _IDLE_ORDER.popitem(last=False)
+            _mark_retiring_locked(oldest)
             with oldest.cond:
                 oldest.retired = True
                 oldest.cond.notify_all()

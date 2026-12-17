@@ -1,4 +1,5 @@
 """Orc orchestration tool schemas and contracts."""
+import phase_routing
 
 
 def object_schema(properties=None, required=()):
@@ -17,6 +18,8 @@ def string_schema(description="", values=None):
 
 RUN_ID = string_schema("Run ID returned by delegation or thread listing.")
 TASK_ID = string_schema("Task ID returned by delegate_task.")
+LANE_ID = string_schema("Short lowercase lane identifier, e.g. river-1 or sky-biome.")
+MISSION_ID = string_schema("Optional mission identifier for grouping parallel lanes.")
 TIMEOUT = {"type": "number", "minimum": 0}
 TARGET = object_schema({
     "providerInstanceId": string_schema("Provider instance ID advertised by orchestrator_capabilities."),
@@ -84,6 +87,10 @@ TOOLS = [
           "clientRequestId": string_schema(),
           "title": string_schema("Short topic-specific title for the child run, at most 60 characters. "
                                  "Describe the work, for example Compare OSRS item data sources."),
+          "phase": string_schema(
+              "Optional execution phase; mechanical phases (check, postcard, manifest, verify, ship) "
+              "route to fast low-effort models unless explicitly overridden.",
+              values=phase_routing.ALL_PHASES),
           "runtimeMode": string_schema(values=("inherit", "default", "auto", "bypassPermissions", "danger-full-access"))},
          ("task", "role")),
     tool("task_status",
@@ -127,5 +134,37 @@ TOOLS = [
          "Interrupt an accessible run's active turn. "
          "Use task_cancel to stop a delegated task and all its descendants.",
          {"runId": RUN_ID}, ("runId",)),
+    tool("launch_lanes",
+         "Decompose a multi-target mission into 3-5 concurrent disjoint-file CoW worktree lanes "
+         "with 45-60 minute budgets. Validates disjoint file ownership across all lanes and active "
+         "mission lanes before spawning any worker. Clean completed lanes auto-merge into the "
+         "parent integration branch before final QA.",
+         {"missionId": MISSION_ID,
+          "autoMergeClean": {"type": "boolean"},
+          "lanes": {"type": "array", "items": object_schema({
+              "laneId": LANE_ID,
+              "task": string_schema("Self-contained lane brief, acceptance criteria, and constraints."),
+              "files": {"type": "array", "items": string_schema("Disjoint repository-relative path owned by this lane.")},
+              "role": string_schema("Writing role for this lane.", values=("implementation", "test", "general", "design", "images")),
+              "title": string_schema("Short lane title (at most 60 characters)."),
+              "budgetMinutes": {"type": "number", "minimum": 15},
+              "checks": {"type": "array", "items": string_schema("Targeted check command for this lane.")},
+              "target": TARGET,
+              "runtimeMode": string_schema(values=("inherit", "default", "auto", "bypassPermissions", "danger-full-access")),
+          }, ("laneId", "task", "files"))}},
+         ("lanes",)),
+    tool("merge_lanes",
+         "Merge completed clean mission lanes into the parent integration branch using --no-ff "
+         "after a read-only merge-tree pre-check, leaving conflicts isolated and cleaning up "
+         "merged lane worktrees and temporary branches.",
+         {"laneIds": {"type": "array", "items": LANE_ID},
+          "dryRun": {"type": "boolean"},
+          "cleanup": {"type": "boolean"}},
+         ()),
+    tool("lane_status",
+         "Inspect mission lane state, active counts, merge status, and readiness for final QA.",
+         {"missionId": MISSION_ID,
+          "checkMergeability": {"type": "boolean"}},
+         (), readonly=True),
 ]
 TOOLS_BY_NAME = {item["name"]: item for item in TOOLS}

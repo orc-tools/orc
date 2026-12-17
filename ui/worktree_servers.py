@@ -7,23 +7,20 @@ user saved (``repos[<project>].worktreeServer``); detection only suggests one.
 
 from __future__ import annotations
 
-import ctypes
 import errno
-from functools import cache
 import hashlib
 import math
-import os
 from pathlib import Path
 import re
 import shutil
 import socket
 import subprocess
-import sys
 import json
 import time
 
 import command_suggestions
 import rails_helpers
+from worktree_pool import clonefile_apfs as _clonefile_apfs
 
 
 def activate(context):
@@ -228,30 +225,6 @@ def open_log(log: Path, command: str):
     stream.write(("\n=== %s :: %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), command)).encode())
     stream.flush()
     return stream, log.stat().st_size
-
-
-@cache
-def _darwin_clonefile():
-    if sys.platform != "darwin":
-        return None
-    try:
-        libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
-        fn = libc.clonefile
-    except (OSError, AttributeError):
-        return None
-    fn.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32]
-    fn.restype = ctypes.c_int
-    return fn
-
-
-def _clonefile_apfs(source: Path, destination: Path) -> bool:
-    """Copy-on-write clone on APFS (flags=0 follows a top-level symlink while
-    preserving inner symlinks to match shutil.copytree(..., symlinks=True)).
-    Returns False when APFS cloning is unavailable so callers fall back."""
-    fn = _darwin_clonefile()
-    if fn is None:
-        return False
-    return fn(os.fsencode(source), os.fsencode(destination), 0) == 0
 
 
 def seed_worktree(repo: Path, target: Path, config: dict,

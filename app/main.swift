@@ -524,6 +524,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private static let dockBadgeMessageName = "orcDockBadge"
     // Main window -> app: Add project's Browse… asks for a folder.
     private static let pickFolderMessageName = "orcPickFolder"
+    // Main or QA window -> app: Show in Finder for a file a download saved.
+    static let downloadsMessageName = "orcDownloads"
     // The main window's frame in UserDefaults, kept across launches.
     static let mainWindowAutosaveName = "OrcMainWindow"
 
@@ -567,6 +569,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var updateAccessory: NSTitlebarAccessoryViewController?
     // One QA window per run id; see the QA window section.
     var qaWindows: [String: QAWindowController] = [:]
+    // Downloads in flight, by WKDownload, and the files they saved this
+    // session: Show in Finder reveals only those.
+    private var pendingDownloads: [ObjectIdentifier: PendingDownload] = [:]
+    private var savedDownloads: Set<String> = []
 
     init(existingInstance: NSRunningApplication? = nil) {
         self.existingInstance = existingInstance
@@ -591,6 +597,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         FeedbackStorage.markInterruptedSessions()
         feedbackRecorder = FeedbackRecorder { [weak self] payload in
             self?.sendPageEvent(FeedbackRecorder.eventName, payload)
+            if payload["type"] as? String == "saved" || payload["type"] as? String == "open-call-dialog" || payload["type"] as? String == "open-setup" {
+                self?.showWindow()
+            }
         }
 #endif
         buildWindow()
@@ -598,6 +607,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         sseClient = SSEClient(baseURL: baseURL, appDelegate: self)
         sseClient.start()
         startHiddenPoll()
+    }
+
+    private func isLocalOrcPage(_ url: URL?) -> Bool {
+        url?.scheme == baseURL.scheme && url?.host == baseURL.host && url?.port == port
+    }
+
+    private func notifyWindowQuiet() {
+        guard uiLoaded, isLocalOrcPage(webView?.url) else { return }
+        webView?.evaluateJavaScript("window.orcSilenceUntilVisible && window.orcSilenceUntilVisible()", completionHandler: nil)
     }
 
     // The page's run poll plays the ready and attention sounds. While the
@@ -613,7 +631,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func pollWhileHidden() {
-        guard uiLoaded, let window, !window.occlusionState.contains(.visible) else { return }
+        guard uiLoaded, let window,
+              window.isVisible, !window.isMiniaturized,
+              !window.occlusionState.contains(.visible),
+              isLocalOrcPage(webView?.url)
+        else { return }
         webView.evaluateJavaScript("window.orcBackgroundPoll && window.orcBackgroundPoll()", completionHandler: nil)
     }
 
@@ -622,6 +644,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidBecomeActive(_ notification: Notification) {
         webView?.evaluateJavaScript(Self.swipeFallbackScript, completionHandler: nil)
         restartDaemonIfGone()
+    }
+
+    func applicationDidHide(_ notification: Notification) {
+        notifyWindowQuiet()
     }
 
     // WebKit's own back/forward swipe (allowsBackForwardNavigationGestures)
@@ -911,6 +937,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         config.userContentController.add(self, name: AppDelegate.shortcutsMessageName)
         config.userContentController.add(self, name: AppDelegate.dockBadgeMessageName)
         config.userContentController.add(self, name: AppDelegate.pickFolderMessageName)
+        config.userContentController.add(self, name: AppDelegate.downloadsMessageName)
         config.userContentController.add(self, name: qaMessageName)
         // Run transitions play tones without a click in the Orc home view.
         config.mediaTypesRequiringUserActionForPlayback = .video
@@ -1507,6 +1534,10 @@ extension AppDelegate: WKScriptMessageHandler {
             receiveQAMessage(message, body: body)
             return
         }
+        if message.name == AppDelegate.downloadsMessageName {
+            receiveDownloadMessage(message, body: body)
+            return
+        }
         guard message.name == AppDelegate.imageContextMessageName,
               message.webView === webView
         else { return }
@@ -1529,8 +1560,13 @@ extension AppDelegate: WKScriptMessageHandler {
 extension AppDelegate: NSWindowDelegate {
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         dictation?.cancel()
+        notifyWindowQuiet()
         sender.orderOut(nil)
         return false
+    }
+
+    func windowDidMiniaturize(_ notification: Notification) {
+        notifyWindowQuiet()
     }
 }
 
@@ -1611,6 +1647,9 @@ extension AppDelegate: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         loadRetryCount = 0
         uiLoaded = true
+        if let window, !window.isVisible || window.isMiniaturized {
+            notifyWindowQuiet()
+        }
         if let fragment = pendingFragment {
             pendingFragment = nil
             let escaped = fragment.replacingOccurrences(of: "'", with: "\\'")
@@ -1638,6 +1677,50 @@ final class DaemonOutput {
 
 // MARK: - WKDownloadDelegate
 
+/// A download in flight: where it saves and the web view that asked for it.
+final class PendingDownload {
+    let destination: URL
+    weak var source: WKWebView?
+
+    init(destination: URL, source: WKWebView?) {
+        self.destination = destination
+        self.source = source
+    }
+}
+
+/// A file name for a download: the page's suggestion without any folders.
+func downloadFilename(_ suggested: String) -> String {
+    let name = (suggested as NSString).lastPathComponent
+    return name.isEmpty || name == "/" || name.hasPrefix(".") ? "Download" : name
+}
+
+/// The first free name in the folder, numbered as Safari numbers them:
+/// "clip.mp4", then "clip 2.mp4", "clip 3.mp4"…
+func uniqueDownloadURL(in folder: URL, filename: String, exists: (URL) -> Bool) -> URL {
+    let first = folder.appendingPathComponent(filename)
+    guard exists(first) else { return first }
+    let ext = (filename as NSString).pathExtension
+    let stem = (filename as NSString).deletingPathExtension
+    var number = 2
+    while true {
+        let name = ext.isEmpty ? "\(stem) \(number)" : "\(stem) \(number).\(ext)"
+        let candidate = folder.appendingPathComponent(name)
+        if !exists(candidate) { return candidate }
+        number += 1
+    }
+}
+
+/// Fires an `orc-download` event on a page, the detail sent as JSON.
+func downloadEventScript(_ payload: [String: Any]) -> String? {
+    guard let data = try? JSONSerialization.data(withJSONObject: payload),
+          let json = String(data: data, encoding: .utf8) else { return nil }
+    return "window.dispatchEvent(new CustomEvent('orc-download', {detail: \(json)}))"
+}
+
+// Orc.app saves every download straight into the Downloads folder of the Mac
+// it runs on, which is the Mac in front of you even when its Orc is another
+// Mac's over Tailscale. The page that asked shows a notice, and the main
+// window keeps it in the bell's list with Show in Finder.
 extension AppDelegate: WKDownloadDelegate {
     func download(
         _ download: WKDownload,
@@ -1645,26 +1728,73 @@ extension AppDelegate: WKDownloadDelegate {
         suggestedFilename: String,
         completionHandler: @escaping (URL?) -> Void
     ) {
-        let filename = (suggestedFilename as NSString).lastPathComponent
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = filename.isEmpty ? "Download" : filename
-        panel.canCreateDirectories = true
-        panel.beginSheetModal(for: window) { [weak self] response in
-            guard response == .OK, let destination = panel.url else {
-                completionHandler(nil)
-                return
-            }
-            if FileManager.default.fileExists(atPath: destination.path) {
-                do {
-                    try FileManager.default.removeItem(at: destination)
-                } catch {
-                    self?.showImageSaveError(error)
-                    completionHandler(nil)
-                    return
-                }
-            }
-            completionHandler(destination)
+        let filename = downloadFilename(suggestedFilename)
+        func reject(_ message: String) {
+            announceDownload(["state": "failed", "name": filename, "message": message], from: download.webView)
+            completionHandler(nil)
         }
+        if download.webView === webView, let http = response as? HTTPURLResponse, http.statusCode >= 400 {
+            reject(HTTPURLResponse.localizedString(forStatusCode: http.statusCode))
+            return
+        }
+        guard let folder = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first else {
+            reject("Could not locate the Downloads folder.")
+            return
+        }
+        let reserved = Set(pendingDownloads.values.map(\.destination.path))
+        let destination = uniqueDownloadURL(in: folder, filename: filename) {
+            reserved.contains($0.path) || FileManager.default.fileExists(atPath: $0.path)
+        }
+        pendingDownloads[ObjectIdentifier(download)] = PendingDownload(destination: destination, source: download.webView)
+        completionHandler(destination)
+    }
+
+    func downloadDidFinish(_ download: WKDownload) {
+        guard let entry = pendingDownloads.removeValue(forKey: ObjectIdentifier(download)) else { return }
+        let path = entry.destination.path
+        savedDownloads.insert(path)
+        let size = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? NSNumber)?.intValue ?? 0
+        announceDownload(
+            ["state": "saved", "name": entry.destination.lastPathComponent, "path": path, "size": size],
+            from: entry.source
+        )
+    }
+
+    func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+        let entry = pendingDownloads.removeValue(forKey: ObjectIdentifier(download))
+        if (error as NSError).domain == NSURLErrorDomain, (error as NSError).code == NSURLErrorCancelled { return }
+        announceDownload(
+            ["state": "failed", "name": entry?.destination.lastPathComponent ?? "The file", "message": error.localizedDescription],
+            from: entry?.source ?? download.webView
+        )
+    }
+
+    /// The main window records a saved file in the bell's list and shows the
+    /// notice when it asked; a QA window that asked shows the notice itself.
+    private func announceDownload(_ payload: [String: Any], from source: WKWebView?) {
+        var main = payload
+        main["toast"] = source == nil || source === webView
+        sendPageEvent("orc-download", main)
+        guard let source, source !== webView,
+              let qaWindow = qaWindows.values.first(where: { $0.webView === source }),
+              let script = downloadEventScript(payload) else { return }
+        qaWindow.webView.evaluateJavaScript(script, completionHandler: nil)
+    }
+
+    /// Show in Finder, from the main window or a QA window's page, for a file
+    /// a download saved this session.
+    func receiveDownloadMessage(_ message: WKScriptMessage, body: [String: Any]) {
+        let origin = message.frameInfo.securityOrigin
+        guard message.frameInfo.isMainFrame,
+              origin.protocol == baseURL.scheme, origin.host == baseURL.host, origin.port == port,
+              message.webView === webView || qaWindows.values.contains(where: { $0.webView === message.webView }),
+              body["action"] as? String == "reveal",
+              let path = body["path"] as? String, savedDownloads.contains(path) else { return }
+        guard FileManager.default.fileExists(atPath: path) else {
+            NSSound.beep()
+            return
+        }
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
     }
 }
 
@@ -2253,7 +2383,8 @@ func qaInspectorShapes(_ body: [String: Any]) -> [QAInspectorShape] {
         } else {
             return nil
         }
-        return (CGRect(x: v[0], y: v[1], width: v[2], height: v[3]), min(max(radius, 0), min(v[2], v[3]) / 2))
+        let corner = min(max(radius, 0), min(v[2], v[3]) / 2.0)
+        return (CGRect(x: v[0], y: v[1], width: v[2], height: v[3]), CGFloat(corner))
     }
     var shapes: [QAInspectorShape] = []
     for case let item as [String: Any] in items {
@@ -2721,6 +2852,7 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
         let config = WKWebViewConfiguration()
         config.applicationNameForUserAgent = "OrcApp"
         config.userContentController.add(app, name: qaMessageName)
+        config.userContentController.add(app, name: AppDelegate.downloadsMessageName)
         let container = NSView(frame: NSRect(origin: .zero, size: size))
         webView = WKWebView(frame: container.bounds, configuration: config)
         webView.allowWebInspector()
@@ -3280,6 +3412,12 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
             decisionHandler(.allow)
             return
         }
+        // A download link on Orc's own server (a step's clip, the walkthrough
+        // film) saves through the app, like the main window's.
+        if navigationAction.shouldPerformDownload, url.scheme == "http", url.host == "127.0.0.1", url.port == port {
+            decisionHandler(.download)
+            return
+        }
         let destination = qaLinkDestination(url, runId: runId, serverPort: port)
         if destination == .stay, !opensWindow, !navigationAction.shouldPerformDownload {
             decisionHandler(.allow)
@@ -3294,8 +3432,21 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
         decidePolicyFor navigationResponse: WKNavigationResponse,
         decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
     ) {
-        // Downloads are not handled here; a file the pane cannot show is dropped.
-        decisionHandler(navigationResponse.canShowMIMEType ? .allow : .cancel)
+        // The QA page's downloads save through the app; a file the pane
+        // cannot show is dropped.
+        if navigationResponse.canShowMIMEType {
+            decisionHandler(.allow)
+        } else {
+            decisionHandler(webView is QAPaneWebView ? .cancel : .download)
+        }
+    }
+
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        download.delegate = app
+    }
+
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+        download.delegate = app
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {

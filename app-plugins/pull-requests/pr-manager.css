@@ -96,18 +96,20 @@
 .prs-notice-primary { background: color-mix(in srgb, var(--yellow) 22%, var(--chip)); border-color: color-mix(in srgb, var(--yellow) 55%, transparent); }
 .prs-slack-age[data-stale] { color: var(--yellow-text); font-weight: 600; }
 /* The lists are folder tabs on one panel: the open tab stands on the panel's top edge and its foot covers that edge.
-   The strip scrolls sideways when the tabs outgrow it, so the 1px the open tab hangs over the edge sits in its padding.
+   The open tab hangs 2px over the edge, a pixel past it, so at 150% or 175% scaling the edge never rounds out from under it
+   as a faint line. The strip scrolls sideways when the tabs outgrow it, so those 2px sit in its padding.
    Its end padding holds the open last tab's foot and the panel's rounded corner, so the foot lands on the straight edge;
    each tab's scroll margin does the same for a tab scrolled into view. */
 .prs-lists { --prs-edge: var(--border); --prs-foot: 14px; --prs-corner: 18px; margin-top: 28px; min-width: 0; }
 .prs-lists[data-loud="true"] { --prs-edge: color-mix(in srgb, var(--red) 45%, var(--border)); }
-.prs-tabs { display: flex; align-items: flex-end; gap: 6px; margin-bottom: -1px; padding: 0 calc(var(--prs-foot) + var(--prs-corner)) 1px 0; overflow-x: auto; scrollbar-width: none; position: relative; z-index: 1; }
+.prs-tabs { display: flex; align-items: flex-end; gap: 6px; margin-bottom: -2px; padding: 0 calc(var(--prs-foot) + var(--prs-corner)) 2px 0; overflow-x: auto; scrollbar-width: none; position: relative; z-index: 1; }
 .prs-tabs::-webkit-scrollbar { display: none; }
 .prs-tab { flex: none; display: flex; align-items: center; gap: 9px; margin: 0 0 -1px; padding: 7px 14px 7px 10px; border: 1px solid transparent; border-bottom: 0; border-radius: 16px 16px 0 0; background: none; font: inherit; font-size: 15px; font-weight: 600; line-height: 1.3; color: var(--muted-strong); white-space: nowrap; position: relative; scroll-margin-inline: calc(var(--prs-foot) + var(--prs-corner)); cursor: var(--orc-cursor-pointer, pointer); }
 .prs-tab:hover { color: var(--heading); }
-.prs-tab[aria-selected="true"] { border-color: var(--prs-edge); background: var(--panel); color: var(--heading); cursor: default; }
-/* The tab's feet curve out into the top edge. The ring of each gradient is that edge, drawn round the corner. */
-.prs-tab[aria-selected="true"]::after, .prs-lists[data-lead="false"] .prs-tab[aria-selected="true"]::before { content: ""; position: absolute; bottom: 0; width: var(--prs-foot); height: var(--prs-foot); }
+.prs-tab[aria-selected="true"] { margin-bottom: -2px; padding-bottom: 8px; border-color: var(--prs-edge); background: var(--panel); color: var(--heading); cursor: default; }
+/* The tab's feet curve out into the top edge. The ring of each gradient is that edge, drawn round the corner.
+   Each foot reaches the tab's bottom, past the edge, and fills those 2px with the panel, so the edge never shows under it. */
+.prs-tab[aria-selected="true"]::after, .prs-lists[data-lead="false"] .prs-tab[aria-selected="true"]::before { content: ""; position: absolute; bottom: -1px; width: var(--prs-foot); height: calc(var(--prs-foot) + 2px); }
 .prs-tab[aria-selected="true"]::after { left: 100%; background: radial-gradient(circle at 100% 0, transparent 12.5px, var(--prs-edge) 13px, var(--prs-edge) 14px, var(--panel) 14.5px); }
 .prs-lists[data-lead="false"] .prs-tab[aria-selected="true"]::before { right: 100%; background: radial-gradient(circle at 0 0, transparent 12.5px, var(--prs-edge) 13px, var(--prs-edge) 14px, var(--panel) 14.5px); }
 .prs-section { border: 1px solid var(--prs-edge); border-radius: var(--prs-corner); background: var(--panel); padding: 10px 16px 8px; min-width: 0; }
@@ -203,6 +205,15 @@
 .prs-icon-link svg { width: 16px; height: 16px; }
 .prs-row a.prs-icon-link { color: var(--heading); }
 .prs-icon-link:hover { color: var(--accent-text); background: var(--chip); }
+.prs-archive { border: 0; padding: 0; background: none; font: inherit; cursor: var(--orc-cursor-pointer, pointer); opacity: 0; transition: opacity .12s; }
+.prs-archive .prs-icon { width: 16px; height: 16px; }
+/* Archive waits out of sight until the pointer or focus is on its row; a touch screen has no hover, so it always shows. */
+.prs-row:hover .prs-archive, .prs-row:focus-within .prs-archive { opacity: 1; }
+@media (hover: none) { .prs-archive { opacity: 1; } }
+/* Archived is no list of yours, so it sits apart at the end of the tabs. */
+.prs-tab[data-tab="archived"] { margin-left: auto; font-weight: 500; font-size: 14px; }
+/* Padded to the 30px of the other tabs' marks, so every tab stands the same height. */
+.prs-tab[data-tab="archived"] > .prs-icon { width: 16px; height: 16px; padding: 7px; margin: 0 -7px; box-sizing: content-box; }
 .prs-tag, .prs-ticket, .prs-label { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; font-weight: 600; line-height: 1.5; color: var(--muted-strong); background: var(--chip); border: 1px solid var(--border); border-radius: 999px; padding: 0 7px; }
 .prs-ticket { display: inline-flex; align-items: center; gap: 4px; border-style: dashed; border-color: color-mix(in srgb, var(--muted) 70%, var(--border)); border-radius: 6px; }
 .prs-ticket svg { width: 10px; height: 10px; flex-shrink: 0; }
@@ -354,16 +365,18 @@ a.prs-link-btn { color: var(--heading); text-decoration: none; }
 .prs-slack-choice { display: flex; align-items: center; gap: 12px; padding: 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); }
 .prs-slack-choice > svg { width: 22px; height: 22px; flex: none; }
 .prs-slack-choice orc-switch { margin-left: auto; flex: none; }
-.prs-channel-entry { display: flex; gap: 8px; }
+.prs-channel-entry, .prs-onboard-find { display: flex; gap: 8px; }
+.prs-onboard-find .prs-onboard-search { flex: 1; min-width: 0; }
 .prs-setup-note { margin: 6px 0 0; font-size: 12px; line-height: 1.5; color: var(--muted-strong); }
-#prs-channels { display: flex; flex-wrap: wrap; gap: 6px; padding: 0; margin: 10px 0 0; list-style: none; }
+#prs-channels { display: flex; flex-direction: column; gap: 6px; padding: 0; margin: 10px 0 0; list-style: none; }
 #prs-channels:empty { display: none; }
 #prs-onboard-teams { display: block; margin-bottom: 6px; resize: vertical; font-family: var(--orc-font-mono, monospace); font-size: 13px; line-height: 1.5; }
 #prs-channel-settings > label[for="prs-onboard-teams"] { margin-top: 18px; }
 .prs-team-placed { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 2px; font-size: 12.5px; color: var(--muted-strong); overflow-wrap: anywhere; }
 .prs-team-placed strong { color: var(--heading); font-weight: 600; margin-right: 4px; }
-#prs-channels li { display: flex; align-items: center; gap: 4px; padding: 1px 2px 1px 9px; border-radius: 12px; background: var(--chip); color: var(--heading); font-size: 13px; max-width: 100%; }
-#prs-channels li span { overflow-wrap: anywhere; }
+#prs-channels li { display: flex; align-items: center; gap: 10px; padding: 4px 4px 4px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: var(--heading); font-size: 13px; }
+#prs-channels .prs-channel-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+#prs-channels .prs-channel-team { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 12px; font-weight: 400; color: var(--muted-strong); }
 #prs-channels button { flex: none; border: 0; border-radius: 50%; background: transparent; color: var(--muted-strong); width: 28px; height: 28px; font-size: 18px; line-height: 1; cursor: pointer; }
 #prs-channels button:hover { color: var(--heading); background: var(--accent-soft); }
 .prs-layout-columns { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -429,6 +442,7 @@ a.prs-link-btn { color: var(--heading); text-decoration: none; }
   .prs-meta > span + span::before { display: none; }
 }
 @media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
+  .prs-archive { opacity: 1; }
   #pr-manager-view { padding: 18px 16px 80px; }
   .prs-header { flex-direction: column; align-items: stretch; gap: 12px; }
   .prs-heading { flex: none; }
@@ -446,6 +460,8 @@ a.prs-link-btn { color: var(--heading); text-decoration: none; }
      The fade stays inside the corner's share of the end padding, so the open last tab's foot is never faded. */
   .prs-tabs { gap: 2px; mask-image: linear-gradient(to right, #000 calc(100% - var(--prs-corner)), transparent); }
   .prs-tab { font-size: 14px; gap: 7px; padding: 5px 10px 5px 8px; }
+  /* The open tab's extra pixel below the edge, as on a wider screen, under the 44px touch height below. */
+  .prs-tab[aria-selected="true"] { padding-bottom: 6px; min-height: 45px; }
   .prs-tab .prs-section-mark { --prs-shape-size: 24px; }
   .prs-tab .prs-section-mark .prs-icon { width: 12px; height: 12px; }
   .prs-row-title { padding: 4px 0; }
@@ -477,15 +493,16 @@ a.prs-link-btn { color: var(--heading); text-decoration: none; }
 .prs-list-option:has(:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
 .prs-list-option input { margin: 0; width: 13px; height: 13px; min-height: 0; accent-color: var(--accent); }
 .prs-list-option small { color: var(--muted-strong); font-variant-numeric: tabular-nums; }
-.prs-list-repos { grid-column: 2; display: grid; gap: 8px; min-width: 0; }
-.prs-list-repos > .prs-list-options { grid-column: auto; }
-.prs-list-repos .prs-list-options:empty { display: none; }
+.prs-list-typed { grid-column: 2; display: grid; gap: 8px; min-width: 0; }
+.prs-list-typed > .prs-list-options { grid-column: auto; }
+.prs-list-typed .prs-list-options:empty { display: none; }
 .prs-repo-results { margin-top: 4px; padding: 4px; display: grid; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); }
 .prs-repo-results[hidden] { display: none; }
 .prs-repo-result { padding: 6px 8px; border-radius: 6px; font-size: 13px; color: var(--heading); overflow-wrap: anywhere; cursor: var(--orc-cursor-pointer, pointer); }
 .prs-repo-result:hover, .prs-repo-result[aria-selected="true"] { background: var(--chip); }
 .prs-repo-note { margin: 0; padding: 6px 8px; font-size: 12.5px; color: var(--muted-strong); }
 .prs-list-hint { margin: 0; font-size: 12px; color: var(--muted-strong); }
+.prs-list-typed .prs-list-hint:empty { display: none; }
 .prs-list-filters { display: grid; gap: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
 .prs-list-error { margin: 0; color: var(--red-text); font-size: 13px; }
 .prs-list-error:empty { display: none; }
@@ -529,13 +546,13 @@ a.prs-link-btn { color: var(--heading); text-decoration: none; }
   .prs-layout-grip, .prs-layout-new, .prs-board-share-bar .settings-btn-inline { min-height: 44px; }
   .prs-list-group, .prs-advanced-field { grid-template-columns: 1fr; gap: 6px; }
   .prs-list-group legend { float: none; width: auto; }
-  .prs-list-options, .prs-list-repos { grid-column: 1; }
+  .prs-list-options, .prs-list-typed { grid-column: 1; }
 }
 /* The list dialog sits on the page's body, outside the view's container. */
 @media (max-width: 560px) {
   .prs-list-group { grid-template-columns: 1fr; gap: 6px; }
   .prs-list-group legend { float: none; width: auto; padding: 0; }
-  .prs-list-options, .prs-list-repos { grid-column: 1; }
+  .prs-list-options, .prs-list-typed { grid-column: 1; }
   .prs-slack-stale { flex-wrap: wrap; }
   .prs-slack-stale .prs-notice-actions { flex-basis: 100%; padding-left: 22px; }
 }

@@ -9,7 +9,8 @@ delivery), never during Build, Verify, or a Ship hold.
 
 The list is the agent's own report. Orc's source checkout has separate
 pre-merge tests. It also rechecks inherited failures with an identifiable
-test log before offering a repair. Other projects only rerun at Ship review's
+test log before offering a repair, and about once a minute hands those still
+red on main to one shared fix run (``main_fix``). Other projects only rerun at Ship review's
 re-verify (``orc-delivery-authority reverify``): when the branch moves after
 Ship review was published, the session reruns each command check that
 ran at an older commit or failed (``rerunnable``). A check the agent ran
@@ -62,6 +63,10 @@ CHECKS_MAX = 20
 ITEMS_MAX = CHECKS_MAX * 3
 RUN_COMMAND_MAX = 1000
 PROOF_KEYS = ("command", "exitCode", "participantId", "head")
+# A test command that stopped over budget before anything ran, and the parts
+# it asked for: Chat folds it into those parts' row once one is reported.
+SPLIT_KEYS = ("splitParts", "splitCommand")
+SPLIT_PARTS_MAX = 99
 _SHA_RE = re.compile(r"[0-9a-f]{40}")
 PICTURES_MAX = 50
 FIX_RUNS_MAX = 3
@@ -328,7 +333,7 @@ def resolved_on_main(run_dir, reports, head):
     return resolved
 
 
-def _entry(check_id, status, label="", detail="", artifact="", on_main=False, proof=None):
+def _entry(check_id, status, label="", detail="", artifact="", on_main=False, proof=None, split=None):
     """One report, checked before anything is written."""
     if not isinstance(check_id, str) or not ID_RE.fullmatch(check_id):
         raise CheckError("Name the check with a short id of lowercase letters, digits and hyphens, "
@@ -339,9 +344,69 @@ def _entry(check_id, status, label="", detail="", artifact="", on_main=False, pr
         raise CheckError("Only a failed check can fail on main too.")
     if artifact and _safe_artifact(artifact) is None:
         raise CheckError("Name the file by its path inside the run folder, such as shots/after/sign-in.jpg.")
+    if split is not None and status != "skip":
+        raise CheckError("Only a skipped check can stand for the parts it split into.")
     return {"id": check_id, "status": status, "label": _line(label, "Label", LABEL_MAX),
             "detail": _line(detail, "Detail", DETAIL_MAX), "artifact": artifact,
-            "onMain": bool(on_main), "proof": _proof(proof)}
+            "onMain": bool(on_main), "proof": _proof(proof), "split": _split(split)}
+
+
+_SPLIT_LINE_RE = re.compile(r"^\s+(\S.*\s--part\s+1/(\d+))\s*$")
+
+
+def over_budget(lines):
+    """The parts `bin/test` asked for when it stopped OVER BUDGET before
+    anything ran, as {parts, command} with the first part's command, or None."""
+    lines = list(lines)
+    if not (any(line.startswith("OVER BUDGET:") for line in lines)
+            and any(line.startswith("Nothing ran.") for line in lines)):
+        return None
+    for line in lines:
+        match = _SPLIT_LINE_RE.match(line)
+        if match:
+            return {"parts": int(match.group(2)), "command": match.group(1).strip()}
+    return None
+
+
+def over_budget_detail(split):
+    return "Over budget, nothing ran. Run its %d parts, starting with `%s`" % (split["parts"], split["command"])
+
+
+def settle_over_budget(run_dir):
+    """Turn the failures older Orc saved for an OVER BUDGET command that ran
+    nothing into the skip it now records, so Chat folds them into their
+    parts. Returns the ids it changed."""
+    changed = []
+    with _locked(run_dir, LOCK_FILE):
+        data = _load(run_dir)
+        for item in data["items"]:
+            if item["status"] != "fail" or item.get("artifact") != check_log_path(item["id"]):
+                continue
+            try:
+                with open(os.path.join(run_dir, item["artifact"]), errors="replace") as handle:
+                    split = over_budget(handle.read(64 * 1024).splitlines())
+            except OSError:
+                continue
+            if split:
+                detail = over_budget_detail(split)
+                _apply(data["items"], _entry(item["id"], "skip", detail=detail[:DETAIL_MAX], split=split), run_dir)
+                changed.append(item["id"])
+        if changed:
+            _save(run_dir, data)
+    return changed
+
+
+def _split(split):
+    """The parts an over-budget command asked for: how many, and the first
+    part's command, which names the group its parts are reported under."""
+    if not isinstance(split, dict):
+        return {}
+    parts, command = split.get("parts"), split.get("command")
+    if (isinstance(parts, int) and not isinstance(parts, bool) and 2 <= parts <= SPLIT_PARTS_MAX
+            and isinstance(command, str) and len(command) <= RUN_COMMAND_MAX
+            and _PART_RE.search(" " + command)):
+        return {"splitParts": parts, "splitCommand": command}
+    return {}
 
 
 def _proof(proof):
@@ -397,23 +462,24 @@ def _apply(items, entry, run_dir=None):
             item[key] = value
         else:
             item.pop(key, None)
-    for key in PROOF_KEYS:
-        if key in entry["proof"]:
-            item[key] = entry["proof"][key]
-        else:
-            item.pop(key, None)
+    for keys, given in ((PROOF_KEYS, entry["proof"]), (SPLIT_KEYS, entry["split"])):
+        for key in keys:
+            if key in given:
+                item[key] = given[key]
+            else:
+                item.pop(key, None)
     return item
 
 
 def report(run_dir, check_id, status, label="", detail="", artifact="", on_main=False, proof=None,
-           verification_head=None):
+           verification_head=None, split=None):
     """Record one check, or the new state of one already reported. The label
     is kept when a later report leaves it out. The detail, the file, whether
     a failure happens on main too and the command proof are what this report
     says, so a stale "running" line never outlives it and a hand-reported
     pass never inherits an earlier run's command. The runs started to fix the
     last report go with it, since a new report is not the failure they fix."""
-    entry = _entry(check_id, status, label, detail, artifact, on_main, proof)
+    entry = _entry(check_id, status, label, detail, artifact, on_main, proof, split)
     with _locked(run_dir, LOCK_FILE):
         data = _load(run_dir)
         items = data["items"]
@@ -847,17 +913,25 @@ def match_related_fix_run(row, candidates):
     }
 
 
-def note_fix_run(run_dir, check_ids, run_id):
+def note_fix_run(run_dir, check_ids, run_id, *, on_main=None):
     """Note `run_id` as started to fix each of `check_ids` that still failed,
     and every failed part grouped with one of them, since Chat shows a group
-    under one id. Returns the ids it was noted on."""
+    under one id. With `on_main` ({check id: its updatedAt when rechecked}),
+    only fails-on-main rows count, and only while unchanged since, so a
+    regression reported meanwhile keeps its own Fix it. Returns the ids it was
+    noted on."""
     with _locked(run_dir, LOCK_FILE):
         data = _load(run_dir)
         items = data["items"]
-        groups = {_group(item) for item in items if item["id"] in check_ids}
+
+        def counts(item):
+            return on_main is None or item.get("onMain") is True
+
+        groups = {_group(item) for item in items if item["id"] in check_ids and counts(item)
+                  and (on_main is None or item.get("updatedAt") == on_main.get(item["id"]))}
         noted = []
         for item in items:
-            if _group(item) in groups and item["status"] == "fail":
+            if _group(item) in groups and item["status"] == "fail" and counts(item):
                 item["fixRuns"] = ([known for known in fix_runs(item) if known != run_id] + [run_id])[-FIX_RUNS_MAX:]
                 noted.append(item["id"])
         if noted:
@@ -923,6 +997,13 @@ def _out_picture(run_dir, item):
             and os.path.isfile(path)):
         return {"path": relative, "label": " ".join(item["label"].split())[:LABEL_MAX * 2]}
     return None
+
+
+def _split_groups(item):
+    """The groups the parts of an over-budget command show under: by the
+    label "<label> I/N" the guide gives them, or by their `--part` command."""
+    label = "%s 1/%d" % (item.get("label") or "", item["splitParts"])
+    return {_group({"id": "-", "label": label}), _group({"id": "-", "label": "", "command": item["splitCommand"]})}
 
 
 def _parts(item):
@@ -1073,7 +1154,7 @@ def _view(run_dir, *, panel=False, untested=False, max_age=0.0):
     _CALL_HEAD_MEMO.active = {}
     _CALL_HEAD_MEMO.max_age = max_age
     try:
-        grouped, totals, split_commands = {}, {}, set()
+        grouped, totals, split_commands, over_budget = {}, {}, set(), {}
         for item in data["items"]:
             row = _row(run_dir, item, panel=panel)
             if "pictures" not in row and (picture := _out_picture(run_dir, item)):
@@ -1088,6 +1169,22 @@ def _view(run_dir, *, panel=False, untested=False, max_age=0.0):
             totals[key] = max(totals.get(key, 0), _parts(item))
             if key.startswith("part:") and _PART_RE.search(" " + (item.get("command") or "")):
                 split_commands.add(key)
+            if item["status"] == "skip" and item.get("splitParts"):
+                over_budget[key] = _split_groups(item)
+        # The parts' row takes the place of the command that asked for them.
+        placed = {}
+        for key, parts in over_budget.items():
+            found = next((part for part in grouped if part in parts), None)
+            if len(grouped[key]) == 1 and found:
+                placed[key] = found
+        if placed:
+            taken, ordered = set(placed.values()), {}
+            for key, members in grouped.items():
+                if key in placed:
+                    ordered[placed[key]] = grouped[placed[key]]
+                elif key not in taken:
+                    ordered[key] = members
+            grouped = ordered
         rows = [members[0] if len(members) == 1 and key not in split_commands else _merged(key, members, totals[key])
                 for key, members in grouped.items()]
         review = _current_review(run_dir, data)

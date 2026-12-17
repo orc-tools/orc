@@ -33,8 +33,10 @@ if _UI_DIR.is_dir() and str(_UI_DIR) not in sys.path:
 try:
     import agent_accounts
     import claude_accounts
+    import codex_accounts
     ACCOUNT_NAMES_FILE = agent_accounts.NAMES_FILE
     available_claude_accounts = claude_accounts.available
+    available_codex_accounts = codex_accounts.available
     default_account_label = agent_accounts.label
 except ImportError:
     ACCOUNT_NAMES_FILE = "agent-account-names.json"
@@ -56,8 +58,26 @@ except ImportError:
             extra = []
         return [".claude", *extra]
 
+    def available_codex_accounts(home=None):
+        root = Path(home) if home else Path.home()
+        try:
+            extra = sorted(
+                entry.name for entry in root.glob(".codex-*")
+                if entry.is_dir() and not entry.is_symlink()
+                and ((entry / "auth.json").is_file() or (entry / ".orc-account").is_file())
+                and not (entry / ".orc-forgotten").exists()
+                and not (entry / ".orc-removed").exists()
+            )
+        except OSError:
+            extra = []
+        return [".codex", *extra]
+
     def default_account_label(provider, account):
         if provider == "codex":
+            if not account or account == ".codex":
+                return "Codex"
+            suffix = account[len(".codex-"):] if account.startswith(".codex-") else account
+            return "Codex %s" % _NUMBER_WORDS.get(suffix.lower(), suffix)
             return "Codex"
         if account == ".claude":
             return "Claude"
@@ -759,6 +779,24 @@ class Store:
                 "readsShared": False,
             },
         ]
+        for folder in available_codex_accounts(self.home):
+            if folder == ".codex":
+                continue
+            key = f"codex:{folder}"
+            default_label = default_account_label("codex", folder)
+            custom = names.get(key)
+            targets.append({
+                "id": key,
+                "provider": "codex",
+                "account": folder,
+                "label": custom or default_label,
+                "shortLabel": custom or default_label,
+                "defaultLabel": default_label,
+                "skillsDir": str(self.home / folder / "skills"),
+                "displayPath": f"~/{folder}/skills",
+                "present": (self.home / folder).exists(),
+                "readsShared": True,
+            })
         claude_folders = list(available_claude_accounts(self.home))
         # Only honor CLAUDE_CONFIG_DIR when running against the real home, never an isolated fixture.
         if self.home == Path.home().resolve():

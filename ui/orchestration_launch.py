@@ -73,7 +73,17 @@ the coordinator's own agent and account; another provider is refused, except gem
 for an images task when the user asks for Nano Banana.'''
 
 
-def launch_configuration(config_dir, run_id, port, root, agent, worker=None, policy=None):
+MISSION_COORDINATOR_POLICY = (
+    'Parallel multi-lane mission coordinator: when the mission modifies multiple independent targets or disjoint '
+    'modules, call launch_lanes to decompose into 3-5 concurrent CoW worktree lanes with 45-60 minute lane budgets '
+    'and strict disjoint file ownership. Clean completed lanes auto-merge into your integration branch; use '
+    'lane_status and merge_lanes to inspect or land lanes before running one holistic final QA pass. '
+    'Treat any time limit as a hard ceiling, not a target to fill; once acceptance criteria, numeric targets, '
+    'and checks pass, converge and proceed straight to Ship.'
+)
+
+
+def launch_configuration(config_dir, run_id, port, root, agent, worker=None, policy=None, persistent=False):
     path = issue_credential(config_dir, run_id)
     bridge = str(Path(root) / 'bin' / 'orc-orchestrator')
     args = [bridge, '--run-id', run_id, '--token-file', str(path), '--port', str(port)]
@@ -107,6 +117,8 @@ A plan, build or review the user asks you to start is not a task: open it with
 orc-start-run, which gives it its own run with a plan page, Start work or Ship.
 Finish implementation and stop at Orc's normal delivery gate. Orchestration does
 not grant scheduling or permission escalation authority.'''
+    if not worker and persistent:
+        instructions += f'\n{MISSION_COORDINATOR_POLICY}'
     if worker:
         instructions = f'''You are an Orc-owned bounded delegated worker, not a lifecycle controller.
 The initial /orc --launch-run command binds your session to the precreated worker
@@ -125,7 +137,10 @@ The parent reviews and integrates your work and owns lifecycle and delivery deci
 Use the scoped orc-orchestrator MCP tools. If unavailable, call the same supported
 product bridge, starting with `{fallback} orchestrator_capabilities --arguments '{{}}'`.
 The toggle requires no manual delegation form or child-agent selection by the user.'''
-    policy = delegation_policy.hook_context({'status': 'running', 'orchestration': True})
+    policy_meta = {'status': 'running', 'orchestration': True}
+    if persistent and not worker:
+        policy_meta['launchEffort'] = 'persistent'
+    policy = delegation_policy.hook_context(policy_meta)
     instructions = policy + ' ' + ' '.join(instructions.splitlines())
     server = {'command': sys.executable, 'args': args}
     if agent == 'claude':
@@ -190,10 +205,13 @@ def claude_resume_args(config_dir, run_id, port, root):
             '--allowedTools', 'mcp__orc-orchestrator__*']
 
 
-def hook_context(config_dir, run_id):
+def hook_context(config_dir, run_id, meta=None):
     instructions = read_instructions(config_dir, run_id)
     path = credential_path(config_dir, run_id).with_suffix('.instructions.md')
-    policy = delegation_policy.hook_context({'status': 'running', 'orchestration': True})
+    policy_meta = {'status': 'running', 'orchestration': True}
+    if delegation_policy.is_persistent_run(meta):
+        policy_meta['launchEffort'] = 'persistent'
+    policy = delegation_policy.hook_context(policy_meta)
     if not instructions.startswith(policy):
         instructions = policy + '\n' + instructions
     return ('Orc Orchestrate is enabled for this run. Read and follow the complete '
@@ -202,7 +220,7 @@ def hook_context(config_dir, run_id):
 
 def session_hook_context(config_dir, session_id, harness='codex'):
     meta = delegation_policy.session_meta(config_dir, session_id, harness)
-    return hook_context(config_dir, meta['runId']) if meta and meta.get('orchestration') is True else ''
+    return hook_context(config_dir, meta['runId'], meta=meta) if meta and meta.get('orchestration') is True else ''
 
 
 def additional_context(config_dir, run_id):

@@ -2,6 +2,7 @@ import { $, announce, esc, relativeStamp } from '/js/core.js';
 import { outsideMarkdownHtml } from '/js/user-markdown.js';
 import { selectingTextIn } from '/js/chat-card.js';
 import { ATTACH_ACCEPT, ATTACH_ICON } from '/js/prompt-composer.js';
+import { glideAll, glideFrom, placesOf } from '/js/motion.js';
 
 let launchSetupLabelFn = null;
 let vaultPickersLoading = null;
@@ -22,7 +23,7 @@ const ensureVaultQrCode = () => (qrCodeFn ? Promise.resolve(qrCodeFn) : (qrCodeL
 import {
   VAULT_NOTE_LIMIT, VAULT_SOUL_LIMIT, vaultBuildEndedLine, vaultBuildSource, vaultByteLength, vaultCountLabel, vaultHue, vaultLayout,
   vaultKeepDraft, vaultLink, vaultMeterPercent, vaultMode, vaultNotePath, vaultNoteUrl, vaultPageGesture, vaultPageRequest, vaultPageState, vaultPageUrl, vaultPermalink, vaultPlaceFromPoint, vaultPlaceNudge, vaultPlural, vaultQueue, vaultReadDraft, VAULT_PLACE_HOMES,
-  vaultSizeLabel, vaultToolLabel, vaultTrustsLink, vaultsByNeed,
+  vaultMoveSlug, vaultSizeLabel, vaultToolLabel, vaultTrustsLink,
 } from './vault-helpers.js';
 
 const SIBLING_VIEWS = ['empty', 'head', 'tabs', 'version-banner', 'content', 'settings-view', 'changelog-view', 'new-view',
@@ -220,7 +221,7 @@ async function loadList() {
   } else {
     listError = result.data.error || 'Could not load your vaults. Try again.';
   }
-  if (active && !detailSlug) render();
+  if (active && !detailSlug && !cardDrag) render();
   if (newDialogPending && listData) {
     const template = newDialogPending.template;
     newDialogPending = null;
@@ -438,6 +439,163 @@ function syncStage() {
   stage.append(frame);
 }
 
+// ---------- Reordering the list ----------
+
+// A card follows the pointer once it has moved a few pixels, or on a touch
+// screen once it has been held still a moment, so a swipe still scrolls. The
+// others glide aside, and on letting go it glides into its place and the order
+// is saved, as Orchestrate's preset tabs reorder. While it moves, the cards
+// change places by their CSS order: moving one in the page would reload its
+// preview's frame. Only the dropped card is moved in the page, once.
+const CARD_HOLD_MS = 400;
+let cardDrag = null;
+// A drop ends in a click on the card, which must not open it.
+let cardDropped = false;
+
+const cardItems = () => [...($('vault-cards')?.children || [])];
+const cardOrder = () => cardItems()
+  .sort((a, b) => (Number(a.style.order) || 0) - (Number(b.style.order) || 0))
+  .map(item => item.dataset.vaultSlug);
+const cardAt = (item, x, y) => {
+  const box = item.getBoundingClientRect();
+  return x >= box.left && x <= box.right && y >= box.top && y <= box.bottom;
+};
+
+// Cards gliding aside, which the held card passes over until they settle,
+// or one would swap straight back.
+const gliding = new Set();
+
+function showCardOrder(order, held = null) {
+  const items = cardItems();
+  const before = placesOf(items);
+  for (const item of items) item.style.order = order.indexOf(item.dataset.vaultSlug);
+  for (const [item, glide] of glideAll(before, held)) {
+    gliding.add(item);
+    glide.finished.catch(() => {}).finally(() => gliding.delete(item));
+  }
+}
+
+function cardPointerdown(event, card) {
+  if (event.button !== 0 || !event.isPrimary || cardDrag) return;
+  const item = card.parentElement;
+  const start = item.getBoundingClientRect();
+  const touch = event.pointerType === 'touch';
+  cardDrag = { item, card, slug: item.dataset.vaultSlug, pointer: event.pointerId, touch, lifted: false, x: event.clientX, y: event.clientY,
+    grabX: event.clientX - start.left, grabY: event.clientY - start.top, dx: start.left, dy: start.top, order: cardOrder(), hold: 0 };
+  for (const [index, slug] of cardDrag.order.entries()) cardItems().find(other => other.dataset.vaultSlug === slug).style.order = index;
+  if (touch) cardDrag.hold = setTimeout(liftCard, CARD_HOLD_MS);
+}
+
+function liftCard() {
+  const held = cardDrag;
+  if (!held || held.lifted) return;
+  held.lifted = true;
+  $('vault-cards')?.classList.add('is-reordering');
+  held.item.classList.add('is-held');
+  placeCard();
+}
+
+// The card sits where the pointer holds it; its place in the list stays
+// behind it as an outline.
+function placeCard() {
+  const held = cardDrag;
+  held.card.style.transform = '';
+  const at = held.item.getBoundingClientRect();
+  held.card.style.transform = `translate(${held.dx - at.left}px, ${held.dy - at.top}px) rotate(-1deg) scale(1.02)`;
+}
+
+function cardPointermove(event) {
+  const held = cardDrag;
+  if (event.pointerId !== held.pointer) return;
+  if (!event.buttons) {
+    endCardDrag(false);
+    return;
+  }
+  if (!held.lifted) {
+    if (Math.hypot(event.clientX - held.x, event.clientY - held.y) < DRAG_PX) return;
+    // A finger that moves before the card lifts is scrolling the page.
+    if (held.touch) {
+      endCardDrag(false);
+      return;
+    }
+    liftCard();
+  }
+  event.preventDefault();
+  held.dx = event.clientX - held.grabX;
+  held.dy = event.clientY - held.grabY;
+  const over = cardItems().find(other => other !== held.item && !gliding.has(other) && cardAt(other, event.clientX, event.clientY));
+  if (over) {
+    const order = cardOrder();
+    const next = vaultMoveSlug(order, held.slug, order.indexOf(over.dataset.vaultSlug) - order.indexOf(held.slug));
+    if (next) showCardOrder(next, held.item);
+  }
+  placeCard();
+}
+
+function endCardDrag(keep) {
+  const held = cardDrag;
+  cardDrag = null;
+  clearTimeout(held.hold);
+  if (!held.lifted) {
+    for (const item of cardItems()) item.style.order = '';
+    return;
+  }
+  cardDropped = true;
+  // A drop that ends off the card has no click to swallow.
+  setTimeout(() => { cardDropped = false; }, 0);
+  $('vault-cards')?.classList.remove('is-reordering');
+  const from = held.card.getBoundingClientRect();
+  held.card.style.transform = '';
+  held.item.classList.remove('is-held');
+  const order = keep ? cardOrder() : held.order;
+  if (!keep) showCardOrder(order);
+  settleCards(order);
+  glideFrom(held.card, from);
+  if (order.join() !== held.order.join()) saveOrder(order, held.slug);
+}
+
+// The page takes the order the cards show, moving only the card that moved,
+// so the others keep their loaded previews.
+function settleCards(order) {
+  const list = $('vault-cards');
+  if (!list) return;
+  for (const [index, slug] of order.entries()) {
+    const item = cardItems().find(other => other.dataset.vaultSlug === slug);
+    if (item && list.children[index] !== item) {
+      const focused = item.contains(document.activeElement);
+      (list.moveBefore || list.insertBefore).call(list, item, list.children[index]);
+      if (focused) item.firstElementChild.focus({ preventScroll: true });
+    }
+  }
+  for (const item of cardItems()) item.style.order = '';
+}
+
+function moveCardBy(item, by) {
+  const next = vaultMoveSlug(cardOrder(), item.dataset.vaultSlug, by);
+  if (!next) return;
+  const before = placesOf(cardItems());
+  settleCards(next);
+  glideAll(before);
+  saveOrder(next, item.dataset.vaultSlug);
+}
+
+async function saveOrder(order, moved) {
+  const bySlug = new Map((listData?.vaults || []).map(vault => [vault.slug, vault]));
+  listData = { ...listData, vaults: order.map(slug => bySlug.get(slug)).filter(Boolean) };
+  // The cards already stand in this order, so the next render keeps them.
+  lastHtml = listHtml();
+  const vault = bySlug.get(moved);
+  if (vault) announce(`${vault.name || vault.slug} moved to place ${order.indexOf(moved) + 1} of ${order.length}.`);
+  const result = await request('/api/vaults', { order });
+  if (result.ok && Array.isArray(result.data.vaults)) {
+    listData = { ...listData, vaults: result.data.vaults };
+    setStatus('order', '');
+  } else {
+    setStatus('order', result.data.error || 'Could not save the order. Try again.', 'error');
+    loadList();
+  }
+}
+
 // ---------- The list ----------
 
 function waitingTag(pending) {
@@ -450,7 +608,7 @@ function cardHtml(vault, index) {
   // A still of the page: with no script allowed, it is a picture and nothing more.
   const preview = vault.page?.exists
     ? `<span class="vault-card-preview" aria-hidden="true"><iframe tabindex="-1" sandbox="" loading="lazy" referrerpolicy="no-referrer" src="${esc(vaultPageUrl(vault.slug, vault.page.version, orcMode()))}"></iframe></span>` : '';
-  return `<li style="--vault-i:${index}"><a class="vault-card${pending ? ' is-waiting' : ''}${preview ? ' has-preview' : ''}" style="--vault-hue:${vaultHue(vault.slug)}" href="#vaults/${encodeURIComponent(vault.slug)}">
+  return `<li style="--vault-i:${index}" data-vault-slug="${esc(vault.slug)}"><a class="vault-card${pending ? ' is-waiting' : ''}${preview ? ' has-preview' : ''}" id="vault-card-${esc(vault.slug)}" style="--vault-hue:${vaultHue(vault.slug)}" href="#vaults/${encodeURIComponent(vault.slug)}" draggable="false" aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight">
     ${preview}${doorHtml(vault)}
     <span class="vault-card-text">
       <span class="vault-card-head"><span class="vault-card-name">${esc(vault.name || vault.slug)}</span>${waitingTag(pending)}</span>
@@ -471,7 +629,7 @@ function statsHtml(vaults) {
 }
 
 function listHtml() {
-  const vaults = vaultsByNeed(listData?.vaults);
+  const vaults = listData?.vaults || [];
   const templates = listData?.templates || [];
   let body;
   if (!listData) {
@@ -487,7 +645,7 @@ function listHtml() {
       </div>
     </section>`;
   } else {
-    body = `<ul class="vault-cards">${vaults.map(cardHtml).join('')}</ul>`;
+    body = `<ul class="vault-cards" id="vault-cards">${vaults.map(cardHtml).join('')}</ul>${statusHtml('order')}`;
   }
   return `<header class="vault-header vault-hero">
       ${vaults.length ? doorHtml(null, 'is-large') : ''}
@@ -679,7 +837,7 @@ async function createVault(form) {
   clearAttached(box, { forget: false });
   submit.disabled = false;
   $('vault-new-dialog')?.close();
-  if (listData) listData = { ...listData, vaults: [vault, ...(listData.vaults || []).filter(item => item.slug !== vault.slug)] };
+  if (listData) listData = { ...listData, vaults: [...(listData.vaults || []).filter(item => item.slug !== vault.slug), vault] };
   resetDetailState();
   detailSlug = vault.slug;
   detail = started?.ok && started.data.vault ? started.data : result.data;
@@ -1916,6 +2074,11 @@ function setChatSmall(small) {
 }
 
 function onClick(event) {
+  if (cardDropped && event.target.closest('.vault-cards')) {
+    event.preventDefault();
+    cardDropped = false;
+    return;
+  }
   const head = event.target.closest('.vault-chat-head');
   if (head && !dragged && !event.target.closest('button, a') && !selectingTextIn(head)) {
     setChatSmall(true);
@@ -2058,6 +2221,13 @@ function onKeydown(event) {
     closeDock(true);
     return;
   }
+  if (event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey && event.target.matches?.('.vault-cards .vault-card')) {
+    const by = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[event.key];
+    if (!by) return;
+    event.preventDefault();
+    moveCardBy(event.target.parentElement, by);
+    return;
+  }
   const what = event.target.dataset?.vaultGrip;
   if (what && !event.altKey && !event.metaKey && !event.ctrlKey) {
     const next = vaultPlaceNudge(layoutNow()[what], event.key, VAULT_PLACE_HOMES[what]);
@@ -2141,6 +2311,11 @@ function fitDockStack() {
 // has moved a few pixels; until then the press is a click. The page's frame
 // would swallow the pointer, so it is switched off while either is held.
 function onPointerdown(event) {
+  const card = event.target.closest?.('.vault-cards .vault-card');
+  if (card) {
+    cardPointerdown(event, card);
+    return;
+  }
   const grip = event.target.closest?.('[data-vault-grip]');
   const el = grip && $(floatId(grip.dataset.vaultGrip));
   if (!el || event.button !== 0) return;
@@ -2152,6 +2327,7 @@ function onPointerdown(event) {
 }
 
 function onPointermove(event) {
+  if (cardDrag) cardPointermove(event);
   if (!drag) return;
   // Released outside the window, the press sent no pointerup.
   if (!event.buttons) {
@@ -2172,7 +2348,8 @@ function onPointermove(event) {
   if (drag.what === 'dock') fitDockStack();
 }
 
-function onPointerup() {
+function onPointerup(event) {
+  if (cardDrag && event?.pointerId === cardDrag.pointer) endCardDrag(event.type === 'pointerup');
   const ended = drag;
   drag = null;
   $('vaults-view')?.classList.remove('is-float-held', 'is-float-dragging');
@@ -2204,7 +2381,13 @@ function wire(view) {
 
 export function showVaults(hash = '#vaults') {
   ensureVaultPickers();
-  const path = String(hash || 'vaults').replace(/^#/, '') || 'vaults';
+  let path = String(hash || 'vaults').replace(/^#/, '') || 'vaults';
+  // A proposal alert links to #vaults/<slug>/proposals: open its Settings there.
+  const proposals = /^vaults\/[^/]+\/proposals$/.test(path);
+  if (proposals) {
+    path = path.slice(0, -'/proposals'.length);
+    history.replaceState(history.state, '', '#' + path);
+  }
   window.orcCloseContentFind?.();
   document.querySelectorAll('.run').forEach(el => el.classList.remove('active'));
   for (const id of SIBLING_VIEWS) {
@@ -2228,6 +2411,7 @@ export function showVaults(hash = '#vaults') {
     detailSlug = slug;
     detail = kept;
   }
+  if (proposals) cogOpen = true;
   if (changed) lastHtml = null;
   render();
   if (changed) {
@@ -2328,6 +2512,9 @@ export async function activate({ signal, base, commands, view: registerView }) {
   window.addEventListener('pointermove', onPointermove, { signal });
   window.addEventListener('pointerup', onPointerup, { signal });
   window.addEventListener('pointercancel', onPointerup, { signal });
+  // Once a held card is lifted on a touch screen, the finger moves it, not the page.
+  window.addEventListener('touchmove', event => { if (cardDrag?.lifted) event.preventDefault(); }, { passive: false, signal });
+  window.addEventListener('contextmenu', event => { if (cardDrag?.touch) event.preventDefault(); }, { signal });
   document.addEventListener('pointerdown', onOutside, { capture: true, signal });
   window.addEventListener('blur', () => {
     if (document.activeElement?.classList?.contains('vault-frame')) closeDock(false);

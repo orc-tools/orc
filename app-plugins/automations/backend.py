@@ -3,10 +3,14 @@ from __future__ import annotations
 
 from datetime import datetime
 import json
+import queue
 import re
+import sys
 import threading
 import time
 import uuid
+
+import webhooks
 
 from . import engine, github, providers, sources, verification, workspace
 from .engine import require, stamp
@@ -29,6 +33,64 @@ class Service:
         self.rule_locks = {}
         self.next_poll = {}
         self.errors = {}
+        self.transitions = queue.Queue(maxsize=128)
+        self.run_jobs = queue.Queue(maxsize=128)
+        self.consumers = []
+        self.refresh_run_rules()
+
+    def refresh_run_rules(self):
+        self.has_run_rules = any(r["enabled"] and r["trigger"]["type"] == "lifecycle"
+                                 for r in self.store.rules().values())
+
+    def config_data(self):
+        return self.context.get("read_config", lambda: ({}, False))()[0]
+
+    def run_transition(self, kind, name, meta):
+        # The scan lock serializes producers. All rule and history I/O runs off that lock.
+        if self.stop.is_set():
+            return
+        if not self.consumers:
+            for inbox, call in [(self.transitions, self.dispatch_transition)] + [(self.run_jobs, self.enqueue)] * 3:
+                thread = threading.Thread(target=self.consume, args=(inbox, call), daemon=True, name="automation-events")
+                self.consumers.append(thread)
+                thread.start()
+        event = webhooks.payload(kind, name, meta)
+        path = meta.get("mainRepoPath") or meta.get("repoPath")
+        try:
+            self.transitions.put_nowait((event, path))
+        except queue.Full:
+            print("Orc automation queue full. Dropped a run event.", file=sys.stderr)
+
+    def consume(self, inbox, call):
+        while not self.stop.is_set():
+            try:
+                args = inbox.get(timeout=1)
+            except queue.Empty:
+                continue
+            try:
+                if self.live():
+                    call(*args)
+            except Exception:
+                print("Orc could not process a run event.", file=sys.stderr)
+            finally:
+                inbox.task_done()
+
+    def dispatch_transition(self, event, path):
+        occurrence = uuid.uuid4().hex
+        with self.lock:
+            rules = self.local_rules()
+        for rule in rules.values():
+            trigger = rule["trigger"]
+            if rule["enabled"] and trigger["type"] == "lifecycle" and webhooks.matches(trigger, event, path):
+                try:
+                    self.run_jobs.put_nowait((rule, occurrence, event))
+                except queue.Full:
+                    print("Orc automation queue full. Dropped a run action.", file=sys.stderr)
+
+    def local_rules(self):
+        rules = self.store.rules()
+        rules.update((r["id"], r) for r in providers.webhook_rules(self.config_data(), self.store))
+        return rules
 
     def provider(self, name):
         return self.context.get("automation_provider", lambda _: None)(name)
@@ -46,10 +108,13 @@ class Service:
         return {slug: service.store.name(slug) for slug in service.store.slugs()} if service else {}
 
     def rules(self):
-        rules = self.store.rules()
+        rules = self.local_rules()
         service = self.provider("vaults")
         if service:
             rules.update((r["id"], r) for r in providers.vault_rules(service, self.store))
+        campaigns = self.provider("campaigns")
+        if campaigns:
+            rules.update((r["id"], r) for r in providers.campaign_rules(campaigns))
         return rules
 
     def history(self, rule):
@@ -80,7 +145,7 @@ class Service:
         meetings = self.meetings() if any(r["trigger"]["type"] == "meeting" for r in rules.values()) else []
         for r in rules.values():
             r["history"] = self.history(r)
-            if r["enabled"]:
+            if r["enabled"] and r["trigger"]["type"] != "lifecycle":
                 r["nextEvent"] = engine.preview(r, meetings)["event"]
         return {"rules": list(rules.values()), "vaults": self.vaults(), "projects": self.projects(),
                 "errors": list(self.errors.values()), "live": self.live()}
@@ -116,7 +181,7 @@ class Service:
         now = datetime.now().astimezone()
         meetings = None
         for rule in self.rules().values():
-            if not rule["enabled"]:
+            if not rule["enabled"] or rule["id"].startswith("campaign:"):
                 continue
             if rule["trigger"]["type"] == "meeting" and meetings is None:
                 meetings = self.meetings()
@@ -137,7 +202,8 @@ class Service:
         with self.lock:
             if not self.live():
                 return
-            if not rule["id"].startswith("vault:") and self.store.rules().get(rule["id"]) != rule:
+            lifecycle = rule["trigger"]["type"] == "lifecycle"
+            if not lifecycle and not rule["id"].startswith("vault:") and self.store.rules().get(rule["id"]) != rule:
                 return
             entry = self.store.claim(rule, occurrence, event)
             if not entry:
@@ -148,7 +214,7 @@ class Service:
                 entry.update(status="skipped", result=reason)
                 self.store.finish(entry)
                 return
-            if not rule["id"].startswith("vault:") and rule["trigger"]["type"] not in engine.GITHUB:
+            if not lifecycle and not rule["id"].startswith("vault:") and rule["trigger"]["type"] not in engine.GITHUB:
                 rule.update(last=entry["at"])
                 if rule["trigger"]["type"] == "once":
                     rule["enabled"] = False
@@ -158,7 +224,13 @@ class Service:
             def work():
                 with lane, self.slots:
                     self.execute(rule, entry, manual)
-            self.worker(entry["id"], work)
+            if not lifecycle:
+                self.worker(entry["id"], work)
+                return
+        if len(rule["actions"]) == 1 and rule["actions"][0]["type"] == "webhook":
+            self.execute(rule, entry)
+        else:
+            work()
 
     def execute(self, rule, entry, manual=False):
         start = time.monotonic()
@@ -166,9 +238,13 @@ class Service:
         try:
             for index, step in enumerate(rule["actions"]):
                 require(self.live(), "Automations stopped.")
-                current = self.rules().get(rule["id"])
-                require(current and (manual or current["enabled"] or rule["trigger"]["type"] == "once")
-                        and current["actions"] == rule["actions"], "The automation changed.")
+                if rule["trigger"]["type"] == "lifecycle":
+                    with self.lock:
+                        require(self.local_rules().get(rule["id"]) == rule, "The automation changed.")
+                else:
+                    current = self.rules().get(rule["id"])
+                    require(current and (manual or current["enabled"] or rule["trigger"]["type"] == "once")
+                            and current["actions"] == rule["actions"], "The automation changed.")
                 key = rule["id"] + ":" + github.digest([index, step])
                 if step["type"] == "page":
                     with self.lock:
@@ -213,6 +289,16 @@ class Service:
         previous = entry.get("output") or entry.get("result") if index else ""
         text = step.get("text", "")
         model = rule.get("model", "")
+        if kind == "webhook":
+            require(self.context.get("allow_network"), "Webhook delivery is unavailable on this instance.")
+            hook = next((h for h in webhooks.entries(self.config_data()) if h.get("id") == rule["id"].removeprefix("webhook:")), None)
+            require(hook and hook.get("enabled", True) and hook.get("url") == step["url"], "The webhook changed.")
+            webhooks.validate(hook)
+            error = webhooks.deliver(hook, event)
+            if error:
+                print("Orc webhook failed: " + error, file=sys.stderr)
+                raise ValueError(error)
+            return {"result": "Webhook delivered"}
         if kind in engine.GITHUB or kind in {"linear", "release"}:
             require(self.context.get("allow_network"), "This source is unavailable in previews.")
         if kind in engine.GITHUB:
@@ -290,21 +376,37 @@ class Service:
         require(not key or rule, "That automation no longer exists.")
         if action in ("preview", "save"):
             draft = engine.definition(data["rule"], self.projects(), self.vaults())
-            draft.update(id=key or uuid.uuid4().hex, since=stamp())
+            webhook = draft["actions"][0]["type"] == "webhook"
+            require(not key or key.startswith("webhook:") == webhook,
+                    "Create a new automation to change the webhook action.")
+            draft.update(id=key or ("webhook:" if webhook else "") + uuid.uuid4().hex, since=stamp())
+            if webhook:
+                step = data["rule"]["actions"][0]
+                hook = providers.webhook_draft(draft, step, self.config_data())
             if rule and draft["trigger"] == rule["trigger"]:
                 draft.update(since=rule.get("since"), last=rule.get("last"))
             if action == "preview":
                 event = None
                 if data.get("event"):
                     event = next(e["event"] for e in self.history(rule) if e.get("id") == data["event"])
-                return engine.preview(draft, self.meetings() if draft["trigger"]["type"] == "meeting" and not event else [], event)
+                preview = engine.preview(draft, self.meetings() if draft["trigger"]["type"] == "meeting" and not event else [], event)
+                if webhook and preview["matches"]:
+                    preview["payload"] = webhooks.render(hook, preview["event"])
+                return preview
         require(self.live(), "This instance can only preview automations.")
         vault = self.provider("vaults") if key.startswith("vault:") else None
+        campaigns = self.provider("campaigns") if key.startswith("campaign:") else None
         if action == "save":
-            if vault:
+            if webhook:
+                providers.edit_webhook(self.context, draft["id"].removeprefix("webhook:"), lambda config, old:
+                                        providers.webhook_draft(draft, step, config))
+                self.store.put(draft["id"], {"after": draft["actions"][1:], "filters": draft["filters"],
+                                            "model": draft["model"], "tools": draft["tools"], "notify": draft["notify"]})
+            elif vault:
                 providers.save_vault(vault, self.store, draft, data["rule"].get("alert"))
             else:
                 self.store.save(draft)
+                self.refresh_run_rules()
             return {"id": draft["id"]}
         require(rule, "Choose an automation.")
         if action == "dismiss":
@@ -333,7 +435,14 @@ class Service:
             verification.push(rule["project"], entry, data["commit"])
             self.store.finish(entry)
         elif action == "run":
+            if campaigns:
+                _, slug, item_id = key.split(":", 2)
+                item = next((i for i in campaigns.store.read_automations(slug)["items"] if i.get("id") == item_id), None)
+                require(item, "Campaign automation not found.")
+                campaigns.scheduler.execute_item(slug, item, event_note="manual run")
+                return {"ok": True}
             kind = rule["trigger"]["type"]
+            require(kind != "lifecycle", "Preview with a sample run instead.")
             if kind in engine.GITHUB:
                 self.worker("github", self.poll)
             else:
@@ -345,12 +454,24 @@ class Service:
         elif action in ("toggle", "delete"):
             delete, enabled = action == "delete", data.get("enabled")
             require(delete or type(enabled) is bool, "Choose on or off.")
-            if vault:
+            if key.startswith("webhook:"):
+                providers.edit_webhook(self.context, key.removeprefix("webhook:"), lambda config, old:
+                                        None if delete else dict(old, enabled=enabled))
+                if delete:
+                    self.store.delete(key)
+            elif vault:
                 vault.store.set_automation(*key.split(":")[1:], enabled=enabled, delete=delete)
+            elif campaigns:
+                _, slug, item_id = key.split(":", 2)
+                if delete:
+                    campaigns.store.delete_automation(slug, item_id)
+                else:
+                    campaigns.store.update_automation(slug, item_id, enabled=enabled)
             elif delete:
                 self.store.delete(key)
             else:
                 self.store.save({**rule, "enabled": enabled, "since": stamp()})
+            self.refresh_run_rules()
         else:
             raise ValueError("Unknown action.")
         return {"ok": True}
@@ -383,7 +504,7 @@ class Service:
 
     def deactivate(self):
         self.stop.set()
-        return not self.threads
+        return not self.threads and not any(t.is_alive() for t in self.consumers)
 
 
 def activate(context):

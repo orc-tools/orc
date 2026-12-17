@@ -42,6 +42,10 @@ export function writeIntegrations(cfg, checkedOf) {
     if (checked) delete chosen[id];
     else chosen[id] = false;
   }
+  cfg.webhooks?.forEach((hook, index) => {
+    const enabled = checkedOf('webhook-' + index);
+    if (enabled !== undefined) hook.enabled = enabled;
+  });
   if (Object.keys(chosen).length) cfg.integrations = chosen;
   else delete cfg.integrations;
 }
@@ -59,13 +63,36 @@ function cardHtml(id, config) {
   </div>`;
 }
 
+function webhookSettings(config) {
+  const plugins = globalThis.ORC_APP_PLUGINS?.plugins;
+  if (plugins && !plugins.some(p => p.id === 'automations' && p.enabled && !p.error)) {
+    return `<div class="settings-card" data-settings-anchor="webhooks" id="webhooks">
+      <fieldset class="settings-fieldset"><legend class="settings-label">Webhooks</legend>
+      <p class="settings-hint">Turn on Automations in <a href="#settings/plugins">Plugins</a> to send run updates.</p></fieldset>
+    </div>`;
+  }
+  return `<div class="settings-card" data-settings-anchor="webhooks" id="webhooks">
+    <fieldset class="settings-fieldset">
+      <legend class="settings-label">Webhooks</legend>
+      <p class="settings-hint">Send updates when a plan is ready or a run changes. Choose events, edit the JSON payload and check delivery history in Automations.</p>
+      ${(config.webhooks || []).map((hook, i) => `<div class="webhook-row">
+        <orc-switch class="settings-check" id="set-integration-webhook-${i}" name="set-integration-webhook-${i}"
+          label="${esc(hook.name || hook.url)}" ${hook.enabled !== false ? 'checked' : ''}></orc-switch>
+        <a href="#automations/webhook:${encodeURIComponent(hook.id)}">Edit</a>
+      </div>`).join('')}
+      <a href="#automations/new/webhook">Add webhook</a>
+    </fieldset>
+  </div>`;
+}
+
 export function integrationsPanelHtml(config) {
   return `<p class="settings-hint integrations-lede">What Orc does on its own with other services, and how often. Each one is on until you switch it off. Off stops the background checks only: Ship and anything you click still work.</p>
     <div class="integrations-grid" hidden>
       ${cardHtml('slack', config)}
       <div class="integrations-stack">${cardHtml('github', config)}${cardHtml('notion', config)}</div>
     </div>
-    <p class="settings-note integrations-error" data-integrations-status role="status" aria-live="polite" hidden></p>`;
+    <p class="settings-note integrations-error" data-integrations-status role="status" aria-live="polite" hidden></p>
+    ${webhookSettings(config)}`;
 }
 
 // "12 s ago", "3 min ago", or the day and time once it is older than a day.

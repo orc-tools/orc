@@ -21,6 +21,7 @@ BUILTIN_AGENTS = app_plugins.BUILTIN_AGENTS
 BUILTIN_ROOT = Path(__file__).resolve().parent
 # How long a sign-in answer stands before a background check refreshes it.
 SIGN_IN_SECONDS = 60
+SIGN_IN_RETRY_SECONDS = 5
 # The registry harnesses are read from; None reads the user's own home.
 REGISTRY = None
 _default = None
@@ -57,42 +58,46 @@ def builtin(agent):
         return _builtins[agent]
 
 
-def _check_sign_in(agent):
-    started = time.monotonic()
+def _check_sign_in(agent, started=None):
+    if started is None:
+        started = time.monotonic()
     try:
         found = builtin(agent).signed_in()
-    except Exception as error:  # a broken check must not take core down
-        print("%s sign-in check: %s" % (agent, error), file=sys.stderr)
+    except Exception:  # Never log command output or account details.
         found = None
     with _lock:
         previous = _sign_ins.get(agent, {})
         # A background check that began before a newer answer landed (a
         # Check again) leaves that answer alone.
         if previous.get("at", -1.0) > started:
-            previous["checking"] = False
             return
         # A check that could not tell keeps the last answer, so a slow
         # keychain never pulls an agent out from under a running turn.
-        _sign_ins[agent] = {"value": previous.get("value", False) if found is None else found,
-                            "at": started, "checking": False}
+        if found is None or found != previous.get("value") or previous.get("retry"):
+            outcome = {True: "signed in", False: "signed out", None: "inconclusive"}[found]
+            print(f"{agent} sign-in check: {outcome} in {time.monotonic() - started:.3f}s", file=sys.stderr)
+        _sign_ins[agent] = {"value": previous.get("value") if found is None else found,
+                            "at": started, "checking": False, "retry": found is None}
 
 
 def signed_in(agent, refresh=False):
-    """Whether a built-in agent's CLI is signed in. The first ask and a
-    refresh check now; after that a stale answer is served while a
-    background check replaces it."""
+    """Return None until a check confirms the CLI's sign-in. The first ask
+    and an explicit refresh check now. Other callers get the last answer
+    while a background check replaces it."""
     if agent not in BUILTIN_AGENTS:
         return False
+    started = time.monotonic()
     with _lock:
         entry = _sign_ins.get(agent)
-        stale = entry is not None and time.monotonic() - entry["at"] >= SIGN_IN_SECONDS
+        ttl = SIGN_IN_RETRY_SECONDS if entry and entry.get("retry") else SIGN_IN_SECONDS
+        stale = entry is not None and started - entry["at"] >= ttl
         start = stale and not entry["checking"]
         if start:
             entry["checking"] = True
     if entry is None or refresh:
-        _check_sign_in(agent)
+        _check_sign_in(agent, started)
     elif start:
-        threading.Thread(target=_check_sign_in, args=(agent,), daemon=True).start()
+        threading.Thread(target=_check_sign_in, args=(agent, started), daemon=True).start()
     with _lock:
         return _sign_ins[agent]["value"]
 

@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""Validate, inspect, and cleanly merge parallel multi-lane mission worktrees."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import sys
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "ui"))
+
+import mission_lanes  # noqa: E402
+import run_tasks  # noqa: E402
+
+
+def _read_json(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"cannot read {path}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ValueError(f"{path} must contain a JSON object")
+    return data
+
+
+def _config_dir_for_run(run_dir: Path) -> Path:
+    env_cfg = os.environ.get("ORC_CONFIG_DIR")
+    if env_cfg:
+        return Path(env_cfg)
+    resolved = run_dir.resolve()
+    parent = resolved.parent
+    if parent.name == ".ignored" and parent.parent.name == "runs":
+        return parent.parent.parent
+    if parent.name == "runs":
+        return parent.parent
+    return Path.home() / ".orc"
+
+
+def _tasks_by_id(run_dir: Path, run_id: str) -> dict[str, dict]:
+    cfg_dir = _config_dir_for_run(run_dir)
+    try:
+        return {row["taskId"]: row for row in run_tasks.list_tasks(str(cfg_dir), run_id)}
+    except (OSError, ValueError):
+        return {}
+
+
+def _load_spec(spec_arg: str) -> object:
+    if spec_arg == "-":
+        raw_text = sys.stdin.read()
+    else:
+        raw_text = Path(spec_arg).read_text(encoding="utf-8")
+    parsed = json.loads(raw_text)
+    if isinstance(parsed, dict) and "lanes" in parsed:
+        return parsed["lanes"]
+    return parsed
+
+
+def cmd_validate(args: argparse.Namespace) -> int:
+    try:
+        lanes = _load_spec(args.spec)
+    except (OSError, ValueError) as exc:
+        print(json.dumps({"ok": False, "lanes": [], "errors": [str(exc)], "conflicts": []}, indent=2))
+        return 1
+
+    existing_active: list[dict] = []
+    if args.run_dir:
+        run_dir = Path(args.run_dir)
+        try:
+            state = mission_lanes.read_state(run_dir)
+            tasks = _tasks_by_id(run_dir, run_dir.name)
+            existing_active = mission_lanes.active_lanes(state, task_lookup=tasks.get)
+        except ValueError as exc:
+            print(json.dumps({"ok": False, "lanes": [], "errors": [str(exc)], "conflicts": []}, indent=2))
+            return 1
+
+    result = mission_lanes.check_lane_specs(lanes, existing_active_lanes=existing_active)
+    print(json.dumps(result, indent=2))
+    return 0 if result["ok"] else 1
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    run_dir = Path(args.run_dir)
+    meta_path = run_dir / "meta.json"
+    meta = _read_json(meta_path) if meta_path.is_file() else {}
+    run_id = meta.get("runId") or run_dir.name
+    tasks = _tasks_by_id(run_dir, run_id)
+    repo_path = meta.get("repoPath") or meta.get("mainRepoPath")
+    summary = mission_lanes.summarize_state(
+        run_dir,
+        repo_path=repo_path,
+        task_lookup=tasks.get,
+        mission_id=args.mission,
+        check_mergeability=args.check_mergeability,
+    )
+    print(json.dumps(summary, indent=2))
+    return 0
+
+
+def cmd_merge(args: argparse.Namespace) -> int:
+    run_dir = Path(args.run_dir)
+    meta = _read_json(run_dir / "meta.json")
+    run_id = meta.get("runId") or run_dir.name
+    tasks = _tasks_by_id(run_dir, run_id)
+    report = mission_lanes.merge_mission_lanes(
+        run_dir,
+        meta,
+        tasks,
+        lane_ids=args.lane or None,
+        dry_run=args.dry_run,
+        cleanup=not args.no_cleanup,
+    )
+    print(json.dumps(report, indent=2))
+    blocked = bool(report["conflicts"]) or any(
+        item.get("status") in ("deferred_dirty", "rejected_ownership")
+        for item in report.get("results") or []
+    )
+    return 1 if blocked else 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_val = sub.add_parser("validate", help="Validate a JSON lane plan for disjoint file ownership and budgets")
+    p_val.add_argument("--spec", required=True, help="JSON file path or '-' for stdin")
+    p_val.add_argument("--run-dir", help="Optional run dir to check overlaps against active lanes")
+
+    p_status = sub.add_parser("status", help="Show mission lane state and merge readiness")
+    p_status.add_argument("--run-dir", required=True)
+    p_status.add_argument("--mission")
+    p_status.add_argument("--check-mergeability", action="store_true")
+
+    p_merge = sub.add_parser("merge", help="Cleanly merge completed mission lanes into the integration branch")
+    p_merge.add_argument("--run-dir", required=True)
+    p_merge.add_argument("--lane", action="append", default=[], help="Specific laneId to merge (repeatable)")
+    p_merge.add_argument("--dry-run", action="store_true")
+    p_merge.add_argument("--no-cleanup", action="store_true")
+
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "validate":
+            return cmd_validate(args)
+        if args.command == "status":
+            return cmd_status(args)
+        if args.command == "merge":
+            return cmd_merge(args)
+        parser.error(f"unknown command: {args.command}")
+    except (ValueError, OSError) as exc:
+        print(f"orc-lanes: {exc}", file=sys.stderr)
+        return 1
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

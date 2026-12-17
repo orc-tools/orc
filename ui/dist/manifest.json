@@ -1,5 +1,5 @@
 {
-  "version": "9a9ab6aea18d",
+  "version": "e1f8e28ab6ef",
   "css": "/dist/core.css",
   "js": "/dist/main.js",
   "cssSources": [
@@ -18,6 +18,7 @@
     "/shell-base.css",
     "/run-sidebar.css",
     "/run-header.css",
+    "/toast.css",
     "/run-terminal.css",
     "/run-content.css",
     "/diff-panel.css",
@@ -38,34 +39,34 @@
     "/provider-usage.css"
   ],
   "lazyCss": {
-    "/answer-mode.css": "/dist/answer-mode-E8C8F5C6.css",
+    "/answer-mode.css": "/dist/answer-mode-EACAD934.css",
     "/activity.css": "/dist/activity-727551D3.css",
     "/waterfall.css": "/dist/waterfall-CF36DFA4.css",
     "/factory.css": "/dist/factory-06F0B175.css",
     "/mcp-tab.css": "/dist/mcp-tab-16A156F6.css",
-    "/plan-page.css": "/dist/plan-page-FBD48595.css",
+    "/plan-page.css": "/dist/plan-page-BBC8558A.css",
     "/run-terminal.css": "/dist/run-terminal-66B0CF95.css",
-    "/diff-panel.css": "/dist/diff-panel-B48C03C6.css",
+    "/diff-panel.css": "/dist/diff-panel-87B53929.css",
     "/files-browser.css": "/dist/files-browser-EE0754EF.css",
     "/markdown-editor.css": "/dist/markdown-editor-09DE5995.css",
     "/animations-gallery.css": "/dist/animations-gallery-B568F23C.css",
-    "/command-palette.css": "/dist/command-palette-1F93480A.css",
+    "/command-palette.css": "/dist/command-palette-175CEF5C.css",
     "/dev-servers.css": "/dist/dev-servers-ADA03E59.css",
-    "/settings.css": "/dist/settings-4DC547D0.css",
+    "/settings.css": "/dist/settings-4A740BCE.css",
     "/orchestrate.css": "/dist/orchestrate-645E71E0.css",
     "/skills.css": "/dist/skills-B0CF34F0.css",
     "/provider-usage.css": "/dist/provider-usage-99886AEC.css"
   },
   "vendorVersions": {
-    "/vendor/orc-ds.min.js": "3f71c825"
+    "/vendor/orc-ds.min.js": "beda5b9e"
   },
   "chunks": {
-    "settings": "/dist/settings-page-67UDUMZE.js",
-    "diff": "/dist/diff-ZZRMCRNP.js",
-    "terminal": "/dist/terminal-WWOBGJVL.js",
-    "palette": "/dist/palette-4FTGCOKI.js",
-    "scenes": "/dist/scenes-KLE6F6RY.js",
-    "activity-page": "/dist/activity-page-PITYC6DV.js"
+    "settings": "/dist/settings-page-6FSWBUV7.js",
+    "diff": "/dist/diff-JCRJ32RA.js",
+    "terminal": "/dist/terminal-NBUGQ6EJ.js",
+    "palette": "/dist/palette-PPIGMOBP.js",
+    "scenes": "/dist/scenes-J3JJ5VZU.js",
+    "activity-page": "/dist/activity-page-FVXK2YAF.js"
   },
   "bridge": {
     "/js/accordion.js": {
@@ -85,112 +86,116 @@
         "extendProjectComposer": "_3",
         "lastRunsStr": "_4",
         "loadSettings": "_5",
-        "ncCurrentProject": "_6",
-        "ncFetchProjects": "_7",
-        "ncProjectName": "_8",
-        "ncProjects": "_9",
-        "ncSwitchProject": "_a",
-        "newConvPresetFor": "_b",
-        "newConvProjectsByRecency": "_c",
-        "offerProjectVerification": "_d",
-        "playTransitionSounds": "_e",
-        "prefillNewConversation": "_f",
-        "refresh": "_g",
-        "refreshDevServers": "_h",
-        "restoreFailedLaunchPrompt": "_i",
-        "route": "_j",
-        "routeWithViewTransition": "_k",
-        "runPollFallbackDue": "_l",
-        "runsPushedLive": "_m",
-        "setNewConvPendingProject": "_n",
-        "setSoundsEnabled": "_o",
-        "settingsCameFrom": "_p",
-        "soundsAreEnabled": "_q",
-        "soundsSwitchOn": "_r",
-        "syncSettingsPowerMode": "_s"
+        "markSilentSoundCatchUp": "_6",
+        "ncCurrentProject": "_7",
+        "ncFetchProjects": "_8",
+        "ncProjectName": "_9",
+        "ncProjects": "_a",
+        "ncSwitchProject": "_b",
+        "newConvPresetFor": "_c",
+        "newConvProjectsByRecency": "_d",
+        "noteWindowVisible": "_e",
+        "offerProjectVerification": "_f",
+        "playTransitionSounds": "_g",
+        "prefillNewConversation": "_h",
+        "refresh": "_i",
+        "refreshDevServers": "_j",
+        "restoreFailedLaunchPrompt": "_k",
+        "route": "_l",
+        "routeWithViewTransition": "_m",
+        "runPollFallbackDue": "_n",
+        "runsPushedLive": "_o",
+        "setNewConvPendingProject": "_p",
+        "setSoundsEnabled": "_q",
+        "settingsCameFrom": "_r",
+        "silenceSoundsUntilVisible": "_s",
+        "soundsAreEnabled": "_t",
+        "soundsSwitchOn": "_u",
+        "syncSettingsPowerMode": "_v"
       }
     },
     "/js/agent-marks.js": {
       "from": "/dist/main.js",
       "exports": {
-        "HARNESS_MARKS": "_t",
-        "LINEAR_MARK_SVG": "_u",
-        "ORCHESTRATE_MARK_PATHS": "_v",
-        "SLACK_MARK_SVG": "_w",
-        "agentMarkHtml": "_x",
-        "bindModelIcons": "_y",
-        "harnessMark": "_z",
-        "modelAgent": "_10",
-        "modelGlyph": "_11",
-        "modelIconHtml": "_12"
+        "HARNESS_MARKS": "_w",
+        "LINEAR_MARK_SVG": "_x",
+        "ORCHESTRATE_MARK_PATHS": "_y",
+        "SLACK_MARK_SVG": "_z",
+        "agentMarkHtml": "_10",
+        "bindModelIcons": "_11",
+        "harnessMark": "_12",
+        "modelAgent": "_13",
+        "modelGlyph": "_14",
+        "modelIconHtml": "_15"
       }
     },
     "/js/answer-mode-state.js": {
       "from": "/dist/main.js",
       "exports": {
-        "AM_SENT_HOLD_MS": "_13",
-        "PLANNING_QUESTIONS": "_14",
-        "PR_QUESTIONS": "_15",
-        "amAskHolds": "_16",
-        "amAskHoldsByRun": "_17",
-        "amHasQuestions": "_18",
-        "amPlanningRound": "_19",
-        "amPrReviewRound": "_1a",
-        "amQuestionsKey": "_1b",
-        "amSent": "_1c",
-        "holdSentAnswers": "_1d",
-        "markSentQuestions": "_1e",
-        "pendingQuestionKey": "_1f",
-        "questionsPending": "_1g",
-        "registerAnswerModeHooks": "_1h",
-        "releaseSentQuestions": "_1i",
-        "settleSentQuestions": "_1j"
+        "AM_SENT_HOLD_MS": "_16",
+        "PLANNING_QUESTIONS": "_17",
+        "PR_QUESTIONS": "_18",
+        "amAskHolds": "_19",
+        "amAskHoldsByRun": "_1a",
+        "amHasQuestions": "_1b",
+        "amPlanningRound": "_1c",
+        "amPrReviewRound": "_1d",
+        "amQuestionsKey": "_1e",
+        "amSent": "_1f",
+        "holdSentAnswers": "_1g",
+        "markSentQuestions": "_1h",
+        "pendingQuestionKey": "_1i",
+        "questionsPending": "_1j",
+        "registerAnswerModeHooks": "_1k",
+        "releaseSentQuestions": "_1l",
+        "settleSentQuestions": "_1m"
       }
     },
     "/js/app-chips.js": {
       "from": "/dist/main.js",
       "exports": {
-        "appChipStates": "_1k",
-        "appChipsHtml": "_1l",
-        "serversChipState": "_1m"
+        "appChipStates": "_1n",
+        "appChipsHtml": "_1o",
+        "serversChipState": "_1p"
       }
     },
     "/js/app-plugins.js": {
       "from": "/dist/main.js",
       "exports": {
-        "appPluginsSettled": "_1n",
-        "applyAppPlugins": "_1o",
-        "beforePluginRoute": "_1p",
-        "canOpenPluginSettings": "_1q",
-        "configurablePlugins": "_1r",
-        "extendPlanTools": "_1s",
-        "flashPluginNote": "_1t",
-        "hidePluginNotes": "_1u",
-        "hidePluginViews": "_1v",
-        "holdPluginNotes": "_1w",
-        "hubPlugin": "_1x",
-        "isPluginOverlayRoute": "_1y",
-        "listedPlugin": "_1z",
-        "loadAppTheme": "_20",
-        "mountNotesHost": "_21",
-        "mountPluginAccounts": "_22",
-        "mountPluginSettingsCards": "_23",
-        "mutatePlugins": "_24",
-        "notePluginChange": "_25",
-        "onPlanToolsChanged": "_26",
-        "planToolExtensions": "_27",
-        "pluginCommands": "_28",
-        "pluginNoteTicket": "_29",
-        "pluginOn": "_2a",
-        "pluginSettingsWide": "_2b",
-        "pluginStatuses": "_2c",
-        "pluginViewFamily": "_2d",
-        "refreshAppPlugins": "_2e",
-        "revealPluginNote": "_2f",
-        "showPluginNotes": "_2g",
-        "showPluginView": "_2h",
-        "startAppPlugins": "_2i",
-        "themeOnlyPlugin": "_2j"
+        "appPluginsSettled": "_1q",
+        "applyAppPlugins": "_1r",
+        "beforePluginRoute": "_1s",
+        "canOpenPluginSettings": "_1t",
+        "configurablePlugins": "_1u",
+        "extendPlanTools": "_1v",
+        "flashPluginNote": "_1w",
+        "hidePluginNotes": "_1x",
+        "hidePluginViews": "_1y",
+        "holdPluginNotes": "_1z",
+        "hubPlugin": "_20",
+        "isPluginOverlayRoute": "_21",
+        "listedPlugin": "_22",
+        "loadAppTheme": "_23",
+        "mountNotesHost": "_24",
+        "mountPluginAccounts": "_25",
+        "mountPluginSettingsCards": "_26",
+        "mutatePlugins": "_27",
+        "notePluginChange": "_28",
+        "onPlanToolsChanged": "_29",
+        "planToolExtensions": "_2a",
+        "pluginCommands": "_2b",
+        "pluginNoteTicket": "_2c",
+        "pluginOn": "_2d",
+        "pluginSettingsWide": "_2e",
+        "pluginStatuses": "_2f",
+        "pluginViewFamily": "_2g",
+        "refreshAppPlugins": "_2h",
+        "revealPluginNote": "_2i",
+        "runAssetsExplorer": "_2j",
+        "showPluginNotes": "_2k",
+        "showPluginView": "_2l",
+        "startAppPlugins": "_2m",
+        "themeOnlyPlugin": "_2n"
       }
     },
     "/js/app-shell.js": {
@@ -200,200 +205,219 @@
     "/js/artifact-content.js": {
       "from": "/dist/main.js",
       "exports": {
-        "loadFile": "_2k"
+        "loadFile": "_2o"
       }
     },
     "/js/artifact-load.js": {
       "from": "/dist/main.js",
       "exports": {
-        "artifactLoadCanWrite": "_2l",
-        "commitArtifactRender": "_2m",
-        "readScroll": "_2n",
-        "saveScroll": "_2o"
+        "artifactLoadCanWrite": "_2p",
+        "commitArtifactRender": "_2q",
+        "readScroll": "_2r",
+        "saveScroll": "_2s"
       }
     },
     "/js/artifact.js": {
       "from": "/dist/main.js",
       "exports": {
-        "openRun": "_2p",
-        "paintHtml": "_2q",
-        "renderedRunTabs": "_2r",
-        "runGroupLineHtml": "_2s",
-        "setRunTitleText": "_2t"
+        "openRun": "_2t",
+        "paintHtml": "_2u",
+        "renderedRunTabs": "_2v",
+        "runGroupLineHtml": "_2w",
+        "setRunTitleText": "_2x"
       }
     },
     "/js/assets-state.js": {
       "from": "/dist/main.js",
       "exports": {
-        "ASSET_ICONS": "_2u",
-        "assetGroup": "_2v",
-        "assetPathOnDisk": "_2w",
-        "assetUrl": "_2x",
-        "assetsTab": "_2y",
-        "clipUrl": "_2z",
-        "clockTime": "_30",
-        "hasAssets": "_31",
-        "hasStreamCatalog": "_32",
-        "loadRunDiffFiles": "_33",
-        "mediaUrl": "_34",
-        "onRunDiffFiles": "_35",
-        "patchKey": "_36",
-        "recordAssetMove": "_37",
-        "resolveRunAsset": "_38",
-        "runAssets": "_39",
-        "runDiffFiles": "_3a",
-        "unwrapMediaPath": "_3b"
+        "ASSET_ICONS": "_2y",
+        "assetGroup": "_2z",
+        "assetPathOnDisk": "_30",
+        "assetUrl": "_31",
+        "assetsTab": "_32",
+        "clipUrl": "_33",
+        "clockTime": "_34",
+        "hasAssets": "_35",
+        "hasStreamCatalog": "_36",
+        "loadRunDiffFiles": "_37",
+        "mediaUrl": "_38",
+        "onRunDiffFiles": "_39",
+        "patchKey": "_3a",
+        "recordAssetMove": "_3b",
+        "resolveRunAsset": "_3c",
+        "runAssets": "_3d",
+        "runDiffFiles": "_3e",
+        "unwrapMediaPath": "_3f"
       }
     },
     "/js/character-motion.js": {
       "from": "/dist/main.js",
       "exports": {
-        "themeAllowsCharacterMotion": "_3c"
+        "themeAllowsCharacterMotion": "_3g"
       }
     },
     "/js/chat-card.js": {
       "from": "/dist/main.js",
       "exports": {
-        "CARD_CHEVRON": "_3d",
-        "CARD_FOLD_TIMING": "_3e",
-        "animateCardFold": "_3f",
-        "cardPreference": "_3g",
-        "flipCardPreference": "_3h",
-        "selectingTextIn": "_3i",
-        "wireCardHead": "_3j"
+        "CARD_CHEVRON": "_3h",
+        "CARD_FOLD_TIMING": "_3i",
+        "animateCardFold": "_3j",
+        "cardPreference": "_3k",
+        "flipCardPreference": "_3l",
+        "selectingTextIn": "_3m",
+        "wireCardHead": "_3n"
+      }
+    },
+    "/js/chat-details.js": {
+      "from": "/dist/main.js",
+      "exports": {
+        "chatDetailsExtension": "_3o"
       }
     },
     "/js/chat-link-menu.js": {
       "from": "/dist/main.js",
       "exports": {
-        "bindChatLinkMenu": "_3k"
+        "bindChatLinkMenu": "_3p"
       }
     },
-    "/js/chat-push-events.js": {
+    "/js/chat-pr-card.js": {
       "from": "/dist/main.js",
       "exports": {
-        "PUSH_KINDS": "_3l",
-        "addressButtonHtml": "_3m",
-        "followReview": "_3n",
-        "pushRowHtml": "_3o"
+        "addressButtonHtml": "_3q",
+        "addressChoice": "_3r",
+        "followPullRequests": "_3s",
+        "prCardHtml": "_3t",
+        "prStatuses": "_3u",
+        "setAddressChoice": "_3v"
       }
     },
     "/js/chat-settings.js": {
       "from": "/dist/main.js",
       "exports": {
-        "followChatSettings": "_3p",
-        "startChatSettings": "_3q",
-        "undoSettingChange": "_3r"
+        "followChatSettings": "_3w",
+        "startChatSettings": "_3x",
+        "undoSettingChange": "_3y"
       }
     },
     "/js/chat-skills-state.js": {
       "from": "/dist/main.js",
       "exports": {
-        "COMMAND": "_3s",
-        "bindChatSkills": "_3t",
-        "bindSkillRefs": "_3u",
-        "findSkill": "_3v",
-        "foldSkill": "_3w",
-        "skillRefsHtml": "_3x"
+        "COMMAND": "_3z",
+        "bindChatSkills": "_40",
+        "bindSkillRefs": "_41",
+        "findSkill": "_42",
+        "foldSkill": "_43",
+        "skillRefsHtml": "_44"
       }
     },
     "/js/chat-subagents.js": {
       "from": "/dist/main.js",
       "exports": {
-        "subagentRowHtml": "_3y",
-        "subagentSummary": "_3z"
+        "subagentRowHtml": "_45",
+        "subagentSummary": "_46"
       }
     },
     "/js/chat-timeline.js": {
       "from": "/dist/main.js",
       "exports": {
-        "FEEDBACK_HANDOFF": "_40",
-        "LOG_STEPS": "_41",
-        "ROWS_EARLIER": "_42",
-        "ROWS_SHOWN": "_43",
-        "TURN_OUTLINE_MIN": "_44",
-        "activeTurnIndex": "_45",
-        "attachmentUrl": "_46",
-        "changedFiles": "_47",
-        "chatRows": "_48",
-        "chatTabAvailable": "_49",
-        "chatTurnOutline": "_4a",
-        "chatWorking": "_4b",
-        "diffFiles": "_4c",
-        "earlierToggleKey": "_4d",
-        "failedExit": "_4e",
-        "filePathParts": "_4f",
-        "formatDuration": "_4g",
-        "formatElapsed": "_4h",
-        "groupRows": "_4i",
-        "hasDetail": "_4j",
-        "isBuildSyncNudge": "_4k",
-        "isClip": "_4l",
-        "isQuotaNotice": "_4m",
-        "isStepExpanded": "_4n",
-        "isStreamInterruptNotice": "_4o",
-        "isVideoAttachment": "_4p",
-        "madeClips": "_4q",
-        "mediaKind": "_4r",
-        "mediaReferencePath": "_4s",
-        "mergeBadgeLabel": "_4t",
-        "orcPrompt": "_4u",
-        "pairedChatRows": "_4v",
-        "pausedLabel": "_4w",
-        "planSummary": "_4x",
-        "quotaResetAt": "_4y",
-        "runFolderClips": "_4z",
-        "splitAttachments": "_50",
-        "splitTurns": "_51",
-        "stepToggleKey": "_52",
-        "summarizeWork": "_53",
-        "transcriptSettled": "_54",
-        "windowStart": "_55",
-        "withoutAppLinks": "_56",
-        "workLabel": "_57",
-        "workLogState": "_58"
+        "FEEDBACK_HANDOFF": "_47",
+        "LOG_STEPS": "_48",
+        "ROWS_EARLIER": "_49",
+        "ROWS_SHOWN": "_4a",
+        "TURN_OUTLINE_MIN": "_4b",
+        "activeTurnIndex": "_4c",
+        "attachmentUrl": "_4d",
+        "changedFiles": "_4e",
+        "chatRows": "_4f",
+        "chatTabAvailable": "_4g",
+        "chatTurnOutline": "_4h",
+        "chatWorking": "_4i",
+        "diffFiles": "_4j",
+        "earlierToggleKey": "_4k",
+        "failedExit": "_4l",
+        "filePathParts": "_4m",
+        "formatDuration": "_4n",
+        "formatElapsed": "_4o",
+        "groupRows": "_4p",
+        "hasDetail": "_4q",
+        "isBuildSyncNudge": "_4r",
+        "isClip": "_4s",
+        "isQuotaNotice": "_4t",
+        "isStepExpanded": "_4u",
+        "isStreamInterruptNotice": "_4v",
+        "isVideoAttachment": "_4w",
+        "madeClips": "_4x",
+        "mediaKind": "_4y",
+        "mediaReferencePath": "_4z",
+        "mergeBadgeLabel": "_50",
+        "orcPrompt": "_51",
+        "pairedChatRows": "_52",
+        "pausedLabel": "_53",
+        "planSummary": "_54",
+        "publishedMediaImages": "_55",
+        "quotaResetAt": "_56",
+        "runFolderClips": "_57",
+        "splitAttachments": "_58",
+        "splitTurns": "_59",
+        "stepToggleKey": "_5a",
+        "summarizeWork": "_5b",
+        "transcriptSettled": "_5c",
+        "windowStart": "_5d",
+        "withoutAppLinks": "_5e",
+        "workLabel": "_5f",
+        "workLogState": "_5g"
       }
     },
     "/js/chat.js": {
       "from": "/dist/main.js",
       "exports": {
-        "CHAT_KEY": "_59",
-        "SHIP_PATHS": "_5a",
-        "chatAgentName": "_5b",
-        "chatComposerReady": "_5c",
-        "chatMounted": "_5d",
-        "chatWorkingOn": "_5e",
-        "extendChatBanners": "_5f",
-        "extendChatComposer": "_5g",
-        "extendChatIntro": "_5h",
-        "finderPath": "_5i",
-        "focusChatComposer": "_5j",
-        "handoffBadge": "_5k",
-        "mountChat": "_5l",
-        "pasteCommand": "_5m",
-        "prefetchChat": "_5n",
-        "reviewRoundNews": "_5o",
-        "sessionTakesChat": "_5p",
-        "showSendingAnswers": "_5q",
-        "updateChatRun": "_5r"
+        "CHAT_KEY": "_5h",
+        "SHIP_PATHS": "_5i",
+        "chatAgentName": "_5j",
+        "chatComposerReady": "_5k",
+        "chatMounted": "_5l",
+        "chatWorkingOn": "_5m",
+        "extendChatBanners": "_5n",
+        "extendChatComposer": "_5o",
+        "extendChatIntro": "_5p",
+        "finderPath": "_5q",
+        "focusChatComposer": "_5r",
+        "handoffBadge": "_5s",
+        "mountChat": "_5t",
+        "pasteCommand": "_5u",
+        "prefetchChat": "_5v",
+        "reviewRoundNews": "_5w",
+        "sessionTakesChat": "_5x",
+        "showSendingAnswers": "_5y",
+        "updateChatRun": "_5z"
+      }
+    },
+    "/js/chunk-load.js": {
+      "from": "/dist/main.js",
+      "exports": {
+        "isModuleImportError": "_60",
+        "isUiBuildStale": "_61",
+        "observeServerBuild": "_62",
+        "probeServerBuild": "_63",
+        "reportChunkLoadError": "_64"
       }
     },
     "/js/cli-compat.js": {
       "from": "/dist/main.js",
       "exports": {
-        "checkCliCompatNow": "_5s",
-        "cliCompatCheckError": "_5t",
-        "cliCompatCheckedText": "_5u",
-        "cliCompatHeadingHtml": "_5v",
-        "cliCompatLaunchNotice": "_5w",
-        "cliCompatLines": "_5x",
-        "cliCompatRowsHtml": "_5y",
-        "cliCompatStatus": "_5z",
-        "cliCompatStatuses": "_60",
-        "cliCompatTextHtml": "_61",
-        "cliCompatWarningRows": "_62",
-        "paintCliCompatChecked": "_63",
-        "refreshCliCompat": "_64"
+        "checkCliCompatNow": "_65",
+        "cliCompatCheckError": "_66",
+        "cliCompatCheckedText": "_67",
+        "cliCompatHeadingHtml": "_68",
+        "cliCompatLaunchNotice": "_69",
+        "cliCompatLines": "_6a",
+        "cliCompatRowsHtml": "_6b",
+        "cliCompatStatus": "_6c",
+        "cliCompatStatuses": "_6d",
+        "cliCompatTextHtml": "_6e",
+        "cliCompatWarningRows": "_6f",
+        "paintCliCompatChecked": "_6g",
+        "refreshCliCompat": "_6h"
       }
     },
     "/js/cloud-toggle.js": {
@@ -403,403 +427,427 @@
     "/js/codex-followups.js": {
       "from": "/dist/main.js",
       "exports": {
-        "codexFollowupExtension": "_65"
+        "codexFollowupExtension": "_6i"
       }
     },
     "/js/config-data.js": {
       "from": "/dist/main.js",
       "exports": {
-        "cachedConfigData": "_66",
-        "fetchConfigData": "_67",
-        "normPath": "_68",
-        "saveUiConfig": "_69"
+        "cachedConfigData": "_6j",
+        "fetchConfigData": "_6k",
+        "normPath": "_6l",
+        "saveUiConfig": "_6m"
       }
     },
     "/js/context-menu.js": {
       "from": "/dist/main.js",
       "exports": {
-        "bindContextMenu": "_6a",
-        "hideContextMenu": "_6b",
-        "placeContextMenu": "_6c",
-        "showContextMenu": "_6d"
+        "bindContextMenu": "_6n",
+        "hideContextMenu": "_6o",
+        "placeContextMenu": "_6p",
+        "showContextMenu": "_6q"
       }
     },
     "/js/control-tasks.js": {
       "from": "/dist/main.js",
       "exports": {
-        "bindControlTasks": "_6e",
-        "controlTaskRowsHtml": "_6f",
-        "controlTaskTitle": "_6g",
-        "controlTasksHtml": "_6h"
+        "bindControlTasks": "_6r",
+        "controlTaskRowsHtml": "_6s",
+        "controlTaskTitle": "_6t",
+        "controlTasksHtml": "_6u"
       }
     },
     "/js/control-tooltip.js": {
       "from": "/dist/main.js",
       "exports": {
-        "ControlTooltip": "_6i",
-        "iconButtonTooltip": "_6j",
-        "launchToggleTooltip": "_6k"
+        "ControlTooltip": "_6v",
+        "iconButtonTooltip": "_6w",
+        "launchToggleTooltip": "_6x"
       }
     },
     "/js/control.js": {
       "from": "/dist/main.js",
       "exports": {
-        "STATUS_VALUES": "_6l",
-        "agentLabel": "_6m",
-        "controlDeliveryHistoryHtml": "_6n",
-        "controlModelsHtml": "_6o",
-        "controlPathParts": "_6p",
-        "controlRefresh": "_6q",
-        "controlTicketsHtml": "_6r",
-        "forkDraft": "_6s",
-        "forkIntoComposer": "_6t",
-        "parentAgent": "_6u",
-        "renderControlCenter": "_6v",
-        "requestWorktreeApp": "_6w",
-        "scriptsSectionHtml": "_6x",
-        "setControlStatus": "_6y",
-        "terminalResumeCommand": "_6z",
-        "worktreeAppHealth": "_70",
-        "worktreeAppState": "_71"
+        "STATUS_VALUES": "_6y",
+        "agentLabel": "_6z",
+        "controlDeliveryHistoryHtml": "_70",
+        "controlModelsHtml": "_71",
+        "controlPathParts": "_72",
+        "controlRefresh": "_73",
+        "controlTicketsHtml": "_74",
+        "forkDraft": "_75",
+        "forkIntoComposer": "_76",
+        "parentAgent": "_77",
+        "renderControlCenter": "_78",
+        "requestWorktreeApp": "_79",
+        "scriptsSectionHtml": "_7a",
+        "setControlStatus": "_7b",
+        "terminalResumeCommand": "_7c",
+        "worktreeAppHealth": "_7d",
+        "worktreeAppState": "_7e"
       }
     },
     "/js/core.js": {
       "from": "/dist/main.js",
       "exports": {
-        "$": "_72",
-        "ADR_RE": "_73",
-        "CHAT_KEY": "_74",
-        "CLARIFICATION_PAGE": "_75",
-        "CONTROL_KEY": "_76",
-        "DECISION_FILES": "_77",
-        "EDIT_ICON": "_78",
-        "EXTERNAL_ICON": "_79",
-        "FLASHCARD_ASK": "_7a",
-        "GEAR_ICON": "_7b",
-        "IMG": "_7c",
-        "LABELS": "_7d",
-        "LINK_TYPE_INVERSE_LABELS": "_7e",
-        "LINK_TYPE_LABELS": "_7f",
-        "MERGE_WRAP_UP_MS": "_7g",
-        "ORDER": "_7h",
-        "PLANNING_PAGE": "_7i",
-        "POWER_MODES": "_7j",
-        "PR_BODY_RE": "_7k",
-        "RUN_MODE_LABEL": "_7l",
-        "RUN_STATE_LABELS": "_7m",
-        "SIGN_IN_WAIT_MS": "_7n",
-        "SOURCE_LABELS": "_7o",
-        "STATE_COLORS": "_7p",
-        "TAB_LABELS": "_7q",
-        "TOAST_MS": "_7r",
-        "VID": "_7s",
-        "absoluteStamp": "_7t",
-        "adrLabel": "_7u",
-        "afterFirstPaint": "_7v",
-        "announce": "_7w",
-        "applyStatusPatch": "_7x",
-        "artifactPageUnloading": "_7y",
-        "artifactRoute": "_7z",
-        "artifactUrl": "_80",
-        "attentionActive": "_81",
-        "busyLabel": "_82",
-        "calendarAvailable": "_83",
-        "canonicalPhase": "_84",
-        "captureFocus": "_85",
-        "carrySoundState": "_86",
-        "collapsedGroups": "_87",
-        "conflictResolutionWaitingText": "_88",
-        "currentArtifactLoad": "_89",
-        "dateStamp": "_8a",
-        "deliveryTagHtml": "_8b",
-        "doneSettled": "_8c",
-        "dotHtml": "_8d",
-        "esc": "_8e",
-        "externalAppHref": "_8f",
-        "externalizeLinks": "_8g",
-        "fileUrl": "_8h",
-        "fileVersion": "_8i",
-        "finalReadyLabel": "_8j",
-        "flashcardMeeting": "_8k",
-        "flashcardWhen": "_8l",
-        "focusControl": "_8m",
-        "focusRunDestination": "_8n",
-        "focusTagHtml": "_8o",
-        "focusTemporarily": "_8p",
-        "gateNoun": "_8q",
-        "hasOwnedLivePane": "_8r",
-        "hideTabHoverIndicator": "_8s",
-        "highlightSearchMatch": "_8t",
-        "highlightSeverity": "_8u",
-        "holdInert": "_8v",
-        "inAppHash": "_8w",
-        "inAppLinkLabel": "_8x",
-        "isBuildRun": "_8y",
-        "isConflictResolutionPending": "_8z",
-        "isDone": "_90",
-        "isFinalReady": "_91",
-        "isFlashcardRun": "_92",
-        "isForking": "_93",
-        "isHeadlessRun": "_94",
-        "isLocalOrcUrl": "_95",
-        "isLocalReviewClosed": "_96",
-        "isLocalReviewRun": "_97",
-        "isLoopbackHostname": "_98",
-        "isMergeQueued": "_99",
-        "isMerged": "_9a",
-        "isMergedToParent": "_9b",
-        "isOpenConversation": "_9c",
-        "isOrcApp": "_9d",
-        "isPlanBuiltInRun": "_9e",
-        "isPlanningClosed": "_9f",
-        "isPlanningComplete": "_9g",
-        "isPlanningRun": "_9h",
-        "isPresentReady": "_9i",
-        "isQuestionRun": "_9j",
-        "isReadOnlyRun": "_9k",
-        "isRunning": "_9l",
-        "isShipReady": "_9m",
-        "isSidebarDone": "_9n",
-        "keepRecent": "_9o",
-        "labelMenuTrigger": "_9p",
-        "lastActiveRunId": "_9q",
-        "lastSearchSignature": "_9r",
-        "leavesOrcShell": "_9s",
-        "linkHtml": "_9t",
-        "linkedMarkdownTab": "_9u",
-        "linkedText": "_9v",
-        "linkedWorktreePreviewUrl": "_9w",
-        "markFirstPaintReady": "_9x",
-        "markMockupLinks": "_9y",
-        "mediaSignature": "_9z",
-        "meetingBadgeLabel": "_a0",
-        "mergeWrappingUp": "_a1",
-        "mergeWrappingUpUntil": "_a2",
-        "moveTabHoverIndicator": "_a3",
-        "moveTabIndicator": "_a4",
-        "nativeInput": "_a5",
-        "needsAttention": "_a6",
-        "onThemeModeChange": "_a7",
-        "openSignIn": "_a8",
-        "parseFlashcardPrompt": "_a9",
-        "pendingArtifactFocus": "_aa",
-        "powerMode": "_ab",
-        "powerModeOf": "_ac",
-        "prBodySlug": "_ad",
-        "prPushPending": "_ae",
-        "prRepliesPending": "_af",
-        "presentRun": "_ag",
-        "previewThemeMode": "_ah",
-        "pullRequestKey": "_ai",
-        "queueBuildsOnly": "_aj",
-        "queueBuildsOnlyOf": "_ak",
-        "queueMode": "_al",
-        "relativeStamp": "_am",
-        "remoteLocalHref": "_an",
-        "renderedArtifactKey": "_ao",
-        "requestedArtifactKey": "_ap",
-        "resolveRelativeUrls": "_aq",
-        "restoreFocus": "_ar",
-        "restoreTabIndicator": "_as",
-        "revealRailKey": "_at",
-        "reviewParent": "_au",
-        "reviewsForRun": "_av",
-        "runById": "_aw",
-        "runCreated": "_ax",
-        "runDate": "_ay",
-        "runLinkBadges": "_az",
-        "runStarted": "_b0",
-        "runState": "_b1",
-        "runStateTagHtml": "_b2",
-        "runTimesHtml": "_b3",
-        "runningLabel": "_b4",
-        "runs": "_b5",
-        "runsDirUrl": "_b6",
-        "runsLoaded": "_b7",
-        "selectArtifact": "_b8",
-        "serversTaskTagHtml": "_b9",
-        "sessionActivity": "_ba",
-        "sessionBackend": "_bb",
-        "sessionStatus": "_bc",
-        "sessionStatusHtml": "_bd",
-        "sessionStatusLabel": "_be",
-        "setCurrentArtifactLoad": "_bf",
-        "setFocusRunDestination": "_bg",
-        "setLastActiveRunId": "_bh",
-        "setLastSearchSignature": "_bi",
-        "setPendingArtifactFocus": "_bj",
-        "setPowerMode": "_bk",
-        "setQueueBuildsOnly": "_bl",
-        "setRenderedArtifactKey": "_bm",
-        "setRequestedArtifactKey": "_bn",
-        "setRuns": "_bo",
-        "setSidebarGroupByState": "_bp",
-        "setSidebarOpen": "_bq",
-        "setSidebarProjectOrder": "_br",
-        "setThemeMode": "_bs",
-        "showInCalendar": "_bt",
-        "showToast": "_bu",
-        "showsMergedTerminalLabel": "_bv",
-        "showsWaitingOnYou": "_bw",
-        "sidebarGroupBy": "_bx",
-        "sidebarProjectOrder": "_by",
-        "soundKindForStates": "_bz",
-        "soundKindForTransition": "_c0",
-        "soundStateOf": "_c1",
-        "startWorkLabel": "_c2",
-        "stateText": "_c3",
-        "stateWantHtml": "_c4",
-        "stateWantText": "_c5",
-        "statusActivity": "_c6",
-        "statusColor": "_c7",
-        "statusSetLocked": "_c8",
-        "strandedQuestionKeys": "_c9",
-        "styleTldrs": "_ca",
-        "submitChord": "_cb",
-        "syncArtifactTheme": "_cc",
-        "syncOpenArtifactThemes": "_cd",
-        "tabsFor": "_ce",
-        "takesReviewRound": "_cf",
-        "themeMode": "_cg",
-        "toast": "_ch",
-        "versionLabel": "_ci",
-        "versionedFileUrl": "_cj",
-        "waitsOnRun": "_ck",
-        "watchSignIn": "_cl"
+        "$": "_7f",
+        "ADR_RE": "_7g",
+        "CHAT_KEY": "_7h",
+        "CLARIFICATION_PAGE": "_7i",
+        "CONTROL_KEY": "_7j",
+        "DECISION_FILES": "_7k",
+        "EDIT_ICON": "_7l",
+        "EXTERNAL_ICON": "_7m",
+        "FLASHCARD_ASK": "_7n",
+        "GEAR_ICON": "_7o",
+        "IMG": "_7p",
+        "LABELS": "_7q",
+        "LINK_TYPE_INVERSE_LABELS": "_7r",
+        "LINK_TYPE_LABELS": "_7s",
+        "MAX_QUEUE_RUNS_AT_ONCE": "_7t",
+        "MERGE_WRAP_UP_MS": "_7u",
+        "ORDER": "_7v",
+        "PLANNING_PAGE": "_7w",
+        "POWER_MODES": "_7x",
+        "PR_BODY_RE": "_7y",
+        "RUN_MODE_LABEL": "_7z",
+        "RUN_STATE_LABELS": "_80",
+        "SIGN_IN_WAIT_MS": "_81",
+        "SOURCE_LABELS": "_82",
+        "STATE_COLORS": "_83",
+        "TAB_LABELS": "_84",
+        "TOAST_MS": "_85",
+        "VID": "_86",
+        "absoluteStamp": "_87",
+        "adrLabel": "_88",
+        "afterFirstPaint": "_89",
+        "announce": "_8a",
+        "applyStatusPatch": "_8b",
+        "artifactPageUnloading": "_8c",
+        "artifactRoute": "_8d",
+        "artifactUrl": "_8e",
+        "attentionActive": "_8f",
+        "busyLabel": "_8g",
+        "calendarAvailable": "_8h",
+        "canonicalPhase": "_8i",
+        "captureFocus": "_8j",
+        "carrySoundState": "_8k",
+        "collapsedGroups": "_8l",
+        "conflictResolutionWaitingText": "_8m",
+        "currentArtifactLoad": "_8n",
+        "dateStamp": "_8o",
+        "deliveryTagHtml": "_8p",
+        "doneSettled": "_8q",
+        "dotHtml": "_8r",
+        "downloadFile": "_8s",
+        "esc": "_8t",
+        "externalAppHref": "_8u",
+        "externalizeLinks": "_8v",
+        "fileUrl": "_8w",
+        "fileVersion": "_8x",
+        "finalReadyLabel": "_8y",
+        "flashcardMeeting": "_8z",
+        "flashcardWhen": "_90",
+        "focusControl": "_91",
+        "focusRunDestination": "_92",
+        "focusTagHtml": "_93",
+        "focusTemporarily": "_94",
+        "gateNoun": "_95",
+        "hasOwnedLivePane": "_96",
+        "hideTabHoverIndicator": "_97",
+        "highlightSearchMatch": "_98",
+        "highlightSeverity": "_99",
+        "holdInert": "_9a",
+        "inAppHash": "_9b",
+        "inAppLinkLabel": "_9c",
+        "isBuildRun": "_9d",
+        "isConflictResolutionPending": "_9e",
+        "isDone": "_9f",
+        "isFinalReady": "_9g",
+        "isFlashcardRun": "_9h",
+        "isForking": "_9i",
+        "isHeadlessRun": "_9j",
+        "isLocalOrcUrl": "_9k",
+        "isLocalReviewClosed": "_9l",
+        "isLocalReviewRun": "_9m",
+        "isLoopbackHostname": "_9n",
+        "isMergeQueued": "_9o",
+        "isMerged": "_9p",
+        "isMergedToParent": "_9q",
+        "isOpenConversation": "_9r",
+        "isOrcApp": "_9s",
+        "isOtherComputerWindow": "_9t",
+        "isPlanBuiltInRun": "_9u",
+        "isPlanningClosed": "_9v",
+        "isPlanningComplete": "_9w",
+        "isPlanningRun": "_9x",
+        "isPresentReady": "_9y",
+        "isQuestionRun": "_9z",
+        "isReadOnlyRun": "_a0",
+        "isRunning": "_a1",
+        "isShipReady": "_a2",
+        "isSidebarDone": "_a3",
+        "keepRecent": "_a4",
+        "labelMenuTrigger": "_a5",
+        "lastActiveRunId": "_a6",
+        "lastSearchSignature": "_a7",
+        "leavesOrcShell": "_a8",
+        "linkHtml": "_a9",
+        "linkedMarkdownTab": "_aa",
+        "linkedText": "_ab",
+        "linkedWorktreePreviewUrl": "_ac",
+        "markFirstPaintReady": "_ad",
+        "markMockupLinks": "_ae",
+        "mediaSignature": "_af",
+        "meetingBadgeLabel": "_ag",
+        "mergeWrappingUp": "_ah",
+        "mergeWrappingUpUntil": "_ai",
+        "moveTabHoverIndicator": "_aj",
+        "moveTabIndicator": "_ak",
+        "nativeInput": "_al",
+        "needsAttention": "_am",
+        "onThemeModeChange": "_an",
+        "openSignIn": "_ao",
+        "parseFlashcardPrompt": "_ap",
+        "pendingArtifactFocus": "_aq",
+        "powerMode": "_ar",
+        "powerModeOf": "_as",
+        "prBodySlug": "_at",
+        "prPushPending": "_au",
+        "prRepliesPending": "_av",
+        "presentRun": "_aw",
+        "previewThemeMode": "_ax",
+        "pullRequestKey": "_ay",
+        "queueBuildsOnly": "_az",
+        "queueBuildsOnlyOf": "_b0",
+        "queueMode": "_b1",
+        "queueRunsAtOnce": "_b2",
+        "queueRunsAtOnceOf": "_b3",
+        "relativeStamp": "_b4",
+        "remoteLocalHref": "_b5",
+        "renderedArtifactKey": "_b6",
+        "requestedArtifactKey": "_b7",
+        "resolveRelativeUrls": "_b8",
+        "restoreFocus": "_b9",
+        "restoreTabIndicator": "_ba",
+        "revealRailKey": "_bb",
+        "reviewParent": "_bc",
+        "reviewsForRun": "_bd",
+        "runById": "_be",
+        "runCreated": "_bf",
+        "runDate": "_bg",
+        "runLinkBadges": "_bh",
+        "runStarted": "_bi",
+        "runState": "_bj",
+        "runStateTagHtml": "_bk",
+        "runTimesHtml": "_bl",
+        "runningLabel": "_bm",
+        "runs": "_bn",
+        "runsDirUrl": "_bo",
+        "runsLoaded": "_bp",
+        "selectArtifact": "_bq",
+        "serversTaskTagHtml": "_br",
+        "sessionActivity": "_bs",
+        "sessionBackend": "_bt",
+        "sessionStatus": "_bu",
+        "sessionStatusHtml": "_bv",
+        "sessionStatusLabel": "_bw",
+        "setCurrentArtifactLoad": "_bx",
+        "setFocusRunDestination": "_by",
+        "setLastActiveRunId": "_bz",
+        "setLastSearchSignature": "_c0",
+        "setPendingArtifactFocus": "_c1",
+        "setPowerMode": "_c2",
+        "setQueueBuildsOnly": "_c3",
+        "setQueueRunsAtOnce": "_c4",
+        "setRenderedArtifactKey": "_c5",
+        "setRequestedArtifactKey": "_c6",
+        "setRuns": "_c7",
+        "setSidebarGroupByState": "_c8",
+        "setSidebarOpen": "_c9",
+        "setSidebarProjectOrder": "_ca",
+        "setThemeMode": "_cb",
+        "showInCalendar": "_cc",
+        "showToast": "_cd",
+        "showsMergedTerminalLabel": "_ce",
+        "showsWaitingOnYou": "_cf",
+        "sidebarGroupBy": "_cg",
+        "sidebarProjectOrder": "_ch",
+        "soundKindForStates": "_ci",
+        "soundKindForTransition": "_cj",
+        "soundStateOf": "_ck",
+        "stalledRun": "_cl",
+        "startWorkLabel": "_cm",
+        "stateText": "_cn",
+        "stateWantHtml": "_co",
+        "stateWantText": "_cp",
+        "statusActivity": "_cq",
+        "statusColor": "_cr",
+        "statusSetLocked": "_cs",
+        "strandedQuestionKeys": "_ct",
+        "styleTldrs": "_cu",
+        "submitChord": "_cv",
+        "syncArtifactTheme": "_cw",
+        "syncOpenArtifactThemes": "_cx",
+        "tabsFor": "_cy",
+        "takesReviewRound": "_cz",
+        "themeMode": "_d0",
+        "toast": "_d1",
+        "versionLabel": "_d2",
+        "versionedFileUrl": "_d3",
+        "waitsOnRun": "_d4",
+        "watchSignIn": "_d5"
       }
     },
     "/js/currency.js": {
       "from": "/dist/main.js",
       "exports": {
-        "COST_CURRENCIES": "_cm",
-        "applyCostCurrencyConfig": "_cn",
-        "chosenCurrency": "_co",
-        "costCurrency": "_cp",
-        "defaultCostCurrency": "_cq",
-        "exchangeRate": "_cr",
-        "formatCost": "_cs",
-        "formatCostNow": "_ct",
-        "formatWholeCost": "_cu",
-        "formatWholeCostNow": "_cv",
-        "localeRegion": "_cw",
-        "regionCostCurrency": "_cx",
-        "resetCostCurrency": "_cy",
-        "setCostCurrency": "_cz",
-        "setExchangeRate": "_d0",
-        "validCostCurrency": "_d1"
+        "COST_CURRENCIES": "_d6",
+        "applyCostCurrencyConfig": "_d7",
+        "chosenCurrency": "_d8",
+        "costCurrency": "_d9",
+        "defaultCostCurrency": "_da",
+        "exchangeRate": "_db",
+        "formatCost": "_dc",
+        "formatCostNow": "_dd",
+        "formatWholeCost": "_de",
+        "formatWholeCostNow": "_df",
+        "localeRegion": "_dg",
+        "regionCostCurrency": "_dh",
+        "resetCostCurrency": "_di",
+        "setCostCurrency": "_dj",
+        "setExchangeRate": "_dk",
+        "validCostCurrency": "_dl"
       }
     },
     "/js/deploy-card.js": {
       "from": "/dist/main.js",
       "exports": {
-        "buildProgressHtml": "_d2",
-        "deployFixRequest": "_d3",
-        "deployRowHtml": "_d4",
-        "deployWhenHtml": "_d5",
-        "openDeployLog": "_d6"
+        "buildProgressHtml": "_dm",
+        "deployFixRequest": "_dn",
+        "deployRowHtml": "_do",
+        "deployWhenHtml": "_dp",
+        "openDeployLog": "_dq"
       }
     },
     "/js/design-state.js": {
       "from": "/dist/main.js",
       "exports": {
-        "DESIGN_DEFAULT_VARIATION": "_d7",
-        "DESIGN_LETTERS": "_d8",
-        "DESIGN_MAX_VARIANTS": "_d9",
-        "DESIGN_MIN_VARIANTS": "_da",
-        "DESIGN_VARIATIONS": "_db",
-        "designPanelHtml": "_dc",
-        "designSummaryLine": "_dd",
-        "designVariationInfo": "_de",
-        "designVariationLabel": "_df",
-        "validDesignVariation": "_dg"
+        "DESIGN_DEFAULT_VARIATION": "_dr",
+        "DESIGN_LETTERS": "_ds",
+        "DESIGN_MAX_VARIANTS": "_dt",
+        "DESIGN_MIN_VARIANTS": "_du",
+        "DESIGN_VARIATIONS": "_dv",
+        "designPanelHtml": "_dw",
+        "designSummaryLine": "_dx",
+        "designVariationInfo": "_dy",
+        "designVariationLabel": "_dz",
+        "validDesignVariation": "_e0"
+      }
+    },
+    "/js/details-tag.js": {
+      "from": "/dist/main.js",
+      "exports": {
+        "detailsTag": "_e1"
       }
     },
     "/js/dialogs.js": {
       "from": "/dist/main.js",
       "exports": {
-        "GITHUB_MARK_SVG": "_dh",
-        "changeRunPause": "_di",
-        "clearMergeQueue": "_dj",
-        "deleteRun": "_dk",
-        "onEvalsAction": "_dl",
-        "openAddProject": "_dm",
-        "openCancel": "_dn",
-        "openLinkPr": "_do",
-        "openQueueDialog": "_dp",
-        "patchRun": "_dq",
-        "patchRunOrError": "_dr",
-        "postLinkAction": "_ds",
-        "postOpenTerminal": "_dt",
-        "postProjectScript": "_du",
-        "resumeId": "_dv"
+        "GITHUB_MARK_SVG": "_e2",
+        "changeRunPause": "_e3",
+        "clearMergeQueue": "_e4",
+        "deleteRun": "_e5",
+        "onEvalsAction": "_e6",
+        "openAddProject": "_e7",
+        "openCancel": "_e8",
+        "openLinkPr": "_e9",
+        "openQueueDialog": "_ea",
+        "patchRun": "_eb",
+        "patchRunOrError": "_ec",
+        "postLinkAction": "_ed",
+        "postOpenTerminal": "_ee",
+        "postProjectScript": "_ef",
+        "resumeId": "_eg"
       }
     },
     "/js/diff-panel-state.js": {
       "from": "/dist/main.js",
       "exports": {
-        "DIFF_ICON": "_dw",
-        "SIDE_PANEL_RESULT_SEEN_KEY": "_dx",
-        "SIDE_PANEL_WIDTH_KEY": "_dy",
-        "answerTabShown": "_dz",
-        "diffHiddenFindCounts": "_e0",
-        "diffPanelBootHandled": "_e1",
-        "diffPanelClampWidth": "_e2",
-        "diffPanelMaxWidth": "_e3",
-        "isDiffPanelOpen": "_e4",
-        "isLiveRun": "_e5",
-        "prBodyReveal": "_e6",
-        "prBodySeen": "_e7",
-        "prBodySignature": "_e8",
-        "registerDiffPanel": "_e9",
-        "resultReady": "_ea",
-        "revealDiffPanel": "_eb",
-        "sidePanelAvailable": "_ec",
-        "sidePanelSidebarWidth": "_ed",
-        "storedSidePanelWidth": "_ee",
-        "syncDiffPanel": "_ef",
-        "toggleDiffPanel": "_eg"
+        "DIFF_ICON": "_eh",
+        "SIDE_PANEL_RESULT_SEEN_KEY": "_ei",
+        "SIDE_PANEL_WIDTH_KEY": "_ej",
+        "answerTabShown": "_ek",
+        "diffHiddenFindCounts": "_el",
+        "diffPanelBootHandled": "_em",
+        "diffPanelClampWidth": "_en",
+        "diffPanelMaxWidth": "_eo",
+        "isDiffPanelOpen": "_ep",
+        "isLiveRun": "_eq",
+        "prBodyReveal": "_er",
+        "prBodySeen": "_es",
+        "prBodySignature": "_et",
+        "registerDiffPanel": "_eu",
+        "resultReady": "_ev",
+        "revealDiffPanel": "_ew",
+        "sidePanelAvailable": "_ex",
+        "sidePanelSidebarWidth": "_ey",
+        "storedSidePanelWidth": "_ez",
+        "syncDiffPanel": "_f0",
+        "toggleDiffPanel": "_f1"
       }
     },
     "/js/dom-text.js": {
       "from": "/dist/main.js",
       "exports": {
-        "announce": "_eh",
-        "esc": "_ei"
+        "announce": "_f2",
+        "esc": "_f3"
+      }
+    },
+    "/js/download-notice.js": {
+      "from": "/dist/main.js",
+      "exports": {
+        "downloadByline": "_f4",
+        "formatBytes": "_f5",
+        "onDownload": "_f6",
+        "revealDownload": "_f7",
+        "showDownloadToast": "_f8",
+        "validDownload": "_f9"
       }
     },
     "/js/evals-family.js": {
       "from": "/dist/main.js",
       "exports": {
-        "evalsParentOf": "_ej"
+        "evalsParentOf": "_fa"
       }
     },
     "/js/evals-lineups.js": {
       "from": "/dist/main.js",
       "exports": {
-        "EVALS_LAST_LINEUP_KEY": "_ek",
-        "EVALS_LINEUPS_KEY": "_el",
-        "deleteEvalsLineup": "_em",
-        "evalsLineupCount": "_en",
-        "evalsLineupFromCandidates": "_eo",
-        "evalsLineupSkipNotice": "_ep",
-        "evalsLineupSummary": "_eq",
-        "planEvalsLineup": "_er",
-        "readEvalsLineups": "_es",
-        "rememberLastEvalsLineup": "_et",
-        "renameEvalsLineup": "_eu",
-        "saveEvalsLineup": "_ev"
+        "EVALS_LAST_LINEUP_KEY": "_fb",
+        "EVALS_LINEUPS_KEY": "_fc",
+        "deleteEvalsLineup": "_fd",
+        "evalsLineupCount": "_fe",
+        "evalsLineupFromCandidates": "_ff",
+        "evalsLineupSkipNotice": "_fg",
+        "evalsLineupSummary": "_fh",
+        "planEvalsLineup": "_fi",
+        "readEvalsLineups": "_fj",
+        "rememberLastEvalsLineup": "_fk",
+        "renameEvalsLineup": "_fl",
+        "saveEvalsLineup": "_fm"
       }
     },
     "/js/evals-state.js": {
       "from": "/dist/main.js",
       "exports": {
-        "EVALS_CROSS_ICON": "_ew",
-        "EVALS_REPORT": "_ex",
-        "EVALS_TICK_ICON": "_ey",
-        "evalsPanelHtml": "_ez",
-        "evalsPickOffer": "_f0",
-        "evalsPickOfferHtml": "_f1",
-        "evalsPickWinnerHtml": "_f2"
+        "EVALS_CROSS_ICON": "_fn",
+        "EVALS_REPORT": "_fo",
+        "EVALS_TICK_ICON": "_fp",
+        "evalsPanelHtml": "_fq",
+        "evalsPickOffer": "_fr",
+        "evalsPickOfferHtml": "_fs",
+        "evalsPickWinnerHtml": "_ft"
       }
     },
     "/js/fast-toggle.js": {
@@ -809,533 +857,551 @@
     "/js/files-panel.js": {
       "from": "/dist/main.js",
       "exports": {
-        "fileActionPresets": "_f3",
-        "fileActions": "_f4",
-        "fileActionsSettingsHtml": "_f5",
-        "fileReferenceLines": "_f6",
-        "fileReferencePath": "_f7",
-        "filesPanelAvailable": "_f8",
-        "hideFilesPanel": "_f9",
-        "openRunFile": "_fa",
-        "requestFileActions": "_fb",
-        "runFileAction": "_fc",
-        "showFilesPanel": "_fd",
-        "startFilesBrowser": "_fe"
+        "fileActionPresets": "_fu",
+        "fileActions": "_fv",
+        "fileActionsSettingsHtml": "_fw",
+        "fileReferenceLines": "_fx",
+        "fileReferencePath": "_fy",
+        "filesPanelAvailable": "_fz",
+        "hideFilesPanel": "_g0",
+        "openRunFile": "_g1",
+        "requestFileActions": "_g2",
+        "runFileAction": "_g3",
+        "showFilesPanel": "_g4",
+        "startFilesBrowser": "_g5"
       }
     },
     "/js/filters.js": {
       "from": "/dist/main.js",
       "exports": {
-        "EVALS_ICON": "_ff",
-        "VIEW_DELETE_ICON": "_fg",
-        "activateSidebarRun": "_fh",
-        "clearPriorityRoot": "_fi",
-        "clearRunWarning": "_fj",
-        "closedGroupHeadFor": "_fk",
-        "compactAge": "_fl",
-        "evalsCandidateLabel": "_fm",
-        "evalsTagHtml": "_fn",
-        "filterViews": "_fo",
-        "fitRunTags": "_fp",
-        "fitRunTagsBatch": "_fq",
-        "focusControl": "_fr",
-        "followOpenRun": "_fs",
-        "groupedPlanBuild": "_ft",
-        "harnessMarkHtml": "_fu",
-        "harnessMarkLabel": "_fv",
-        "isSettledByHand": "_fw",
-        "keepProjectIcons": "_fx",
-        "matchesConds": "_fy",
-        "movePriorityRoot": "_fz",
-        "openAdjacentRun": "_g0",
-        "priorityPosition": "_g1",
-        "projectIconHtml": "_g2",
-        "projectMonogram": "_g3",
-        "projectMonogramColor": "_g4",
-        "projectMonogramHtml": "_g5",
-        "projectOrderKeys": "_g6",
-        "queryRank": "_g7",
-        "releaseOpenRunRow": "_g8",
-        "rememberSettle": "_g9",
-        "renderList": "_ga",
-        "revealSidebarRow": "_gb",
-        "runActivity": "_gc",
-        "runHarness": "_gd",
-        "runProject": "_ge",
-        "runProjectPath": "_gf",
-        "selectFilterView": "_gg",
-        "selectProjectFilter": "_gh",
-        "setRunWarning": "_gi",
-        "settleWithScene": "_gj",
-        "settledRuns": "_gk",
-        "sidebarRunTitle": "_gl",
-        "stepsWarningShown": "_gm",
-        "syncPriorityRuns": "_gn",
-        "syncSettledRuns": "_go",
-        "toggleSettle": "_gp"
+        "EVALS_ICON": "_g6",
+        "VIEW_DELETE_ICON": "_g7",
+        "activateSidebarRun": "_g8",
+        "clearPriorityRoot": "_g9",
+        "clearRunWarning": "_ga",
+        "closedGroupHeadFor": "_gb",
+        "compactAge": "_gc",
+        "evalsCandidateLabel": "_gd",
+        "evalsTagHtml": "_ge",
+        "filterViews": "_gf",
+        "fitRunTags": "_gg",
+        "fitRunTagsBatch": "_gh",
+        "focusControl": "_gi",
+        "followOpenRun": "_gj",
+        "groupedPlanBuild": "_gk",
+        "harnessMarkHtml": "_gl",
+        "harnessMarkLabel": "_gm",
+        "isSettledByHand": "_gn",
+        "keepProjectIcons": "_go",
+        "matchesConds": "_gp",
+        "movePriorityRoot": "_gq",
+        "openAdjacentRun": "_gr",
+        "priorityPosition": "_gs",
+        "projectIconHtml": "_gt",
+        "projectMonogram": "_gu",
+        "projectMonogramColor": "_gv",
+        "projectMonogramHtml": "_gw",
+        "projectOrderKeys": "_gx",
+        "queryRank": "_gy",
+        "releaseOpenRunRow": "_gz",
+        "rememberSettle": "_h0",
+        "renderList": "_h1",
+        "revealSidebarRow": "_h2",
+        "runActivity": "_h3",
+        "runHarness": "_h4",
+        "runProject": "_h5",
+        "runProjectPath": "_h6",
+        "selectFilterView": "_h7",
+        "selectProjectFilter": "_h8",
+        "setRunWarning": "_h9",
+        "settleWithScene": "_ha",
+        "settledRuns": "_hb",
+        "sidebarRunTitle": "_hc",
+        "stepsWarningShown": "_hd",
+        "syncPriorityRuns": "_he",
+        "syncSettledRuns": "_hf",
+        "toggleSettle": "_hg"
       }
     },
     "/js/finder.js": {
       "from": "/dist/main.js",
       "exports": {
-        "checkoutPathOnDisk": "_gq",
-        "downloadPrivatePlugin": "_gr",
-        "fileManagerName": "_gs",
-        "formatBytes": "_gt",
-        "revealImageInFileManager": "_gu",
-        "revealInFileManagerLabel": "_gv",
-        "revealInFinder": "_gw"
+        "checkoutPathOnDisk": "_hh",
+        "downloadPrivatePlugin": "_hi",
+        "fileManagerName": "_hj",
+        "formatBytes": "_hk",
+        "revealImageInFileManager": "_hl",
+        "revealInFileManagerLabel": "_hm",
+        "revealInFinder": "_hn"
       }
     },
     "/js/focus-mode.js": {
       "from": "/dist/main.js",
       "exports": {
-        "focusModeOn": "_gx",
-        "setFocusMode": "_gy"
+        "focusModeOn": "_ho",
+        "setFocusMode": "_hp"
       }
     },
     "/js/fun-modes.js": {
       "from": "/dist/main.js",
       "exports": {
-        "DEFAULT_CUSTOM_ACCENT": "_gz",
-        "availableThemes": "_h0",
-        "basicsAccents": "_h1",
-        "chooseFunMode": "_h2",
-        "customAccentHex": "_h3",
-        "defaultTheme": "_h4",
-        "defineFunMode": "_h5",
-        "followBasicsAccent": "_h6",
-        "followFunMode": "_h7",
-        "fontInstalled": "_h8",
-        "funModeRegistered": "_h9",
-        "funModeSaved": "_ha",
-        "funModeTyping": "_hb",
-        "heldFunMode": "_hc",
-        "holdFunMode": "_hd",
-        "isCustomAccent": "_he",
-        "leaveOtherFunModes": "_hf",
-        "onFunModeSaved": "_hg",
-        "paintBasicsAccent": "_hh",
-        "paintedFunMode": "_hi",
-        "pendingFunMode": "_hj",
-        "pickableFunModes": "_hk",
-        "previewBasicsAccent": "_hl",
-        "previewFunMode": "_hm",
-        "registerFunMode": "_hn",
-        "savedBasicsAccent": "_ho",
-        "savedCustomAccent": "_hp",
-        "savedFunMode": "_hq",
-        "setBasicsAccent": "_hr",
-        "setThemeLoader": "_hs",
-        "syncFontNudge": "_ht",
-        "whileFunPress": "_hu",
-        "wireFunModeHost": "_hv"
+        "DEFAULT_CUSTOM_ACCENT": "_hq",
+        "availableThemes": "_hr",
+        "basicsAccents": "_hs",
+        "chooseFunMode": "_ht",
+        "customAccentHex": "_hu",
+        "defaultTheme": "_hv",
+        "defineFunMode": "_hw",
+        "followBasicsAccent": "_hx",
+        "followFunMode": "_hy",
+        "fontInstalled": "_hz",
+        "funModeRegistered": "_i0",
+        "funModeSaved": "_i1",
+        "funModeTyping": "_i2",
+        "heldFunMode": "_i3",
+        "holdFunMode": "_i4",
+        "isCustomAccent": "_i5",
+        "leaveOtherFunModes": "_i6",
+        "onFunModeSaved": "_i7",
+        "paintBasicsAccent": "_i8",
+        "paintedFunMode": "_i9",
+        "pendingFunMode": "_ia",
+        "pickableFunModes": "_ib",
+        "previewBasicsAccent": "_ic",
+        "previewFunMode": "_id",
+        "registerFunMode": "_ie",
+        "savedBasicsAccent": "_if",
+        "savedCustomAccent": "_ig",
+        "savedFunMode": "_ih",
+        "setBasicsAccent": "_ii",
+        "setThemeLoader": "_ij",
+        "syncFontNudge": "_ik",
+        "whileFunPress": "_il",
+        "wireFunModeHost": "_im"
       }
     },
     "/js/github-cli.js": {
       "from": "/dist/main.js",
       "exports": {
-        "GITHUB_CLI_GUIDE": "_hw",
-        "githubCliInstallCommand": "_hx",
-        "githubCliSnapshot": "_hy",
-        "githubCliState": "_hz",
-        "loadGithubCli": "_i0",
-        "postGithubCliAction": "_i1"
+        "GITHUB_CLI_GUIDE": "_in",
+        "githubCliInstallCommand": "_io",
+        "githubCliSnapshot": "_ip",
+        "githubCliState": "_iq",
+        "loadGithubCli": "_ir",
+        "postGithubCliAction": "_is"
       }
     },
     "/js/harnesses.js": {
       "from": "/dist/main.js",
       "exports": {
-        "builtinHarnesses": "_i2",
-        "claudeFastUnavailable": "_i3",
-        "claudeSignedIn": "_i4",
-        "cloudHarness": "_i5",
-        "codexSignedIn": "_i6",
-        "enabledHarnesses": "_i7",
-        "harnessEffortLevels": "_i8",
-        "harnessFixedEffort": "_i9",
-        "harnessFor": "_ia",
-        "harnessProjectScope": "_ib",
-        "harnessRunsIn": "_ic",
-        "harnessTakesEffort": "_id",
-        "harnessTakesFast": "_ie",
-        "knownHarness": "_if",
-        "knownHarnesses": "_ig",
-        "pluginEnabled": "_ih",
-        "serializeHarnessProjectScope": "_ii",
-        "setBuiltinSignedIn": "_ij",
-        "setClaudeSignedIn": "_ik",
-        "setCodexSignedIn": "_il"
+        "builtinHarnesses": "_it",
+        "claudeFastUnavailable": "_iu",
+        "claudeSignedIn": "_iv",
+        "cloudHarness": "_iw",
+        "codexSignedIn": "_ix",
+        "enabledHarnesses": "_iy",
+        "harnessEffortLevels": "_iz",
+        "harnessFixedEffort": "_j0",
+        "harnessFor": "_j1",
+        "harnessProjectScope": "_j2",
+        "harnessRunsIn": "_j3",
+        "harnessTakesEffort": "_j4",
+        "harnessTakesFast": "_j5",
+        "knownHarness": "_j6",
+        "knownHarnesses": "_j7",
+        "pluginEnabled": "_j8",
+        "serializeHarnessProjectScope": "_j9",
+        "setBuiltinSignedIn": "_ja",
+        "setClaudeSignedIn": "_jb",
+        "setCodexSignedIn": "_jc"
       }
     },
     "/js/host-theme.js": {
       "from": "/dist/main.js",
       "exports": {
-        "pullHostTheme": "_im",
-        "startHostTheme": "_in"
+        "pullHostTheme": "_jd",
+        "startHostTheme": "_je"
       }
     },
     "/js/hover-card.js": {
       "from": "/dist/main.js",
       "exports": {
-        "bindHoverCard": "_io",
-        "hideHoverCard": "_ip",
-        "showHoverCard": "_iq"
+        "bindHoverCard": "_jf",
+        "hideHoverCard": "_jg",
+        "showHoverCard": "_jh"
       }
     },
     "/js/image-menu.js": {
       "from": "/dist/main.js",
       "exports": {
-        "canRevealImageOnDisk": "_ir",
-        "closeImageMenu": "_is",
-        "isImageMenuOpen": "_it",
-        "startImageMenu": "_iu",
-        "suggestedImageFilename": "_iv",
-        "wasImageMenuDismissedOverLightbox": "_iw"
+        "canRevealImageOnDisk": "_ji",
+        "closeImageMenu": "_jj",
+        "isImageMenuOpen": "_jk",
+        "startImageMenu": "_jl",
+        "suggestedImageFilename": "_jm",
+        "wasImageMenuDismissedOverLightbox": "_jn"
       }
     },
     "/js/laptop-switch.js": {
       "from": "/dist/main.js",
       "exports": {
-        "arriveFromLaptop": "_ix",
-        "laptopArrivalSettled": "_iy",
-        "laptopDive": "_iz",
-        "laptopLookColour": "_j0",
-        "laptopSwitchUrl": "_j1",
-        "leaveForLaptop": "_j2",
-        "resetLaptopSwitch": "_j3"
+        "arriveFromLaptop": "_jo",
+        "laptopArrivalSettled": "_jp",
+        "laptopDive": "_jq",
+        "laptopLookColour": "_jr",
+        "laptopSwitchUrl": "_js",
+        "leaveForLaptop": "_jt",
+        "resetLaptopSwitch": "_ju"
       }
     },
     "/js/launch-attempts.js": {
       "from": "/dist/main.js",
       "exports": {
-        "createLaunchAttempts": "_j4",
-        "launchAttempts": "_j5"
+        "createLaunchAttempts": "_jv",
+        "launchAttempts": "_jw"
       }
     },
     "/js/launch-bar-fit.js": {
       "from": "/dist/main.js",
       "exports": {
-        "fitLaunchBar": "_j6"
+        "fitLaunchBar": "_jx"
       }
     },
     "/js/launch-icon-toggle.js": {
       "from": "/dist/main.js",
       "exports": {
-        "defineLaunchIconToggle": "_j7",
-        "launchToggleNameCss": "_j8"
+        "defineLaunchIconToggle": "_jy",
+        "launchToggleNameCss": "_jz"
       }
     },
     "/js/launch-options.js": {
       "from": "/dist/main.js",
       "exports": {
-        "CLAUDE_ACCOUNT_FAST_UNAVAILABLE": "_j9",
-        "NC_DEFAULT_EFFORT": "_ja",
-        "NC_EFFORT_OPTIONS": "_jb",
-        "PERSISTENT_TIME_LIMITS": "_jc",
-        "PROPOSAL_EFFORT_OPTIONS": "_jd",
-        "QA_CHAT_DEFAULT": "_je",
-        "QA_CHAT_EFFORTS": "_jf",
-        "boltIcon": "_jg",
-        "browserLaunchStorage": "_jh",
-        "effortLabel": "_ji",
-        "fastLabel": "_jj",
-        "isFastChoice": "_jk",
-        "knownAgentLabel": "_jl",
-        "launchEffortLevels": "_jm",
-        "launchFastChoice": "_jn",
-        "launchFastControlState": "_jo",
-        "launchPermissionMode": "_jp",
-        "launchTakesEffort": "_jq",
-        "launchTakesFast": "_jr",
-        "launchTakesPermissions": "_js",
-        "launchTakesUltrafast": "_jt",
-        "ncAgentOptions": "_ju",
-        "ncAgents": "_jv",
-        "ncDefaultAgent": "_jw",
-        "ncLaunchBackend": "_jx",
-        "ncLaunchUnavailableReason": "_jy",
-        "ncSavedAgent": "_jz",
-        "ncSavedClaudeAccount": "_k0",
-        "ncSupportsUltra": "_k1",
-        "offersPermissionSwitch": "_k2",
-        "permissionDefaultSkips": "_k3",
-        "permissionPreference": "_k4",
-        "proposalEffortFor": "_k5",
-        "proposalEffortOptions": "_k6",
-        "qaChatChoice": "_k7",
-        "rememberClaudeAccount": "_k8",
-        "rememberLaunchAgent": "_k9",
-        "rememberTimeLimit": "_ka",
-        "runModelLabel": "_kb",
-        "savedTimeLimit": "_kc",
-        "sessionModelBadge": "_kd",
-        "sessionModelBadgeHtml": "_ke",
-        "sessionSpeedHtml": "_kf",
-        "switchDividerLabel": "_kg",
-        "timeLimitApplies": "_kh",
-        "timeLimitDeadline": "_ki",
-        "timeLimitName": "_kj"
+        "CLAUDE_ACCOUNT_FAST_UNAVAILABLE": "_k0",
+        "NC_DEFAULT_EFFORT": "_k1",
+        "NC_EFFORT_OPTIONS": "_k2",
+        "PERSISTENT_TIME_LIMITS": "_k3",
+        "PROPOSAL_EFFORT_OPTIONS": "_k4",
+        "QA_CHAT_DEFAULT": "_k5",
+        "QA_CHAT_EFFORTS": "_k6",
+        "agentAccountNamesMap": "_k7",
+        "agentAccountsMap": "_k8",
+        "boltIcon": "_k9",
+        "browserLaunchStorage": "_ka",
+        "effortLabel": "_kb",
+        "fastLabel": "_kc",
+        "isFastChoice": "_kd",
+        "knownAgentLabel": "_ke",
+        "launchEffortLevels": "_kf",
+        "launchFastChoice": "_kg",
+        "launchFastControlState": "_kh",
+        "launchPermissionMode": "_ki",
+        "launchTakesEffort": "_kj",
+        "launchTakesFast": "_kk",
+        "launchTakesPermissions": "_kl",
+        "launchTakesUltrafast": "_km",
+        "ncAgentOptions": "_kn",
+        "ncAgents": "_ko",
+        "ncDefaultAgent": "_kp",
+        "ncLaunchBackend": "_kq",
+        "ncLaunchUnavailableReason": "_kr",
+        "ncSavedAgent": "_ks",
+        "ncSavedAgentAccount": "_kt",
+        "ncSavedClaudeAccount": "_ku",
+        "ncSupportsUltra": "_kv",
+        "normalizeAgentAccounts": "_kw",
+        "offersPermissionSwitch": "_kx",
+        "parseTimeLimit": "_ky",
+        "permissionDefaultSkips": "_kz",
+        "permissionPreference": "_l0",
+        "proposalEffortFor": "_l1",
+        "proposalEffortOptions": "_l2",
+        "qaChatChoice": "_l3",
+        "rememberAgentAccount": "_l4",
+        "rememberClaudeAccount": "_l5",
+        "rememberLaunchAgent": "_l6",
+        "rememberTimeLimit": "_l7",
+        "runModelLabel": "_l8",
+        "savedTimeLimit": "_l9",
+        "sessionModelBadge": "_la",
+        "sessionModelBadgeHtml": "_lb",
+        "sessionSpeedHtml": "_lc",
+        "switchDividerLabel": "_ld",
+        "timeLimitApplies": "_le",
+        "timeLimitDeadline": "_lf",
+        "timeLimitName": "_lg",
+        "validTimeLimit": "_lh"
       }
     },
     "/js/launch-presets.js": {
       "from": "/dist/main.js",
       "exports": {
-        "canCreateLaunchPreset": "_kk",
-        "canReorderLaunchPresets": "_kl",
-        "configureLaunchPreset": "_km",
-        "createLaunchPreset": "_kn",
-        "currentLaunchPreset": "_ko",
-        "launchPreset": "_kp",
-        "launchPresets": "_kq",
-        "launchPresetsMax": "_kr",
-        "notifyLaunchPresets": "_ks",
-        "pickLaunchPreset": "_kt",
-        "provideLaunchPresets": "_ku",
-        "reorderLaunchPresets": "_kv",
-        "subscribeLaunchPresets": "_kw"
+        "canCreateLaunchPreset": "_li",
+        "canReorderLaunchPresets": "_lj",
+        "configureLaunchPreset": "_lk",
+        "createLaunchPreset": "_ll",
+        "currentLaunchPreset": "_lm",
+        "launchPreset": "_ln",
+        "launchPresets": "_lo",
+        "launchPresetsMax": "_lp",
+        "notifyLaunchPresets": "_lq",
+        "pickLaunchPreset": "_lr",
+        "provideLaunchPresets": "_ls",
+        "reorderLaunchPresets": "_lt",
+        "subscribeLaunchPresets": "_lu"
       }
     },
     "/js/launch-selection.js": {
       "from": "/dist/main.js",
       "exports": {
-        "DRAFT_OPTIONS_KEY": "_kx",
-        "EVALS_MAX_CANDIDATES": "_ky",
-        "createLaunchSelection": "_kz",
-        "effortControlState": "_l0",
-        "evalsCandidateLabels": "_l1",
-        "evalsStartBlocker": "_l2",
-        "knownLaunchModel": "_l3",
-        "launchExecution": "_l4",
-        "launchModelFor": "_l5",
-        "launchModelSelection": "_l6",
-        "launchModels": "_l7",
-        "launchSettingsLabel": "_l8",
-        "mountLaunchSelection": "_l9",
-        "projectCloudAvailability": "_la"
+        "DRAFT_OPTIONS_KEY": "_lv",
+        "EVALS_MAX_CANDIDATES": "_lw",
+        "bindTimeLimitMenu": "_lx",
+        "createLaunchSelection": "_ly",
+        "drawTimeLimitMenu": "_lz",
+        "effortControlState": "_m0",
+        "evalsCandidateLabels": "_m1",
+        "evalsStartBlocker": "_m2",
+        "knownLaunchModel": "_m3",
+        "launchExecution": "_m4",
+        "launchModelFor": "_m5",
+        "launchModelSelection": "_m6",
+        "launchModels": "_m7",
+        "launchSettingsLabel": "_m8",
+        "mountLaunchSelection": "_m9",
+        "projectCloudAvailability": "_ma",
+        "timeLimitMenuHtml": "_mb"
       }
     },
     "/js/layout-media.js": {
       "from": "/dist/main.js",
       "exports": {
-        "DESKTOP_MEDIA": "_lb",
-        "PHONE_MEDIA": "_lc",
-        "SHEET_MEDIA": "_ld"
+        "DESKTOP_MEDIA": "_mc",
+        "PHONE_MEDIA": "_md",
+        "SHEET_MEDIA": "_me"
       }
     },
     "/js/lazy-css.js": {
       "from": "/dist/main.js",
       "exports": {
-        "isStyleLoaded": "_le",
-        "loadStyle": "_lf",
-        "loadStyles": "_lg"
+        "isStyleLoaded": "_mf",
+        "loadStyle": "_mg",
+        "loadStyles": "_mh"
       }
     },
     "/js/live-events.js": {
       "from": "/dist/main.js",
       "exports": {
-        "liveEventsConnected": "_lh",
-        "liveEventsWatchRun": "_li",
-        "onLiveEvent": "_lj",
-        "setLiveChatRun": "_lk",
-        "startLiveEvents": "_ll"
+        "liveEventsConnected": "_mi",
+        "liveEventsWatchRun": "_mj",
+        "onLiveEvent": "_mk",
+        "setLiveChatRun": "_ml",
+        "startLiveEvents": "_mm"
       }
     },
     "/js/manual-steps-state.js": {
       "from": "/dist/main.js",
       "exports": {
-        "LATEST_STEPS_MAX": "_lm",
-        "STARTED_HERE_MAX": "_ln",
-        "applyManualStepsCount": "_lo",
-        "effectiveOpenSteps": "_lp",
-        "effectiveSteps": "_lq",
-        "flushManualSteps": "_lr",
-        "heldCounts": "_ls",
-        "holdManualSteps": "_lt",
-        "inFlight": "_lu",
-        "isOpen": "_lv",
-        "isSkipped": "_lw",
-        "latestSteps": "_lx",
-        "manualStepErrors": "_ly",
-        "manualStepSaving": "_lz",
-        "manualStepsCard": "_m0",
-        "noteFollowUpStarted": "_m1",
-        "openSteps": "_m2",
-        "releaseManualStepsHold": "_m3",
-        "startedHere": "_m4",
-        "stepCardOpen": "_m5",
-        "stepPrefField": "_m6",
-        "stepsFoldKey": "_m7"
+        "LATEST_STEPS_MAX": "_mn",
+        "STARTED_HERE_MAX": "_mo",
+        "applyManualStepsCount": "_mp",
+        "effectiveOpenSteps": "_mq",
+        "effectiveSteps": "_mr",
+        "flushManualSteps": "_ms",
+        "heldCounts": "_mt",
+        "holdManualSteps": "_mu",
+        "inFlight": "_mv",
+        "isOpen": "_mw",
+        "isSkipped": "_mx",
+        "latestSteps": "_my",
+        "manualStepErrors": "_mz",
+        "manualStepSaving": "_n0",
+        "manualStepsCard": "_n1",
+        "noteFollowUpStarted": "_n2",
+        "openSteps": "_n3",
+        "releaseManualStepsHold": "_n4",
+        "startedHere": "_n5",
+        "stepCardOpen": "_n6",
+        "stepPrefField": "_n7",
+        "stepsFoldKey": "_n8"
       }
     },
     "/js/markdown-render.js": {
       "from": "/dist/main.js",
       "exports": {
-        "artifactHtml": "_m8",
-        "markdownHtml": "_m9",
-        "protectHtml": "_ma",
-        "q": "_mb",
-        "stripFrontMatter": "_mc"
+        "artifactHtml": "_n9",
+        "markdownHtml": "_na",
+        "protectHtml": "_nb",
+        "q": "_nc",
+        "stripFrontMatter": "_nd"
       }
     },
     "/js/mcp-state.js": {
       "from": "/dist/main.js",
       "exports": {
-        "MCP_KEY": "_md",
-        "mcpTabAvailable": "_me"
+        "MCP_KEY": "_ne",
+        "mcpTabAvailable": "_nf"
       }
     },
     "/js/meeting-mute.js": {
       "from": "/dist/main.js",
       "exports": {
-        "meetingMuteText": "_mf",
-        "startMeetingMute": "_mg"
+        "meetingMuteText": "_ng",
+        "startMeetingMute": "_nh"
       }
     },
     "/js/model-catalog.js": {
       "from": "/dist/main.js",
       "exports": {
-        "modelIsHidden": "_mh",
-        "modelIsPinned": "_mi",
-        "subscribeModelCatalog": "_mj",
-        "syncModelCatalog": "_mk",
-        "toggleModelPin": "_ml",
-        "toggleModelVisibility": "_mm"
+        "modelIsHidden": "_ni",
+        "modelIsPinned": "_nj",
+        "subscribeModelCatalog": "_nk",
+        "syncModelCatalog": "_nl",
+        "toggleModelPin": "_nm",
+        "toggleModelVisibility": "_nn"
       }
     },
     "/js/motion.js": {
       "from": "/dist/main.js",
       "exports": {
-        "ANIMATIONS_OFF_KEY": "_mn",
-        "FACTORY_VISUALS_OFF_KEY": "_mo",
-        "PANE_MOTION": "_mp",
-        "animationsOff": "_mq",
-        "factoryVisualsEnabled": "_mr",
-        "onFactoryVisualsChange": "_ms",
-        "onReducedMotionChange": "_mt",
-        "paneGlide": "_mu",
-        "reducedMotion": "_mv",
-        "setAnimationsOff": "_mw",
-        "setFactoryVisualsEnabled": "_mx",
-        "systemReducedMotion": "_my"
+        "ANIMATIONS_OFF_KEY": "_no",
+        "FACTORY_VISUALS_OFF_KEY": "_np",
+        "GLIDE": "_nq",
+        "PANE_MOTION": "_nr",
+        "animationsOff": "_ns",
+        "factoryVisualsEnabled": "_nt",
+        "glideAll": "_nu",
+        "glideFrom": "_nv",
+        "onFactoryVisualsChange": "_nw",
+        "onReducedMotionChange": "_nx",
+        "paneGlide": "_ny",
+        "placesOf": "_nz",
+        "reducedMotion": "_o0",
+        "setAnimationsOff": "_o1",
+        "setFactoryVisualsEnabled": "_o2",
+        "systemReducedMotion": "_o3"
       }
     },
     "/js/orchestrate-catalogue.js": {
       "from": "/dist/main.js",
       "exports": {
-        "modelRacks": "_mz"
+        "modelRacks": "_o4"
       }
     },
     "/js/orchestrate-routes.js": {
       "from": "/dist/main.js",
       "exports": {
-        "DESIGN": "_n0",
-        "EFFORTS": "_n1",
-        "EFFORT_NAMES": "_n2",
-        "JOBS": "_n3",
-        "LEAD": "_n4",
-        "MAX_ICON": "_n5",
-        "NAME_LENGTH": "_n6",
-        "PICTURE_MODELS": "_n7",
-        "PICTURE_TOOLS": "_n8",
-        "PLANNER": "_n9",
-        "SHARE_TAG": "_na",
-        "TASK_JOBS": "_nb",
-        "cleanRoute": "_nc",
-        "effortWords": "_nd",
-        "hasTaskRoutes": "_ne",
-        "landing": "_nf",
-        "launchPresetList": "_ng",
-        "leadPick": "_nh",
-        "leadRoute": "_ni",
-        "presetAvailability": "_nj",
-        "presetDefaultAgent": "_nk",
-        "presetDesign": "_nl",
-        "presetIcon": "_nm",
-        "presetPlanner": "_nn",
-        "presetWords": "_no",
-        "routeParts": "_np",
-        "routePhrase": "_nq",
-        "routeSpeed": "_nr",
-        "routeTo": "_ns",
-        "routedJobs": "_nt",
-        "sameRoute": "_nu",
-        "savedIcon": "_nv",
-        "shareText": "_nw",
-        "sharedPreset": "_nx",
-        "spanWithin": "_ny",
-        "summary": "_nz",
-        "unusedName": "_o0"
+        "DESIGN": "_o5",
+        "EFFORTS": "_o6",
+        "EFFORT_NAMES": "_o7",
+        "JOBS": "_o8",
+        "LEAD": "_o9",
+        "MAX_ICON": "_oa",
+        "NAME_LENGTH": "_ob",
+        "PICTURE_MODELS": "_oc",
+        "PICTURE_TOOLS": "_od",
+        "PLANNER": "_oe",
+        "SHARE_TAG": "_of",
+        "TASK_JOBS": "_og",
+        "cleanRoute": "_oh",
+        "effortWords": "_oi",
+        "hasTaskRoutes": "_oj",
+        "landing": "_ok",
+        "launchPresetList": "_ol",
+        "leadPick": "_om",
+        "leadRoute": "_on",
+        "presetAvailability": "_oo",
+        "presetDefaultAgent": "_op",
+        "presetDesign": "_oq",
+        "presetIcon": "_or",
+        "presetPlanner": "_os",
+        "presetWords": "_ot",
+        "routeParts": "_ou",
+        "routePhrase": "_ov",
+        "routeSpeed": "_ow",
+        "routeTo": "_ox",
+        "routedJobs": "_oy",
+        "sameRoute": "_oz",
+        "savedIcon": "_p0",
+        "shareText": "_p1",
+        "sharedPreset": "_p2",
+        "spanWithin": "_p3",
+        "summary": "_p4",
+        "unusedName": "_p5"
       }
     },
     "/js/orchestrate.js": {
       "from": "/dist/main.js",
       "exports": {
-        "activateOrchestrate": "_o1",
-        "deactivateOrchestrate": "_o2",
-        "orchestratePanelHtml": "_o3",
-        "startOrchestrate": "_o4"
+        "activateOrchestrate": "_p6",
+        "deactivateOrchestrate": "_p7",
+        "orchestratePanelHtml": "_p8",
+        "startOrchestrate": "_p9"
       }
     },
     "/js/page-scene.js": {
       "from": "/dist/main.js",
       "exports": {
-        "claimScene": "_o5",
-        "playingScene": "_o6",
-        "releaseScene": "_o7",
-        "restoreScroll": "_o8",
-        "sceneLeft": "_o9",
-        "staticBodyChild": "_oa",
-        "staticClone": "_ob",
-        "stillCopies": "_oc"
+        "claimScene": "_pa",
+        "playingScene": "_pb",
+        "releaseScene": "_pc",
+        "restoreScroll": "_pd",
+        "sceneLeft": "_pe",
+        "staticBodyChild": "_pf",
+        "staticClone": "_pg",
+        "stillCopies": "_ph"
       }
     },
     "/js/panel-navigation.js": {
       "from": "/dist/main.js",
       "exports": {
-        "applyMergeQueueChanges": "_od",
-        "applyUiConfig": "_oe",
-        "bindActivityNavigation": "_of",
-        "bindChatNavigation": "_og",
-        "bindPlanNavigation": "_oh",
-        "bindRunNavigation": "_oi",
-        "bindSidePanelNavigation": "_oj",
-        "bindSidePanelSheetClose": "_ok",
-        "chatComposerReady": "_ol",
-        "chatWorkingOn": "_om",
-        "closeSidePanelSheet": "_on",
-        "focusChatComposer": "_oo",
-        "hasRunSnapshot": "_op",
-        "ncSwitchProject": "_oq",
-        "openPlanComposer": "_or",
-        "openRun": "_os",
-        "openThemeComposer": "_ot",
-        "orcCloseOverlays": "_ou",
-        "orcRegisterOverlayCloser": "_ov",
-        "prefetchChat": "_ow",
-        "prefetchPlan": "_ox",
-        "prefillNewConversation": "_oy",
-        "reflectRunChange": "_oz",
-        "refresh": "_p0",
-        "reportSeen": "_p1",
-        "restoreFailedLaunchPrompt": "_p2",
-        "revealDiffPanel": "_p3",
-        "route": "_p4",
-        "showSendingAnswers": "_p5",
-        "syncSettingsPowerMode": "_p6",
-        "updateChatRun": "_p7"
+        "applyMergeQueueChanges": "_pi",
+        "applyUiConfig": "_pj",
+        "bindActivityNavigation": "_pk",
+        "bindChatNavigation": "_pl",
+        "bindPlanNavigation": "_pm",
+        "bindRunNavigation": "_pn",
+        "bindSidePanelNavigation": "_po",
+        "bindSidePanelSheetClose": "_pp",
+        "chatComposerReady": "_pq",
+        "chatWorkingOn": "_pr",
+        "clearFailedRead": "_ps",
+        "closeSidePanelSheet": "_pt",
+        "focusChatComposer": "_pu",
+        "hasRunSnapshot": "_pv",
+        "holdReadRuns": "_pw",
+        "markRunRead": "_px",
+        "ncSwitchProject": "_py",
+        "openPlanComposer": "_pz",
+        "openRun": "_q0",
+        "openThemeComposer": "_q1",
+        "orcCloseOverlays": "_q2",
+        "orcRegisterOverlayCloser": "_q3",
+        "prefetchChat": "_q4",
+        "prefetchPlan": "_q5",
+        "prefillNewConversation": "_q6",
+        "reflectRunChange": "_q7",
+        "refresh": "_q8",
+        "reportSeen": "_q9",
+        "restoreFailedLaunchPrompt": "_qa",
+        "revealDiffPanel": "_qb",
+        "route": "_qc",
+        "showSendingAnswers": "_qd",
+        "stripHeldRead": "_qe",
+        "syncSettingsPowerMode": "_qf",
+        "updateChatRun": "_qg"
       }
     },
     "/js/path-complete.js": {
       "from": "/dist/main.js",
       "exports": {
-        "attachPathComplete": "_p8"
+        "attachPathComplete": "_qh"
       }
     },
     "/js/pending-questions.js": {
       "from": "/dist/main.js",
       "exports": {
-        "renderCodexQuestions": "_p9"
+        "renderCodexQuestions": "_qi"
       }
     },
     "/js/permission-toggle.js": {
@@ -1345,289 +1411,322 @@
     "/js/persona.js": {
       "from": "/dist/main.js",
       "exports": {
-        "PERSONAS": "_pa",
-        "paintFaces": "_pb",
-        "personaFace": "_pc",
-        "personaId": "_pd",
-        "personaImgHtml": "_pe"
+        "PERSONAS": "_qj",
+        "paintFaces": "_qk",
+        "personaFace": "_ql",
+        "personaId": "_qm",
+        "personaImgHtml": "_qn"
       }
     },
     "/js/plan-builds.js": {
       "from": "/dist/main.js",
       "exports": {
-        "mountPlanBuilds": "_pf",
-        "planBuildChoices": "_pg",
-        "planRunChoices": "_ph"
+        "mountPlanBuilds": "_qo",
+        "planBuildChoices": "_qp",
+        "planRunChoices": "_qq"
       }
     },
     "/js/plan-notes-model.js": {
       "from": "/dist/main.js",
       "exports": {
-        "ANSWER_LABELS": "_pi",
-        "NOTES_ARTIFACT": "_pj",
-        "NOTES_SOURCE": "_pk",
-        "NOTE_IMAGES_MAX": "_pl",
-        "QUOTE_LIMIT": "_pm",
-        "feedbackBatchModel": "_pn",
-        "feedbackBatchPreview": "_po",
-        "noteImages": "_pp",
-        "openNoteImages": "_pq",
-        "planBatchStamp": "_pr",
-        "planNoteAnchor": "_ps",
-        "planNoteBodyHtml": "_pt",
-        "planNoteImagePath": "_pu",
-        "planNoteImageUrl": "_pv",
-        "planNoteImagesCount": "_pw",
-        "planNoteLabel": "_px",
-        "planNoteQuote": "_py",
-        "planNotesChatHash": "_pz",
-        "planNotesCount": "_q0",
-        "planNotesElapsed": "_q1",
-        "planNotesModel": "_q2",
-        "planNotesOutcomes": "_q3",
-        "planNotesTurn": "_q4",
-        "planPictureNotes": "_q5",
-        "planQueuedSummary": "_q6",
-        "planReviseLabel": "_q7",
-        "planRevisionTime": "_q8",
-        "planStateHtml": "_q9",
-        "sentNotesHtml": "_qa"
+        "ANSWER_LABELS": "_qr",
+        "NOTES_ARTIFACT": "_qs",
+        "NOTES_SOURCE": "_qt",
+        "NOTE_IMAGES_MAX": "_qu",
+        "QUOTE_LIMIT": "_qv",
+        "feedbackBatchModel": "_qw",
+        "feedbackBatchPreview": "_qx",
+        "noteImages": "_qy",
+        "openNoteImages": "_qz",
+        "planBatchStamp": "_r0",
+        "planNoteAnchor": "_r1",
+        "planNoteBodyHtml": "_r2",
+        "planNoteImagePath": "_r3",
+        "planNoteImageUrl": "_r4",
+        "planNoteImagesCount": "_r5",
+        "planNoteLabel": "_r6",
+        "planNoteQuote": "_r7",
+        "planNotesChatHash": "_r8",
+        "planNotesCount": "_r9",
+        "planNotesElapsed": "_ra",
+        "planNotesModel": "_rb",
+        "planNotesOutcomes": "_rc",
+        "planNotesTurn": "_rd",
+        "planPictureNotes": "_re",
+        "planQueuedSummary": "_rf",
+        "planReviseLabel": "_rg",
+        "planRevisionTime": "_rh",
+        "planStateHtml": "_ri",
+        "sentNotesHtml": "_rj"
       }
     },
     "/js/plan-page-state.js": {
       "from": "/dist/main.js",
       "exports": {
-        "planPageShows": "_qb"
+        "planPageShows": "_rk"
       }
     },
     "/js/plan-reveal.js": {
       "from": "/dist/main.js",
       "exports": {
-        "landingTab": "_qc",
-        "openSameRunPlan": "_qd",
-        "planUnseen": "_qe",
-        "recordPlanReveal": "_qf",
-        "revealPlan": "_qg",
-        "revealedMeta": "_qh"
+        "landingTab": "_rl",
+        "openSameRunPlan": "_rm",
+        "planUnseen": "_rn",
+        "recordPlanReveal": "_ro",
+        "revealPlan": "_rp",
+        "revealedMeta": "_rq"
       }
     },
     "/js/plan-starts.js": {
       "from": "/dist/main.js",
       "exports": {
-        "expirePlanRevision": "_qi",
-        "holdPlanRevisions": "_qj",
-        "holdPlanStart": "_qk",
-        "holdPlanStarts": "_ql",
-        "planStartAccepted": "_qm",
-        "planStartFailed": "_qn",
-        "syncPlanRevision": "_qo"
+        "expirePlanRevision": "_rr",
+        "holdPlanRevisions": "_rs",
+        "holdPlanStart": "_rt",
+        "holdPlanStarts": "_ru",
+        "planStartAccepted": "_rv",
+        "planStartFailed": "_rw",
+        "syncPlanRevision": "_rx"
       }
     },
     "/js/plugin-run-tabs.js": {
       "from": "/dist/main.js",
       "exports": {
-        "pluginRunPanels": "_qp",
-        "registerRunTab": "_qq"
+        "pluginRunPanels": "_ry",
+        "registerRunTab": "_rz"
+      }
+    },
+    "/js/plugin-view-groups.js": {
+      "from": "/dist/main.js",
+      "exports": {
+        "clearPluginViewGroups": "_s0",
+        "registerViewGroup": "_s1",
+        "syncPluginViewGroups": "_s2",
+        "viewGroupFamily": "_s3"
       }
     },
     "/js/pr-badge.js": {
       "from": "/dist/main.js",
       "exports": {
-        "GITHUB_MARK_SVG": "_qr",
-        "byPeople": "_qs",
-        "matchingPrUrl": "_qt",
-        "peopleText": "_qu",
-        "prBadgeHtml": "_qv",
-        "prChipContent": "_qw",
-        "prQuery": "_qx",
-        "resolvePrUrls": "_qy"
+        "GITHUB_MARK_SVG": "_s4",
+        "byPeople": "_s5",
+        "matchingPrUrl": "_s6",
+        "peopleText": "_s7",
+        "prBadgeHtml": "_s8",
+        "prChipContent": "_s9",
+        "prQuery": "_sa",
+        "resolvePrUrls": "_sb"
       }
     },
     "/js/pr-panel-state.js": {
       "from": "/dist/main.js",
       "exports": {
-        "isPrDeliveryReady": "_qz",
-        "isSidePanelSheet": "_r0",
-        "prBodyPaths": "_r1",
-        "prFooterEligible": "_r2",
-        "prPanelAvailable": "_r3"
+        "isPrDeliveryReady": "_sc",
+        "isSidePanelSheet": "_sd",
+        "prBodyPaths": "_se",
+        "prFooterEligible": "_sf",
+        "prPanelAvailable": "_sg"
       }
     },
     "/js/pr-review-state.js": {
       "from": "/dist/main.js",
       "exports": {
-        "DRAFT_FILE": "_r4",
-        "REVIEW_KEY": "_r5",
-        "cards": "_r6",
-        "holdPostedReviews": "_r7",
-        "loadPrReview": "_r8",
-        "notePrRoundPush": "_r9",
-        "postedReviews": "_ra",
-        "prDraftFile": "_rb",
-        "prReviewCardPending": "_rc",
-        "prReviewState": "_rd",
-        "prRoundCardPending": "_re",
-        "registerPrRoundPush": "_rf",
-        "rememberReviewCard": "_rg",
-        "repaintPrRoundCard": "_rh",
-        "reviewTabAvailable": "_ri",
-        "reviewTabHref": "_rj",
-        "roundCards": "_rk",
-        "withPostedReview": "_rl"
+        "DRAFT_FILE": "_sh",
+        "REVIEW_KEY": "_si",
+        "cards": "_sj",
+        "holdPostedReviews": "_sk",
+        "loadPrReview": "_sl",
+        "notePrRoundPush": "_sm",
+        "postedReviews": "_sn",
+        "prDraftFile": "_so",
+        "prReviewCardPending": "_sp",
+        "prReviewState": "_sq",
+        "prRoundCardPending": "_sr",
+        "registerPrRoundPush": "_ss",
+        "rememberReviewCard": "_st",
+        "repaintPrRoundCard": "_su",
+        "reviewTabAvailable": "_sv",
+        "reviewTabHref": "_sw",
+        "roundCards": "_sx",
+        "withPostedReview": "_sy"
+      }
+    },
+    "/js/pr-status.js": {
+      "from": "/dist/main.js",
+      "exports": {
+        "ASKED_WATCH_MS": "_sz",
+        "BUILD_LIVE": "_t0",
+        "LIVE_REVIEWS": "_t1",
+        "PUSH_KINDS": "_t2",
+        "REVIEW_VERDICTS": "_t3",
+        "UNASKED_WATCH_MS": "_t4",
+        "buildTitle": "_t5",
+        "buildTone": "_t6",
+        "clock": "_t7",
+        "followedPush": "_t8",
+        "groupPullRequests": "_t9",
+        "openPrWork": "_ta",
+        "plural": "_tb",
+        "prHeadline": "_tc",
+        "prNeedsWatch": "_td",
+        "prStatus": "_te",
+        "prUrlOf": "_tf",
+        "shownReview": "_tg"
       }
     },
     "/js/project-order.js": {
       "from": "/dist/main.js",
       "exports": {
-        "moveProjectKey": "_rm",
-        "syncSettingsUi": "_rn",
-        "wireOrderList": "_ro"
+        "moveProjectKey": "_th",
+        "syncSettingsUi": "_ti",
+        "wireOrderList": "_tj"
       }
     },
     "/js/prompt-composer.js": {
       "from": "/dist/main.js",
       "exports": {
-        "ATTACH_ACCEPT": "_rp",
-        "ATTACH_ICON": "_rq",
-        "IMAGE_ACCEPT": "_rr",
-        "autoGrow": "_rs",
-        "bindPromptComposer": "_rt",
-        "bulletEdit": "_ru",
-        "composerText": "_rv",
-        "limitTrayImages": "_rw",
-        "promptComposerHtml": "_rx",
-        "trayImages": "_ry"
+        "ATTACH_ACCEPT": "_tk",
+        "ATTACH_ICON": "_tl",
+        "IMAGE_ACCEPT": "_tm",
+        "autoGrow": "_tn",
+        "bindPromptComposer": "_to",
+        "bulletEdit": "_tp",
+        "composerText": "_tq",
+        "limitTrayImages": "_tr",
+        "promptComposerHtml": "_ts",
+        "trayImages": "_tt"
       }
     },
     "/js/prompt-tickets.js": {
       "from": "/dist/main.js",
       "exports": {
-        "addPromptTicket": "_rz",
-        "clearPromptTickets": "_s0",
-        "mountPromptTickets": "_s1",
-        "planContextPrompt": "_s2",
-        "promptMeeting": "_s3",
-        "promptPlanContext": "_s4",
-        "promptTickets": "_s5",
-        "removePromptMeeting": "_s6",
-        "removePromptPlanContext": "_s7",
-        "removePromptTicket": "_s8",
-        "restorePromptTickets": "_s9",
-        "setPromptMeeting": "_sa",
-        "setPromptPlanContext": "_sb",
-        "setPromptThemeGuidance": "_sc",
-        "themeGuidance": "_sd",
-        "themePrompt": "_se",
-        "updatePromptTicket": "_sf"
+        "addPromptTicket": "_tu",
+        "clearPromptTickets": "_tv",
+        "mountPromptTickets": "_tw",
+        "planContextPrompt": "_tx",
+        "promptMeeting": "_ty",
+        "promptPlanContext": "_tz",
+        "promptTickets": "_u0",
+        "removePromptMeeting": "_u1",
+        "removePromptPlanContext": "_u2",
+        "removePromptTicket": "_u3",
+        "restorePromptTickets": "_u4",
+        "setPromptMeeting": "_u5",
+        "setPromptPlanContext": "_u6",
+        "setPromptThemeGuidance": "_u7",
+        "themeGuidance": "_u8",
+        "themePrompt": "_u9",
+        "updatePromptTicket": "_ua"
       }
     },
     "/js/push-split.js": {
       "from": "/dist/main.js",
       "exports": {
-        "pushMenuItemsHtml": "_sg",
-        "pushPick": "_sh",
-        "pushSplitHtml": "_si",
-        "setPushPick": "_sj"
+        "choiceItemHtml": "_ub",
+        "pushMenuItemsHtml": "_uc",
+        "pushPick": "_ud",
+        "pushSplitHtml": "_ue",
+        "setPushPick": "_uf"
       }
     },
     "/js/qa-launch.js": {
       "from": "/dist/main.js",
       "exports": {
-        "docPlace": "_sk",
-        "openQaBrowser": "_sl",
-        "openQaWindow": "_sm",
-        "pullRequestQa": "_sn",
-        "qaAvailable": "_so",
-        "reserveQaWindow": "_sp",
-        "runDocs": "_sq"
+        "docPlace": "_ug",
+        "openQaBrowser": "_uh",
+        "openQaWindow": "_ui",
+        "pullRequestQa": "_uj",
+        "qaAvailable": "_uk",
+        "reserveQaWindow": "_ul",
+        "runDocs": "_um"
       }
     },
     "/js/qa-picker.js": {
       "from": "/dist/main.js",
       "exports": {
-        "openQaPicker": "_sr",
-        "pickerGroups": "_ss",
-        "pullRequestKey": "_st",
-        "qaOpensInPlaceByDefault": "_su",
-        "qaOwnWindow": "_sv",
-        "setQaOwnWindow": "_sw",
-        "statusWord": "_sx",
-        "stepsWord": "_sy"
+        "openQaPicker": "_un",
+        "pickerGroups": "_uo",
+        "pullRequestKey": "_up",
+        "qaOpensInPlaceByDefault": "_uq",
+        "qaOwnWindow": "_ur",
+        "setQaOwnWindow": "_us",
+        "statusWord": "_ut",
+        "stepsWord": "_uu"
       }
     },
     "/js/quiet.js": {
       "from": "/dist/main.js",
       "exports": {
-        "automuteDuringMeetings": "_sz",
-        "meetingCalendarConnected": "_t0",
-        "quietAt": "_t1",
-        "quietEdge": "_t2",
-        "quietNow": "_t3",
-        "quietTimesOf": "_t4",
-        "setAutomuteDuringMeetings": "_t5",
-        "setMeetingCalendarConnected": "_t6",
-        "setQuietTimes": "_t7",
-        "unmuteUntilQuietEnds": "_t8"
+        "automuteDuringMeetings": "_uv",
+        "meetingCalendarConnected": "_uw",
+        "quietAt": "_ux",
+        "quietEdge": "_uy",
+        "quietNow": "_uz",
+        "quietTimesOf": "_v0",
+        "setAutomuteDuringMeetings": "_v1",
+        "setMeetingCalendarConnected": "_v2",
+        "setQuietTimes": "_v3",
+        "unmuteUntilQuietEnds": "_v4"
       }
     },
     "/js/repeat-prompt.js": {
       "from": "/dist/main.js",
       "exports": {
-        "matchingRunDescription": "_t9",
-        "showRepeatPrompt": "_ta"
+        "matchingRunDescription": "_v5",
+        "showRepeatPrompt": "_v6"
       }
     },
     "/js/repo-sync.js": {
       "from": "/dist/main.js",
       "exports": {
-        "unpushedMainHtml": "_tb",
-        "watchRepoSync": "_tc"
+        "unpushedMainHtml": "_v7",
+        "watchRepoSync": "_v8"
       }
     },
     "/js/reproduce.js": {
       "from": "/dist/main.js",
       "exports": {
-        "bindReproduce": "_td",
-        "isReport": "_te",
-        "stageReportFiles": "_tf"
+        "bindReproduce": "_v9",
+        "isReport": "_va",
+        "stageReportFiles": "_vb"
       }
     },
     "/js/request-id.js": {
       "from": "/dist/main.js",
       "exports": {
-        "newRequestId": "_tg"
+        "newRequestId": "_vc"
       }
     },
     "/js/review-panel.js": {
       "from": "/dist/main.js",
       "exports": {
-        "selectReview": "_th",
-        "showReviewPanel": "_ti"
+        "selectReview": "_vd",
+        "showReviewPanel": "_ve"
       }
     },
     "/js/run-actions.js": {
       "from": "/dist/main.js",
       "exports": {
-        "runAction": "_tj",
-        "runActionCopy": "_tk",
-        "runActionItems": "_tl"
+        "runAction": "_vf",
+        "runActionCopy": "_vg",
+        "runActionItems": "_vh"
       }
     },
     "/js/run-content-search.js": {
       "from": "/dist/main.js",
       "exports": {
-        "CONTENT_MIN_CHARS": "_tm",
-        "PALETTE_INSIDE_ROWS": "_tn",
-        "SIDEBAR_INSIDE_ROWS": "_to",
-        "contentQuery": "_tp",
-        "contentResult": "_tq",
-        "insideHeading": "_tr",
-        "insideHits": "_ts",
-        "moreText": "_tt",
-        "nextInsideHits": "_tu",
-        "onContentResults": "_tv",
-        "whereHtml": "_tw",
-        "whereText": "_tx"
+        "CONTENT_MIN_CHARS": "_vi",
+        "PALETTE_INSIDE_ROWS": "_vj",
+        "SIDEBAR_INSIDE_ROWS": "_vk",
+        "contentQuery": "_vl",
+        "contentResult": "_vm",
+        "insideHeading": "_vn",
+        "insideHits": "_vo",
+        "moreText": "_vp",
+        "nextInsideHits": "_vq",
+        "onContentResults": "_vr",
+        "whereHtml": "_vs",
+        "whereText": "_vt"
       }
     },
     "/js/run-menu.js": {
@@ -1637,382 +1736,386 @@
     "/js/run-presentation.js": {
       "from": "/dist/main.js",
       "exports": {
-        "DEFAULT_PR_PUSH_ACTION": "_ty",
-        "FLASHCARD_ASK": "_tz",
-        "MERGE_WRAP_UP_MS": "_u0",
-        "PR_PUSH_ACTIONS": "_u1",
-        "PR_PUSH_REREVIEW": "_u2",
-        "RUN_STATE_LABELS": "_u3",
-        "STATE_COLORS": "_u4",
-        "agentWorking": "_u5",
-        "attentionActive": "_u6",
-        "busyLabel": "_u7",
-        "canonicalPhase": "_u8",
-        "carrySoundState": "_u9",
-        "chatChecksReady": "_ua",
-        "conflictResolutionWaitingText": "_ub",
-        "defaultPrPushAction": "_uc",
-        "deployHoldsRun": "_ud",
-        "doneSettled": "_ue",
-        "emptyDiffReason": "_uf",
-        "externalReviewAuthor": "_ug",
-        "finalReadyLabel": "_uh",
-        "flashcardMeeting": "_ui",
-        "flashcardWhen": "_uj",
-        "gateNoun": "_uk",
-        "groupCounts": "_ul",
-        "groupCountsLabel": "_um",
-        "groupMemberAtShip": "_un",
-        "groupStepOf": "_uo",
-        "groupWaitLabel": "_up",
-        "hasOpenPullRequest": "_uq",
-        "hasOwnedLivePane": "_ur",
-        "isBuildRun": "_us",
-        "isConflictResolutionPending": "_ut",
-        "isDesignRun": "_uu",
-        "isDone": "_uv",
-        "isDraftingPlan": "_uw",
-        "isExternalReview": "_ux",
-        "isFinalReady": "_uy",
-        "isFlashcardRun": "_uz",
-        "isForking": "_v0",
-        "isHeadlessRun": "_v1",
-        "isLocalReviewClosed": "_v2",
-        "isLocalReviewRun": "_v3",
-        "isMergeQueued": "_v4",
-        "isMerged": "_v5",
-        "isMergedToParent": "_v6",
-        "isOpenConversation": "_v7",
-        "isOrchestrationWorker": "_v8",
-        "isPlanBuiltInRun": "_v9",
-        "isPlanGroupRoot": "_va",
-        "isPlanReady": "_vb",
-        "isPlanRevealPending": "_vc",
-        "isPlanRevising": "_vd",
-        "isPlanTabHidden": "_ve",
-        "isPlanUnseen": "_vf",
-        "isPlanningClosed": "_vg",
-        "isPlanningComplete": "_vh",
-        "isPlanningRun": "_vi",
-        "isPresentReady": "_vj",
-        "isProjectRedirect": "_vk",
-        "isQaRun": "_vl",
-        "isQuestionRun": "_vm",
-        "isReadOnlyRun": "_vn",
-        "isRunning": "_vo",
-        "isShipReady": "_vp",
-        "isSidebarDone": "_vq",
-        "knownPrPushAction": "_vr",
-        "manualStepsDue": "_vs",
-        "meetingBadgeLabel": "_vt",
-        "mergeWrappingUp": "_vu",
-        "mergeWrappingUpUntil": "_vv",
-        "modelLabel": "_vw",
-        "needsAttention": "_vx",
-        "needsYouCheckPending": "_vy",
-        "openManualSteps": "_vz",
-        "opensOnPlan": "_w0",
-        "pairedBuildOf": "_w1",
-        "pairedPlanOf": "_w2",
-        "parseFlashcardPrompt": "_w3",
-        "planOf": "_w4",
-        "planStartingSince": "_w5",
-        "planStepsUnstarted": "_w6",
-        "prAddressBlocker": "_w7",
-        "prAddressRequest": "_w8",
-        "prBodyPending": "_w9",
-        "prHasUnpushedCommits": "_wa",
-        "prNeedsAttention": "_wb",
-        "prPushActionLabel": "_wc",
-        "prPushActions": "_wd",
-        "prPushButton": "_we",
-        "prPushChoices": "_wf",
-        "prPushPending": "_wg",
-        "prPushRequest": "_wh",
-        "prRepliesPending": "_wi",
-        "prReview": "_wj",
-        "prRoundHasReplies": "_wk",
-        "presentRun": "_wl",
-        "resultUnread": "_wm",
-        "reviewRequestName": "_wn",
-        "runGroupOf": "_wo",
-        "runNoteLabel": "_wp",
-        "runPauseActions": "_wq",
-        "runPauseDetail": "_wr",
-        "runState": "_ws",
-        "runWait": "_wt",
-        "runningLabel": "_wu",
-        "sessionActivity": "_wv",
-        "sessionBackend": "_ww",
-        "sessionStatus": "_wx",
-        "sessionStatusLabel": "_wy",
-        "shipGateMissing": "_wz",
-        "shipMergingButtonHtml": "_x0",
-        "shipMergingLabel": "_x1",
-        "shotsStaleText": "_x2",
-        "shownManualSteps": "_x3",
-        "showsMergedTerminalLabel": "_x4",
-        "showsWaitingOnYou": "_x5",
-        "soundKindForStates": "_x6",
-        "soundKindForTransition": "_x7",
-        "soundStateOf": "_x8",
-        "stateText": "_x9",
-        "stateWantText": "_xa",
-        "statusActivity": "_xb",
-        "statusColor": "_xc",
-        "strandedQuestionKeys": "_xd",
-        "takesReviewRound": "_xe",
-        "tasksRunning": "_xf",
-        "tasksWaitingText": "_xg",
-        "waitRunNames": "_xh",
-        "waitingOnBackgroundTasks": "_xi",
-        "waitsOnRun": "_xj"
+        "DEFAULT_PR_PUSH_ACTION": "_vu",
+        "FLASHCARD_ASK": "_vv",
+        "MERGE_WRAP_UP_MS": "_vw",
+        "PR_ADDRESS_CHOICES": "_vx",
+        "PR_ADDRESS_FIX_ALL": "_vy",
+        "PR_PUSH_ACTIONS": "_vz",
+        "PR_PUSH_REREVIEW": "_w0",
+        "RUN_STATE_LABELS": "_w1",
+        "STATE_COLORS": "_w2",
+        "agentWorking": "_w3",
+        "attentionActive": "_w4",
+        "busyLabel": "_w5",
+        "canonicalPhase": "_w6",
+        "carrySoundState": "_w7",
+        "chatChecksReady": "_w8",
+        "conflictResolutionWaitingText": "_w9",
+        "defaultPrPushAction": "_wa",
+        "deployHoldsRun": "_wb",
+        "doneSettled": "_wc",
+        "emptyDiffReason": "_wd",
+        "externalReviewAuthor": "_we",
+        "finalReadyLabel": "_wf",
+        "flashcardMeeting": "_wg",
+        "flashcardWhen": "_wh",
+        "gateNoun": "_wi",
+        "groupCounts": "_wj",
+        "groupCountsLabel": "_wk",
+        "groupMemberAtShip": "_wl",
+        "groupStepOf": "_wm",
+        "groupWaitLabel": "_wn",
+        "hasOpenPullRequest": "_wo",
+        "hasOwnedLivePane": "_wp",
+        "isBuildRun": "_wq",
+        "isConflictResolutionPending": "_wr",
+        "isDesignRun": "_ws",
+        "isDone": "_wt",
+        "isDraftingPlan": "_wu",
+        "isExternalReview": "_wv",
+        "isFinalReady": "_ww",
+        "isFlashcardRun": "_wx",
+        "isForking": "_wy",
+        "isHeadlessRun": "_wz",
+        "isLocalReviewClosed": "_x0",
+        "isLocalReviewRun": "_x1",
+        "isMergeQueued": "_x2",
+        "isMerged": "_x3",
+        "isMergedToParent": "_x4",
+        "isOpenConversation": "_x5",
+        "isOrchestrationWorker": "_x6",
+        "isPlanBuiltInRun": "_x7",
+        "isPlanGroupRoot": "_x8",
+        "isPlanReady": "_x9",
+        "isPlanRevealPending": "_xa",
+        "isPlanRevising": "_xb",
+        "isPlanTabHidden": "_xc",
+        "isPlanUnseen": "_xd",
+        "isPlanningClosed": "_xe",
+        "isPlanningComplete": "_xf",
+        "isPlanningRun": "_xg",
+        "isPresentReady": "_xh",
+        "isProjectRedirect": "_xi",
+        "isQaRun": "_xj",
+        "isQuestionRun": "_xk",
+        "isReadOnlyRun": "_xl",
+        "isRunning": "_xm",
+        "isShipReady": "_xn",
+        "isSidebarDone": "_xo",
+        "knownPrPushAction": "_xp",
+        "manualStepsDue": "_xq",
+        "meetingBadgeLabel": "_xr",
+        "mergeWrappingUp": "_xs",
+        "mergeWrappingUpUntil": "_xt",
+        "modelLabel": "_xu",
+        "needsAttention": "_xv",
+        "needsYouCheckPending": "_xw",
+        "openManualSteps": "_xx",
+        "opensOnPlan": "_xy",
+        "pairedBuildOf": "_xz",
+        "pairedPlanOf": "_y0",
+        "parseFlashcardPrompt": "_y1",
+        "planOf": "_y2",
+        "planStartingSince": "_y3",
+        "planStepsUnstarted": "_y4",
+        "prAddressBlocker": "_y5",
+        "prAddressChoice": "_y6",
+        "prAddressRequest": "_y7",
+        "prBodyPending": "_y8",
+        "prHasUnpushedCommits": "_y9",
+        "prNeedsAttention": "_ya",
+        "prPushActionLabel": "_yb",
+        "prPushActions": "_yc",
+        "prPushButton": "_yd",
+        "prPushChoices": "_ye",
+        "prPushPending": "_yf",
+        "prPushRequest": "_yg",
+        "prRepliesPending": "_yh",
+        "prReview": "_yi",
+        "prRoundHasReplies": "_yj",
+        "presentRun": "_yk",
+        "resultUnread": "_yl",
+        "reviewRequestName": "_ym",
+        "runGroupOf": "_yn",
+        "runNoteLabel": "_yo",
+        "runPauseActions": "_yp",
+        "runPauseDetail": "_yq",
+        "runState": "_yr",
+        "runWait": "_ys",
+        "runningLabel": "_yt",
+        "sessionActivity": "_yu",
+        "sessionBackend": "_yv",
+        "sessionStatus": "_yw",
+        "sessionStatusLabel": "_yx",
+        "shipGateMissing": "_yy",
+        "shipMergingButtonHtml": "_yz",
+        "shipMergingLabel": "_z0",
+        "shotsStaleText": "_z1",
+        "shownManualSteps": "_z2",
+        "showsMergedTerminalLabel": "_z3",
+        "showsWaitingOnYou": "_z4",
+        "soundKindForStates": "_z5",
+        "soundKindForTransition": "_z6",
+        "soundStateOf": "_z7",
+        "stalledRun": "_z8",
+        "stateText": "_z9",
+        "stateWantText": "_za",
+        "statusActivity": "_zb",
+        "statusColor": "_zc",
+        "strandedQuestionKeys": "_zd",
+        "takesReviewRound": "_ze",
+        "tasksRunning": "_zf",
+        "tasksWaitingText": "_zg",
+        "waitRunNames": "_zh",
+        "waitingOnBackgroundTasks": "_zi",
+        "waitsOnRun": "_zj"
       }
     },
     "/js/run-refs.js": {
       "from": "/dist/main.js",
       "exports": {
-        "MENTION_PAD": "_xk",
-        "RUN_REF": "_xl",
-        "knownRun": "_xm",
-        "mentionAt": "_xn",
-        "onRunsChange": "_xo",
-        "padRunRefs": "_xp",
-        "runCardHtml": "_xq",
-        "runMentionsIn": "_xr",
-        "runRefHtml": "_xs",
-        "runRefIn": "_xt",
-        "runRefsHtml": "_xu",
-        "runRefsKey": "_xv",
-        "searchRuns": "_xw",
-        "unpadRunRefs": "_xx"
+        "MENTION_PAD": "_zk",
+        "RUN_REF": "_zl",
+        "knownRun": "_zm",
+        "mentionAt": "_zn",
+        "onRunsChange": "_zo",
+        "padRunRefs": "_zp",
+        "runCardHtml": "_zq",
+        "runMentionsIn": "_zr",
+        "runRefHtml": "_zs",
+        "runRefIn": "_zt",
+        "runRefsHtml": "_zu",
+        "runRefsKey": "_zv",
+        "searchRuns": "_zw",
+        "unpadRunRefs": "_zx"
       }
     },
     "/js/run-rename.js": {
       "from": "/dist/main.js",
       "exports": {
-        "openRunRename": "_xy",
-        "saveRunTitle": "_xz",
-        "syncPrTitleElement": "_y0"
+        "openRunRename": "_zy",
+        "saveRunTitle": "_zz",
+        "syncPrTitleElement": "_100"
       }
     },
     "/js/run-rescue-state.js": {
       "from": "/dist/main.js",
       "exports": {
-        "canRescueRun": "_y1",
-        "failedFirstLaunch": "_y2",
-        "isSettledSession": "_y3",
-        "isUnstartedStub": "_y4",
-        "rescueExpectedOwner": "_y5",
-        "switchBlocker": "_y6"
+        "canRescueRun": "_101",
+        "failedFirstLaunch": "_102",
+        "isSettledSession": "_103",
+        "isUnstartedStub": "_104",
+        "rescueExpectedOwner": "_105",
+        "switchBlocker": "_106"
       }
     },
     "/js/screen-change.js": {
       "from": "/dist/main.js",
       "exports": {
-        "canChangeScreen": "_y7",
-        "changeScreen": "_y8",
-        "screenSwapped": "_y9"
+        "canChangeScreen": "_107",
+        "changeScreen": "_108",
+        "screenSwapped": "_109"
       }
     },
     "/js/secondary-screens.js": {
       "from": "/dist/main.js",
       "exports": {
-        "FACTORY_KEY": "_ya",
-        "TERMINAL_ICON": "_yb",
-        "bindCommandPalette": "_yc",
-        "bindDictation": "_yd",
-        "bindDictationShortcut": "_ye",
-        "bindDocChipMenu": "_yf",
-        "bindMermaid": "_yg",
-        "bindSettingsSearch": "_yh",
-        "bindTerminal": "_yi",
-        "bindTypingFx": "_yj",
-        "canFinishDictation": "_yk",
-        "cancelDictation": "_yl",
-        "ensureLaunchControls": "_ym",
-        "factoryMounted": "_yn",
-        "factoryShowing": "_yo",
-        "finishDictation": "_yp",
-        "handPlanPageOver": "_yq",
-        "hideAssetsPanel": "_yr",
-        "hideServers": "_ys",
-        "hideSkills": "_yt",
-        "hideWelcome": "_yu",
-        "interceptSkillsRoute": "_yv",
-        "isTerminalOpen": "_yw",
-        "loadFactory": "_yx",
-        "maybeOpenWelcome": "_yy",
-        "mcpMounted": "_yz",
-        "mountEvalsPage": "_z0",
-        "mountMcp": "_z1",
-        "mountPlanPage": "_z2",
-        "mountReviewTab": "_z3",
-        "openAnswerMode": "_z4",
-        "openAssetClips": "_z5",
-        "openRunAsset": "_z6",
-        "openYearInReview": "_z7",
-        "planPageMounted": "_z8",
-        "reviewTabMounted": "_z9",
-        "showAssetsPanel": "_za",
-        "showServers": "_zb",
-        "showSkills": "_zc",
-        "showWelcome": "_zd",
-        "skillsCommands": "_ze",
-        "syncAnswerCard": "_zf",
-        "syncAnswerMode": "_zg",
-        "toggleTerminal": "_zh",
-        "unmountFactory": "_zi",
-        "unmountMcp": "_zj",
-        "unmountPlanPage": "_zk",
-        "unmountReviewTab": "_zl",
-        "updateEvalsPage": "_zm",
-        "updateFactoryRun": "_zn",
-        "updateMcpRun": "_zo",
-        "updatePlanPage": "_zp",
-        "updateReviewTab": "_zq"
+        "FACTORY_KEY": "_10a",
+        "TERMINAL_ICON": "_10b",
+        "bindCommandPalette": "_10c",
+        "bindDictation": "_10d",
+        "bindDictationShortcut": "_10e",
+        "bindDocChipMenu": "_10f",
+        "bindMermaid": "_10g",
+        "bindSettingsSearch": "_10h",
+        "bindTerminal": "_10i",
+        "bindTypingFx": "_10j",
+        "canFinishDictation": "_10k",
+        "cancelDictation": "_10l",
+        "ensureLaunchControls": "_10m",
+        "factoryMounted": "_10n",
+        "factoryShowing": "_10o",
+        "finishDictation": "_10p",
+        "handPlanPageOver": "_10q",
+        "hideAssetsPanel": "_10r",
+        "hideServers": "_10s",
+        "hideSkills": "_10t",
+        "hideWelcome": "_10u",
+        "interceptSkillsRoute": "_10v",
+        "isTerminalOpen": "_10w",
+        "loadFactory": "_10x",
+        "maybeOpenWelcome": "_10y",
+        "mcpMounted": "_10z",
+        "mountEvalsPage": "_110",
+        "mountMcp": "_111",
+        "mountPlanPage": "_112",
+        "mountReviewTab": "_113",
+        "openAnswerMode": "_114",
+        "openAssetClips": "_115",
+        "openRunAsset": "_116",
+        "openYearInReview": "_117",
+        "planPageMounted": "_118",
+        "reviewTabMounted": "_119",
+        "showAssetsPanel": "_11a",
+        "showServers": "_11b",
+        "showSkills": "_11c",
+        "showWelcome": "_11d",
+        "skillsCommands": "_11e",
+        "syncAnswerCard": "_11f",
+        "syncAnswerMode": "_11g",
+        "toggleTerminal": "_11h",
+        "unmountFactory": "_11i",
+        "unmountMcp": "_11j",
+        "unmountPlanPage": "_11k",
+        "unmountReviewTab": "_11l",
+        "updateEvalsPage": "_11m",
+        "updateFactoryRun": "_11n",
+        "updateMcpRun": "_11o",
+        "updatePlanPage": "_11p",
+        "updateReviewTab": "_11q"
       }
     },
     "/js/secrets.js": {
       "from": "/dist/main.js",
       "exports": {
-        "mountSecretSettings": "_zr",
-        "renderSecretRequests": "_zs",
-        "secretSettingsHtml": "_zt"
+        "mountSecretSettings": "_11r",
+        "renderSecretRequests": "_11s",
+        "secretSettingsHtml": "_11t"
       }
     },
     "/js/send-offs-state.js": {
       "from": "/dist/main.js",
       "exports": {
-        "SEND_OFFS_ENABLED_KEY": "_zu",
-        "onSendOffsChange": "_zv",
-        "sendOffsEnabled": "_zw",
-        "setSendOffsDisabledHook": "_zx",
-        "setSendOffsEnabled": "_zy"
+        "SEND_OFFS_ENABLED_KEY": "_11u",
+        "onSendOffsChange": "_11v",
+        "sendOffsEnabled": "_11w",
+        "setSendOffsDisabledHook": "_11x",
+        "setSendOffsEnabled": "_11y"
       }
     },
     "/js/session-close.js": {
       "from": "/dist/main.js",
       "exports": {
-        "waitForPaneClosed": "_zz"
+        "waitForPaneClosed": "_11z"
       }
     },
     "/js/session-draft.js": {
       "from": "/dist/main.js",
       "exports": {
-        "readSessionDraft": "_100",
-        "saveSessionDraft": "_101"
+        "readSessionDraft": "_120",
+        "saveSessionDraft": "_121"
       }
     },
     "/js/settings-state.js": {
       "from": "/dist/main.js",
       "exports": {
-        "DEFAULT_SHIP_ACTION": "_102",
-        "MERGE_BRANCH_MODES": "_103",
-        "MERGE_INTO_CHOICES": "_104",
-        "PROJECT_SHIP_ACTIONS": "_105",
-        "SHIP_ACTIONS": "_106",
-        "SHIP_ACTION_SETTINGS_HASH": "_107",
-        "defaultShipAction": "_108",
-        "hasUnsavedInstructions": "_109",
-        "knownShipAction": "_10a",
-        "mergedRepoEntry": "_10b",
-        "offerShipWhenDone": "_10c",
-        "pendingSpotlightKey": "_10d",
-        "prPushActionOf": "_10e",
-        "projectMergeBranchMode": "_10f",
-        "projectName": "_10g",
-        "projectOrderFromConfigPayload": "_10h",
-        "projectSettingsHash": "_10i",
-        "projectSettingsHref": "_10j",
-        "projectSettingsTargetHash": "_10k",
-        "projectShipAction": "_10l",
-        "projectShipOverride": "_10m",
-        "registerProjectSpotlightHandler": "_10n",
-        "registerUnsavedInstructions": "_10o",
-        "requestDeployCommandEdit": "_10p",
-        "requestDevServerSetup": "_10q",
-        "requestLiveDeploymentEdit": "_10r",
-        "requestSettingsSpotlight": "_10s",
-        "setPendingSpotlightKey": "_10t",
-        "setSettingsData": "_10u",
-        "setSettingsDeferredData": "_10v",
-        "setSettingsDirty": "_10w",
-        "setSettingsRenderedHash": "_10x",
-        "setSettingsViewActive": "_10y",
-        "settingsData": "_10z",
-        "settingsDeferredData": "_110",
-        "settingsDirty": "_111",
-        "settingsProjectForPath": "_112",
-        "settingsRenderedHash": "_113",
-        "settingsViewActive": "_114",
-        "shipActionLabel": "_115"
+        "DEFAULT_SHIP_ACTION": "_122",
+        "MERGE_BRANCH_MODES": "_123",
+        "MERGE_INTO_CHOICES": "_124",
+        "PROJECT_SHIP_ACTIONS": "_125",
+        "SHIP_ACTIONS": "_126",
+        "SHIP_ACTION_SETTINGS_HASH": "_127",
+        "defaultShipAction": "_128",
+        "hasUnsavedInstructions": "_129",
+        "knownShipAction": "_12a",
+        "mergedRepoEntry": "_12b",
+        "offerShipWhenDone": "_12c",
+        "pendingSpotlightKey": "_12d",
+        "prPushActionOf": "_12e",
+        "projectMergeBranchMode": "_12f",
+        "projectName": "_12g",
+        "projectOrderFromConfigPayload": "_12h",
+        "projectSettingsHash": "_12i",
+        "projectSettingsHref": "_12j",
+        "projectSettingsTargetHash": "_12k",
+        "projectShipAction": "_12l",
+        "projectShipOverride": "_12m",
+        "registerProjectSpotlightHandler": "_12n",
+        "registerUnsavedInstructions": "_12o",
+        "requestDeployCommandEdit": "_12p",
+        "requestDevServerSetup": "_12q",
+        "requestLiveDeploymentEdit": "_12r",
+        "requestSettingsSpotlight": "_12s",
+        "setPendingSpotlightKey": "_12t",
+        "setSettingsData": "_12u",
+        "setSettingsDeferredData": "_12v",
+        "setSettingsDirty": "_12w",
+        "setSettingsRenderedHash": "_12x",
+        "setSettingsViewActive": "_12y",
+        "settingsData": "_12z",
+        "settingsDeferredData": "_130",
+        "settingsDirty": "_131",
+        "settingsProjectForPath": "_132",
+        "settingsRenderedHash": "_133",
+        "settingsViewActive": "_134",
+        "shipActionLabel": "_135"
       }
     },
     "/js/ship-when-done.js": {
       "from": "/dist/main.js",
       "exports": {
-        "loadShipWhenDone": "_116",
-        "saveShipWhenDone": "_117",
-        "shipWhenDoneAbout": "_118",
-        "shipWhenDoneAction": "_119",
-        "shipWhenDoneOffered": "_11a",
-        "startShipWhenDone": "_11b"
+        "loadShipWhenDone": "_136",
+        "saveShipWhenDone": "_137",
+        "shipWhenDoneAbout": "_138",
+        "shipWhenDoneAction": "_139",
+        "shipWhenDoneOffered": "_13a",
+        "startShipWhenDone": "_13b"
       }
     },
     "/js/shortcut-tips.js": {
       "from": "/dist/main.js",
       "exports": {
-        "SHORTCUT_TIPS": "_11c",
-        "TIP_GAP_MS": "_11d",
-        "TIP_GRACE_MS": "_11e",
-        "TIP_USES": "_11f",
-        "noteShortcutUsed": "_11g",
-        "readTipState": "_11h",
-        "startShortcutTips": "_11i",
-        "tipAdopt": "_11j",
-        "tipDue": "_11k",
-        "tipKeys": "_11l",
-        "tipStateForConfig": "_11m",
-        "wrapTipBridges": "_11n"
+        "SHORTCUT_TIPS": "_13c",
+        "TIP_GAP_MS": "_13d",
+        "TIP_GRACE_MS": "_13e",
+        "TIP_USES": "_13f",
+        "noteShortcutUsed": "_13g",
+        "readTipState": "_13h",
+        "startShortcutTips": "_13i",
+        "tipAdopt": "_13j",
+        "tipDue": "_13k",
+        "tipKeys": "_13l",
+        "tipStateForConfig": "_13m",
+        "wrapTipBridges": "_13n"
       }
     },
     "/js/shortcuts.js": {
       "from": "/dist/main.js",
       "exports": {
-        "SHORTCUT_COMMANDS": "_11o",
-        "SHORTCUT_GROUPS": "_11p",
-        "SHORTCUT_IS_MAC": "_11q",
-        "globalShortcutCode": "_11r",
-        "numberPickIndex": "_11s",
-        "numberPickLabel": "_11t",
-        "parseShortcut": "_11u",
-        "resetShortcuts": "_11v",
-        "setShortcutOverride": "_11w",
-        "setShortcutOverrides": "_11x",
-        "setShortcutRecording": "_11y",
-        "shortcutCommand": "_11z",
-        "shortcutFromEvent": "_120",
-        "shortcutHint": "_121",
-        "shortcutIsCustom": "_122",
-        "shortcutKeyLabel": "_123",
-        "shortcutKeys": "_124",
-        "shortcutMatches": "_125",
-        "shortcutOverridesForConfig": "_126",
-        "shortcutProblem": "_127",
-        "shortcutRecordingActive": "_128",
-        "shortcutsShareKey": "_129",
-        "syncNativeShortcuts": "_12a"
+        "SHORTCUT_COMMANDS": "_13o",
+        "SHORTCUT_GROUPS": "_13p",
+        "SHORTCUT_IS_MAC": "_13q",
+        "globalShortcutCode": "_13r",
+        "numberPickIndex": "_13s",
+        "numberPickLabel": "_13t",
+        "parseShortcut": "_13u",
+        "resetShortcuts": "_13v",
+        "setShortcutOverride": "_13w",
+        "setShortcutOverrides": "_13x",
+        "setShortcutRecording": "_13y",
+        "shortcutCommand": "_13z",
+        "shortcutFromEvent": "_140",
+        "shortcutHint": "_141",
+        "shortcutIsCustom": "_142",
+        "shortcutKeyLabel": "_143",
+        "shortcutKeys": "_144",
+        "shortcutMatches": "_145",
+        "shortcutOverridesForConfig": "_146",
+        "shortcutProblem": "_147",
+        "shortcutRecordingActive": "_148",
+        "shortcutsShareKey": "_149",
+        "syncNativeShortcuts": "_14a"
       }
     },
     "/js/sidebar-edge-cue.js": {
       "from": "/dist/main.js",
       "exports": {
-        "dismissSidebarEvent": "_12b",
-        "noteSidebarEvent": "_12c",
-        "pruneSidebarEvents": "_12d",
-        "rowEdge": "_12e",
-        "scheduleEdgeCues": "_12f"
+        "dismissSidebarEvent": "_14b",
+        "noteSidebarEvent": "_14c",
+        "pruneSidebarEvents": "_14d",
+        "rowEdge": "_14e",
+        "scheduleEdgeCues": "_14f"
       }
     },
     "/js/sidebar-footer.js": {
@@ -2022,273 +2125,274 @@
     "/js/sound.js": {
       "from": "/dist/main.js",
       "exports": {
-        "ADD_SOUND": "_12g",
-        "NO_SOUND": "_12h",
-        "SOUNDS": "_12i",
-        "SOUND_EVENTS": "_12j",
-        "allSounds": "_12k",
-        "defaultEventSound": "_12l",
-        "eventSound": "_12m",
-        "eventSoundsToSave": "_12n",
-        "playChoice": "_12o",
-        "playSound": "_12p",
-        "playVoice": "_12q",
-        "setCustomSounds": "_12r",
-        "setEventSounds": "_12s",
-        "setSoundVolume": "_12t",
-        "soundContext": "_12u",
-        "soundVolume": "_12v"
+        "ADD_SOUND": "_14g",
+        "NO_SOUND": "_14h",
+        "SOUNDS": "_14i",
+        "SOUND_EVENTS": "_14j",
+        "allSounds": "_14k",
+        "defaultEventSound": "_14l",
+        "eventSound": "_14m",
+        "eventSoundsToSave": "_14n",
+        "playChoice": "_14o",
+        "playSound": "_14p",
+        "playVoice": "_14q",
+        "setCustomSounds": "_14r",
+        "setEventSounds": "_14s",
+        "setSoundVolume": "_14t",
+        "soundContext": "_14u",
+        "soundVolume": "_14v"
       }
     },
     "/js/stack-health.js": {
       "from": "/dist/main.js",
       "exports": {
-        "syncStack": "_12w"
+        "syncStack": "_14w"
       }
     },
     "/js/storage-usage.js": {
       "from": "/dist/main.js",
       "exports": {
-        "formatSize": "_12x",
-        "mountStorageUsage": "_12y",
-        "optimizePrompt": "_12z",
-        "startStorageWarning": "_130",
-        "storageLimitOptionsHtml": "_131",
-        "storageUsageHtml": "_132",
-        "writeStorageLimit": "_133"
+        "formatSize": "_14x",
+        "mountStorageUsage": "_14y",
+        "optimizePrompt": "_14z",
+        "startStorageWarning": "_150",
+        "storageLimitOptionsHtml": "_151",
+        "storageUsageHtml": "_152",
+        "writeStorageLimit": "_153"
       }
     },
     "/js/swipe-nav.js": {
       "from": "/dist/main.js",
       "exports": {
-        "SWIPE_DISTANCE": "_134",
-        "handleSwipeWheel": "_135"
+        "SWIPE_DISTANCE": "_154",
+        "handleSwipeWheel": "_155"
       }
     },
     "/js/text-diagram.js": {
       "from": "/dist/main.js",
       "exports": {
-        "textDiagramSvg": "_136"
+        "textDiagramSvg": "_156"
       }
     },
     "/js/text-stage.js": {
       "from": "/dist/main.js",
       "exports": {
-        "CLOSE_ICON": "_137",
-        "COPY_ICON": "_138",
-        "MAXIMISE_ICON": "_139",
-        "RESTORE_ICON": "_13a",
-        "copyButtonHtml": "_13b",
-        "installTextStageLinks": "_13c",
-        "isTextRunFile": "_13d",
-        "openTextFileStage": "_13e",
-        "openTextStage": "_13f",
-        "runFilePath": "_13g"
+        "CLOSE_ICON": "_157",
+        "COPY_ICON": "_158",
+        "MAXIMISE_ICON": "_159",
+        "RESTORE_ICON": "_15a",
+        "copyButtonHtml": "_15b",
+        "installTextStageLinks": "_15c",
+        "isTextRunFile": "_15d",
+        "openTextFileStage": "_15e",
+        "openTextStage": "_15f",
+        "runFilePath": "_15g"
       }
     },
     "/js/theme-components.js": {
       "from": "/dist/main.js",
       "exports": {
-        "clearThemeComponents": "_13h",
-        "el": "_13i",
-        "mountRunRowSlot": "_13j",
-        "mountSidebarHeadSlot": "_13k",
-        "registerThemeComponents": "_13l",
-        "renderEmptyStateSlot": "_13m",
-        "renderThemeHtmlSlot": "_13n",
-        "renderThemeTabBar": "_13o",
-        "themeComponent": "_13p",
-        "unregisterThemeComponents": "_13q"
+        "clearThemeComponents": "_15h",
+        "el": "_15i",
+        "mountRunRowSlot": "_15j",
+        "mountSidebarHeadSlot": "_15k",
+        "registerThemeComponents": "_15l",
+        "renderEmptyStateSlot": "_15m",
+        "renderThemeHtmlSlot": "_15n",
+        "renderThemeTabBar": "_15o",
+        "themeComponent": "_15p",
+        "unregisterThemeComponents": "_15q"
       }
     },
     "/js/theme-scenes.js": {
       "from": "/dist/main.js",
       "exports": {
-        "preloadScenes": "_13r"
+        "preloadScenes": "_15r"
       }
     },
     "/js/tickets.js": {
       "from": "/dist/main.js",
       "exports": {
-        "NOTE_TINTS": "_13s",
-        "TICKET_STATUS_LABELS": "_13t",
-        "composeTicketPrompt": "_13u",
-        "lookForId": "_13v",
-        "noteLook": "_13w",
-        "ticketKey": "_13x"
+        "NOTE_TINTS": "_15s",
+        "TICKET_STATUS_LABELS": "_15t",
+        "composeTicketPrompt": "_15u",
+        "lookForId": "_15v",
+        "noteLook": "_15w",
+        "ticketKey": "_15x"
       }
     },
     "/js/toast.js": {
       "from": "/dist/main.js",
       "exports": {
-        "CLOSE_ICON": "_13y",
-        "TOAST_MS": "_13z",
-        "showToast": "_140",
-        "toast": "_141"
+        "CLOSE_ICON": "_15y",
+        "TOAST_MS": "_15z",
+        "showToast": "_160",
+        "toast": "_161"
       }
     },
     "/js/usage-tracking.js": {
       "from": "/dist/main.js",
       "exports": {
-        "startUsageTracking": "_142",
-        "trackUsage": "_143"
+        "startUsageTracking": "_162",
+        "trackUsage": "_163"
       }
     },
     "/js/user-markdown.js": {
       "from": "/dist/main.js",
       "exports": {
-        "USER_MARKDOWN_TOKENIZER": "_144",
-        "codeRanges": "_145",
-        "matchesOutsideCode": "_146",
-        "outsideMarkdownHtml": "_147",
-        "replaceOutsideCode": "_148"
+        "USER_MARKDOWN_TOKENIZER": "_164",
+        "codeRanges": "_165",
+        "matchesOutsideCode": "_166",
+        "outsideMarkdownHtml": "_167",
+        "replaceOutsideCode": "_168"
       }
     },
     "/js/workspace-notifications.js": {
       "from": "/dist/main.js",
       "exports": {
-        "notificationAge": "_149",
-        "notificationInbox": "_14a",
-        "receiveNotification": "_14b"
+        "notificationAge": "_169",
+        "notificationInbox": "_16a",
+        "receiveDownload": "_16b",
+        "receiveNotification": "_16c"
       }
     },
     "/js/activity-page.js": {
-      "direct": "/dist/activity-page-PITYC6DV.js"
+      "direct": "/dist/activity-page-FVXK2YAF.js"
     },
     "/js/answer-mode.js": {
-      "direct": "/dist/answer-mode-RFYV4SY7.js"
+      "direct": "/dist/answer-mode-MYEOLT4G.js"
     },
     "/js/assets-panel.js": {
-      "direct": "/dist/assets-panel-PRZRGPT3.js"
+      "direct": "/dist/assets-panel-RN4QVCT4.js"
     },
     "/js/design-variants.js": {
-      "direct": "/dist/design-variants-26WQ7QTO.js"
+      "direct": "/dist/design-variants-N76H3RO3.js"
     },
     "/js/dictation.js": {
-      "direct": "/dist/dictation-IJPSNYP4.js"
+      "direct": "/dist/dictation-QFVWYVUJ.js"
     },
     "/js/diff.js": {
-      "direct": "/dist/diff-ZZRMCRNP.js"
+      "direct": "/dist/diff-JCRJ32RA.js"
     },
     "/js/diff-panel.js": {
-      "direct": "/dist/diff-panel-3VIQVXXR.js"
+      "direct": "/dist/diff-panel-YZET7ZRF.js"
     },
     "/js/evals-candidates.js": {
-      "direct": "/dist/evals-candidates-NF53CGMG.js"
+      "direct": "/dist/evals-candidates-DAVJIXBQ.js"
     },
     "/js/evals-panel.js": {
-      "direct": "/dist/evals-panel-ECB3D556.js"
+      "direct": "/dist/evals-panel-BDXSMN4E.js"
     },
     "/js/factory.js": {
-      "direct": "/dist/factory-DK2F73WH.js"
+      "direct": "/dist/factory-JVQ5NTLS.js"
     },
     "/js/files-browser.js": {
-      "direct": "/dist/files-browser-KJ64K4NT.js"
+      "direct": "/dist/files-browser-QYMO2N2H.js"
     },
     "/js/files-browser-panel.js": {
-      "direct": "/dist/files-browser-panel-2QB5WVA2.js"
+      "direct": "/dist/files-browser-panel-VORQDGBN.js"
     },
     "/js/manual-steps.js": {
-      "direct": "/dist/manual-steps-74AWWZWN.js"
+      "direct": "/dist/manual-steps-73MORV6S.js"
     },
     "/js/mcp-tab.js": {
-      "direct": "/dist/mcp-tab-6TF6FGTF.js"
+      "direct": "/dist/mcp-tab-ULOMEQBF.js"
     },
     "/js/model-picker.js": {
-      "direct": "/dist/model-picker-OT4UKBCD.js"
+      "direct": "/dist/model-picker-VNEO3I5O.js"
     },
     "/js/orchestrate-board.js": {
-      "direct": "/dist/orchestrate-board-6TS5Q2WG.js"
+      "direct": "/dist/orchestrate-board-GAVPSINA.js"
     },
     "/js/orchestrate-presets.js": {
-      "direct": "/dist/orchestrate-presets-OTF3ZJDR.js"
+      "direct": "/dist/orchestrate-presets-TGN54MQL.js"
     },
     "/js/plan-page.js": {
-      "direct": "/dist/plan-page-PO52SBEE.js"
+      "direct": "/dist/plan-page-RCK2CHZ4.js"
     },
     "/js/pr-panel.js": {
-      "direct": "/dist/pr-panel-KDDTIYZH.js"
+      "direct": "/dist/pr-panel-KUQJXH6L.js"
     },
     "/js/pr-review-tab.js": {
-      "direct": "/dist/pr-review-tab-2LVEQ7FO.js"
+      "direct": "/dist/pr-review-tab-5IEDX4GZ.js"
     },
     "/js/run-rescue.js": {
-      "direct": "/dist/run-rescue-VSF2WIUF.js"
+      "direct": "/dist/run-rescue-ZLTN4QVH.js"
     },
     "/js/scenes.js": {
-      "direct": "/dist/scenes-KLE6F6RY.js"
+      "direct": "/dist/scenes-J3JJ5VZU.js"
     },
     "/js/send-off-record.js": {
-      "direct": "/dist/send-off-record-VPX77MKU.js"
+      "direct": "/dist/send-off-record-BHIRPPJX.js"
     },
     "/js/servers.js": {
-      "direct": "/dist/servers-J65H7BAL.js"
+      "direct": "/dist/servers-VYTLYJN2.js"
     },
     "/js/settings-page.js": {
-      "direct": "/dist/settings-page-67UDUMZE.js"
+      "direct": "/dist/settings-page-6FSWBUV7.js"
     },
     "/js/settle-scenes.js": {
-      "direct": "/dist/settle-scenes-SE4727OC.js"
+      "direct": "/dist/settle-scenes-4MK7AMZG.js"
     },
     "/js/skills-manager.js": {
-      "direct": "/dist/skills-manager-UKNVZ4QU.js"
+      "direct": "/dist/skills-manager-ZMYH6OFQ.js"
     },
     "/js/terminal.js": {
-      "direct": "/dist/terminal-WWOBGJVL.js"
+      "direct": "/dist/terminal-NBUGQ6EJ.js"
     },
     "/js/typing-fx.js": {
-      "direct": "/dist/typing-fx-S3ABDEFZ.js"
+      "direct": "/dist/typing-fx-6S5NBHXQ.js"
     },
     "/js/verification-setup.js": {
-      "direct": "/dist/verification-setup-QHME3QQR.js"
+      "direct": "/dist/verification-setup-UN4ZZOES.js"
     },
     "/js/waterfall.js": {
-      "direct": "/dist/waterfall-DPTDGZRZ.js"
+      "direct": "/dist/waterfall-3JES5N32.js"
     },
     "/js/year-in-review.js": {
-      "direct": "/dist/year-in-review-JQSC2JFQ.js"
+      "direct": "/dist/year-in-review-MGCQFJ5M.js"
     },
     "/js/settings.js": {
-      "direct": "/dist/settings-page-67UDUMZE.js"
+      "direct": "/dist/settings-page-6FSWBUV7.js"
     },
     "/js/send-offs.js": {
-      "direct": "/dist/send-offs-RXG2DZN7.js"
+      "direct": "/dist/send-offs-SV4LN675.js"
     },
     "/js/settings-search.js": {
-      "direct": "/dist/settings-search-YZQCAWAQ.js"
+      "direct": "/dist/settings-search-JNTLBX4S.js"
     },
     "/js/palette.js": {
-      "direct": "/dist/palette-4FTGCOKI.js"
+      "direct": "/dist/palette-PPIGMOBP.js"
     },
     "/js/pr-review-card.js": {
-      "direct": "/dist/pr-review-card-IJA3LGL2.js"
+      "direct": "/dist/pr-review-card-EUPUCDLY.js"
     },
     "/js/provider-usage.js": {
-      "direct": "/dist/provider-usage-LJMW2ULO.js"
+      "direct": "/dist/provider-usage-SXYL4H3N.js"
     },
     "/js/run-checks.js": {
-      "direct": "/dist/run-checks-VCSFNIU2.js"
+      "direct": "/dist/run-checks-XH45GTWN.js"
     },
     "/js/link.js": {
-      "direct": "/dist/link-EFUD24GY.js"
+      "direct": "/dist/link-MENGJZTH.js"
     },
     "/js/mermaid.js": {
       "direct": "/dist/mermaid-QT5HHY4H.js"
     },
     "/js/effort-slider.js": {
-      "direct": "/dist/effort-slider-URVVF4EE.js"
+      "direct": "/dist/effort-slider-DO3J7ELE.js"
     },
     "/js/agent-accounts.js": {
-      "direct": "/dist/agent-accounts-TRFA2KS5.js"
+      "direct": "/dist/agent-accounts-KXDMHACP.js"
     },
     "/js/assets-menu.js": {
-      "direct": "/dist/assets-menu-IMKBWUG2.js"
+      "direct": "/dist/assets-menu-KZT4ONUZ.js"
     },
     "/js/chat-skills.js": {
-      "direct": "/dist/chat-skills-DSMNBM2S.js"
+      "direct": "/dist/chat-skills-SQEWJCJD.js"
     },
     "/js/clip-player.js": {
-      "direct": "/dist/clip-player-JNG3NN6N.js"
+      "direct": "/dist/clip-player-HLHYPEDL.js"
     }
   }
 }

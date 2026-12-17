@@ -19,12 +19,15 @@ import { buttonsFor, loadPageScripts, qaBrowserPlugins, qaWindowPlugins } from '
 import { createQaFixTerminal, getQaTerminal, resetQaTerminal } from './qa-terminal.js';
 import { installTextStageLinks } from './text-stage.js';
 import { createQaSwitcher } from './qa-switcher.js';
+import { onDownload, showDownloadToast } from './download-notice.js';
 
 const runId = decodeURIComponent(location.pathname.split('/').filter(Boolean)[1] || '');
 const rail = document.getElementById('qa-rail');
 const pane = document.getElementById('qa-pane');
 const root = document.getElementById('qa-root');
 const live = document.getElementById('qa-live');
+// Orc.app tells this window when a video it asked for lands in Downloads.
+onDownload(showDownloadToast);
 // Orc.app's QA window. A linked laptop's window is Orc.app too, but it shows
 // the other laptop's Orc, whose messages Orc.app does not take: there this
 // page works as it does in a browser.

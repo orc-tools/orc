@@ -72,10 +72,10 @@ export function protectHtml(src) {
 // files goes through here. The raw <div> blocks go back before the cleaning,
 // so it sees what the browser would. Without the cleaner (its script did not
 // load) the text shows as plain text, never as HTML.
-export function markdownHtml(src) {
+export function markdownHtml(src, { walkTokens } = {}) {
   if (typeof marked === 'undefined' || typeof window.orcSafeHtml !== 'function') return `<pre>${esc(src)}</pre>`;
   const guarded = protectHtml(src);
-  return window.orcSafeHtml(guarded.restore(marked.parse(guarded.src)));
+  return window.orcSafeHtml(guarded.restore(marked.parse(guarded.src, { walkTokens })));
 }
 
 export function artifactHtml(text) {

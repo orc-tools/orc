@@ -44,5 +44,8 @@ adjacent lines, so Orc sets them side by side as Today and Mockup, then link the
 [Open in browser](media/composer-mockup.html)
 ```
 
-A lone picture is one image line. The helper refuses an answer that names a
-`media/` file it was not given.
+A lone picture is one image line. In Chat replies (including Sketch
+follow-ups), embed the same `![Short caption](media/<name>.<ext>)` lines
+inline so users can see and click the pictures directly in Chat without opening
+the Answer tab. The helper refuses an answer that names a `media/` file it was
+not given.

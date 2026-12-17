@@ -11,6 +11,14 @@ LABELS = {"attention": "Input is needed", "plan": "Plan is ready", "answered": "
           "ship": "Ready to merge", "finished": "Run finished", "merged": "Merged"}
 
 
+# Vault alerts start on: unlike run alerts, Settings saves them switched off.
+VAULT_LABELS = {"vaultReady": "Vault is ready", "vaultProposal": "Vault proposal waiting"}
+
+
+def vault_alert_on(settings, kind):
+    return kind in VAULT_LABELS and settings.get(kind) is not False
+
+
 # An alert's identity for a reply to a follow-up on a finished run.
 REPLY = ("reply-to-follow-up",)
 
@@ -25,6 +33,17 @@ def watching(settings):
     return any(settings.get(key) is True for key in LABELS)
 
 
+def lifecycle_event(event, meta):
+    kind = event[0]
+    if kind == "attention":
+        if event[1][:1] == REPLY:
+            return None
+        if (meta.get("headlessTurn") or {}).get("outcome") == "failed" and any(
+                action.startswith("turn:") for action in event[1]):
+            return "failed"
+    return {"finished": "completed", "answered": "completed", "ship": "attention"}.get(kind, kind)
+
+
 def run_event(meta, previous):
     """One visible result, with the identity of the request it belongs to."""
     status = meta.get("status")
@@ -32,6 +51,8 @@ def run_event(meta, previous):
     if (not status or status == "cancelled" or meta.get("mergeQueued") or meta.get("runPause")
             or (meta.get("focusQueue") or {}).get("paused") or meta.get("route") == "orchestration-worker"):
         return None
+    if status == "failed":
+        return ("failed",)
     if meta.get("pendingQuestion") or meta.get("secretRequestIds"):
         requests = tuple(key for key, visible in run_unread.actions(meta, status)
                          if visible and key.startswith(("question:", "secret:")))
@@ -83,7 +104,7 @@ class Notifications:
         self.lock = threading.Lock()
         self.sending = False
 
-    def observe(self, rows, settings):
+    def observe(self, rows, settings, on_transition=None):
         previous = self.previous
         current, pending = {}, []
         for row in rows:
@@ -91,7 +112,11 @@ class Notifications:
             old = previous.get(name) if previous else None
             event = run_event(meta, old)
             current[name] = event
-            if previous is None or not event or event == old or settings.get(event[0]) is not True:
+            if previous is None or not event or event == old:
+                continue
+            if on_transition and (kind := lifecycle_event(event, meta)):
+                on_transition(kind, name, meta)
+            if event[0] not in LABELS or settings.get(event[0]) is not True:
                 continue
             message = "Replied" if event[0] == "attention" and event[1][:1] == REPLY else LABELS[event[0]]
             pending.append((meta.get("title") or name, message, "#" + quote(name, safe="")))
@@ -99,14 +124,17 @@ class Notifications:
         for title, message, url in pending:
             self.send(title, message, url, settings)
 
-    def send(self, title, message, url, settings):
-        self.broadcast({"type": "notification", "title": title, "message": message, "url": url})
+    def send(self, title, message, url, settings, detail=""):
+        event = {"type": "notification", "title": title, "message": message, "url": url}
+        if detail:
+            event["detail"] = detail
+        self.broadcast(event)
         if settings.get("phone") is not True:
             return
         # Network calls must never hold a vault's build lock or delay the next run scan.
         with self.lock:
             try:
-                self.outbox.put_nowait((title, message, url))
+                self.outbox.put_nowait((title, message + " " + detail if detail else message, url))
             except queue.Full:
                 print("Orc phone notifications are backed up. Dropped an alert.", file=sys.stderr)
                 return

@@ -5,7 +5,9 @@
 // Build, Verify, or a Ship hold while the agent may still solve the failure
 // itself. Keep failures linked to another run in the header, with the
 // original reports under the fold. Only untracked failures offer Fix it.
-// Orc reruns nothing and no check holds Ship.
+// No check holds Ship. In Orc's own checkout, a failure on main too is rerun
+// on main and handed to one shared fix run (ui/main_fix.py), which this card
+// then shows as being fixed.
 // A failure the agent saw on main too reads amber, as one this run did not
 // cause. On an open run that takes chat messages, Fix it asks this run's agent
 // to fix its own red failures (with a secondary link to start a new run); an

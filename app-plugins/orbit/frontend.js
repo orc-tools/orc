@@ -1,14 +1,14 @@
 // Orbit mode. data-orbit on <html> is the whole switch: theme.css repaints the
 // shell and the artifact pages from it, and this module adds the stars,
-// satellite and comets at the window's edge, project home's planet and
+// satellite and meteors at the window's edge, project home's planet and
 // moving sky, thruster sparks, exhaust trails and typing telemetry.
 
 import { defineFunMode } from '/js/fun-modes.js';
 
 const ORBIT_STAR_COUNT = 14;
-// Where each comet starts its fall, and how long it stays away between falls.
+// Where each meteor starts its fall, and how long it stays away between falls.
 // The waits share no factor, so the two rarely fall together.
-const ORBIT_COMETS = [
+const ORBIT_METEORS = [
   { '--x': '98.8%', '--y': '20%', '--size': '64px', '--dur': '23s', '--delay': '-6s' },
   { '--x': '99.4%', '--y': '52%', '--size': '46px', '--dur': '37s', '--delay': '-30s' },
 ];
@@ -47,7 +47,7 @@ function orbitSkyLayer({ piece }) {
   sky.append(piece('orbit-piece orbit-satellite', {
     '--x': '98.2%', '--y': '18%', '--size': '30px', '--dur': '9s', '--delay': '-2.5s',
   }));
-  for (const fall of ORBIT_COMETS) sky.append(piece('orbit-piece orbit-comet', fall));
+  for (const fall of ORBIT_METEORS) sky.append(piece('orbit-piece orbit-meteor', fall));
   return sky;
 }
 

@@ -8,6 +8,8 @@ import sqlite3
 import uuid
 from datetime import datetime, timedelta
 
+import webhooks
+
 DAYS = "mon tue wed thu fri sat sun".split()
 GITHUB = {"ci", "main", "review", "feedback"}
 ACTIONS = {"page", "proposal", "release", "remind", "run", "prompt", "models", "linear"}
@@ -37,6 +39,10 @@ def schedule(data):
     kind = data.get("type")
     if kind in GITHUB:
         return {"type": kind}
+    if kind == "lifecycle":
+        events, repos = data.get("events", list(webhooks.EVENTS)), data.get("repos", [])
+        webhooks.validate_filters(events, repos)
+        return {"type": kind, "events": events, "repos": repos}
     if kind == "once":
         at = clean(data.get("at"))
         require(re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d", at), "Choose a date and time.")
@@ -67,6 +73,8 @@ def definition(data, projects, vaults):
     require(isinstance(filters, list) and len(filters) <= 10, "Choose up to ten filters.")
     require(isinstance(actions, list) and 0 < len(actions) <= 8, "Choose one to eight actions.")
     fields = {"title", "guest", "calendar"} if kind == "meeting" else {"title", "author", "branch"} if kind in GITHUB else set()
+    if kind == "lifecycle":
+        fields = {"title", "repo", "phase"}
     rule = {"title": title, "trigger": trigger, "project": project, "enabled": data.get("enabled", True) is True,
             "notify": data.get("notify") is True, "filters": [], "actions": []}
     for row in filters:
@@ -77,6 +85,11 @@ def definition(data, projects, vaults):
     for i, row in enumerate(actions):
         require(isinstance(row, dict), "Choose an action.")
         action = row.get("type")
+        if action == "webhook":
+            require(kind == "lifecycle" and not i, "Put the webhook first after a run trigger.")
+            rule["actions"].append({"type": "webhook"})
+            continue
+        require(kind != "lifecycle" or action != "run", "A run trigger cannot start another run.")
         if not i and kind in GITHUB:
             require(action == kind, "Keep the GitHub action paired with its trigger.")
         else:
@@ -120,7 +133,7 @@ def match(rule, event):
 def occurrences(rule, now, meetings, *, preview=False):
     trigger = rule["trigger"]
     kind = trigger["type"]
-    if kind in GITHUB or kind == "builtin":
+    if kind in GITHUB or kind in ("builtin", "lifecycle"):
         return
     if kind == "meeting":
         for event in meetings or ():
@@ -159,8 +172,15 @@ def occurrences(rule, now, meetings, *, preview=False):
 
 def preview(rule, meetings, event=None, now=None):
     now = now or datetime.now().astimezone()
+    lifecycle = rule["trigger"]["type"] == "lifecycle"
+    if lifecycle and not event:
+        event = webhooks.sample(rule["trigger"]["events"][0])
+        if rule["trigger"]["repos"]:
+            event["repo"] = rule["trigger"]["repos"][0].split("/")[-1]
     if event:
         ok, why = match(rule, event)
+        if lifecycle and event.get("event") not in rule["trigger"]["events"]:
+            ok, why = False, "The run event did not match"
         if rule["trigger"]["type"] == "meeting" and not event.get("start"):
             ok, why = False, "This event has no meeting time"
         if event.get("start") and rule["trigger"]["type"] == "meeting":
@@ -197,6 +217,11 @@ class Store:
             row = db.execute("SELECT body FROM state WHERE id=?", (key,)).fetchone()
             return json.loads(row[0]) if row else default
 
+    def webhook_options(self):
+        with self.db() as db:
+            return {k: json.loads(body) for k, body in db.execute(
+                "SELECT id, body FROM state WHERE id GLOB 'webhook:*' AND id NOT GLOB 'webhook:*:*'")}
+
     def put(self, key, value):
         with self.db() as db:
             db.execute("INSERT OR REPLACE INTO state VALUES (?,?)", (key, json.dumps(value)))
@@ -221,7 +246,9 @@ class Store:
         entry = {"id": uuid.uuid4().hex, "at": stamp(), "event": event, "status": "running",
                  "result": "Running", "rule": rule["id"], "steps": []}
         with self.db() as db:
-            if not db.execute("INSERT OR IGNORE INTO claims VALUES (?,?)", (rule["id"], occurrence)).rowcount:
+            # Only pollable sources can replay an occurrence after its history expires.
+            if rule["trigger"]["type"] != "lifecycle" and not db.execute(
+                    "INSERT OR IGNORE INTO claims VALUES (?,?)", (rule["id"], occurrence)).rowcount:
                 return None
             changed = db.execute("INSERT OR IGNORE INTO events VALUES (?,?,?,?,?)",
                                  (entry["id"], rule["id"], occurrence, entry["at"], json.dumps(entry))).rowcount

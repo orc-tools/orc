@@ -212,7 +212,7 @@ export function footHtml(model, entry, { card = false } = {}) {
   if (model.state === 'posted') {
     const posted = model.posted || {};
     const label = POSTED[posted.event] || 'Posted';
-    return `<div class="prr-foot"><span class="prr-posted">Your review is on GitHub: ${posted.url ? `<a class="prr-link" href="${esc(posted.url)}" target="_blank" rel="noopener">${label}</a>` : label}</span></div>`;
+    return `<div class="prr-foot"><span class="prr-posted">Your review is on GitHub: ${posted.url ? `<a class="prr-link" href="${esc(posted.url)}" target="_blank" rel="noopener">${label}</a>` : label}</span>${slackDoneHtml(model, entry)}</div>`;
   }
   const posting = !!entry.posting;
   const buttons = EVENTS.map(([event, name]) => {
@@ -224,6 +224,54 @@ export function footHtml(model, entry, { card = false } = {}) {
   const detail = `<span class="prr-detail">${postDetail(model)}</span>`;
   return `${error ? `<p class="prr-post-error" role="alert">${esc(error)}</p>` : ''}
     <div class="prr-foot">${card ? `${detail}<span class="prr-post">${buttons}</span>` : `${buttons}${detail}`}</div>`;
+}
+
+// Once you approve, the PR's Slack post that has your picked-up reaction
+// (model.slack, from pr_manager.done_offer): a button that adds your done
+// reaction, or a line saying it is there. Orc adds nothing to Slack until you
+// click, unless you turned on "Add Done for me" in Slack settings.
+export function slackDoneHtml(model, entry) {
+  const slack = model.slack;
+  if (!slack || model.posted?.event !== 'APPROVE') return '';
+  const where = `its post in #${esc(slack.channel)}`;
+  if (slack.added) return `<span class="prr-slack">${esc(slack.done)} added to ${where}.</span>`;
+  if (entry.slackDismissed || slackDismissed(model)) return '';
+  const error = entry.slackError || slack.error || '';
+  const adding = !!entry.slackAdding;
+  return `<span class="prr-slack">${error ? `<span class="prr-slack-error" role="alert">${esc(error)}</span>` : `Your ${esc(slack.pickedUp)} is on ${where}.`}</span>
+    <span class="prr-post"><orc-button variant="ghost" size="compact" data-prr-slack="dismiss"${adding ? ' disabled' : ''}>Not now</orc-button><orc-button variant="secondary" size="compact" data-prr-slack="done"${adding ? ' disabled' : ''}>${adding ? 'Adding…' : `Add ${esc(slack.done)} in Slack`}</orc-button></span>`;
+}
+
+// Not now hides the offer for that pull request on this browser.
+const SLACK_DISMISSED = 'orc.prr-slack-dismissed';
+function slackDismissed(model) {
+  try { return (JSON.parse(localStorage.getItem(SLACK_DISMISSED) || '[]') || []).includes(model.pr); } catch { return false; }
+}
+function dismissSlack(model) {
+  try {
+    const kept = (JSON.parse(localStorage.getItem(SLACK_DISMISSED) || '[]') || []).filter(pr => pr !== model.pr).slice(-49);
+    localStorage.setItem(SLACK_DISMISSED, JSON.stringify([...kept, model.pr]));
+  } catch { /* private mode: the offer only stays hidden until a reload */ }
+}
+
+async function addDoneInSlack(entry, repaint) {
+  if (entry.slackAdding) return;
+  entry.slackAdding = true;
+  entry.slackError = '';
+  repaint();
+  try {
+    const response = await fetch('/api/prs/done', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: entry.model.pr }),
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || 'Slack did not take the reaction.');
+    entry.model.slack = result.done || { ...entry.model.slack, added: true, error: '' };
+  } catch (error) {
+    entry.slackError = error.message;
+  } finally {
+    entry.slackAdding = false;
+    repaint();
+  }
 }
 
 // The PR number in the review's heading, as a link to the PR on GitHub. A
@@ -251,7 +299,7 @@ function cardHtml(model, entry, runId) {
 function paint(host, run, entry) {
   const model = entry.model;
   const signature = JSON.stringify([!entry.cardEditing && emojiReady(), model, entry.error, entry.posting, entry.postError,
-    entry.cardEditing, entry.saving, entry.cardSaveError]);
+    entry.cardEditing, entry.saving, entry.cardSaveError, entry.slackAdding, entry.slackError, entry.slackDismissed]);
   if (host.dataset.signature === signature && !host.hidden) return;
   host.dataset.signature = signature;
   const draft = host.querySelector('.prr-row.is-editing textarea')?.value;
@@ -337,6 +385,14 @@ export function wirePostButtons(host, run, entry, repaint) {
   host.querySelectorAll('[data-prr-post]').forEach(button => {
     button.addEventListener('click', () => postReview(run, entry, button.dataset.prrPost, repaint));
   });
+  host.querySelectorAll('[data-prr-slack]').forEach(button => {
+    button.addEventListener('click', () => {
+      if (button.dataset.prrSlack === 'done') return addDoneInSlack(entry, repaint);
+      entry.slackDismissed = true;
+      dismissSlack(entry.model);
+      repaint();
+    });
+  });
 }
 
 export async function sendReviewChange(run, entry, payload) {
@@ -365,6 +421,7 @@ async function postReview(run, entry, event, repaint) {
     if (!response.ok) throw new Error(result.error || 'Could not post the review.');
     entry.model.state = 'posted';
     entry.model.posted = { event: result.event || event, url: result.url || null };
+    entry.model.slack = result.slack || null;
     entry.model.lastError = null;
     showPostedInSidebar(run.id, { ...entry.model.posted, at: result.at || new Date().toISOString() });
   } catch (error) {

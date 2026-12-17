@@ -490,12 +490,11 @@ def prepare_gate_evidence(args, participants, supplied):
 
     # Sync can move either endpoint even when command proof carries forward.
     # Never start an adapter under the publication lock.
-    assessed = deployment.ensure(args.run_dir, execute=False)
+    # The assessment feeds the Pull request panel; it never goes in pr-body.md.
+    deployment.ensure(args.run_dir, execute=False)
     original = pr_body_dest.read_text()
     shared = qa_sharing.for_ship(args.run_dir, read_object(args.run_dir / "meta.json"), primary["head"], original)
-    refreshed = deployment.ship_text(args.run_dir, shared)
-    if not assessed:
-        refreshed = refreshed.rstrip() + "\n\n**Deployment safety** · Untested. Check the simulation setup.\n"
+    refreshed = deployment.strip_ship_text(shared)
     if refreshed != original:
         atomic_write(pr_body_dest, refreshed.encode())
     payload = payload_from_input(args.run_dir, supplied)

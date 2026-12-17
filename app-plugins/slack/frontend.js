@@ -15,6 +15,7 @@ const ANNOUNCED = {
   'sign-in': 'Finish signing in to Slack in your browser.',
   'sign-out': 'Signed out of Slack.',
   check: 'Checking Slack…',
+  reactions: 'Reactions saved.',
 };
 
 function checkButton(slack) {
@@ -32,6 +33,21 @@ function appStep(signIn) {
         <label class="settings-field"><span>Client secret</span><input type="password" name="slack-client-secret" autocomplete="off" spellcheck="false"></label>
       </div>
       <orc-button size="compact" variant="ghost" data-slack-action="save-app">Save</orc-button></li>`;
+}
+
+// Which reaction on a review post means picked up and which means done, and
+// whether approving a PR adds done by itself. Off, the review card asks first.
+export function reactionsHtml(slack) {
+  const reactions = slack.reactions;
+  if (!reactions?.choices) return '';
+  const select = (field, label) => `<orc-select size="compact" label="${label}" data-slack-reaction="${field}">${(reactions.choices[field] || [])
+    .map(choice => `<option value="${esc(choice.name)}"${choice.name === reactions[field] ? ' selected' : ''}>${esc(`${choice.emoji}  ${choice.name}`)}</option>`).join('')}</orc-select>`;
+  return `<hr class="integration-rule">
+    <h3 class="integration-heading">Reactions on review posts</h3>
+    <p class="settings-note">What each reaction means to Orc. Pull requests reads posts with these, and Orc only adds one when you say so.</p>
+    <div class="slack-reactions">${select('pickedUpReaction', 'Picked up')}${select('doneReaction', 'Done')}</div>
+    <orc-switch class="settings-check" data-slack-auto label="Add Done for me when I approve a PR" aria-describedby="slack-auto-hint"${reactions.autoDoneOnApprove ? ' checked' : ''}></orc-switch>
+    <p class="settings-hint" id="slack-auto-hint">Off: after you approve, your review card asks first with Add ${esc((reactions.choices.doneReaction || []).find(choice => choice.name === reactions.doneReaction)?.emoji || '')} in Slack.</p>`;
 }
 
 export function slackScreenHtml(slack) {
@@ -55,7 +71,8 @@ export function slackScreenHtml(slack) {
   return `${state}${notice}${account}${steps}
     <hr class="integration-rule">
     ${signIn.signedIn ? '' : '<h3 class="integration-heading">Once signed in</h3>'}
-    ${slackDoesHtml(slack)}`;
+    ${slackDoesHtml(slack)}
+    ${reactionsHtml(slack)}`;
 }
 
 function mountScreen(card, signal) {
@@ -73,6 +90,8 @@ function mountScreen(card, signal) {
   signal.addEventListener('abort', stop, { once: true });
   let timer = null;
   let painted = '';
+  // The last status painted, to put a control back after a failed save.
+  let shown = null;
 
   const showStatus = (message, error = false) => {
     status.hidden = !message;
@@ -82,6 +101,7 @@ function mountScreen(card, signal) {
   // Repainting only what changed keeps a half-typed client ID and the
   // focused button where they are.
   const paint = data => {
+    shown = data;
     const html = slackScreenHtml(data);
     if (html === painted) return;
     painted = html;
@@ -105,9 +125,9 @@ function mountScreen(card, signal) {
     schedule();
   }
 
-  async function act(button) {
-    const action = button.dataset.slackAction;
-    const sent = { action };
+  async function act(button, extra = {}) {
+    const action = button.dataset.slackAction || 'reactions';
+    const sent = { action, ...extra };
     if (action === 'save-app') {
       const fields = button.closest('li')?.querySelector('[data-slack-app]');
       sent.clientId = fields?.querySelector('[name="slack-client-id"]')?.value || '';
@@ -130,12 +150,26 @@ function mountScreen(card, signal) {
       if (error.name === 'AbortError') return;
       showStatus(error.message, true);
       if (button.isConnected) button.disabled = false;
+      // A reaction or switch that did not save goes back to what is saved.
+      if (action === 'reactions' && shown) {
+        painted = '';
+        paint(shown);
+      }
     }
   }
 
   body.addEventListener('click', event => {
     const button = event.target.closest('[data-slack-action]');
     if (button && !button.disabled) act(button);
+  }, { signal: controller.signal });
+  // A reaction picked or the switch flipped saves straight away, as Settings' switches do.
+  body.addEventListener('change', event => {
+    const control = event.target.closest('[data-slack-reaction], [data-slack-auto]');
+    if (!control) return;
+    event.stopPropagation();
+    const reactions = control.matches('[data-slack-auto]')
+      ? { autoDoneOnApprove: !!control.checked } : { [control.dataset.slackReaction]: control.value };
+    act(control, { reactions });
   }, { signal: controller.signal });
   // Settings wraps this screen in its own form, so Enter in a field saves
   // the app here instead of submitting that.

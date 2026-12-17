@@ -68,7 +68,7 @@ function canOpenOriginal(url) {
 function imageForEvent(event) {
   const node = event.target;
   if (!node || node.nodeType !== 1) return null;
-  const img = node.closest('img');
+  const img = node.closest('img') || node.closest('.chat-image')?.querySelector('img:not([hidden])');
   if (!img || img.matches(CHROME_IMAGE) || img.closest('[aria-hidden="true"]')) return null;
   const raw = img.currentSrc || img.getAttribute('src') || img.src;
   if (!raw) return null;

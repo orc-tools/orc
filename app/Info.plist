@@ -28,6 +28,8 @@
 	<string>Orc uses the microphone when you start a voice feature, such as dictating an editable prompt or talking with your assistant.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Orc transcribes your voice on this Mac when you use speech recognition.</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Orc captures audio from the call app you choose when you record call audio.</string>
 	<key>NSRequiresAquaSystemAppearance</key>
 	<false/>
 	<key>NSPrincipalClass</key>

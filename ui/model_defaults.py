@@ -16,12 +16,13 @@ import re
 
 import model_catalog
 
-LAUNCH = {"claude": "claude-opus-5-5", "codex": "gpt-6.2-sol"}
+LAUNCH = {"claude": "claude-opus-5-5", "codex": "gpt-6.3-astra"}
+TASK = {**LAUNCH, "codex": "gpt-6.2-sol"}
 # Every id Orc sets on its own (launch defaults, the assistant's model, its
 # proposals and its skill replies), plus earlier launch defaults that saved
 # proposals may still carry.
 SHIPPED = {"claude": frozenset({"claude-opus-5-5", "claude-sonnet-5-5"}),
-           "codex": frozenset({"gpt-6.2-sol", "gpt-6.1-sol"})}
+           "codex": frozenset({LAUNCH["codex"], TASK["codex"], "gpt-6.1-sol"})}
 # Claude Code resolves a family alias to that family's newest model.
 CLAUDE_FAMILY = re.compile(r"claude-(opus|sonnet|haiku|fable)-")
 

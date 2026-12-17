@@ -22,6 +22,7 @@ import { openRunAsset } from './secondary-screens.js';
 import { loadRunDiffFiles } from './assets-state.js';
 import { isPrDeliveryReady, prBodyPaths, prFooterEligible, prPanelAvailable } from './pr-panel-state.js';
 import { saveRunTitle, syncPrTitleElement } from './run-rename.js';
+import { onLiveEvent } from './live-events.js';
 export { prBodyPaths, prPanelAvailable };
 
 let prPanelShow = () => {};
@@ -1042,22 +1043,35 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
     return sectionHtml(state, 'delivery-history', 'Earlier deliveries', `<ul class="pr-history-list">${historyItems(state.history)}</ul>`);
   }
 
-  // A review of a PR: its recap leads, and what GitHub says about the PR
-  // (reviewers, labels, CI) waits in one collapsed section under it. The PR's
-  // own description is on GitHub, a click away from its number.
+  // The PR body as its author wrote it, folded by default under the verdict
+  // so the review's own findings still lead.
+  function authorDescriptionHtml(run, state, pr) {
+    const title = pr.author ? `Author's description · ${pr.author}` : "Author's description";
+    const body = pr.body?.trim() ? pr.body : '_No description provided._';
+    return sectionHtml(state, 'review-description', title,
+      `<div class="rr-author-body md">${renderPrMarkdown(body, { runId: run.id, prUrl: state.url })}</div>`);
+  }
+
+  // A review of a PR: its recap leads, with the author's description folded
+  // under the verdict, and what GitHub says about the PR (reviewers, labels,
+  // CI) waits in one collapsed section at the foot.
   function reviewSummaryHtml(run, state) {
     const recap = state.recap;
+    const pr = state.detail;
+    const description = pr ? authorDescriptionHtml(run, state, pr) : '';
     let out = '';
     if (recap?.model) {
       const draft = prDraftFile(run) ? state.draft?.model ?? null : null;
       const { card, sections } = reviewRecapParts(run.id, recap.model, { draft, status: run.meta?.status });
-      out += card + sections.map(part => sectionHtml(state, part.id, part.title, part.html)).join('');
-    } else if (recap?.error) {
-      out += `<p class="pr-error" role="status">Couldn't load the review: ${esc(recap.error)}</p>`;
-    } else if (!recap?.loading) {
-      out += '<p class="pr-none rr-pending" role="status">The review will appear here when it is published.</p>';
+      out += card + description + sections.map(part => sectionHtml(state, part.id, part.title, part.html)).join('');
+    } else {
+      if (recap?.error) {
+        out += `<p class="pr-error" role="status">Couldn't load the review: ${esc(recap.error)}</p>`;
+      } else if (!recap?.loading) {
+        out += '<p class="pr-none rr-pending" role="status">The review will appear here when it is published.</p>';
+      }
+      out += description;
     }
-    const pr = state.detail;
     if (pr) {
       const checks = pr.checks.length ? `<dt>CI</dt><dd><ul class="pr-checks">${pr.checks.map(checkItemHtml).join('')}</ul></dd>` : '';
       out += sectionHtml(state, 'github', 'On GitHub', `<dl class="pr-meta-rows rr-github">${githubRowsHtml(run, state, pr)}${checks}</dl>`);
@@ -1298,7 +1312,7 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
 
   prPanelShow = async run => {
     prPanelRetire(run.id);
-    const state = shownState ??= { loads: new AbortController(), closed: new Set(['checks', 'github']), url: null,
+    const state = shownState ??= { loads: new AbortController(), closed: new Set(['checks', 'github', 'review-description']), url: null,
       detail: null, detailAt: 0, error: null, stat: null, statKey: null, editors: new Map(),
       requestedFixes: new Map(), verification: null, verificationOpen: null, verificationPassedOpen: false, verificationHtml: '', verificationLoading: false };
     const paths = prBodyPaths(run);
@@ -1389,6 +1403,15 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
       updateReadiness(run, state);
     }
   };
+
+  // A plugin's relay heard from GitHub that this run's PR changed, and the
+  // host has dropped its cached read (pr_changed in ui/serve.py): read it now
+  // rather than when the 30-second wait runs out.
+  onLiveEvent('pr-changed', event => {
+    if (!shownState || !shownRun || !Array.isArray(event.runs) || !event.runs.includes(shownRun.id)) return;
+    shownState.detailAt = 0;
+    prPanelShow(shownRun);
+  });
 
   async function requestDatabaseFix(button, state) {
     const token = button.dataset.databaseFix;

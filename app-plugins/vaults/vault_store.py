@@ -44,6 +44,8 @@ META = "vault.json"
 PROPOSALS = ".proposals"
 TRASH = ".trash"
 STATE = ".state"
+# The order the Vaults list shows, as the user dragged it: a list of slugs.
+ORDER = "order.json"
 PAGE = "page"
 PAGE_INDEX = "index.html"
 # A page says it holds its own box with <meta name="orc-vault-box"
@@ -688,13 +690,37 @@ class Store:
                 "createdAt": meta.get("createdAt"), "updatedAt": meta.get("updatedAt")}
 
     def list(self):
-        """Every vault, most recently changed first."""
+        """Every vault in the order the user put them, and any they have not
+        placed yet after those in the order they were made. A vault never
+        moves because it changed."""
         found = []
         for slug in self.slugs():
             with contextlib.suppress(VaultError):
                 found.append(self._summary(self.root / slug))
-        found.sort(key=lambda item: str(item.get("updatedAt") or ""), reverse=True)
+        found.sort(key=lambda item: (str(item.get("createdAt") or ""), item["slug"]))
+        placed = {slug: index for index, slug in enumerate(self._order())}
+        found.sort(key=lambda item: placed.get(item["slug"], len(placed)))
         return found
+
+    def _order(self):
+        saved = (_read_json(self.root / STATE / ORDER) or {}).get("vaults")
+        return [slug for slug in saved if isinstance(slug, str)] if isinstance(saved, list) else []
+
+    def reorder(self, slugs):
+        """Save the order the Vaults list shows. ``slugs`` names every vault
+        once; ones made since the page last listed them keep their place
+        after those."""
+        if not isinstance(slugs, list) or not all(isinstance(slug, str) for slug in slugs):
+            raise VaultError(400, "The order must be a list of vault ids.")
+        if len(set(slugs)) != len(slugs):
+            raise VaultError(400, "The order names a vault twice.")
+        with self._locked():
+            known = self.slugs()
+            unknown = [slug for slug in slugs if slug not in known]
+            if unknown:
+                raise VaultError(404, "There is no vault called %s." % unknown[0])
+            _write_json(self.root / STATE / ORDER, {"vaults": slugs})
+        return self.list()
 
     def detail(self, slug):
         folder = self._folder(slug)
@@ -1418,6 +1444,10 @@ class Store:
         return {"vault": slug, "file": relative, "saved": saved}
 
     # ---------- Proposals ----------
+
+    def pending_proposal_ids(self, slug):
+        pending, _decided = self._proposals(self._folder(slug))
+        return {item["id"] for item in pending}
 
     def propose(self, slug, path, text, *, reason=None, run_id=None):
         """A proposed entry, which waits for the user's approval on the

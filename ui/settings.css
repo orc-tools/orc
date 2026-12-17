@@ -2542,6 +2542,11 @@ orc-settings-rail.cp-rail { overflow: hidden; }
 .integrations-lede { max-width: 70ch; margin: 0 0 22px; }
 .integrations-grid { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 8fr); gap: 20px 24px; align-items: start; }
 .integrations-stack { display: grid; gap: 20px; min-width: 0; }
+#webhooks { margin-top: 20px; }
+#webhooks .settings-fieldset { min-inline-size: 0; }
+.webhook-row { display: flex; align-items: center; gap: 12px; }
+.webhook-row orc-switch { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+#webhooks a { font-size: 13px; color: var(--accent-text); width: fit-content; }
 .integrations-error { margin-top: 14px; }
 @container settings (max-width: 900px) {
   .integrations-grid { grid-template-columns: minmax(0, 1fr); }
@@ -2572,6 +2577,10 @@ orc-settings-rail.cp-rail { overflow: hidden; }
 .integration-rule { border: 0; border-top: 1px solid var(--cp-edge, var(--border)); margin: 6px 0 4px; }
 .integration-body a { color: var(--accent-text); text-underline-offset: 2px; }
 .integration-heading { font-size: 13px; font-weight: 600; color: var(--heading); }
+/* The Slack screen's Reactions section (app-plugins/slack/frontend.js): the
+   picked-up and done reactions side by side, wrapping on a phone. */
+.slack-reactions { display: flex; flex-wrap: wrap; gap: 10px 20px; }
+.slack-reactions orc-select { min-width: 220px; }
 .integration-body code { padding: 1px 5px; border-radius: 4px; background: var(--code); color: var(--heading); font: 12px/1.4 var(--orc-font-mono); overflow-wrap: anywhere; }
 .integration-body .agent-account-install code { padding: 5px 9px; border-radius: 8px; }
 .integration-steps { padding: 0; list-style: none; counter-reset: integration-step; }

@@ -1,7 +1,7 @@
 import { $, CHAT_KEY, announce, esc, externalAppHref } from './core.js';
 import { cachedConfigData, fetchConfigData } from './config-data.js';
 import { focusControl } from './filters.js';
-import { ncSavedAgent, ncSavedClaudeAccount } from './launch-options.js';
+import { agentAccountsMap, ncSavedAgent, ncSavedAgentAccount } from './launch-options.js';
 import { saveProjectDevServer } from './qa-dev-server.js';
 import { requestDevServerSetup } from './settings-state.js';
 import { hideServerLogs, serverLogsHref, showServerLogs } from './server-logs.js';
@@ -829,10 +829,13 @@ async function useSuggestion(key) {
 // The composer's last agent and account: this page has no picker of its own.
 async function launchChoice() {
   const config = cachedConfigData() || await fetchConfigData().catch(() => null);
-  const accounts = Array.isArray(config?.claudeAccounts) ? config.claudeAccounts : [];
   const agent = ncSavedAgent();
-  const account = agent === 'claude' && accounts.length > 1 ? ncSavedClaudeAccount(accounts) : null;
-  return { ...agent && { agent }, ...account && { claudeAccount: account } };
+  const accounts = agentAccountsMap(config)[agent] || [];
+  const account = accounts.length > 1 ? ncSavedAgentAccount(agent, accounts) : null;
+  return {
+    ...agent && { agent },
+    ...(agent === 'claude' && account ? { claudeAccount: account } : account ? { account } : {}),
+  };
 }
 
 // Set up with my agent stays on Servers, and the row links to the run. Fix

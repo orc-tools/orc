@@ -255,7 +255,20 @@ def glob_regex(pattern: str) -> re.Pattern[str]:
 def repo_generated_rules(repo: str | Path | None, config_dir: str | None = None) -> list[dict]:
     if not repo:
         return []
-    return project_settings.generated_files(project_settings.entry(str(repo), config_dir=config_dir))
+    user_rules = project_settings.generated_files(project_settings.entry(str(repo), config_dir=config_dir))
+    repo_rules = project_settings.generated_files(project_settings.repo_merge_config(repo))
+    if not repo_rules:
+        return user_rules
+    if not user_rules:
+        return repo_rules
+    user_patterns = {rule["pattern"] for rule in user_rules}
+    merged = list(user_rules)
+    for rule in repo_rules:
+        if rule["pattern"] not in user_patterns:
+            merged.append(rule)
+            if len(merged) >= project_settings.MAX_GENERATED_RULES:
+                break
+    return merged
 
 
 def rules_digest(rules: list[dict]) -> str:
@@ -331,6 +344,25 @@ def _dirty_and_untracked(checkout: str | Path) -> list[str]:
     return sorted(changed)
 
 
+def _worktree_dirty_and_untracked(checkout: str | Path) -> list[str]:
+    changed: set[str] = set()
+    for args in (
+        ("diff", "--name-only"),
+        ("ls-files", "--others", "--exclude-standard"),
+    ):
+        res = run_git(checkout, *args, readonly=True)
+        if res is not None and res.returncode == 0:
+            changed.update(line for line in res.stdout.splitlines() if line)
+    return sorted(changed)
+
+
+def _cached_dirty(checkout: str | Path) -> list[str]:
+    res = run_git(checkout, "diff", "--name-only", "--cached", readonly=True)
+    if res is not None and res.returncode == 0:
+        return sorted({line for line in res.stdout.splitlines() if line})
+    return []
+
+
 def regenerate_in_checkout(
     checkout: str | Path,
     rules_to_run: list[dict],
@@ -338,6 +370,7 @@ def regenerate_in_checkout(
     *,
     env: dict[str, str] | None = None,
     timeout: float = REGENERATE_TIMEOUT_SECONDS,
+    matched_paths: list[str] | tuple[str, ...] | set[str] | None = None,
 ) -> tuple[bool, list[str], str | None]:
     """Run triggered generated-file commands in `checkout` and stage outputs."""
     if not rules_to_run:
@@ -346,43 +379,78 @@ def regenerate_in_checkout(
         _clear_generated_conflict(checkout, path)
     run_env = dict(env or git_env())
     shell = run_env.get("SHELL") or "/bin/sh"
+
+    grouped_commands: list[tuple[str, list[dict]]] = []
+    by_command: dict[str, list[dict]] = {}
     for rule in rules_to_run:
+        cmd = rule["command"]
+        bucket = by_command.get(cmd)
+        if bucket is None:
+            bucket = []
+            by_command[cmd] = bucket
+            grouped_commands.append((cmd, bucket))
+        bucket.append(rule)
+
+    candidate_files = set(matched_paths or ()) | set(unmerged_generated)
+    unmerged_set = set(unmerged_generated)
+
+    for cmd, group_rules in grouped_commands:
+        group_patterns = [glob_regex(rule["pattern"]) for rule in group_rules]
+        timeouts = [
+            rule["timeout"] for rule in group_rules
+            if isinstance(rule.get("timeout"), (int, float)) and not isinstance(rule.get("timeout"), bool)
+        ]
+        group_timeout = max(timeouts) if timeouts else timeout
+        matched_for_group = sorted(
+            path for path in candidate_files if any(rx.match(path) for rx in group_patterns)
+        )
+        unmerged_for_group = sorted(
+            path for path in unmerged_set if any(rx.match(path) for rx in group_patterns)
+        )
+        cmd_env = dict(run_env)
+        cmd_env["ORC_REGEN_FILES"] = "\n".join(matched_for_group)
+        cmd_env["ORC_REGEN_UNMERGED"] = "\n".join(unmerged_for_group)
+        pattern_label = ", ".join(rule["pattern"] for rule in group_rules)
         try:
             proc = subprocess.run(
-                [shell, "-c", rule["command"]],
+                [shell, "-c", cmd],
                 cwd=str(checkout),
-                env=run_env,
+                env=cmd_env,
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 errors="replace",
-                timeout=timeout,
+                timeout=group_timeout,
                 check=False,
             )
         except subprocess.TimeoutExpired:
-            return False, [], f"generated file command timed out for {rule['pattern']}: {rule['command']}"
+            return False, [], f"generated file command timed out for {pattern_label}: {cmd}"
         except OSError as exc:
-            return False, [], f"generated file command could not run for {rule['pattern']}: {exc}"
+            return False, [], f"generated file command could not run for {pattern_label}: {exc}"
         if proc.returncode != 0:
             lines = [ln.strip() for ln in (proc.stderr or proc.stdout or "").splitlines() if ln.strip()]
             detail = lines[-1] if lines else f"exit {proc.returncode}"
-            return False, [], f"generated file command failed for {rule['pattern']}: {detail}"
+            return False, [], f"generated file command failed for {pattern_label}: {detail}"
 
     patterns = [glob_regex(rule["pattern"]) for rule in rules_to_run]
-    to_stage = set(unmerged_generated)
-    for path in _dirty_and_untracked(checkout):
-        if any(rx.match(path) for rx in patterns):
-            to_stage.add(path)
-    staged = sorted(to_stage)
-    if staged:
-        add_res = run_git(checkout, "add", "-A", "--", *staged)
+    worktree_dirty = {
+        path for path in _worktree_dirty_and_untracked(checkout)
+        if any(rx.match(path) for rx in patterns)
+    }
+    cached_dirty = {
+        path for path in _cached_dirty(checkout)
+        if any(rx.match(path) for rx in patterns)
+    }
+    if worktree_dirty:
+        add_res = run_git(checkout, "add", "-A", "--", *sorted(worktree_dirty))
         if add_res is None or add_res.returncode != 0:
             detail = (add_res.stderr or add_res.stdout).strip() if add_res else "git add failed"
             return False, [], f"could not stage regenerated files: {detail}"
     remaining = [p for p in unmerged_paths(checkout) if any(rx.match(p) for rx in patterns)]
     if remaining:
         return False, [], f"generated files remain unmerged: {', '.join(remaining[:5])}"
-    return True, staged, None
+    reported = sorted(unmerged_set | worktree_dirty | cached_dirty)
+    return True, reported, None
 
 
 def trial_merge(
@@ -658,14 +726,16 @@ def sync_worktree_with_main(
             merge_head = ref_sha(worktree, "MERGE_HEAD")
             if not unmerged_code and merge_head and is_ancestor(worktree, build_base, merge_head):
                 both = both_sides_changed_files(worktree, "HEAD", merge_head)
-                _both_gen, _both_code, both_rules = partition_generated_paths(both, rules)
+                both_gen, _both_code, both_rules = partition_generated_paths(both, rules)
                 triggered = list(unmerged_rules)
                 for rule in both_rules:
                     if rule not in triggered:
                         triggered.append(rule)
                 regenerated: list[str] = []
                 if triggered:
-                    ok, regenerated, err = regenerate_in_checkout(worktree, triggered, unmerged_gen)
+                    ok, regenerated, err = regenerate_in_checkout(
+                        worktree, triggered, unmerged_gen, matched_paths=both_gen + unmerged_gen
+                    )
                     if not ok:
                         return {"state": "error", "error": err}
                 msg = f"chore: merge {main_branch} ({merge_head[:7]}) into {branch}"
@@ -801,7 +871,9 @@ def sync_worktree_with_main(
         if not unmerged_code:
             regenerated: list[str] = []
             if triggered_rules:
-                ok, regenerated, err = regenerate_in_checkout(worktree, triggered_rules, unmerged_gen)
+                ok, regenerated, err = regenerate_in_checkout(
+                    worktree, triggered_rules, unmerged_gen, matched_paths=both_gen + unmerged_gen
+                )
                 if not ok:
                     run_git(worktree, "merge", "--abort")
                     return {"state": "error", "error": err}

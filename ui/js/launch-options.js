@@ -47,15 +47,36 @@ export const NC_DEFAULT_EFFORT = 'medium';
 // the launch adds a deadline line to the prompt. Saved per model.
 export const PERSISTENT_TIME_LIMITS = [0, 1, 4, 8, 24];
 export const timeLimitApplies = state => state?.agent === 'codex' && state?.effort === 'persistent' && !state?.evals;
-export const timeLimitName = hours => (hours ? `${hours} hour${hours === 1 ? '' : 's'}` : 'No limit');
+// Storage and run metadata use hours. Only accept values that round-trip to whole minutes.
+export function validTimeLimit(hours) {
+  return hours >= 0 && hours <= 24 && Math.round(hours * 60) / 60 === hours;
+}
+
+export function parseTimeLimit(text) {
+  const value = text.trim().toLowerCase();
+  const hours = /^(\d+)\s*(?:hours?|hrs?|h)(?=\s|\d|$)/.exec(value);
+  const rest = hours ? value.slice(hours[0].length).trim().replace(/^and\s+/, '') : value;
+  const mins = /^(\d+)\s*(?:minutes?|mins?|m)$/.exec(rest);
+  const bare = /^\d+$/.test(value);
+  if (!bare && rest && !mins) return null;
+  const minutes = bare ? Number(value) : Number(hours?.[1] || 0) * 60 + Number(mins?.[1] || 0);
+  return minutes > 0 && minutes <= 1440 ? minutes / 60 : null;
+}
+
+export function timeLimitName(hours, { compact = false } = {}) {
+  const total = Math.round(hours * 60);
+  const part = (n, unit) => compact ? n + unit[0] : `${n} ${unit}${n === 1 ? '' : 's'}`;
+  return [total >= 60 && part(Math.floor(total / 60), 'hour'), total % 60 && part(total % 60, 'minute')]
+    .filter(Boolean).join(' ') || 'No limit';
+}
 const timeLimitKey = model => `orcNewConvTimeLimit:codex:${model || ''}`;
 export function savedTimeLimit(model, storage = browserLaunchStorage) {
   let saved = null;
   try { saved = Number(storage?.getItem(timeLimitKey(model))); } catch (error) {}
-  return PERSISTENT_TIME_LIMITS.includes(saved) ? saved : 0;
+  return validTimeLimit(saved) ? saved : 0;
 }
 export function rememberTimeLimit(model, hours, storage = browserLaunchStorage) {
-  if (!PERSISTENT_TIME_LIMITS.includes(hours)) return false;
+  if (!validTimeLimit(hours)) return false;
   try { storage?.setItem(timeLimitKey(model), String(hours)); } catch (error) {}
   return true;
 }
@@ -111,7 +132,10 @@ export function switchDividerLabel(item = {}) {
   const agentName = (item.harness === 'claude' ? 'Claude' : knownAgentLabel(item.harness)) || '';
   const name = [model || agentName, effort].filter(Boolean).join(' ');
   if (!name) return item.text || 'Switched model';
-  const account = item.accountChanged && item.claudeAccount ? ` (~/${item.claudeAccount})` : '';
+  const accountSuffix = item.agentAccount || item.claudeAccount;
+  const account = item.accountChanged && accountSuffix
+    ? ` (${accountSuffix.startsWith('.') ? `~/${accountSuffix}` : accountSuffix})`
+    : '';
   return `Switched to ${name}${account}`;
 }
 
@@ -139,11 +163,34 @@ export function sessionModelBadge(meta, session = {}) {
     : 'This session has not reported its effort level',
   speedName && `${speedName} mode selected at launch`].filter(Boolean).join('. ');
   // A time limit only binds the effort it was chosen with.
-  const deadline = effort.level === 'persistent' ? timeLimitDeadline(meta) : '';
+  const limit = effort.level === 'persistent' ? meta?.launchTimeLimit : null;
+  const limitHours = Number.isFinite(limit?.hours) && limit.hours > 0 ? limit.hours : null;
+  const waitingToStart = Boolean(limitHours && (meta?.startAfter?.waiting === true || limit?.deadline == null));
+  const pausedAt = !waitingToStart && limitHours && limit?.pausedAt ? Date.parse(limit.pausedAt) : NaN;
+  const deadlineMs = !waitingToStart && limitHours && limit?.deadline ? Date.parse(limit.deadline) : NaN;
+  const pausedRemainingMs = Number.isFinite(pausedAt) && Number.isFinite(deadlineMs)
+    ? Math.min(limitHours * 3_600_000, deadlineMs - pausedAt)
+    : NaN;
+  let limitSuffix = '';
+  let limitTitle = '';
+  if (waitingToStart) {
+    limitSuffix = `${timeLimitName(limitHours, { compact: true })} limit`;
+    limitTitle = `. Time limit: ${timeLimitName(limitHours)}, starts when the run begins`;
+  } else if (Number.isFinite(pausedRemainingMs) && pausedRemainingMs > 0) {
+    const remHours = Math.max(1, Math.round(pausedRemainingMs / 60_000)) / 60;
+    limitSuffix = `${timeLimitName(remHours, { compact: true })} left (paused)`;
+    limitTitle = `. Time limit: ${timeLimitName(limitHours)}, paused with ${timeLimitName(remHours)} left`;
+  } else {
+    const deadline = effort.level === 'persistent' ? timeLimitDeadline(meta) : '';
+    if (deadline) {
+      limitSuffix = `until ${deadline}`;
+      limitTitle = `. Time limit: ${timeLimitName(limitHours)}, until ${deadline}`;
+    }
+  }
   return {
-    text: [[modelName, effortName].filter(Boolean).join(' '), deadline && `until ${deadline}`].filter(Boolean).join(' · '),
+    text: [[modelName, effortName].filter(Boolean).join(' '), limitSuffix].filter(Boolean).join(' · '),
     speedName,
-    title: deadline ? `${title}. Time limit: ${timeLimitName(meta.launchTimeLimit.hours)}, until ${deadline}` : title,
+    title: `${title}${limitTitle}`,
   };
 }
 // The bolts after a session's model and effort; nothing at standard speed.
@@ -219,14 +266,64 @@ export function rememberLaunchAgent(agent, storage = browserLaunchStorage) {
   return rememberLaunchChoice('orcNewConvAgent', ncAgents(), agent, storage);
 }
 
+export function agentAccountsMap(config) {
+  const map = {};
+  if (config?.agentAccounts && typeof config.agentAccounts === 'object') {
+    for (const [agent, list] of Object.entries(config.agentAccounts)) {
+      if (Array.isArray(list)) map[agent] = list;
+    }
+  }
+  if (Array.isArray(config?.claudeAccounts)
+      && (!map.claude || JSON.stringify(map.claude) !== JSON.stringify(config.claudeAccounts))) {
+    map.claude = config.claudeAccounts;
+  }
+  return map;
+}
+
+export function agentAccountNamesMap(config) {
+  const map = {};
+  if (config?.agentAccountNames && typeof config.agentAccountNames === 'object') {
+    for (const [agent, names] of Object.entries(config.agentAccountNames)) {
+      if (names && typeof names === 'object') map[agent] = names;
+    }
+  }
+  if (config?.claudeAccountNames && typeof config.claudeAccountNames === 'object'
+      && (!map.claude || JSON.stringify(map.claude) !== JSON.stringify(config.claudeAccountNames))) {
+    map.claude = config.claudeAccountNames;
+  }
+  return map;
+}
+
+export function normalizeAgentAccounts(accounts) {
+  if (Array.isArray(accounts)) return accounts.length ? { claude: [...accounts] } : {};
+  if (!accounts || typeof accounts !== 'object') return {};
+  const normalized = {};
+  for (const [agent, list] of Object.entries(accounts)) {
+    if (Array.isArray(list)) normalized[agent] = [...list];
+  }
+  return normalized;
+}
+
+const agentAccountStorageKey = agent => (agent === 'claude' ? 'orcClaudeAccount' : `orcAccount:${agent}`);
+
+export function ncSavedAgentAccount(agent, accounts, storage = browserLaunchStorage) {
+  const list = Array.isArray(accounts) ? accounts : [];
+  return savedLaunchChoice(agentAccountStorageKey(agent), list, list[0] ?? null, storage);
+}
+
+export function rememberAgentAccount(agent, account, accounts, storage = browserLaunchStorage) {
+  const list = Array.isArray(accounts) ? accounts : [];
+  return rememberLaunchChoice(agentAccountStorageKey(agent), list, account, storage);
+}
+
 // The ticket page has no account control, so its launches reuse the account
 // chosen in the composer.
 export function ncSavedClaudeAccount(accounts, storage = browserLaunchStorage) {
-  return savedLaunchChoice('orcClaudeAccount', accounts, accounts[0] ?? null, storage);
+  return ncSavedAgentAccount('claude', accounts, storage);
 }
 
 export function rememberClaudeAccount(account, accounts, storage = browserLaunchStorage) {
-  return rememberLaunchChoice('orcClaudeAccount', accounts, account, storage);
+  return rememberAgentAccount('claude', account, accounts, storage);
 }
 
 export function ncLaunchBackend(config) {

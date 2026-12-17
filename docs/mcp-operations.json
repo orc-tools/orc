@@ -1,0 +1,2489 @@
+{
+  "version": 1,
+  "contract": {
+    "catalog": {
+      "operations": "[operation descriptors]"
+    },
+    "request": {
+      "operation": "registered name",
+      "arguments": "schema-validated object",
+      "scopes": "scopes supplied by the internal caller"
+    },
+    "response": {
+      "status": "application HTTP status",
+      "data": "JSON value",
+      "contentType": "original content type"
+    },
+    "implementation": "HTTP Handler and plain ApplicationRequest inherit ApplicationHandler. Named core runs.list/get/start use concrete shared functions. Runtime globals are live, preserving existing patch seams and all handler locks/guards.",
+    "binary": "Image uploads use explicit base64, MIME signature validation and 10 MiB decoded cap. Reads return {base64,mimeType,size}, capped at 10 MiB; envelopes are capped at 15 MiB. Text artifacts are capped at 256 KiB with truncation flag.",
+    "scopeRules": [
+      "Every named operation checks requiredScopes before side effects.",
+      "launchAction=ship additionally requires orc:deliver.",
+      "Delivery actions preserve current authority/receipt, gate generation, and original app guards. Connectivity grants no delivery consent.",
+      "Config/project changes and command execution require orc:admin. Native callbacks and worker completion are not public tools."
+    ],
+    "plugins": "The catalog omits operations of absent or disabled plugins. Calling one returns 404."
+  },
+  "operations": [
+    {
+      "operation": "runs.list",
+      "method": "GET",
+      "route": "/api/runs",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:read"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "agents.compatibility",
+      "method": "GET",
+      "route": "/api/harness-compat",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:read"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.get",
+      "method": "GET",
+      "route": "/api/runs/{runId}",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:read"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.start",
+      "method": "POST",
+      "route": "/api/new-conversation",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false,
+      "conditionalScopes": [
+        {
+          "argument": "launchAction",
+          "equals": "ship",
+          "scopes": [
+            "orc:deliver"
+          ]
+        }
+      ]
+    },
+    {
+      "operation": "launches.get",
+      "method": "GET",
+      "route": "/api/new-conversation/{launchId}",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:read"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.update",
+      "method": "PATCH",
+      "route": "/api/runs/{runId}",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.delete",
+      "method": "DELETE",
+      "route": "/api/runs/{runId}",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.merge_queue_status",
+      "method": "GET",
+      "route": "/api/runs/{runId}/merge-queue",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:read"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.tasks",
+      "method": "GET",
+      "route": "/api/runs/{runId}/tasks",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:read"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.follow_ups",
+      "method": "GET",
+      "route": "/api/runs/{runId}/follow-ups",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:read"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.skills",
+      "method": "GET",
+      "route": "/api/runs/{runId}/skills",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:read"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.chat",
+      "method": "GET",
+      "route": "/api/runs/{runId}/chat",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:read"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.activity",
+      "method": "GET",
+      "route": "/api/runs/{runId}/activity",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:read"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.cost",
+      "method": "GET",
+      "route": "/api/runs/{runId}/cost",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:read"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.waterfall",
+      "method": "GET",
+      "route": "/api/runs/{runId}/waterfall",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:read"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.merge_blocker",
+      "method": "GET",
+      "route": "/api/runs/{runId}/merge-blocker",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:read"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.files",
+      "method": "GET",
+      "route": "/api/runs/{runId}/files",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:read"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.file",
+      "method": "GET",
+      "route": "/api/runs/{runId}/file",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:read"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.pull_request",
+      "method": "GET",
+      "route": "/api/runs/{runId}/pull-request",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:read"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.terminal_tabs",
+      "method": "GET",
+      "route": "/api/runs/{runId}/terminal/tabs",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:read"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.chat_image",
+      "method": "GET",
+      "route": "/api/runs/{runId}/chat-image",
+      "classification": "binary-adapter",
+      "requiredScopes": [
+        "orc:read"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.artifact_read",
+      "method": "GET",
+      "route": "/api/runs/{runId}/artifact",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:read"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.artifact_feedback",
+      "method": "GET",
+      "route": "/runs/{runId}/artifact-feedback",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:read"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.landing_actions",
+      "method": "GET",
+      "route": "/runs/{runId}/landing-actions",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:read"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.chat_send",
+      "method": "POST",
+      "route": "/runs/{runId}/chat-send",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.chat_stop",
+      "method": "POST",
+      "route": "/runs/{runId}/chat-stop",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.chat_resume_queue",
+      "method": "POST",
+      "route": "/runs/{runId}/chat-resume-queue",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.chat_send_now",
+      "method": "POST",
+      "route": "/runs/{runId}/chat-send-now",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.chat_retry",
+      "method": "POST",
+      "route": "/runs/{runId}/chat-retry",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.chat_unstick",
+      "method": "POST",
+      "route": "/runs/{runId}/chat-unstick",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.answer_question",
+      "method": "POST",
+      "route": "/runs/{runId}/answer-question",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.btw",
+      "method": "POST",
+      "route": "/runs/{runId}/btw",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.send_answers",
+      "method": "POST",
+      "route": "/runs/{runId}/send-answers",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:deliver"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.send_failed",
+      "method": "POST",
+      "route": "/runs/{runId}/send-failed",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.plan_review_submit",
+      "method": "POST",
+      "route": "/runs/{runId}/plan-review-submit",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.grilling_review_submit",
+      "method": "POST",
+      "route": "/runs/{runId}/grilling-review-submit",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.clarification_review_submit",
+      "method": "POST",
+      "route": "/runs/{runId}/clarification-review-submit",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.question_set_submit",
+      "method": "POST",
+      "route": "/runs/{runId}/question-set-submit",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.send_review",
+      "method": "POST",
+      "route": "/runs/{runId}/send-review",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:deliver"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.open_session",
+      "method": "POST",
+      "route": "/runs/{runId}/open-session",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": true
+    },
+    {
+      "operation": "runs.reopen_session",
+      "method": "POST",
+      "route": "/runs/{runId}/reopen-session",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.open_terminal",
+      "method": "POST",
+      "route": "/runs/{runId}/open-terminal",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": true
+    },
+    {
+      "operation": "runs.terminal_tab",
+      "method": "POST",
+      "route": "/runs/{runId}/terminal-tab",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.run_script",
+      "method": "POST",
+      "route": "/runs/{runId}/run-script",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:admin"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.worktree_launch",
+      "method": "POST",
+      "route": "/runs/{runId}/worktree-launch",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:admin"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.open_in",
+      "method": "POST",
+      "route": "/runs/{runId}/open-in",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": true
+    },
+    {
+      "operation": "runs.needs_you_run",
+      "method": "POST",
+      "route": "/runs/{runId}/needs-you-run",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:admin"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.needs_you_open",
+      "method": "POST",
+      "route": "/runs/{runId}/needs-you-open",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": true
+    },
+    {
+      "operation": "runs.session",
+      "method": "POST",
+      "route": "/runs/{runId}/session",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.rescue",
+      "method": "POST",
+      "route": "/runs/{runId}/rescue",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.fork",
+      "method": "POST",
+      "route": "/runs/{runId}/fork",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.follow_up",
+      "method": "POST",
+      "route": "/runs/{runId}/follow-up",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.cancel",
+      "method": "POST",
+      "route": "/runs/{runId}/cancel",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.push_main",
+      "method": "POST",
+      "route": "/runs/{runId}/push-main",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:deliver"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.deploy_retry",
+      "method": "POST",
+      "route": "/runs/{runId}/deploy-retry",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:deliver"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.deploy_dismiss",
+      "method": "POST",
+      "route": "/runs/{runId}/deploy-dismiss",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.planning_start",
+      "method": "POST",
+      "route": "/runs/{runId}/planning-start",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.planning_done",
+      "method": "POST",
+      "route": "/runs/{runId}/planning-done",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.plan_reveal",
+      "method": "POST",
+      "route": "/runs/{runId}/plan-reveal",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.sibling",
+      "method": "POST",
+      "route": "/runs/{runId}/sibling",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.review_action",
+      "method": "POST",
+      "route": "/runs/{runId}/review-action",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.link",
+      "method": "POST",
+      "route": "/runs/{runId}/link",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.pr_body",
+      "method": "POST",
+      "route": "/runs/{runId}/pr-body",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.pr_body_update",
+      "method": "POST",
+      "route": "/runs/{runId}/pr-body-update",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:deliver"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.pr_replies",
+      "method": "POST",
+      "route": "/runs/{runId}/pr-replies",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.pr_review",
+      "method": "POST",
+      "route": "/runs/{runId}/pr-review",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.pr_review_post",
+      "method": "POST",
+      "route": "/runs/{runId}/pr-review-post",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:deliver"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.reviewer_request",
+      "method": "POST",
+      "route": "/runs/{runId}/reviewer-request",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:deliver"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.focus",
+      "method": "POST",
+      "route": "/runs/{runId}/focus",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.start_now",
+      "method": "POST",
+      "route": "/runs/{runId}/start-now",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.merge_queue",
+      "method": "POST",
+      "route": "/runs/{runId}/merge-queue",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:deliver"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.merge_queue_retry",
+      "method": "POST",
+      "route": "/runs/{runId}/merge-queue-retry",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:deliver"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.merge_queue_resolve",
+      "method": "POST",
+      "route": "/runs/{runId}/merge-queue-resolve",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:deliver"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.merge_participant",
+      "method": "POST",
+      "route": "/runs/{runId}/merge-participant",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:deliver"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.evals_judge",
+      "method": "POST",
+      "route": "/runs/{runId}/evals-judge",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.evals_pick",
+      "method": "POST",
+      "route": "/runs/{runId}/evals-pick",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:deliver"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.delivery_groups",
+      "method": "POST",
+      "route": "/runs/{runId}/delivery-groups",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:deliver"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.artifact_feedback_draft",
+      "method": "POST",
+      "route": "/runs/{runId}/artifact-feedback-draft",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.artifact_feedback_submit",
+      "method": "POST",
+      "route": "/runs/{runId}/artifact-feedback-submit",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.artifact_feedback_thread",
+      "method": "POST",
+      "route": "/runs/{runId}/artifact-feedback-thread",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.worktree_app",
+      "method": "POST",
+      "route": "/runs/{runId}/worktree-app",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:admin"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.child_runs",
+      "method": "POST",
+      "route": "/runs/{runId}/child-runs",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.detach_parent",
+      "method": "POST",
+      "route": "/runs/{runId}/detach-parent",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.merge_branch",
+      "method": "POST",
+      "route": "/runs/{runId}/merge-branch",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.run_wait",
+      "method": "POST",
+      "route": "/runs/{runId}/run-wait",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.ship_reverify",
+      "method": "POST",
+      "route": "/runs/{runId}/ship-reverify",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.ship_reverify_fix",
+      "method": "POST",
+      "route": "/runs/{runId}/ship-reverify-fix",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "tasks.cancel",
+      "method": "POST",
+      "route": "/runs/{runId}/tasks",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "tasks.configure",
+      "method": "POST",
+      "route": "/runs/{runId}/tasks",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "tasks.delegate",
+      "method": "POST",
+      "route": "/runs/{runId}/tasks",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "gates.save_answers",
+      "method": "POST",
+      "route": "/runs/{runId}/{answerFile}",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.follow_up_delete",
+      "method": "DELETE",
+      "route": "/runs/{runId}/follow-ups/{itemId}",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.terminal_close",
+      "method": "DELETE",
+      "route": "/runs/{runId}/terminal",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.merge_queue_remove",
+      "method": "DELETE",
+      "route": "/runs/{runId}/merge-queue",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:deliver"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "tickets.list",
+      "method": "GET",
+      "route": "/api/tickets",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:read"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "tickets.get",
+      "method": "GET",
+      "route": "/api/tickets/{ticketId}",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:read"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "tickets.create",
+      "method": "POST",
+      "route": "/api/tickets",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "tickets.update",
+      "method": "POST",
+      "route": "/api/tickets/{ticketId}",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "tickets.delete",
+      "method": "POST",
+      "route": "/api/tickets/{ticketId}/delete",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "tickets.image_read",
+      "method": "GET",
+      "route": "/api/ticket-images/{filename}",
+      "classification": "binary-adapter",
+      "requiredScopes": [
+        "orc:read"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "tickets.run",
+      "method": "POST",
+      "route": "/api/tickets/{ticketId}/run",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "projects.status",
+      "method": "GET",
+      "route": "/api/repo-status",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:read"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "projects.delete_preview",
+      "method": "GET",
+      "route": "/api/project-delete",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:admin"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "projects.worktree_server",
+      "method": "GET",
+      "route": "/api/worktree-server",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:read"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "projects.check_path",
+      "method": "GET",
+      "route": "/api/check-path",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:admin"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "projects.path_complete",
+      "method": "GET",
+      "route": "/api/path-complete",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:admin"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "projects.github_repos",
+      "method": "GET",
+      "route": "/api/github-repos",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:admin"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "config.get",
+      "method": "GET",
+      "route": "/api/config",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:read"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "servers.list",
+      "method": "GET",
+      "route": "/api/servers",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:read"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "servers.dev_list",
+      "method": "GET",
+      "route": "/api/dev-servers",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:read"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "sessions.restore_candidates",
+      "method": "GET",
+      "route": "/api/restore-candidates",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:read"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "skills.list",
+      "method": "GET",
+      "route": "/api/skills",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:read"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "app.status",
+      "method": "GET",
+      "route": "/api/app",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:read"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.needs_you",
+      "method": "GET",
+      "route": "/api/needs-you/{runId}",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:read"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "usage.get",
+      "method": "GET",
+      "route": "/api/usage",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:read"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "providers.usage",
+      "method": "GET",
+      "route": "/api/provider-usage",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:read"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "prs.list",
+      "plugin": "pull-requests",
+      "method": "GET",
+      "route": "/api/prs",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:read"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "prs.get",
+      "plugin": "pull-requests",
+      "method": "GET",
+      "route": "/api/prs/pr",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:read"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "prs.repos",
+      "plugin": "pull-requests",
+      "method": "GET",
+      "route": "/api/prs/repos",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:read"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "desktop.update_status",
+      "method": "GET",
+      "route": "/api/desktop-update",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:read"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "sidebar.get",
+      "method": "GET",
+      "route": "/api/sidebar-settled",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:read"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "lan.status",
+      "method": "GET",
+      "route": "/api/lan",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:admin"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "merge.candidates",
+      "method": "GET",
+      "route": "/api/merge-candidates",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:read"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "projects.add",
+      "method": "POST",
+      "route": "/api/project-add",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:admin"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "projects.clone",
+      "method": "POST",
+      "route": "/api/project-clone",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:admin"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "projects.delete",
+      "method": "POST",
+      "route": "/api/project-delete",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:admin"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "config.update",
+      "method": "POST",
+      "route": "/api/config",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:admin"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "servers.main",
+      "method": "POST",
+      "route": "/api/servers/main",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:admin"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "servers.visibility",
+      "method": "POST",
+      "route": "/api/servers/visibility",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "servers.pin",
+      "method": "POST",
+      "route": "/api/servers/pin",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "servers.agent",
+      "method": "POST",
+      "route": "/api/servers/agent",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:admin"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "app.navigate",
+      "method": "POST",
+      "route": "/api/navigate",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": true
+    },
+    {
+      "operation": "sidebar.update",
+      "method": "POST",
+      "route": "/api/sidebar-settled",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "usage.record",
+      "method": "POST",
+      "route": "/api/usage/events",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "providers.renewal_day",
+      "method": "POST",
+      "route": "/api/provider-usage/renewal-day",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "providers.excluded_window",
+      "method": "POST",
+      "route": "/api/provider-usage/excluded-window",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "prs.refresh",
+      "plugin": "pull-requests",
+      "method": "POST",
+      "route": "/api/prs/refresh",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "prs.onboarding",
+      "plugin": "pull-requests",
+      "method": "POST",
+      "route": "/api/prs/onboarding",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "prs.review",
+      "plugin": "pull-requests",
+      "method": "POST",
+      "route": "/api/prs/review",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "prs.merge",
+      "plugin": "pull-requests",
+      "method": "POST",
+      "route": "/api/prs/merge",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:deliver"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "merge.batch",
+      "method": "POST",
+      "route": "/api/merge-batch",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:deliver"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "gallery.create",
+      "method": "POST",
+      "route": "/api/gallery-gif",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "attachments_upload",
+      "method": "POST",
+      "route": "/api/attachments",
+      "classification": "binary-adapter",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "attachments_read",
+      "method": "GET",
+      "route": "/api/attachments/{filename}",
+      "classification": "binary-adapter",
+      "requiredScopes": [
+        "orc:read"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "attachments_delete",
+      "method": "DELETE",
+      "route": "/api/attachments/{filename}",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.attachments_upload",
+      "method": "POST",
+      "route": "/runs/{runId}/attachments",
+      "classification": "binary-adapter",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.attachments_read",
+      "method": "GET",
+      "route": "/runs/{runId}/attachments/{filename}",
+      "classification": "binary-adapter",
+      "requiredScopes": [
+        "orc:read"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.attachments_delete",
+      "method": "DELETE",
+      "route": "/runs/{runId}/attachments/{filename}",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "projects.icon",
+      "method": "GET",
+      "route": "/api/project-icon",
+      "classification": "binary-adapter",
+      "requiredScopes": [
+        "orc:read"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "gallery.read",
+      "method": "GET",
+      "route": "/api/gallery-gif/{token}",
+      "classification": "binary-adapter",
+      "requiredScopes": [
+        "orc:read"
+      ],
+      "nativeRequired": false
+    }
+  ],
+  "excluded": [
+    {
+      "method": "GET",
+      "route": "/",
+      "classification": "rendered-asset",
+      "reason": "App shell and fallback viewer deep links are browser UI, not tools."
+    },
+    {
+      "method": "GET",
+      "route": "/api/agent-accounts",
+      "classification": "local-only",
+      "reason": "Host agent account sign-in and keychain state remain local UI settings."
+    },
+    {
+      "method": "POST",
+      "route": "/api/agent-accounts/add",
+      "classification": "local-only",
+      "reason": "Host agent account profile management remains local UI settings."
+    },
+    {
+      "method": "POST",
+      "route": "/api/agent-accounts/disconnect",
+      "classification": "local-only",
+      "reason": "Host agent account credential management remains local UI settings."
+    },
+    {
+      "method": "POST",
+      "route": "/api/agent-accounts/forget",
+      "classification": "local-only",
+      "reason": "Host agent account profile management remains local UI settings."
+    },
+    {
+      "method": "POST",
+      "route": "/api/agent-accounts/remove",
+      "classification": "local-only",
+      "reason": "Host agent account profile management remains local UI settings."
+    },
+    {
+      "method": "POST",
+      "route": "/api/agent-accounts/rename",
+      "classification": "local-only",
+      "reason": "Host agent account profile management remains local UI settings."
+    },
+    {
+      "method": "POST",
+      "route": "/api/agent-accounts/restore",
+      "classification": "local-only",
+      "reason": "Host agent account profile management remains local UI settings."
+    },
+    {
+      "method": "POST",
+      "route": "/api/agent-accounts/sign-in",
+      "classification": "local-only",
+      "reason": "Interactive provider login runs in a host terminal."
+    },
+    {
+      "method": "GET,POST",
+      "route": "/api/app-plugins",
+      "classification": "local-only",
+      "reason": "Application plugin installation and toggling mutate host code and symlinks."
+    },
+    {
+      "method": "POST",
+      "route": "/api/app-plugins/zip",
+      "classification": "local-only",
+      "reason": "Checking or installing a plugin zip dropped on Settings \u2192 Plugins installs host code, so only Orc on this Mac does it."
+    },
+    {
+      "method": "GET,POST",
+      "route": "/api/bots/",
+      "classification": "local-only",
+      "reason": "Retired with multiple bots. /api/bots and every route under it answer 410 one_assistant; assistant.* covers this machine's one assistant."
+    },
+    {
+      "method": "GET",
+      "route": "/api/chat-settings",
+      "classification": "ui-internal",
+      "reason": "The everyday settings a chat may change, with their values, for a run's orc-setting helper. MCP clients read config.get."
+    },
+    {
+      "method": "POST",
+      "route": "/api/chat-settings/change",
+      "classification": "ui-internal",
+      "reason": "A run's orc-setting helper changing a setting the user asked for in that run's Chat, logged with Undo. MCP clients with orc:admin use config.update."
+    },
+    {
+      "method": "GET",
+      "route": "/api/chat-settings/changes",
+      "classification": "ui-internal",
+      "reason": "The setting changes Gary's chat made, so its lines show Undo or Undone."
+    },
+    {
+      "method": "POST",
+      "route": "/api/chat-settings/dev-server",
+      "classification": "ui-internal",
+      "reason": "A run's orc-setting helper saving a project's Live dev server the user asked it to set up, logged with Undo. MCP clients with orc:admin use config.update."
+    },
+    {
+      "method": "POST",
+      "route": "/api/chat-settings/prefs",
+      "classification": "browser-preference",
+      "reason": "A browser's own Settings flip of a browser setting, sent so every other browser follows. Agents have no reason to change how the host looks to its viewers."
+    },
+    {
+      "method": "GET",
+      "route": "/api/chat-settings/state",
+      "classification": "browser-preference",
+      "reason": "The revision and browser settings open pages poll so a change made from a chat reaches every window. Agents have nothing to follow."
+    },
+    {
+      "method": "POST",
+      "route": "/api/chat-settings/undo",
+      "classification": "ui-internal",
+      "reason": "The Undo on a chat's setting-change line, pressed by the person reading it."
+    },
+    {
+      "method": "POST",
+      "route": "/api/claude-fast-mode/reset",
+      "classification": "ui-internal",
+      "reason": "Settings' Show it again link for Claude's Fast mode switch, hidden on a login without extra usage. It only forgets what Orc noticed; MCP clients choose fast mode per launch."
+    },
+    {
+      "method": "GET",
+      "route": "/api/cloud",
+      "classification": "local-only",
+      "reason": "Host cloud account status and device sync state remain local UI settings."
+    },
+    {
+      "method": "GET",
+      "route": "/api/cloud/done",
+      "classification": "browser-auth",
+      "reason": "OAuth browser callback landing page."
+    },
+    {
+      "method": "GET",
+      "route": "/api/cloud/machines",
+      "classification": "local-only",
+      "reason": "Host cloud machine directory remains local UI settings."
+    },
+    {
+      "method": "POST",
+      "route": "/api/cloud/revoke",
+      "classification": "local-only",
+      "reason": "Host cloud device revocation remains local UI settings."
+    },
+    {
+      "method": "POST",
+      "route": "/api/cloud/sign-in",
+      "classification": "browser-auth",
+      "reason": "Interactive browser OAuth sign-in flow."
+    },
+    {
+      "method": "POST",
+      "route": "/api/cloud/sign-out",
+      "classification": "local-only",
+      "reason": "Host cloud credential management remains local UI settings."
+    },
+    {
+      "method": "POST",
+      "route": "/api/cloud/sync",
+      "classification": "local-only",
+      "reason": "Host cloud sync trigger remains local UI settings."
+    },
+    {
+      "method": "GET",
+      "route": "/api/demo",
+      "classification": "local-only",
+      "reason": "Whether this Mac's owner can open the seeded demo, and whether it is running, is viewer UI state."
+    },
+    {
+      "method": "POST",
+      "route": "/api/demo/download",
+      "classification": "local-only",
+      "reason": "Packing the seeded demo into ~/Downloads is a desktop UI action for the owner on the Mac with the source checkout."
+    },
+    {
+      "method": "POST",
+      "route": "/api/demo/open",
+      "classification": "local-only",
+      "reason": "Starting the seeded demo instance and opening it is a desktop UI action for the owner on the Mac with the source checkout."
+    },
+    {
+      "method": "POST",
+      "route": "/api/demo/stop",
+      "classification": "local-only",
+      "reason": "Stopping the seeded demo instance is a desktop UI action for the owner on the Mac with the source checkout."
+    },
+    {
+      "method": "GET",
+      "route": "/api/devices",
+      "classification": "local-only",
+      "reason": "Paired browser device listing remains host settings UI."
+    },
+    {
+      "method": "POST",
+      "route": "/api/devices/push-token",
+      "classification": "local-only",
+      "reason": "Only the Orc iOS app registers its own push address, from its signed-in session."
+    },
+    {
+      "method": "POST",
+      "route": "/api/devices/sign-out",
+      "classification": "local-only",
+      "reason": "Paired browser device revocation remains host settings UI."
+    },
+    {
+      "method": "POST",
+      "route": "/api/devices/sign-out-all",
+      "classification": "local-only",
+      "reason": "Paired browser device revocation remains host settings UI."
+    },
+    {
+      "method": "GET",
+      "route": "/api/events",
+      "classification": "stream",
+      "reason": "Native-app SSE channel. Use app.status, runs.activity and runs.chat for bounded snapshots; no MCP subscription advertised."
+    },
+    {
+      "method": "POST",
+      "route": "/api/finder/reveal",
+      "classification": "local-only",
+      "reason": "Revealing a host path in macOS Finder is a desktop UI action."
+    },
+    {
+      "method": "GET",
+      "route": "/api/github-emoji",
+      "classification": "ui-internal",
+      "reason": "GitHub's emoji names for the PR review cards' suggestions and saved text, cached on this machine."
+    },
+    {
+      "method": "POST",
+      "route": "/api/harness-compat/check",
+      "classification": "ui-internal",
+      "reason": "Settings' Check now button, which starts the agent CLI compatibility check on the host machine. agents.compatibility reads the result."
+    },
+    {
+      "method": "POST",
+      "route": "/api/image/reveal",
+      "classification": "ui-internal",
+      "reason": "Reveals an image Orc serves in Finder or File Explorer, from Orc on this computer only."
+    },
+    {
+      "method": "GET",
+      "route": "/api/installer",
+      "classification": "local-only",
+      "reason": "Whether this Mac can build the publisher installer is viewer UI state."
+    },
+    {
+      "method": "POST",
+      "route": "/api/installer/open",
+      "classification": "local-only",
+      "reason": "Building and opening the publisher installer on this Mac is a desktop UI action."
+    },
+    {
+      "method": "GET",
+      "route": "/api/integrations",
+      "classification": "local-only",
+      "reason": "Settings' Integrations reads the host's own gh sign-in, Claude Code servers and call counts; local UI settings."
+    },
+    {
+      "method": "POST",
+      "route": "/api/integrations/slack",
+      "classification": "local-only",
+      "reason": "Slack set-up keeps Orc's own Slack app and sign-in in this Mac's Keychain and opens a browser sign-in; local UI settings."
+    },
+    {
+      "method": "GET",
+      "route": "/api/integrations/slack/callback",
+      "classification": "local-only",
+      "reason": "Slack's browser sign-in lands here and saves Orc's Slack tokens in this Mac's Keychain."
+    },
+    {
+      "method": "GET,POST",
+      "route": "/api/link/",
+      "classification": "local-only",
+      "reason": "Machine link pairing and status remain host settings UI."
+    },
+    {
+      "method": "GET",
+      "route": "/api/model-catalog",
+      "classification": "local-only",
+      "reason": "The model list each agent's CLI reports backs the browser's model picker. runs.start validates a chosen model itself."
+    },
+    {
+      "method": "GET",
+      "route": "/api/model-catalog",
+      "classification": "ui-internal",
+      "reason": "The model pickers' list of the models each installed CLI offers on this machine, with the ones hidden in Settings."
+    },
+    {
+      "method": "POST",
+      "route": "/api/model-pin",
+      "classification": "browser-preference",
+      "reason": "Which models the viewer pins to the top of their own model picker are viewer UI preferences."
+    },
+    {
+      "method": "POST",
+      "route": "/api/model-visibility",
+      "classification": "browser-preference",
+      "reason": "Which models the viewer hides from their own model picker are viewer UI preferences."
+    },
+    {
+      "method": "POST",
+      "route": "/api/model-visibility",
+      "classification": "ui-internal",
+      "reason": "Settings' switch that hides or shows one model in the pickers on this machine."
+    },
+    {
+      "method": "POST",
+      "route": "/api/power-mode",
+      "classification": "browser-preference",
+      "reason": "Host power/focus mode toggle remains viewer UI settings."
+    },
+    {
+      "method": "GET",
+      "route": "/api/priority-runs",
+      "classification": "ui-internal",
+      "reason": "Low-power priority run ordering for the local sidebar; runs.focus covers run priority state."
+    },
+    {
+      "method": "POST",
+      "route": "/api/priority-runs",
+      "classification": "ui-internal",
+      "reason": "Low-power priority run ordering for the local sidebar; runs.focus covers run priority state."
+    },
+    {
+      "method": "POST",
+      "route": "/api/private-plugins/download",
+      "classification": "local-only",
+      "reason": "Zipping one of the source checkout's private plugins into ~/Downloads is a desktop UI action on this Mac."
+    },
+    {
+      "method": "GET,POST",
+      "route": "/api/project-verification",
+      "classification": "ui-internal",
+      "reason": "The project home's Set up verification card and project Settings' Verification card: whether the project already tells runs how to verify and the steps they follow, and whether setup was started or skipped with Not now."
+    },
+    {
+      "method": "POST",
+      "route": "/api/provider-usage/auto-reset",
+      "classification": "local-only",
+      "reason": "Authorising automatic redemption of Codex usage resets requires interactive opt-in."
+    },
+    {
+      "method": "POST",
+      "route": "/api/provider-usage/redeem-reset",
+      "classification": "local-only",
+      "reason": "Spending a provider usage reset requires explicit interactive confirmation."
+    },
+    {
+      "method": "POST",
+      "route": "/api/runs/{runId}/asset",
+      "classification": "local-only",
+      "reason": "The Assets tab opens, reveals, renames and trashes files on the Mac that owns the run."
+    },
+    {
+      "method": "GET",
+      "route": "/api/run-search",
+      "classification": "ui-internal",
+      "reason": "Sidebar and palette search inside runs' prompts, artifacts and changed paths, from this host's index. MCP clients read runs.list and the run files."
+    },
+    {
+      "method": "GET",
+      "route": "/api/runs/{runId}/branch-changes",
+      "classification": "ui-internal",
+      "reason": "Whether Settle should ask about a Your turn run: true, false, or null when Orc cannot tell. MCP clients read the branch's changes through the run's diff."
+    },
+    {
+      "method": "GET",
+      "route": "/api/runs/{runId}/checks",
+      "classification": "ui-internal",
+      "reason": "The Pull request panel's Self-verification rows: the checks the run's agent reported, or the commands and flows it recorded at Ship. runs.chat returns the reported checks."
+    },
+    {
+      "method": "GET",
+      "route": "/api/runs/{runId}/factory",
+      "classification": "ui-internal",
+      "reason": "The Factory tab's scene feed for the local viewer. runs.chat returns the same subagents and runs.tasks the same Orchestrate tasks."
+    },
+    {
+      "method": "GET",
+      "route": "/api/runs/{runId}/mcp",
+      "classification": "ui-internal",
+      "reason": "The MCP tab's list of the MCP servers a run's agent can reach, with their live connections from Orc's own MCP client."
+    },
+    {
+      "method": "POST",
+      "route": "/api/runs/{runId}/orchestrator",
+      "classification": "worker-rpc",
+      "reason": "Separately authenticated worker bridge. Worker completion and native/internal aliases are deliberately absent from the public catalog. runs.tasks and tasks.cancel expose app task control."
+    },
+    {
+      "method": "GET",
+      "route": "/api/runs/{runId}/pr-review",
+      "classification": "ui-internal",
+      "reason": "The drafted review of someone else's PR as Chat's card draws it. MCP clients read the same draft through the run's files."
+    },
+    {
+      "method": "GET",
+      "route": "/api/runs/{runId}/pr-round",
+      "classification": "ui-internal",
+      "reason": "The finished PR feedback round as Chat's card draws it, each comment with its outcome and editable reply. MCP clients read the same threads through the run's files."
+    },
+    {
+      "method": "POST",
+      "route": "/api/runs/{runId}/asset",
+      "classification": "local-only",
+      "reason": "The Assets tab's right-click menu: opens, reveals, renames or trashes a file in the run's checkout or folder on this computer."
+    },
+    {
+      "method": "GET",
+      "route": "/api/runs/{runId}/pull-request/asset",
+      "classification": "rendered-asset",
+      "reason": "Image bytes for the Pull request panel, read from GitHub with the gh token. runs.pull_request returns the body and its attachment URLs."
+    },
+    {
+      "method": "GET,POST",
+      "route": "/api/runs/{runId}/qa",
+      "classification": "ui-internal",
+      "reason": "The QA window's payload and its buttons' actions (POST /runs/{runId}/qa). A command step runs someone else's text on this computer, so it starts only from the window's own Run button."
+    },
+    {
+      "method": "GET,POST",
+      "route": "/api/runs/{runId}/qa/chat",
+      "classification": "ui-internal",
+      "reason": "Greg's chat in the QA window and its actions (POST /runs/{runId}/qa/chat). The conversation belongs to one open window and is deleted when it closes, and a message starts a Claude Code turn on this computer, so it starts only from that window."
+    },
+    {
+      "method": "GET",
+      "route": "/api/runs/{runId}/qa/terminal",
+      "classification": "stream",
+      "reason": "Interactive QA command-step WebSocket/PTY stream runs only from the QA window on this computer, never as an MCP operation."
+    },
+    {
+      "method": "GET",
+      "route": "/api/runs/{runId}/terminal",
+      "classification": "stream",
+      "reason": "Persistent terminal WebSocket and shell bytes remain in the app. runs.terminal_tabs, runs.open_terminal and runs.terminal_close cover tab lifecycle only."
+    },
+    {
+      "method": "GET,POST",
+      "route": "/api/secrets",
+      "classification": "local-only",
+      "reason": "Keychain secret names and writes remain restricted to host settings UI."
+    },
+    {
+      "method": "POST",
+      "route": "/api/secrets/delete",
+      "classification": "local-only",
+      "reason": "Keychain secret deletion remains restricted to host settings UI."
+    },
+    {
+      "method": "POST",
+      "route": "/api/sounds",
+      "classification": "ui-internal",
+      "reason": "Settings \u2192 Sounds uploads a sound file the user chose in the browser's file picker. The list arrives with /api/config as customSounds; config.get and config.update choose which sound an event plays."
+    },
+    {
+      "method": "GET,DELETE",
+      "route": "/api/sounds/{filename}",
+      "classification": "ui-internal",
+      "reason": "Plays or removes a sound file added in Settings \u2192 Sounds, in ~/.orc/sounds/."
+    },
+    {
+      "method": "GET",
+      "route": "/api/terminal",
+      "classification": "local-only",
+      "reason": "Interactive WebSocket/PTY shell stream is browser UI, not an MCP operation."
+    },
+    {
+      "method": "GET",
+      "route": "/api/terminal/tabs",
+      "classification": "local-only",
+      "reason": "Project terminal tab state backs the embedded shell drawer."
+    },
+    {
+      "method": "GET,POST",
+      "route": "/api/theme",
+      "classification": "browser-preference",
+      "reason": "The browser shell's saved appearance, written as the viewer picks a theme. Agents have no reason to change how the host looks to its viewers."
+    },
+    {
+      "method": "GET",
+      "route": "/api/timings",
+      "classification": "local-only",
+      "reason": "Activity run-timings chart summary backs the browser Activity view."
+    },
+    {
+      "method": "GET",
+      "route": "/api/year-in-review/usage",
+      "classification": "local-only",
+      "reason": "Shareable usage recap card payload backs the browser Year in Review modal."
+    },
+    {
+      "method": "GET",
+      "route": "/manifest.webmanifest,/sw.js,/pwa.js,/pwa.css,/offline.html,/ticket-outbox.js,/offline-ticket-page.js",
+      "classification": "rendered-asset",
+      "reason": "Public PWA shell and offline assets do not represent application operations."
+    },
+    {
+      "method": "GET",
+      "route": "/marked.min.js,/orc-aliases.css,/md-callouts.js,/md-copy.js,/table-resize.js,/md-callouts.css,//chat.css,/bots.css,/factory.css,/mcp-tab.css,/plan-page.css,/landing-actions.js,/laptop-cover.js,/yeet-preview.html,/ready-fanfare.wav,/sounds/",
+      "classification": "rendered-asset",
+      "reason": "Viewer rendering assets remain HTTP."
+    },
+    {
+      "method": "GET,POST",
+      "route": "/pair",
+      "classification": "browser-auth",
+      "reason": "Pairing administration is available only through admin-scoped operations."
+    },
+    {
+      "method": "GET",
+      "route": "/runs/{runId}/*",
+      "classification": "rendered-asset",
+      "reason": "Gate HTML, chat/pr delivery pages, historical views, snapshots, and run artifact rendering remain HTTP UI. runs.artifact_read reads bounded text without rendering, and explicit gate/review operations retain state guards. Attachment reads have a binary adapter."
+    },
+    {
+      "method": "GET",
+      "route": "/runs/{runId}/landing-actions",
+      "classification": "rendered-asset",
+      "reason": "HTML fragment stays in the app. runs.landing_actions exposes the JSON push-main descriptor with an explicit final landing page."
+    },
+    {
+      "method": "POST",
+      "route": "/runs/{runId}/mcp",
+      "classification": "ui-internal",
+      "reason": "The MCP tab's connect, list and call requests to a run's MCP server. Orc's MCP client makes them on the viewer's behalf; agents reach the same server directly."
+    },
+    {
+      "method": "GET",
+      "route": "/vendor/*,/js/*,/fonts/*,/assets/model-icons/*,/assets/persona/voice/*,/pwa/*",
+      "classification": "rendered-asset",
+      "reason": "Browser bundles, fonts, model icons, the assistant's recorded lines and PWA icons remain HTTP assets."
+    },
+    {
+      "method": "POST",
+      "route": "/api/desktop-update/install-release",
+      "classification": "local-only",
+      "reason": "Installing an Orc release replaces this computer's own runtime; only its local app may start it."
+    },
+    {
+      "method": "GET",
+      "route": "/api/backup-runs",
+      "classification": "local-only",
+      "reason": "Streaming backup zip download stays browser-only."
+    },
+    {
+      "method": "GET",
+      "route": "/api/export",
+      "classification": "local-only",
+      "reason": "Streaming project export zip download stays browser-only."
+    },
+    {
+      "method": "GET",
+      "route": "/api/changelog",
+      "classification": "ui-internal",
+      "reason": "Changelog markdown view is rendered in the local Settings UI."
+    },
+    {
+      "method": "GET",
+      "route": "/api/costs",
+      "classification": "ui-internal",
+      "reason": "Activity cost breakdown backs the local Activity charts."
+    },
+    {
+      "method": "GET",
+      "route": "/api/live-events",
+      "classification": "stream",
+      "reason": "Live event stream is for connected browser UI panes."
+    },
+    {
+      "method": "GET,POST",
+      "route": "/api/runs/{runId}/plan-export",
+      "classification": "local-only",
+      "reason": "Exporting or syncing a plan artifact uses local host credentials."
+    },
+    {
+      "method": "GET",
+      "route": "/api/runs/{runId}/streams/{streamId}/live/{path}",
+      "classification": "stream",
+      "reason": "Live stream chunk reading backs the browser Assets tab."
+    },
+    {
+      "method": "POST",
+      "route": "/api/runs/{runId}/streams/start",
+      "classification": "ui-internal",
+      "reason": "Starting a live preview stream is triggered from the browser Assets tab."
+    },
+    {
+      "method": "POST",
+      "route": "/api/runs/{runId}/streams/stop",
+      "classification": "ui-internal",
+      "reason": "Stopping a live preview stream is triggered from the browser Assets tab."
+    },
+    {
+      "method": "GET",
+      "route": "/api/runs/{runId}/earlier-deliveries",
+      "classification": "ui-internal",
+      "reason": "Earlier-delivery tab data backs the local viewer."
+    },
+    {
+      "method": "GET",
+      "route": "/api/servers/log",
+      "classification": "ui-internal",
+      "reason": "Live server log stream backs Servers -> Logs in the browser."
+    },
+    {
+      "method": "GET",
+      "route": "/api/storage",
+      "classification": "local-only",
+      "reason": "Disk storage measurement is a host settings UI view."
+    },
+    {
+      "method": "POST",
+      "route": "/api/storage/ack",
+      "classification": "local-only",
+      "reason": "Acknowledging storage cleanup warnings stays local UI."
+    },
+    {
+      "method": "POST",
+      "route": "/api/storage/clean",
+      "classification": "local-only",
+      "reason": "Deleting local run storage stays an explicit host UI action."
+    },
+    {
+      "method": "POST",
+      "route": "/api/storage/measure",
+      "classification": "local-only",
+      "reason": "Measuring local disk usage stays local UI."
+    },
+    {
+      "method": "GET,POST",
+      "route": "/api/t3code-import",
+      "classification": "local-only",
+      "reason": "Importing external run history is a local Settings UI action."
+    },
+    {
+      "method": "POST",
+      "route": "/api/chat-settings/deploy-command",
+      "classification": "ui-internal",
+      "reason": "A run orc-setting helper saving a deploy command uses the local UI endpoint."
+    },
+    {
+      "method": "POST",
+      "route": "/api/chat-settings/live-deployment",
+      "classification": "ui-internal",
+      "reason": "Recording a live cloud deployment URL uses the local helper endpoint."
+    },
+    {
+      "method": "POST",
+      "route": "/api/integrations/github",
+      "classification": "local-only",
+      "reason": "GitHub CLI sign-in management stays host Settings UI."
+    },
+    {
+      "method": "POST",
+      "route": "/api/lan/",
+      "classification": "local-only",
+      "reason": "LAN pairing code and device sign-out remain host-only."
+    },
+    {
+      "method": "POST",
+      "route": "/api/webhooks/test",
+      "classification": "local-only",
+      "reason": "Sending a test webhook triggers an outbound HTTP request from the main Orc host using saved host webhook secrets."
+    }
+  ],
+  "dispatchLiterals": {
+    "GET": [
+      "/",
+      "/#",
+      "/active-terminals",
+      "/activity",
+      "/activity.css",
+      "/animations-gallery.css",
+      "/answer-mode.css",
+      "/api/agent-accounts",
+      "/api/app",
+      "/api/app-plugins",
+      "/api/attachments/",
+      "/api/backup-runs",
+      "/api/changelog",
+      "/api/chat-settings",
+      "/api/chat-settings/state",
+      "/api/check-path",
+      "/api/cloud",
+      "/api/cloud/done",
+      "/api/cloud/machines",
+      "/api/config",
+      "/api/costs",
+      "/api/demo",
+      "/api/desktop-update",
+      "/api/dev-servers",
+      "/api/devices",
+      "/api/events",
+      "/api/export",
+      "/api/gallery-gif/",
+      "/api/github-emoji",
+      "/api/github-repos",
+      "/api/harness-compat",
+      "/api/installer",
+      "/api/integrations",
+      "/api/lan",
+      "/api/link",
+      "/api/link/",
+      "/api/live-events",
+      "/api/merge-candidates",
+      "/api/model-catalog",
+      "/api/needs-you/",
+      "/api/new-conversation/",
+      "/api/path-complete",
+      "/api/priority-runs",
+      "/api/project-icon",
+      "/api/project-verification",
+      "/api/repo-status",
+      "/api/restore-candidates",
+      "/api/run-search",
+      "/api/runs",
+      "/api/runs/",
+      "/api/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/plan-export",
+      "/api/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/streams/([A-Za-z0-9_-]+)/live/(.+)",
+      "/api/runs/([^/]+)/earlier-deliveries(?:/([1-9][0-9]{0,8})/pr)?",
+      "/api/runs/[^/]+",
+      "/api/secrets",
+      "/api/servers",
+      "/api/servers/log",
+      "/api/sidebar-settled",
+      "/api/skills",
+      "/api/sounds/",
+      "/api/storage",
+      "/api/t3code-import",
+      "/api/terminal",
+      "/api/terminal/tabs",
+      "/api/theme",
+      "/api/timings",
+      "/api/usage",
+      "/api/worktree-server",
+      "/api/year-in-review/usage",
+      "/app-plugin-assets/",
+      "/app-plugin-state.js",
+      "/app-plugin-themes.css",
+      "/app-plugins.css",
+      "/assets/model-icons/",
+      "/assets/persona/gary.png",
+      "/assets/persona/sheila.png",
+      "/branch-changes",
+      "/chat",
+      "/chat-file",
+      "/chat-image",
+      "/chat.css",
+      "/checks",
+      "/command-palette.css",
+      "/control.css",
+      "/cost",
+      "/dev-servers.css",
+      "/diff",
+      "/diff-panel.css",
+      "/diff-summary",
+      "/dist/",
+      "/dist/bridge/",
+      "/factory",
+      "/factory.css",
+      "/file",
+      "/files",
+      "/files-browser.css",
+      "/follow-ups",
+      "/fonts/",
+      "/gallery-backdrops/",
+      "/js/",
+      "/landing-actions.js",
+      "/laptop-cover.js",
+      "/manifest.webmanifest",
+      "/markdown-editor.css",
+      "/marked.min.js",
+      "/mcp",
+      "/mcp-tab.css",
+      "/md-callouts.css",
+      "/md-callouts.js",
+      "/md-copy.js",
+      "/media",
+      "/merge-blocker",
+      "/merge-queue",
+      "/mobile-shell.css",
+      "/now-playing.css",
+      "/offline-ticket-page.js",
+      "/offline.html",
+      "/orc-aliases.css",
+      "/orchestrate.css",
+      "/plan-page.css",
+      "/pr-review",
+      "/pr-round",
+      "/project-home.css",
+      "/provider-usage.css",
+      "/pull-request",
+      "/pull-request/asset",
+      "/pwa.css",
+      "/pwa.js",
+      "/pwa/",
+      "/qa-director.css",
+      "/qa-inspector.css",
+      "/qa-window.css",
+      "/qa/[A-Za-z0-9][A-Za-z0-9_.-]*",
+      "/question-set",
+      "/ready-fanfare.wav",
+      "/remote-url",
+      "/review-recap",
+      "/review-round-news",
+      "/run-content.css",
+      "/run-header.css",
+      "/run-sidebar.css",
+      "/run-terminal.css",
+      "/runs/",
+      "/runs/%s/%s",
+      "/runs/%s/pr-replies",
+      "/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/checkout/(.+)",
+      "/screen-transitions.css",
+      "/settings.css",
+      "/shell-base.css",
+      "/shell-dialogs.css",
+      "/sidebar-footer.css",
+      "/skills",
+      "/skills.css",
+      "/sounds/",
+      "/streams/catalog",
+      "/streams/status",
+      "/sw.js",
+      "/table-resize.js",
+      "/tasks",
+      "/terminal",
+      "/terminal/tabs",
+      "/theme-kit/",
+      "/theme-kit/([1-9][0-9]{0,3})/([\\w-]+\\.js)",
+      "/theme-preview.css",
+      "/ticket-outbox.js",
+      "/toast.css",
+      "/vendor/",
+      "/vendor/orc-ds.min.js",
+      "/vendor/orc-ds.tokens.css",
+      "/waterfall",
+      "/waterfall.css",
+      "/yeet-preview.html"
+    ],
+    "POST": [
+      "/",
+      "/api/agent-accounts/add",
+      "/api/agent-accounts/disconnect",
+      "/api/agent-accounts/forget",
+      "/api/agent-accounts/remove",
+      "/api/agent-accounts/rename",
+      "/api/agent-accounts/restore",
+      "/api/agent-accounts/sign-in",
+      "/api/app-plugins",
+      "/api/app-plugins/zip",
+      "/api/chat-settings/change",
+      "/api/chat-settings/deploy-command",
+      "/api/chat-settings/dev-server",
+      "/api/chat-settings/live-deployment",
+      "/api/chat-settings/prefs",
+      "/api/chat-settings/undo",
+      "/api/claude-fast-mode/reset",
+      "/api/cloud/revoke",
+      "/api/cloud/sign-in",
+      "/api/cloud/sign-out",
+      "/api/cloud/sync",
+      "/api/config",
+      "/api/demo/download",
+      "/api/demo/open",
+      "/api/demo/stop",
+      "/api/desktop-update/install-release",
+      "/api/devices/push-token",
+      "/api/devices/sign-out",
+      "/api/devices/sign-out-all",
+      "/api/finder/reveal",
+      "/api/gallery-gif",
+      "/api/harness-compat/check",
+      "/api/image/reveal",
+      "/api/installer/open",
+      "/api/integrations/github",
+      "/api/lan/",
+      "/api/link/",
+      "/api/merge-batch",
+      "/api/model-pin",
+      "/api/model-visibility",
+      "/api/navigate",
+      "/api/new-conversation",
+      "/api/power-mode",
+      "/api/priority-runs",
+      "/api/private-plugins/download",
+      "/api/project-add",
+      "/api/project-clone",
+      "/api/project-verification",
+      "/api/provider-usage/auto-reset",
+      "/api/provider-usage/excluded-window",
+      "/api/provider-usage/redeem-reset",
+      "/api/provider-usage/renewal-day",
+      "/api/runs/",
+      "/api/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/asset",
+      "/api/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/plan-export",
+      "/api/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/streams/start",
+      "/api/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/streams/stop",
+      "/api/secrets",
+      "/api/secrets/delete",
+      "/api/servers/agent",
+      "/api/servers/main",
+      "/api/servers/pin",
+      "/api/servers/visibility",
+      "/api/sidebar-settled",
+      "/api/sounds",
+      "/api/storage/ack",
+      "/api/storage/clean",
+      "/api/storage/measure",
+      "/api/t3code-import",
+      "/api/theme",
+      "/api/usage/events",
+      "/api/webhooks/test",
+      "/delete",
+      "/orchestrator",
+      "/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/check-fix",
+      "/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/manual-step",
+      "/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/mcp",
+      "/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/pr-update-addressed",
+      "/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/pr-update-dismissed",
+      "/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/pr-updates-seen",
+      "/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/read",
+      "/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/secret-request",
+      "/terminal-tab"
+    ],
+    "DELETE": [
+      "/",
+      "/api/runs/",
+      "/api/sounds/",
+      "/terminal"
+    ],
+    "PATCH": [
+      "/api/runs/"
+    ]
+  },
+  "coverageNotes": [
+    "The literal inventory and run POST action allowlist are checked against source in test_operations.py; changes require explicit classification updates.",
+    "MCP schemas reject unknown top-level fields. Nested gate/review/config documents also retain their existing domain validation.",
+    "gates.save_answers accepts an enumerated base answer filename and optional validated generation suffix; it cannot write arbitrary run files.",
+    "Native commands retain the app unavailable errors. No real launches, deliveries, native app driving, or user config writes are performed by operation tests."
+  ]
+}

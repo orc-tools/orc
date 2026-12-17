@@ -169,7 +169,7 @@ def note(run_dir, kind, url=None, now=None, push=None):
         return card
 
 
-def github_alert(run_dir, pr_url, kind, message, url, key):
+def github_alert(run_dir, pr_url, kind, message, url, key, event_at=None):
     with _locked(run_dir, LOCK_FILE):
         data = _read(run_dir)
         items = data.get("items") or []
@@ -177,7 +177,7 @@ def github_alert(run_dir, pr_url, kind, message, url, key):
             return
         now = _now()
         card = {"id": key, "kind": kind, "message": message, "prUrl": pr_url, "url": url,
-                "at": now, "number": int(pr_url.rsplit("/", 1)[1])}
+                "at": event_at or now, "number": int(pr_url.rsplit("/", 1)[1])}
         data.update(items=(items + [card])[-ITEMS_MAX:], attentionAt=now)
         _write_json(os.path.join(run_dir, UPDATES_FILE), data)
 
@@ -344,10 +344,18 @@ def view(run_dir, meta=None):
         item = {"id": card.get("id"), "kind": card.get("kind"), "at": card.get("at"),
                 "text": text(card), "url": card.get("url"), "number": card.get("number"),
                 "source": "slack" if str(card.get("kind")).startswith("slack-") else "github"}
+        if card.get("prUrl"):
+            item["prUrl"] = card["prUrl"]
+        if card.get("who"):
+            item["who"] = _name(card)
+            if card.get("bot"):
+                item["bot"] = True
+        elif card.get("kind") == "github-discussion":
+            author = re.fullmatch(r"(\S+) (?:reviewed|commented on) your PR", item["text"])
+            if author:
+                item["who"] = author[1]
         if card.get("id") in addressable:
-            # A review bot's card is the one a push's re-review line can take
-            # the button from (ui/js/chat-push-events.js).
-            item.update(address=True, who=_name(card), **({"bot": True} if card.get("bot") else {}))
+            item["address"] = True
         if card.get("kind") in PUSH_KINDS and isinstance(card.get("push"), dict):
             item["push"] = {key: value for key, value in card["push"].items() if key in PUSH_FIELDS}
         if card.get("kind") == "push-failed":

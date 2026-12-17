@@ -657,7 +657,8 @@ function queueRowLabel(e) {
 // "Waiting behind 2 queued runs" is already obvious from the position column.
 const QUEUE_BAD_STATES = ['recovery-blocked', 'delivery-unavailable',
                           'blocked-conflict', 'waiting-conflict', 'waiting-conflict-resolution',
-                          'blocked-active-merge', 'waiting-checkout'];
+                          'blocked-active-merge', 'waiting-checkout',
+                          'waiting-origin-sync', 'origin-sync-stopped'];
 function queueRowDetail(e) {
   if (e.state === 'retry-waiting') {
     return [
@@ -892,7 +893,7 @@ export async function postProjectScript(id, script) {
     return { ok: false, error };
   }
   const data = await res.json();
-  document.dispatchEvent(new CustomEvent('orc-open-terminal-tab', { detail: { runId: id, index: data.terminalTab, herdrTab: data.herdrTab, warning: data.warning } }));
+  document.dispatchEvent(new CustomEvent('orc-open-terminal-tab', { detail: { runId: id, index: data.terminalTab, herdrTab: data.herdrTab, warning: data.warning, launchTitle: script.name } }));
   announce(`${script.name} started in a new terminal tab.`);
   return { ok: true };
 }

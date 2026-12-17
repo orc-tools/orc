@@ -3,6 +3,7 @@ import json
 import os
 import tempfile
 
+import harness_accounts
 import headless_session
 import run_chat
 import stat_cache
@@ -10,18 +11,35 @@ import stat_cache
 _LAUNCH_IDENTITY_KEYS = ("sessionId", "codexThreadId")
 
 
+def codex_first_turn(meta, run_dir, launch=None):
+    """Earliest turn log belonging to the run's current headless epoch."""
+    turns = [1]
+    if isinstance(meta, dict):
+        for key in ("sessionRescue", "compactionHandoff"):
+            block = meta.get(key)
+            turn = block.get("firstTurn") if isinstance(block, dict) else None
+            if isinstance(turn, int) and not isinstance(turn, bool) and turn > 1:
+                turns.append(turn)
+    if launch is None:
+        launch = headless_session.read_launch(run_dir)
+    turn = launch.get("firstTurn") if isinstance(launch, dict) else None
+    if isinstance(turn, int) and not isinstance(turn, bool) and turn > 1:
+        turns.append(turn)
+    return max(turns)
+
+
 def headless_codex_thread(meta, run_dir):
     """The thread a headless Codex run's own turns started, for a run whose
     launch hook never recorded it, or None. A run queue can interrupt the
     launch turn before that hook runs, and later turns are chat messages it
-    ignores. A rescue's logs count from its first turn, and a rescue still
-    swapping sessions has no owner to recover yet."""
+    ignores. A rescue or compaction handoff's logs count from its first turn,
+    and a rescue still swapping sessions has no owner to recover yet."""
     rescue = meta.get("sessionRescue") or {}
     if (meta.get("harness") != "codex" or meta.get("codexThreadId")
             or not headless_session.is_headless(meta)
             or rescue.get("state") in ("stopping", "preparing", "failed")):
         return None
-    return headless_session.codex_thread_id(run_dir, first_turn=rescue.get("firstTurn", 1))
+    return headless_session.codex_thread_id(run_dir, first_turn=codex_first_turn(meta, run_dir))
 
 
 def _restore_headless_launch(meta, run_dir):
@@ -32,7 +50,10 @@ def _restore_headless_launch(meta, run_dir):
                     and not meta.get("herdrPane"))
     need_effort = not meta.get("launchEffort")
     need_model = not meta.get("launchModel")
-    need_account = meta.get("harness") == "claude" and not meta.get("claudeAccount")
+    harness = meta.get("harness")
+    need_account = bool(harness and harness_accounts.available(harness)
+                        and (not harness_accounts.account_from_meta(meta)
+                             or (harness == "claude" and not meta.get("claudeAccount"))))
     if not (need_backend or need_effort or need_model or need_account):
         return meta
     launch = headless_session.read_launch(run_dir)
@@ -52,8 +73,11 @@ def _restore_headless_launch(meta, run_dir):
         model = run_chat.launch_model(extra_args)
         if model:
             extra["launchModel"] = model
-    if need_account and isinstance(launch.get("claudeAccount"), str) and launch["claudeAccount"]:
-        extra["claudeAccount"] = launch["claudeAccount"]
+    saved_account = harness_accounts.account_from_launch(launch)
+    if need_account and saved_account:
+        extra["agentAccount"] = saved_account
+        if harness == "claude":
+            extra["claudeAccount"] = saved_account
     return {**meta, **extra} if extra else meta
 
 

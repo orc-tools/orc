@@ -415,21 +415,25 @@ export function factoryCrew(run, payload, allRuns = [], feeds = new Map(), work 
   if (mainEffort === 'persistent') {
     const limitHours = Number.isFinite(meta.launchTimeLimit?.hours) && meta.launchTimeLimit.hours > 0
       ? meta.launchTimeLimit.hours : null;
-    const deadlineAt = limitHours !== null ? factoryTime(meta.launchTimeLimit?.deadline) : null;
-    const limited = limitHours !== null && deadlineAt !== null;
+    const waiting = limitHours !== null && (meta.startAfter?.waiting === true || meta.launchTimeLimit?.deadline == null);
+    const deadlineAt = limitHours !== null && !waiting ? factoryTime(meta.launchTimeLimit?.deadline) : null;
+    const limited = limitHours !== null && (waiting || deadlineAt !== null);
+    const pausedAt = limited && !waiting ? factoryTime(meta.launchTimeLimit?.pausedAt) : null;
     const created = run ? runCreated(run) : NaN;
-    const startedAt = limited
+    const startedAt = deadlineAt !== null
       ? deadlineAt - limitHours * 3_600_000
-      : (Number.isFinite(created) ? created * 1000 : null);
+      : (waiting ? null : (Number.isFinite(created) ? created * 1000 : null));
     const endedAt = FACTORY_ENDED.has(mainState)
       ? (factoryTime(meta.completedAt) ?? factoryTime(meta.finishedAt)
         ?? (Number.isFinite(run?.mtime) ? run.mtime * 1000 : null))
       : null;
     persistent = {
       limited,
+      waiting,
+      pausedAt,
       limitHours,
       deadlineAt,
-      deadlineText: limited ? timeLimitDeadline(meta) : '',
+      deadlineText: limited && !waiting && pausedAt === null ? timeLimitDeadline(meta) : '',
       totalMs: limited ? limitHours * 3_600_000 : null,
       startedAt,
       endedAt,
@@ -694,7 +698,28 @@ export function factoryPersistentStatus(main, now = Date.now()) {
   const info = main?.persistent;
   if (!info) return null;
   const ended = FACTORY_ENDED.has(main.state);
-  const refNow = ended && info.endedAt !== null ? info.endedAt : now;
+  if (info.limited && info.waiting) {
+    const compact = timeLimitName(info.limitHours, { compact: true });
+    return {
+      limited: true,
+      waiting: true,
+      paused: true,
+      limitHours: info.limitHours,
+      ended,
+      overtime: false,
+      progress: 0,
+      percent: 0,
+      tone: ended ? 'done' : 'active',
+      badgeText: ended ? 'Persistent' : `${compact} limit`,
+      summaryText: ended ? 'Did not start' : `${compact} limit`,
+      deadlineNote: ended ? '' : 'starts when run begins',
+      ticketRemainingLabel: 'Remaining',
+      ticketRemainingText: timeLimitName(info.limitHours),
+      elapsedText: '0m',
+    };
+  }
+  const paused = !ended && info.pausedAt !== null && info.pausedAt !== undefined;
+  const refNow = ended && info.endedAt !== null ? info.endedAt : (paused ? info.pausedAt : now);
   if (info.limited && info.totalMs > 0 && info.deadlineAt !== null) {
     const elapsedMs = Math.max(0, refNow - info.startedAt);
     const remainingMs = info.deadlineAt - refNow;
@@ -707,9 +732,11 @@ export function factoryPersistentStatus(main, now = Date.now()) {
     const leftText = overtime ? overText : `${formatElapsed(remainingMs)} left`;
     const badgeText = ended ? (overtime ? overText : 'Persistent') : leftText;
     const summaryText = ended ? (overtime ? overText : `Finished in ${formatElapsed(elapsedMs)}`) : leftText;
-    const deadlineNote = info.deadlineText ? (overtime ? `was ${info.deadlineText}` : `until ${info.deadlineText}`) : '';
+    const deadlineNote = paused ? 'paused' : (info.deadlineText ? (overtime ? `was ${info.deadlineText}` : `until ${info.deadlineText}`) : '');
     return {
       limited: true,
+      waiting: false,
+      paused,
       limitHours: info.limitHours,
       ended,
       overtime,
@@ -1850,7 +1877,11 @@ function factoryTick(state) {
   if (factoryState !== state || state.paused || document.hidden) return;
   const clocks = [state.roster, state.ticket, state.chart?.viewport || state.labels]
     .flatMap(scope => [...scope.querySelectorAll('[data-factory-since]')]);
-  const activePersistent = Boolean(state.crew?.main?.persistent && !FACTORY_ENDED.has(state.crew.main.state));
+  const persistent = state.crew?.main?.persistent;
+  const activePersistent = Boolean(
+    persistent && !FACTORY_ENDED.has(state.crew.main.state)
+    && !persistent.waiting && persistent.pausedAt == null
+  );
   if (!clocks.length && !activePersistent) return;
   const now = Date.now();
   for (const time of clocks) {

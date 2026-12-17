@@ -22,7 +22,7 @@ export function controlTaskRowsHtml(runId, tasks, readOnly = false) {
     const taskText = task.request?.text || task.text || task.taskId || 'Task';
     const title = controlTaskTitle(task, taskText);
     const model = runModelLabel({ launchModel: selection.model, launchEffort: selection.effort });
-    const chosen = [selection.agent, selection.claudeAccount, model].filter(Boolean)
+    const chosen = [selection.agent, selection.account || selection.claudeAccount, model].filter(Boolean)
       .map(part => `<span>${esc(part)}</span>`).join(' · ');
     const name = task.childRunId
       ? `<a class="control-task-title" href="#${encodeURIComponent(task.childRunId)}" title="${esc(taskText)}">${esc(title)}</a>`

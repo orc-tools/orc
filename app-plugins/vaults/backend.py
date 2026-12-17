@@ -324,6 +324,10 @@ class Service:
 
     def post(self, path, data):
         store = self.store
+        if path == PREFIX and "order" in data:
+            only(data, "order")
+            store.reorder(data["order"])
+            return 200, {"vaults": self.listed()}
         if path == PREFIX:
             only(data, "name", "template", "purpose", "model", "effort", "account")
             check_account(data)

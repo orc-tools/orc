@@ -4,7 +4,9 @@
 
 import { esc } from '/js/core.js';
 import { DESCRIPTION_MAX, GROUP_OPTIONS, LIST_ICONS, NAME_MAX, SORT_OPTIONS } from './board-lists.js';
-import { ADVANCED_FIELDS, MENU_GROUPS, REPO_NAME_RE, chips, menuOptions, normalizeFilters, repoInScope } from './pr-filters.js';
+import {
+  ADVANCED_FIELDS, CHANNEL_NAME_RE, MENU_GROUPS, REPO_NAME_RE, channelName, chips, hasTag, inChannel, menuOptions, normalizeFilters, repoInScope,
+} from './pr-filters.js';
 
 const LONG_PRESS_MS = 500;
 const DRAG_START_PX = 6;
@@ -28,7 +30,7 @@ function optionHtml(name, option, type = 'checkbox') {
 // The Repository group: the chips, then a field that searches GitHub for a
 // repository with no pull requests on the board yet.
 function repoGroupHtml(options) {
-  return `<fieldset class="prs-list-group"><legend>Repository</legend><div class="prs-list-repos">
+  return `<fieldset class="prs-list-group"><legend>Repository</legend><div class="prs-list-typed">
     <div class="prs-list-options" data-repo-options>${options.map(option => optionHtml('repo', option)).join('')}</div>
     <div class="prs-repo-search">
       <input type="text" name="repo-search" role="combobox" aria-label="Add a repository" aria-autocomplete="list" aria-expanded="false"
@@ -36,6 +38,22 @@ function repoGroupHtml(options) {
       <div class="prs-repo-results" id="prs-repo-results" role="listbox" aria-label="Repositories" hidden></div>
     </div>
     <p class="prs-list-hint">Only ticked repositories filter the list. Unticked ones are suggestions from pull requests on the board now. Untick one you added to remove it.</p>
+  </div></fieldset>`;
+}
+
+// The Slack groups take a name typed in their field as well as the ones on
+// the board, so a list can follow a tag or channel before anything is posted.
+const TYPED_GROUPS = {
+  tag: { label: 'Add a Slack tag', placeholder: 'Add a tag, such as Payments' },
+  channel: { label: 'Add a Slack channel', placeholder: 'Add a channel, such as #team-reviews' },
+};
+
+function typedGroupHtml(id, label, options) {
+  const { label: field, placeholder } = TYPED_GROUPS[id];
+  return `<fieldset class="prs-list-group"><legend>${label}</legend><div class="prs-list-typed">
+    <div class="prs-list-options" data-typed-options="${id}">${options.map(option => optionHtml(id, option)).join('')}</div>
+    <input type="text" name="typed-${id}" aria-label="${field}" placeholder="${esc(placeholder)}" autocomplete="off" spellcheck="false" enterkeyhint="done">
+    <p class="prs-list-hint" data-typed-note="${id}" role="status"></p>
   </div></fieldset>`;
 }
 
@@ -63,7 +81,8 @@ function editorHtml({ entry, rows, viewer, lead, nameLabel, arrange }) {
     <label class="prs-advanced-field"><span>Description</span><input type="text" name="description" value="${esc(entry.description || '')}" maxlength="${DESCRIPTION_MAX}" placeholder="Optional, shown under the tabs" autocomplete="off"></label>
     ${arrange ? arrangeHtml(entry) : ''}
     <div class="prs-list-filters" data-list-filters>
-      ${MENU_GROUPS.map(({ id, label }) => (id === 'repo' ? repoGroupHtml(options.repo) : group(id, label, options[id]))).join('')}
+      ${MENU_GROUPS.map(({ id, label }) => (id === 'repo' ? repoGroupHtml(options.repo)
+    : TYPED_GROUPS[id] ? typedGroupHtml(id, label, options[id]) : group(id, label, options[id]))).join('')}
       ${group('updated', 'Last updated', options.updated, 'radio')}
       ${ADVANCED_FIELDS.map(text).join('')}
       <div class="prs-advanced-field" role="group" aria-labelledby="prs-list-dates"><span id="prs-list-dates">Updated between</span>
@@ -83,7 +102,7 @@ function formDraft(form) {
   return {
     name: form.elements.name.value,
     description: form.elements.description.value,
-    filters: normalizeFilters({ repo: ticked('repo'), author: ticked('author'), status: ticked('status'), tag: ticked('tag'), updated: ticked('updated')[0], advanced }),
+    filters: normalizeFilters({ repo: ticked('repo'), author: ticked('author'), status: ticked('status'), tag: ticked('tag'), channel: ticked('channel'), updated: ticked('updated')[0], advanced }),
     group: form.elements.group?.value || '',
     sort: form.elements.sort?.value || '',
     icon: ticked('icon')[0] || '',
@@ -214,6 +233,66 @@ function bindRepoSearch(form, { rows, scope, changed }) {
   });
 }
 
+// Enter in a Slack group's field ticks that tag or channel, adding it when
+// the board has none. `channels` are the channels Orc reads, or null when
+// unknown: a ticked channel outside them gets a note, since it matches
+// nothing until it is added in the Slack step.
+function bindTypedGroups(form, { rows, channels, changed }) {
+  const lowered = text => String(text || '').toLowerCase();
+  const reads = channels ? new Set(channels.map(channelName)) : null;
+  const note = (id, text) => {
+    const line = form.querySelector(`[data-typed-note="${id}"]`);
+    if (line) line.textContent = text;
+  };
+  const noteUnread = () => {
+    if (!reads) return note('channel', '');
+    const unread = [...form.querySelectorAll('input[name="pick-channel"]:checked')].map(input => input.value).filter(name => !reads.has(name));
+    note('channel', unread.length
+      ? `${unread.map(name => `#${name}`).join(', ')} ${unread.length === 1 ? "isn't one of your review channels, so it matches" : "aren't among your review channels, so they match"} nothing until you add ${unread.length === 1 ? 'it' : 'them'} in Board settings, Slack.`
+      : '');
+  };
+  const add = (id, text) => {
+    const name = id === 'channel' ? channelName(text) : text.trim().replace(/^all$/i, 'All');
+    if (!name) return false;
+    if (id === 'channel' && !CHANNEL_NAME_RE.test(name)) {
+      note(id, 'A channel name uses lower-case letters, numbers, dots, dashes or underscores.');
+      return false;
+    }
+    const box = form.querySelector(`[data-typed-options="${id}"]`);
+    const ticked = [...box.querySelectorAll(`input[name="pick-${id}"]`)].find(input => lowered(input.value) === lowered(name));
+    if (ticked) ticked.checked = true;
+    else {
+      const count = rows.filter(row => (id === 'channel' ? inChannel(row, name) : hasTag(row, name))).length;
+      box.insertAdjacentHTML('beforeend', optionHtml(id, { value: name, label: id === 'channel' ? `#${name}` : name, count, on: true }));
+    }
+    note(id, '');
+    return true;
+  };
+  for (const id of Object.keys(TYPED_GROUPS)) {
+    const field = form.elements[`typed-${id}`];
+    if (!field) continue;
+    // Typing here filters nothing yet, so the count stays as it is.
+    field.addEventListener('input', event => {
+      event.stopPropagation();
+      if (id === 'channel') noteUnread();
+      else note(id, '');
+    });
+    field.addEventListener('keydown', event => {
+      if (event.key !== 'Enter') return;
+      // Enter here adds the name; it never saves the list.
+      event.preventDefault();
+      if (!add(id, field.value)) return;
+      field.value = '';
+      noteUnread();
+      changed();
+    });
+  }
+  form.addEventListener('change', event => {
+    if (event.target.name === 'pick-channel') noteUnread();
+  });
+  noteUnread();
+}
+
 let dialog = null;
 
 // Opens the list dialog. `count(filters)` says how many pull requests the
@@ -222,9 +301,11 @@ let dialog = null;
 // mark (lists of your own); `save(draft)` gets { name, description, filters,
 // group, sort, icon } and
 // returns an error message to keep the dialog open, or nothing to close it.
+// `channels` are the Slack channels Orc reads, so a typed one it does not
+// read can say so.
 // Focus goes to the name, the description or the first filter, and `closed()`
 // says where it goes after.
-export function openListEditor({ heading, lead = '', entry = {}, rows = [], viewer = '', scope = null, nameLabel = 'Name', focus = 'name', arrange = false, count, save, closed }) {
+export function openListEditor({ heading, lead = '', entry = {}, rows = [], viewer = '', scope = null, channels = null, nameLabel = 'Name', focus = 'name', arrange = false, count, save, closed }) {
   dialog?.remove();
   dialog = document.createElement('orc-dialog');
   dialog.id = 'prs-list-dialog';
@@ -254,6 +335,7 @@ export function openListEditor({ heading, lead = '', entry = {}, rows = [], view
   });
   dialog.addEventListener('change', recount);
   bindRepoSearch(form, { rows, scope, changed: recount });
+  bindTypedGroups(form, { rows, channels, changed: recount });
   form.addEventListener('submit', event => {
     event.preventDefault();
     submit();

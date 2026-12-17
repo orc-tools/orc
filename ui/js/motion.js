@@ -27,6 +27,29 @@ export const systemReducedMotion = () => systemReduced.matches;
 
 export const reducedMotion = () => animationsOff() || systemReducedMotion();
 
+// A reorder by drag: where each item stood before a move, and the glide that
+// takes each one that moved from there to its new place. Used by Orchestrate's
+// preset tabs and the Vaults list, so both feel the same.
+export const GLIDE = { duration: 180, easing: 'cubic-bezier(.2, .8, .2, 1)' };
+export const placesOf = items => new Map([...items].map(item => [item, item.getBoundingClientRect()]));
+export function glideFrom(item, was) {
+  if (!was || reducedMotion()) return null;
+  const now = item.getBoundingClientRect();
+  const dx = was.left - now.left, dy = was.top - now.top;
+  if (!dx && !dy) return null;
+  item.getAnimations().forEach(animation => animation.cancel());
+  return item.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }], GLIDE);
+}
+// The glides it started, by item.
+export function glideAll(before, skip = null) {
+  const glides = new Map();
+  for (const [item, was] of before) {
+    const glide = item === skip ? null : glideFrom(item, was);
+    if (glide) glides.set(item, glide);
+  }
+  return glides;
+}
+
 // Hide/Show sidebar and Maximize/Restore side panel move a pane edge in one
 // quick ease-out, with no bounce, the same in either direction. The curve
 // is gentler than the shell's usual quint so the move fills its 140 ms

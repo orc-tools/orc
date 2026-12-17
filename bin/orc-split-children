@@ -31,7 +31,7 @@ RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,120}\Z")
 SHIP_PHASES = {"build", "ship"}
 COPIED_META = ("source", "sourceRef", "harness", "sessionBackend", "host", "machineId", "launchedBy",
                "launchModel", "launchEffort", "launchPermissionMode", "launchFast",
-               "claudeAccount", "mode", "lifecycleVersion", "route", "gatedPhases", "orchestration")
+               "claudeAccount", "agentAccount", "mode", "lifecycleVersion", "route", "gatedPhases", "orchestration")
 
 
 class SplitError(Exception):

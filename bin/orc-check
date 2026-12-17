@@ -20,7 +20,9 @@ a failure you saw fail on the base commit too, so the user knows this run did
 not break it. `orc-check skip --batch '[{"id": ..., "label": ..., "detail": ...}, ...]'`
 records several in one call (`--batch -` reads the list from stdin). Label the
 parts of a split suite "Targeted tests 2/5" and give WebKit captures `webkit-`
-ids: Chat shows each set as one row.
+ids: Chat shows each set as one row. A `bin/test` that stops OVER BUDGET
+(exit 4) before anything ran is recorded as skipped with the parts it asked
+for, and Chat folds it into their row once one is reported.
 `orc-check list` prints the run's checks, and `orc-check remove ID` drops one.
 
 Give a check its --label the first time you report it. A hand-reported pass
@@ -31,20 +33,21 @@ import json
 import os
 import re
 import signal
-import subprocess
 import sys
-from collections import deque
+import threading
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
 
-import deployment
+import batch_runner  # noqa: E402
+import deployment  # noqa: E402
 import linear_review  # noqa: E402
 import run_checks  # noqa: E402
 import run_dir_args  # noqa: E402
 
 STATUS_FOR = {"start": "running", "pass": "pass", "fail": "fail", "skip": "skip"}
-ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+ANSI = batch_runner.ANSI_RE
+clean_line = batch_runner.clean_line
 LOG_MAX_BYTES = 256 * 1024
 CAPTURE_LINES_MAX = 2000
 
@@ -73,11 +76,6 @@ def summary_line(run_dir, item):
 
 def clip(text):
     return text if len(text) <= run_checks.DETAIL_MAX else text[:run_checks.DETAIL_MAX - 1] + "…"
-
-
-def clean_line(raw):
-    # A progress bar redraws its line after \r: keep what it ended on.
-    return ANSI.sub("", raw).rstrip("\r\n").rsplit("\r", 1)[-1]
 
 
 def report(args):
@@ -202,44 +200,40 @@ def _remove_failure_log(run_dir, check_id):
         pass
 
 
+def _env_stall_timeout():
+    raw = os.environ.get("ORC_CHECK_STALL_TIMEOUT", "").strip()
+    if raw:
+        try:
+            value = float(raw)
+        except ValueError:
+            return 0.0
+        if value >= 0:
+            return value
+    return 0.0
+
+
+def execute_watched(argv, cwd, *, stall_timeout=0.0, wall_timeout=0.0, heartbeat_path=None, cancel_event=None):
+    """Run ``argv`` with output streaming, line/byte bounds, and stall/wall watchdogs."""
+    return batch_runner.run_watched(
+        argv,
+        cwd=cwd,
+        shell=False,
+        stall_timeout=stall_timeout,
+        wall_timeout=wall_timeout,
+        heartbeat_path=heartbeat_path or None,
+        stream_to=sys.stdout.buffer,
+        max_lines=CAPTURE_LINES_MAX,
+        max_log_bytes=LOG_MAX_BYTES * 2,
+        cancel_event=cancel_event,
+    )
+
+
 def execute(argv, cwd):
     """Run the command with its output passed through, keeping cleaned output
     for failure summaries and logs. Returns (exit code, lines, log_text). A
     command that cannot start is exit 127."""
-    try:
-        process = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                   stdin=subprocess.DEVNULL)
-    except OSError as error:
-        message = "%s: %s" % (argv[0], error.strerror or error)
-        print(message, file=sys.stderr)
-        return 127, [message], message + "\n"
-    lines = deque(maxlen=CAPTURE_LINES_MAX)
-    chunks = deque()
-    total_bytes = 0
-    keep_limit = LOG_MAX_BYTES * 2
-    out = sys.stdout.buffer
-    try:
-        for raw in iter(process.stdout.readline, b""):
-            out.write(raw)
-            out.flush()
-            decoded = raw.decode("utf-8", "replace")
-            cleaned = clean_line(decoded)
-            lines.append(cleaned)
-            piece = cleaned + "\n"
-            chunks.append(piece)
-            total_bytes += len(piece.encode("utf-8", "replace"))
-            while total_bytes > keep_limit and len(chunks) > 1:
-                dropped = chunks.popleft()
-                total_bytes -= len(dropped.encode("utf-8", "replace"))
-        code = process.wait()
-    except BaseException:
-        process.terminate()
-        try:
-            process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            process.kill()
-        raise
-    return code, list(lines), "".join(chunks)
+    result = execute_watched(argv, cwd)
+    return result["exitCode"], result["lines"], result["logText"]
 
 
 def run(args, argv):
@@ -247,6 +241,9 @@ def run(args, argv):
     if not argv:
         raise run_checks.CheckError("Give the command after --, such as "
                                     "`orc-check run tests --label \"Targeted tests\" -- bin/test`.")
+    stall_timeout = _env_stall_timeout() if args.stall_timeout is None else args.stall_timeout
+    if stall_timeout < 0 or args.timeout < 0:
+        raise run_checks.CheckError("--stall-timeout and --timeout must be non-negative.")
     cwd = os.path.abspath(os.path.expanduser(args.cwd)) if args.cwd else os.getcwd()
     if not os.path.isdir(cwd):
         raise run_checks.CheckError("--cwd %s is not a folder." % args.cwd)
@@ -258,29 +255,56 @@ def run(args, argv):
     run_checks.report(str(run_dir), args.id, "running", label=args.label, verification_head=before,
                       detail=clip("`%s`" % command))
 
-    def stopped(signum, _frame):
-        raise KeyboardInterrupt(signum)
+    cancel_event = threading.Event()
+
+    def stopped(_signum, _frame):
+        cancel_event.set()
 
     signal.signal(signal.SIGTERM, stopped)
     try:
-        code, lines, log_text = execute(argv, cwd)
+        result = execute_watched(
+            argv,
+            cwd,
+            stall_timeout=stall_timeout,
+            wall_timeout=args.timeout,
+            heartbeat_path=args.heartbeat_path or None,
+            cancel_event=cancel_event,
+        )
     except KeyboardInterrupt:
         run_checks.report(str(run_dir), args.id, "fail", detail=clip("Stopped before it finished: `%s`" % command))
         raise SystemExit(130)
+    if result["status"] == "cancelled":
+        run_checks.report(str(run_dir), args.id, "fail", detail=clip("Stopped before it finished: `%s`" % command))
+        raise SystemExit(130)
+    code = result["exitCode"]
+    lines = result["lines"]
+    log_text = result["logText"]
     proof = {"command": command, "exitCode": code}
     after = run_checks.commit(checkout[1]) if checkout else None
     if before and before == after:
         proof.update(participantId=checkout[0], head=before)
     artifact = ""
-    if code == 0:
+    split = run_checks.over_budget(lines) if code == 4 else None
+    if split:
+        _remove_failure_log(run_dir, args.id)
+        detail = clip(run_checks.over_budget_detail(split))
+    elif code == 0:
         _remove_failure_log(run_dir, args.id)
         detail = last_line(lines) or "exit 0"
+    elif result["status"] in ("stalled", "timed_out"):
+        error_line = result.get("error") or ("Stalled" if result["stalled"] else "Timed out")
+        if "[orc-watchdog]" not in log_text:
+            log_text = (log_text + ("\n" if log_text and not log_text.endswith("\n") else "")
+                        + "[orc-check] %s\n" % error_line)
+        artifact = _write_failure_log(run_dir, args.id, log_text)
+        detail = clip(error_line)
+        print("orc-check: %s" % error_line, file=sys.stderr)
     else:
         artifact = _write_failure_log(run_dir, args.id, log_text)
         detail = failure_summary(lines, code)
     try:
-        item = run_checks.report(str(run_dir), args.id, "pass" if code == 0 else "fail",
-                                 detail=detail, artifact=artifact, proof=proof)
+        item = run_checks.report(str(run_dir), args.id, "skip" if split else "pass" if code == 0 else "fail",
+                                 detail=detail, artifact=artifact, proof=proof, split=split)
     except run_checks.CheckError as error:
         print("orc-check: the command exited %d but its result was not recorded: %s" % (code, error),
               file=sys.stderr)
@@ -292,7 +316,10 @@ def run(args, argv):
     else:
         note = ""
     nudge = ""
-    if code != 0:
+    if split:
+        nudge = (" Nothing ran. Report each part as `orc-check run %s-<I> --label \"%s <I>/%d\" -- ...`: "
+                 "Chat shows them as one row in place of this one." % (args.id, item["label"], split["parts"]))
+    elif code != 0:
         log_note = " Saved output to %s." % artifact if artifact else ""
         nudge = ("%s Fix and rerun `orc-check run %s`, or if it fails on the base commit too "
                  "mark it with `orc-check fail %s --on-main --detail \"...\"`." % (log_note, args.id, args.id))
@@ -309,7 +336,23 @@ def simulate(args):
         return
     if args.compare:
         raise run_checks.CheckError("Supply --replay REPORT with --compare COMMIT.")
-    deployment.ensure(run_dir, force=True, participant=args.participant)
+    if not getattr(args, "ignore_skip", False):
+        import project_settings
+        matched = [p for p in deployment.participants(run_dir)
+                   if not args.participant or p[0] == args.participant]
+        if matched and all(
+                project_settings.is_check_skipped(
+                    p[1], "deployment",
+                    main_repo=deployment._participant_main_repo(run_dir, p[0], p[1]))
+                for p in matched):
+            print("Deployment simulation skipped by repository configuration.")
+            return
+    deployment.ensure(
+        run_dir,
+        force=True,
+        participant=args.participant,
+        ignore_skip=getattr(args, "ignore_skip", False),
+    )
     show(args)
 
 
@@ -378,6 +421,12 @@ def main():
     ran.add_argument("id", help="a short name you reuse for this check, such as tests")
     ran.add_argument("--label", default="", help="what the check is, in a few words")
     ran.add_argument("--cwd", default="", help="the folder to run the command in")
+    ran.add_argument("--stall-timeout", type=float, default=None,
+                     help="abort if no output or heartbeat for this many seconds (0 disables)")
+    ran.add_argument("--timeout", type=float, default=0.0,
+                     help="hard wall-clock timeout in seconds (0 disables)")
+    ran.add_argument("--heartbeat-path", default="",
+                     help="file or directory whose mtime counts as progress during silent steps")
     for name, text in (("start", "list a check as running"), ("pass", "tick a check that passed"),
                        ("fail", "mark a check that failed"),
                        ("skip", "record a check you left out, with why in --detail")):
@@ -408,6 +457,8 @@ def main():
     simulation.add_argument("--participant")
     simulation.add_argument("--replay", help="completed artifact name from orc-check list")
     simulation.add_argument("--compare", help="try a proposed fix at a full local commit on the pinned journey")
+    simulation.add_argument("--ignore-skip", action="store_true",
+                            help="run even when repository config skips deployment checks")
     simulation.set_defaults(handler=simulate)
     review = commands.add_parser("linear", help="show the active Linear review window or record its result")
     mode = review.add_mutually_exclusive_group()

@@ -2,9 +2,9 @@
 
 import { orcRegisterOverlayCloser } from './panel-navigation.js';
 import { fetchConfigData } from './config-data.js';
-import { refresh, routeWithViewTransition, runPollFallbackDue, runsPushedLive, setSoundsEnabled, closeSettingsToOrigin } from './activity.js';
+import { markSilentSoundCatchUp, noteWindowVisible, refresh, routeWithViewTransition, runPollFallbackDue, runsPushedLive, setSoundsEnabled, silenceSoundsUntilVisible, closeSettingsToOrigin } from './activity.js';
 import { closeImageMenu, isImageMenuOpen, wasImageMenuDismissedOverLightbox } from './image-menu.js';
-import { $, announce, artifactRoute, esc, runById, selectArtifact, setSidebarProjectOrder } from './core.js';
+import { $, announce, artifactRoute, esc, isOrcApp, runById, selectArtifact, setSidebarProjectOrder } from './core.js';
 import { openRunAsset } from './secondary-screens.js';
 import { mediaKind } from './chat-timeline.js';
 import { diffHiddenFindCounts } from './diff-panel-state.js';
@@ -506,13 +506,26 @@ onLiveEvent('sidebar-settled', ev => {
 });
 refresh();
 setInterval(() => {
-  if (!document.hidden && liveEventsConnected() && runsPushedLive() && !runPollFallbackDue(LIVE_FALLBACK_POLL_MS)) return;
+  if (document.hidden) return;
+  if (liveEventsConnected() && runsPushedLive() && !runPollFallbackDue(LIVE_FALLBACK_POLL_MS)) return;
   refresh();
 }, 3000);
-// WebKit can hold a hidden page's timers back, so Orc.app wakes the poll itself.
-window.orcBackgroundPoll = () => refresh();
-window.addEventListener('focus', refresh);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+// WebKit can hold a hidden page's timers back, so Orc.app wakes the poll
+// itself while its window is open on this computer.
+window.orcBackgroundPoll = () => refresh({ background: true });
+window.orcSilenceUntilVisible = () => silenceSoundsUntilVisible();
+window.addEventListener('focus', () => {
+  if (!document.hidden) noteWindowVisible();
+  refresh();
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    if (!isOrcApp()) markSilentSoundCatchUp();
+  } else {
+    noteWindowVisible();
+    refresh();
+  }
+});
 
 (function () {
   const lb = $('lightbox'), lbImg = lb.querySelector('.lb-stage img');
@@ -796,6 +809,11 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) refr
     if (pane) return pane.querySelector('h4')?.textContent.trim() || '';
     const td = img.closest('#pairs td, #run-pr-body td');
     if (td) return td.closest('table').querySelector('tr')?.querySelectorAll('th')[td.cellIndex]?.textContent.trim() || '';
+    const chatImage = img.closest('.chat-image');
+    if (chatImage) {
+      return chatImage.querySelector('.chat-image-caption')?.textContent.trim()
+        || (img.alt && img.alt !== 'Image' ? img.alt.trim() : '');
+    }
     return '';
   }
   function lbItem(img) {
@@ -806,8 +824,9 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) refr
     // Pictures pasted into a note being written are not the plan's.
     const ofPlan = image => image.closest('.plan-doc, .plan-lede') && !image.closest('.plan-note-form');
     const plan = ofPlan(img) && img.closest('.plan-page');
-    const scope = plan || img.closest('.before-after, #pairs tr, #run-pr-body tr');
-    const inScope = image => !plan || ofPlan(image);
+    const chatReply = img.closest('.chat-image') && img.closest('.chat-row-assistant');
+    const scope = plan || chatReply || img.closest('.before-after, #pairs tr, #run-pr-body tr');
+    const inScope = image => plan ? ofPlan(image) : chatReply ? Boolean(image.closest('.chat-image')) && !image.hidden : true;
     const imgs = scope ? [...scope.querySelectorAll('img')].filter(image => (image.currentSrc || image.src) && inScope(image)) : [img];
     const table = img.closest('#run-pr-body table');
     const rows = table ? [...table.rows].map(row => [...row.querySelectorAll('img')]
@@ -923,7 +942,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) refr
       }
     }
     const img = e.target.tagName === 'IMG' ? e.target : e.target.closest('a')?.querySelector('img');
-    if (!img) return;
+    if (!img || img.hidden) return;
     e.preventDefault();
     const g = lbGroup(img);
     const page = !img.closest('.plan-note-form') && img.closest('.plan-doc, .plan-lede') && img.closest('.plan-page');

@@ -44,16 +44,18 @@ def _repositories(queries):
                 yield key, repo
 
 
-def pull_requests(urls, authored=None):
-    """An open PR from the alert scan can wait. Absence never proves a merge."""
+def pull_requests(urls, authored=None, light_rows=None):
+    """An open PR from the alert scan, or from the Pull requests list's light
+    rows (by PR key), can wait. Absence never proves a merge."""
     manager = component("pr_manager")
     opened = {row["url"] for row in authored[1] if row.get("state") == "OPEN"} if authored else set()
+    opened |= {key for key, row in (light_rows or {}).items() if row.get("state") == "OPEN"}
     results, queries = {}, {}
     for url in urls:
         match = manager.PR_LINK_RE.fullmatch(url)
         if not match:
             continue
-        if url in opened:
+        if url in opened or manager.key_for_url(url) in opened:
             results[url] = {"state": "OPEN"}
             continue
         slug = f"{match[1]}/{match[2]}"

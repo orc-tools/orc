@@ -33,6 +33,7 @@ DESIGN = ROOT / "DESIGN.md"
 SIDECAR = ROOT / ".impeccable" / "design.json"
 RAW_TARGETS = tuple(TARGETS) + (
     DESIGN,
+    ROOT / "app-plugins" / "mcp" / "mcp_auth.py",
 )
 # DESIGN.md's colour sections, which are also the sidecar's colour roles.
 COLOR_ROLES = ("primary", "neutral", "tertiary")

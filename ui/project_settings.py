@@ -4,6 +4,7 @@ that run outside serve.py.
 stdlib-only, like the rest of ui/.
 """
 import json
+import math
 import os
 from urllib.parse import urlsplit
 
@@ -35,12 +36,29 @@ DEFAULT_PR_PUSH_ACTION = "comments-and-commits"
 # button's menu (ui/js/run-presentation.js PR_PUSH_ACTIONS says the same).
 # `{reviewer}` is the review bot's name.
 PR_PUSH_CHOICES = {
-    PR_PUSH_REREVIEW: ("Push everything & re-review", "Push, reply, then ask {reviewer} to review again"),
-    "comments-and-commits": ("Push comments & commits", "Push, then reply to the review comments"),
+    PR_PUSH_REREVIEW: ("Push everything & re-review", "Push, reply, resolve fixed threads, then ask {reviewer} to review again"),
+    "comments-and-commits": ("Push comments & commits", "Push, reply and resolve fixed threads"),
     "commits": ("Push commits", "Push only; replies wait for Push comments"),
 }
 MAX_RUNS_AT_ONCE = 9
 MAX_GENERATED_RULES = 50
+MAX_GENERATED_RULE_TIMEOUT = 600
+MIN_GENERATED_RULE_TIMEOUT = 5
+MAX_SEED_PATHS = 64
+REPO_MERGE_CONFIG_FILE = ".orc-merge.json"
+REPO_CONFIG_FILE = ".orc.json"
+REPO_CHECKS_CONFIG_FILE = ".orc-checks.json"
+MAX_REPO_CONFIG_BYTES = 256 * 1024
+SKIPPABLE_CHECKS = frozenset({"deployment", "database-review"})
+_SKIP_CHECK_ALIASES = {
+    "deployment": "deployment",
+    "deployment-simulation": "deployment",
+    "deployment-comparison": "deployment",
+    "database-review": "database-review",
+    "database": "database-review",
+    "database_review": "database-review",
+    "database-performance": "database-review",
+}
 
 MAX_CONTEXT_WORDS = 30
 MIN_QA_STEPS = 2
@@ -56,8 +74,47 @@ Aim for a body of about {MAX_BODY_LINES} lines, excluding headings, template sca
 When needed, give follow-ups, scope exclusions, risks or related fixes one visible line each. Separate distinct follow-up tasks with a semicolon."""
 
 
+def repo_merge_config(repo):
+    """Read committed `.orc-merge.json` at the root of `repo`, or `{}`."""
+    if not isinstance(repo, (str, os.PathLike)):
+        return {}
+    repo_str = os.fspath(repo).strip()
+    if not repo_str:
+        return {}
+    path = os.path.join(repo_str, REPO_MERGE_CONFIG_FILE)
+    try:
+        if not os.path.isfile(path):
+            return {}
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _normalize_generated_pattern(raw_pattern):
+    if not isinstance(raw_pattern, str):
+        return ""
+    pattern = raw_pattern.strip().replace("\\", "/")
+    while pattern.startswith("./"):
+        pattern = pattern[2:]
+    if (not pattern or "\0" in pattern or len(pattern) > 240
+            or pattern.startswith(("/", "~"))
+            or any(part in ("", ".", "..") for part in pattern.split("/"))):
+        return ""
+    return pattern
+
+
+def _normalize_generated_timeout(raw_timeout):
+    if isinstance(raw_timeout, bool) or not isinstance(raw_timeout, (int, float)):
+        return None
+    if not math.isfinite(raw_timeout) or raw_timeout <= 0:
+        return None
+    return max(MIN_GENERATED_RULE_TIMEOUT, min(MAX_GENERATED_RULE_TIMEOUT, raw_timeout))
+
+
 def generated_files(project):
-    """Per-project rules for generated files: [{"pattern": str, "command": str}].
+    """Per-project rules for generated files: [{"pattern": str, "command": str, ...}].
 
     When a merge touches or conflicts on a matching file, Orc runs `command` in
     the checkout instead of merging the file by hand. Invalid or unsafe rules
@@ -70,25 +127,35 @@ def generated_files(project):
     for item in raw:
         if not isinstance(item, dict):
             continue
-        pattern = item.get("pattern") if isinstance(item.get("pattern"), str) else item.get("files")
         command = item.get("command")
-        if not isinstance(pattern, str) or not isinstance(command, str):
+        if not isinstance(command, str):
             continue
-        pattern = pattern.strip().replace("\\", "/")
-        while pattern.startswith("./"):
-            pattern = pattern[2:]
         command = command.strip()
-        if (not pattern or not command or len(pattern) > 240 or len(command) > 1000
-                or pattern.startswith(("/", "~"))
-                or any(part in ("", ".", "..") for part in pattern.split("/"))):
+        if not command or "\0" in command or len(command) > 1000:
             continue
-        key = (pattern, command)
-        if key in seen:
-            continue
-        seen.add(key)
-        rules.append({"pattern": pattern, "command": command})
-        if len(rules) >= MAX_GENERATED_RULES:
-            break
+        raw_patterns = None
+        for key in ("patterns", "files"):
+            if isinstance(item.get(key), list):
+                raw_patterns = item[key]
+                break
+        if raw_patterns is None:
+            single = item.get("pattern") if isinstance(item.get("pattern"), str) else item.get("files")
+            raw_patterns = [single] if isinstance(single, str) else []
+        timeout = _normalize_generated_timeout(item.get("timeout"))
+        for raw_pattern in raw_patterns:
+            pattern = _normalize_generated_pattern(raw_pattern)
+            if not pattern:
+                continue
+            key = (pattern, command)
+            if key in seen:
+                continue
+            seen.add(key)
+            rule = {"pattern": pattern, "command": command}
+            if timeout is not None:
+                rule["timeout"] = timeout
+            rules.append(rule)
+            if len(rules) >= MAX_GENERATED_RULES:
+                return rules
     return rules
 
 
@@ -220,7 +287,8 @@ PR_PUSH_HINTS = {
         "Push to a PR (Settings) is Push comments & commits. When the user asks in this chat to push this "
         "run's open PR (\"push\", \"push it\"), do what that button does: push the commits, then answer the "
         "PR's review comments those commits fix, each with a reply checked through talk-like-rick and a "
-        "\U0001f44d reaction; a comment the push leaves unchanged gets a reply only. With a review round "
+        "\U0001f44d reaction, and resolve the thread of each comment the commits fix; a comment the push "
+        "leaves unchanged gets a reply only and its thread stays open. With a review round "
         "waiting (`prFeedback`), push it with `--post-replies`; with none, follow \"Push with no review "
         "round\" in orc-pr's references/pr-feedback-and-ci.md. A PR with no review comments just gets the push."),
     "commits": (
@@ -324,3 +392,170 @@ def pin_default_ship_action(config):
     config.pop("newProjectShipAction", None)
     config[SHIP_ACTION_SWITCHED] = True
     return True
+
+
+def sanitize_seed_paths(raw_paths):
+    """Validate relative gitignored paths configured for CoW worktree seeding."""
+    if not isinstance(raw_paths, list):
+        return []
+    cleaned = []
+    seen = set()
+    for item in raw_paths:
+        if not isinstance(item, str):
+            continue
+        value = item.strip().replace("\\", "/")
+        while value.startswith("./"):
+            value = value[2:]
+        value = value.rstrip("/")
+        if (not value or "\0" in value or len(value) > 240
+                or value.startswith(("/", "~"))):
+            continue
+        parts = value.split("/")
+        if any(part in ("", ".", "..", ".git") for part in parts):
+            continue
+        if value in seen:
+            continue
+        seen.add(value)
+        cleaned.append(value)
+        if len(cleaned) >= MAX_SEED_PATHS:
+            break
+    return cleaned
+
+
+def worktree_seed_paths(project):
+    """Per-project `worktreeSeedPaths` from config.json, validated."""
+    raw = project.get("worktreeSeedPaths") if isinstance(project, dict) else None
+    return sanitize_seed_paths(raw)
+
+
+def _read_repo_json(repo, filename):
+    """Read a small regular JSON object from `repo/filename`, or `{}`."""
+    if not isinstance(repo, (str, os.PathLike)):
+        return {}
+    repo_str = os.fspath(repo).strip()
+    if not repo_str:
+        return {}
+    path = os.path.join(repo_str, filename)
+    try:
+        if os.path.islink(path) or not os.path.isfile(path):
+            return {}
+        if os.path.getsize(path) > MAX_REPO_CONFIG_BYTES:
+            return {}
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _merge_config_dicts(base, overlay):
+    merged = dict(base)
+    for key, value in overlay.items():
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = {**merged[key], **value}
+        else:
+            merged[key] = value
+    return merged
+
+
+def repo_config(repo):
+    """Read committed `.orc.json` and `.orc-checks.json` from `repo`, with `.orc.json` winning."""
+    checks_cfg = _read_repo_json(repo, REPO_CHECKS_CONFIG_FILE)
+    main_cfg = _read_repo_json(repo, REPO_CONFIG_FILE)
+    if not checks_cfg:
+        return main_cfg
+    if not main_cfg:
+        return checks_cfg
+    return _merge_config_dicts(checks_cfg, main_cfg)
+
+
+def effective_repo_config(repo, *, main_repo=None, config_dir=None):
+    """Committed repo config overlaid with per-repo `~/.orc/config.json` overrides."""
+    committed = repo_config(repo)
+    if not committed and main_repo and main_repo != repo:
+        committed = repo_config(main_repo)
+    target = main_repo if main_repo is not None else repo
+    user_entry = entry(os.fspath(target) if target is not None else "", config_dir=config_dir)
+    if not user_entry:
+        return committed
+    return _merge_config_dicts(committed, user_entry)
+
+
+def normalize_skip_check(name):
+    """Normalize a check skip identifier to a canonical skippable name, or None."""
+    if not isinstance(name, str):
+        return None
+    normalized = name.strip().lower()
+    canonical = _SKIP_CHECK_ALIASES.get(normalized)
+    return canonical if canonical in SKIPPABLE_CHECKS else None
+
+
+def _extract_skip_list(cfg):
+    if not isinstance(cfg, dict):
+        return None
+    items = []
+    found = False
+    if isinstance(cfg.get("skipChecks"), list):
+        found = True
+        items.extend(cfg["skipChecks"])
+    checks = cfg.get("checks")
+    if isinstance(checks, dict) and isinstance(checks.get("skip"), list):
+        found = True
+        items.extend(checks["skip"])
+    return items if found else None
+
+
+def skipped_checks(repo, *, main_repo=None, config_dir=None):
+    """Frozenset of canonical check names skipped for `repo`."""
+    committed = repo_config(repo)
+    if not committed and main_repo and main_repo != repo:
+        committed = repo_config(main_repo)
+    target = main_repo if main_repo is not None else repo
+    user_entry = entry(os.fspath(target) if target is not None else "", config_dir=config_dir)
+    user_skip = _extract_skip_list(user_entry)
+    raw_skip = user_skip if user_skip is not None else (_extract_skip_list(committed) or [])
+    skipped = set()
+    for item in raw_skip:
+        canonical = normalize_skip_check(item)
+        if canonical:
+            skipped.add(canonical)
+    effective = _merge_config_dicts(committed, user_entry) if user_entry else committed
+    checks = effective.get("checks")
+    if isinstance(checks, dict) and isinstance(checks.get("include"), list):
+        for item in checks["include"]:
+            canonical = normalize_skip_check(item)
+            if canonical:
+                skipped.discard(canonical)
+    return frozenset(skipped)
+
+
+def is_check_skipped(repo, check_name, *, main_repo=None, config_dir=None):
+    canonical = normalize_skip_check(check_name)
+    if not canonical:
+        return False
+    return canonical in skipped_checks(repo, main_repo=main_repo, config_dir=config_dir)
+
+
+def repo_check_skip_hook_context(meta, config_dir=None):
+    """Tell active Build runs which inapplicable checks are skipped by repo config."""
+    if (not isinstance(meta, dict)
+            or meta.get("noProject") is True
+            or meta.get("route") == "orchestration-worker"
+            or meta.get("status") not in ("running", "awaiting-gate", "escalated")
+            or meta.get("outcome")
+            or meta.get("phase") == "done"):
+        return ""
+    repo = meta.get("repoPath") or meta.get("mainRepoPath")
+    main_repo = meta.get("mainRepoPath")
+    skipped = sorted(skipped_checks(repo, main_repo=main_repo, config_dir=config_dir))
+    if not skipped:
+        return ""
+    cmds = []
+    if "deployment" in skipped:
+        cmds.append("`orc-check deployment`")
+    if "database-review" in skipped:
+        cmds.append("`orc-check database` / `database-review.md`")
+    return (
+        f"Repository check config skips {', '.join(skipped)} for this project: "
+        f"do not run {' or '.join(cmds)} on this run."
+    )

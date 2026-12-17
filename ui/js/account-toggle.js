@@ -1,14 +1,12 @@
-import { HARNESS_MARKS } from './agent-marks.js';
+import { HARNESS_MARKS, harnessMark } from './agent-marks.js';
 import { launchToggleTooltip } from './control-tooltip.js';
 import { PHONE_MEDIA } from './layout-media.js';
 
 const NUMBER_WORDS = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
 
-// Claude's config has no plan field that maps to a number, so the directory
-// name supplies one: `.claude` is 1, `.claude-2` and `.claude-two` are 2.
-function nameNumber(account) {
-  if (account === '.claude') return 1;
-  const suffix = /^\.claude-(.+)$/.exec(account)?.[1].toLowerCase();
+function nameNumber(account, agent) {
+  if ((agent === 'claude' && account === '.claude') || (agent === 'codex' && account === '.codex')) return 1;
+  const suffix = /^\.(?:claude|codex)-(.+)$/.exec(account)?.[1].toLowerCase();
   if (!suffix) return null;
   if (/^\d+$/.test(suffix)) return Number(suffix) || null;
   const word = NUMBER_WORDS.indexOf(suffix);
@@ -17,13 +15,20 @@ function nameNumber(account) {
 
 // One unnamed or duplicate number would make two buttons ambiguous, so the
 // whole list falls back to its order, which is the order accounts were added.
-function accountNumbers(accounts) {
-  const named = accounts.map(nameNumber);
+function accountNumbers(accounts, agent) {
+  const named = accounts.map(account => nameNumber(account, agent));
   const usable = named.every(Boolean) && new Set(named).size === named.length;
   return usable ? named : accounts.map((_, index) => index + 1);
 }
 
+const agentTitle = agent => harnessMark(agent)?.[0]
+  || ({ claude: 'Claude', codex: 'Codex' }[agent] || (agent ? agent[0].toUpperCase() + agent.slice(1) : 'Agent'));
+
+const accountPlace = (account, names) => names?.[account] || (account.startsWith('.') ? `~/${account}` : account);
+
 class OrcAccountToggle extends HTMLElement {
+  static observedAttributes = ['agent'];
+
   constructor() {
     super();
     this.attachShadow({ mode: 'open' });
@@ -50,9 +55,12 @@ class OrcAccountToggle extends HTMLElement {
         <span class="number" part="label"></span>
       </button>`;
     this.button = this.shadowRoot.querySelector('button');
+    this.markEl = this.shadowRoot.querySelector('.mark');
     this.numberEl = this.shadowRoot.querySelector('.number');
     this.tooltip = launchToggleTooltip(this, this.button);
+    this._agent = 'claude';
     this._accounts = [];
+    this._names = {};
     this._value = null;
     this.button.addEventListener('click', () => {
       const next = this.next();
@@ -62,6 +70,13 @@ class OrcAccountToggle extends HTMLElement {
     });
   }
 
+  attributeChangedCallback(name, _old, value) {
+    if (name === 'agent') {
+      this._agent = value || 'claude';
+      this.render();
+    }
+  }
+
   next() {
     const index = this._accounts.indexOf(this._value);
     return this._accounts.length > 1 ? this._accounts[(index + 1) % this._accounts.length] : null;
@@ -69,24 +84,43 @@ class OrcAccountToggle extends HTMLElement {
 
   render() {
     const value = this._value || '';
-    const numbers = accountNumbers(this._accounts);
+    const agent = this._agent || 'claude';
+    const label = agentTitle(agent);
+    this.markEl.innerHTML = harnessMark(agent)?.[1] || HARNESS_MARKS.claude[1];
+    const numbers = accountNumbers(this._accounts, agent);
     const numberOf = account => numbers[this._accounts.indexOf(account)] ?? '';
     const maxDigits = Math.max(1, ...numbers.map(number => String(number).length));
     this.numberEl.style.setProperty('--account-digits', `${maxDigits}ch`);
     this.numberEl.textContent = numberOf(value);
     this.button.classList.toggle('other', Boolean(value) && value !== this._accounts[0]);
     const next = this.next();
-    const current = `Claude account ${numberOf(value)} (${value})`;
+    const current = `${label} account ${numberOf(value)} (${value})`;
     this.button.setAttribute('aria-label', next
       ? `${current}. Switch to account ${numberOf(next)} (${next})`
       : current);
-    this.tooltip.set(`Claude account ${numberOf(value)}`, next ? `runs under ~/${value} · click for ~/${next}` : `runs under ~/${value}`);
+    const here = accountPlace(value, this._names);
+    const there = next ? accountPlace(next, this._names) : '';
+    this.tooltip.set(`${label} account ${numberOf(value)}`, next ? `runs under ${here} · click for ${there}` : `runs under ${here}`);
+  }
+
+  get agent() { return this._agent; }
+
+  set agent(agent) {
+    this._agent = agent || 'claude';
+    this.render();
   }
 
   get accounts() { return [...this._accounts]; }
 
   set accounts(list) {
     this._accounts = Array.isArray(list) ? [...list] : [];
+    this.render();
+  }
+
+  get names() { return { ...this._names }; }
+
+  set names(map) {
+    this._names = map && typeof map === 'object' ? { ...map } : {};
     this.render();
   }
 

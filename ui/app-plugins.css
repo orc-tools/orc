@@ -119,7 +119,9 @@
 .app-plugin-detail-head .app-plugin-tile svg { width: 20px; height: 20px; }
 .app-plugin-detail-head [data-plugin-detail-description]:empty { display: none; }
 .app-plugin-main { display: flex; flex-direction: column; flex: 1; gap: 6px; min-width: 0; }
-.app-plugin-title { display: flex; flex: 1 1 0; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+/* The name, with the trust chip and where it came from on the line under it. */
+.app-plugin-title { display: flex; flex: 1 1 0; flex-direction: column; gap: 4px; min-width: 0; }
+.app-plugin-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
 .app-plugin-title h3 { margin: 0; font-size: 14px; font-weight: 600; line-height: 1.3; color: var(--heading); overflow-wrap: break-word; }
 .app-plugin-trust { flex: none; font-size: 11px; white-space: nowrap; }
 .app-plugin-linked code { overflow-wrap: anywhere; }
@@ -172,22 +174,66 @@
 .app-plugin-hub[data-zip-drag] .app-plugin-drop { display: grid; }
 .app-plugin-drop strong { display: block; margin-bottom: 4px; color: var(--heading); font-size: 18px; }
 .app-plugin-drop span { color: var(--muted-strong); }
-/* A plugin installed from Git: where it came from, and pin or follow. */
-.app-plugin-git-meta code { padding: 1px 5px; border-radius: 4px; background: var(--code); font: 11.5px var(--orc-font-mono); overflow-wrap: anywhere; }
-/* Branch, folder and commit stay whole; only the repository address, which can be a long path, breaks anywhere. */
-.app-plugin-git-meta code:not(:first-child) { white-space: nowrap; }
-.app-plugin-git-status a { color: var(--accent-text); }
+/* A plugin installed from Git: one inset panel holding where it came from,
+   the branch's status with pin or follow, and the update log. */
+.app-plugin-git { border: 1px solid var(--border); border-radius: 10px; background: color-mix(in srgb, var(--bg) 70%, transparent); overflow: hidden; }
+.app-plugin-git-top { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px 12px; align-items: start; padding: 12px; }
+.app-plugin-git-meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; margin: 0; }
+.app-plugin-git-repo { font: 500 12.5px var(--orc-font-mono); color: var(--heading); overflow-wrap: anywhere; }
+.app-plugin-git-branch { font: 12px var(--orc-font-mono); color: var(--muted-strong); overflow-wrap: anywhere; }
+.app-plugin-git-branch span { font-family: var(--orc-font-sans); }
+.app-plugin-git-sha { padding: 2px 6px; border-radius: 5px; background: var(--code); color: var(--muted-strong); font: 12px var(--orc-font-mono); }
+.app-plugin-git-status { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-height: 28px; margin: 0; font-size: 12px; color: var(--muted-strong); }
+.app-plugin-git-status strong { font-weight: 500; color: var(--heading); }
+/* Dot, text and refresh icon move as one; the text wraps inside it. */
+.app-plugin-git-state { display: flex; flex: 0 1 auto; align-items: center; gap: 8px; min-width: 0; }
+.app-plugin-git-state > span:not(.app-plugin-git-dot) { min-width: 0; }
+.app-plugin-git-status > .settings-btn-inline:not(.app-plugin-git-check) { flex: none; margin-left: auto; }
+@media (max-width: 520px) {
+  .app-plugin-git-status > .settings-btn-inline:not(.app-plugin-git-check) { flex-basis: 100%; margin-left: 0; }
+}
+.app-plugin-git-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--muted-strong); }
+.app-plugin-git-dot[data-state="ok"] { background: var(--green); }
+.app-plugin-git-dot[data-state="behind"] { background: var(--yellow); }
+.app-plugin-git-dot[data-state="error"] { background: var(--red); }
+.app-plugin-git-error { padding: 0 12px 12px; }
 /* Check now: a small refresh icon after the status text, quiet until hovered. */
 .app-plugin-hub .app-plugin-git-check { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; min-width: 26px; min-height: 26px;
-  margin: -4px 0 -4px 2px; padding: 0; border-color: transparent; background: transparent; color: var(--muted-strong); vertical-align: middle; }
+  margin: -4px 0; padding: 0; border-color: transparent; background: transparent; color: var(--muted-strong); }
 .app-plugin-hub .app-plugin-git-check:hover:not(:disabled) { color: var(--heading); background: var(--button-hover, color-mix(in srgb, var(--accent) 10%, var(--bg))); }
 .app-plugin-hub .app-plugin-git-check:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .app-plugin-git-check svg { flex: none; width: 14px; height: 14px; }
 @media (prefers-reduced-motion: no-preference) {
   :root:not([data-animations-off]) .app-plugin-git-check[aria-busy="true"] svg { animation: pending-spin 900ms linear infinite; }
 }
-.app-plugin-git-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 2px; }
+/* The update log: commits waiting, then the latest update. */
+.app-plugin-git-log { display: flex; flex-direction: column; gap: 12px; padding: 10px 12px 12px; border-top: 1px solid var(--border); }
+.app-plugin-git-update { display: flex; flex-direction: column; gap: 6px; }
+.app-plugin-git-log-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; margin: 0; font-size: 12px; color: var(--muted-strong); }
+.app-plugin-git-log-head strong { font-weight: 600; color: var(--heading); }
+.app-plugin-git-log-head a { color: var(--accent-text); }
+.app-plugin-git-versions { font: 11.5px var(--orc-font-mono); }
+.app-plugin-git-commits { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
+.app-plugin-git-commits li { display: grid; grid-template-columns: 58px minmax(0, 1fr) auto; gap: 10px; align-items: baseline; padding: 3px 0; font-size: 12.5px; line-height: 1.4; }
+.app-plugin-git-commits code { font: 11.5px var(--orc-font-mono); color: var(--accent-text); }
+.app-plugin-git-msg { overflow: hidden; color: var(--text); text-overflow: ellipsis; white-space: nowrap; }
+.app-plugin-git-commits time { font-size: 11.5px; color: var(--muted-strong); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.app-plugin-git-commits .app-plugin-git-more { display: block; padding-left: 68px; font-size: 12px; color: var(--muted-strong); }
+.app-plugin-git-more a { color: var(--accent-text); }
+.app-plugin-git-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
 .app-plugin-git-actions .settings-btn-inline { flex: none; }
+.app-plugin-hub .app-plugin-git-primary { border-color: var(--accent); background: var(--accent); color: var(--bg); font-weight: 600; }
+.app-plugin-hub .app-plugin-git-primary:not(:disabled):hover { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 86%, var(--heading)); color: var(--bg); }
+/* Earlier updates fold under one row; each opens to its own commits. */
+.app-plugin-git-earlier { border-top: 1px solid var(--border); font-size: 12px; color: var(--muted-strong); }
+.app-plugin-git-earlier summary { display: flex; align-items: center; gap: 6px; padding: 8px 12px; cursor: var(--orc-cursor-pointer, pointer); list-style: none; }
+.app-plugin-git-earlier summary::-webkit-details-marker { display: none; }
+.app-plugin-git-earlier summary::before { content: ""; width: 5px; height: 5px; margin: 0 3px 0 1px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); }
+.app-plugin-git-earlier[open] summary::before { transform: rotate(45deg); }
+.app-plugin-git-earlier summary:hover { color: var(--heading); }
+.app-plugin-git-earlier summary:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.app-plugin-git-since { margin-left: auto; }
+.app-plugin-git-earlier .app-plugin-git-update { padding: 0 12px 12px; }
 .plugin-git { display: flex; flex-direction: column; gap: 14px; }
 .plugin-git-follow { display: flex; flex-direction: column; gap: 6px; }
 .plugin-git-follow .settings-label { margin: 0; }

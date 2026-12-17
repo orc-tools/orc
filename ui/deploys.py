@@ -53,6 +53,8 @@ import fcntl
 import hashlib
 import tempfile
 
+import collision_radar
+import deploy_branches
 import merge_queue
 import project_settings
 
@@ -125,6 +127,23 @@ def providers_path(config_dir=None):
 
 
 def _normalize_provider_entry(entry):
+    out = _normalize_tracker(entry)
+    if not out or "branchFilter" not in entry:
+        return out
+    policy = entry["branchFilter"]
+    if not isinstance(policy, dict) or not isinstance(policy.get("provider"), str) or not policy["provider"]:
+        return None
+    out["branchFilter"] = {"provider": policy["provider"], "rules": deploy_branches.normalize_rules(policy.get("rules"))}
+    production = policy.get("productionBranch")
+    if isinstance(production, str) and production.strip() and "*" not in production:
+        out["branchFilter"]["productionBranch"] = production.strip()
+    fallback = _normalize_tracker(entry.get("fallback"))
+    if fallback:
+        out["fallback"] = fallback
+    return out
+
+
+def _normalize_tracker(entry):
     if not isinstance(entry, dict):
         return None
     label = entry.get("label")
@@ -211,7 +230,7 @@ def write_providers(providers, config_dir=None):
     return True
 
 
-def target_for(meta, config_dir=None):
+def target_for(meta, config_dir=None, *, branch=None):
     """Resolved deploy target for a run's project, or None.
 
     An explicit per-project `deployCommand` always takes precedence over a
@@ -227,7 +246,17 @@ def target_for(meta, config_dir=None):
     entry = read_providers(config_dir).get(key)
     if not entry:
         return None
-    return {"command": entry["label"], "argv": list(entry["argv"]), "liveUrl": entry.get("liveUrl") or None}
+    policy = entry.get("branchFilter")
+    if policy:
+        branch = branch or target_branch(meta) or collision_radar.default_branch_head(key)[0]
+        if not deploy_branches.matches(policy["rules"], branch):
+            entry = entry.get("fallback")
+            if not entry:
+                return None
+    target = {"command": entry["label"], "argv": list(entry["argv"]), "liveUrl": entry.get("liveUrl") or None}
+    if policy and branch:
+        target["branch"] = branch
+    return target
 
 
 def command_for(meta, config_dir=None):
@@ -236,12 +265,15 @@ def command_for(meta, config_dir=None):
     return target["command"] if target else ""
 
 
-def request(meta, via, config_dir=None, clock=time.time):
+def request(meta, via, config_dir=None, clock=time.time, *, branch=None):
     """Queue a deploy on `meta` in place when its project has a deploy
     command, and say whether it did. The caller writes meta.json."""
-    if not command_for(meta, config_dir):
+    target = target_for(meta, config_dir, branch=branch)
+    if not target:
         return False
     meta["deploy"] = {"state": "queued", "via": via, "requestedAt": iso_now(clock)}
+    if "branch" in target:
+        meta["deploy"]["branch"] = target["branch"]
     return True
 
 
@@ -249,9 +281,8 @@ def retry(meta, config_dir=None, clock=time.time):
     """Queue a failed deploy again. Returns why it cannot, or None."""
     if not failed(meta):
         return "this run has no failed deploy"
-    if not command_for(meta, config_dir):
+    if not request(meta, "retry", config_dir, clock):
         return "this project has no deploy command; add one in its Delivery settings"
-    request(meta, "retry", config_dir, clock)
     return None
 
 
@@ -275,7 +306,7 @@ def target_branch(meta):
     """The branch the run merged into, when its meta names one."""
     transaction = meta.get("mergeMainTransaction")
     for value in ((transaction.get("targetBranch") if isinstance(transaction, dict) else None),
-                  meta.get("baseBranch"), meta.get("defaultBranch")):
+                  (record(meta) or {}).get("branch"), meta.get("baseBranch"), meta.get("defaultBranch")):
         if isinstance(value, str) and value.strip():
             return value.strip()
     return None
@@ -560,6 +591,8 @@ class Runner:
     def _start(self, waiting):
         waiting.sort(key=lambda item: (str(item[2].get("requestedAt") or ""), item[0]))
         leader_id, leader_meta, queued = waiting[-1]
+        branch_hint = target_branch(leader_meta)
+        waiting = [item for item in waiting if target_branch(item[1]) == branch_hint]
         target = target_for(leader_meta, self.config_dir)
         if not target:
             # The command was cleared since: the user deploys by hand again.
@@ -588,7 +621,7 @@ class Runner:
         attempt = uuid.uuid4().hex
         try:
             with self._merge_lock(repo):
-                branch, commit = self.prepare(repo, target_branch(leader_meta), leader_meta.get("mergeCommit"))
+                branch, commit = self.prepare(repo, branch_hint, leader_meta.get("mergeCommit"))
                 base = {"state": "running", "command": command, "branch": branch, "commit": commit,
                         "startedAt": started, "attemptId": attempt}
                 if live_url:
@@ -596,7 +629,8 @@ class Runner:
                 child = self._spawn(leader_id, repo, base, argv=argv)
         except DeployError as exc:
             for run_id, _meta, waiting_record in waiting:
-                self._finish_record(run_id, {"state": "failed", "command": command, "startedAt": started,
+                self._finish_record(run_id, {"state": "failed", "command": command, "branch": branch_hint,
+                                             "startedAt": started,
                                              "finishedAt": started, "error": str(exc)}, expected=waiting_record)
             return
         self._finish_record(leader_id, dict(base, pid=child.pid), expected=queued)
@@ -823,7 +857,7 @@ def _command_github_links(command, github_slug, repo, ref, *, immutable_ref=Fals
     ]
 
 
-def view(runs_dir, run_id, meta, titles=None, *, github_slug=None, repo=None, live_url=None):
+def view(runs_dir, run_id, meta, titles=None, *, github_slug=None, repo=None, live_url=None, config_dir=None):
     """What the run's Chat card shows, or None when the run has no deploy."""
     current = record(meta)
     if not current:
@@ -834,6 +868,18 @@ def view(runs_dir, run_id, meta, titles=None, *, github_slug=None, repo=None, li
     out = {key: current.get(key) for key in ("state", "via", "requestedAt", "command", "branch", "commit",
                                              "startedAt", "finishedAt", "exitCode", "error", "dismissedAt")
            if current.get(key) is not None}
+    if current["state"] == "queued" and config_dir is not None:
+        target = target_for(meta, config_dir, branch=out.get("branch"))
+        if target and "command" not in out:
+            out["command"] = target["command"]
+        if "branch" not in out:
+            branch = (target.get("branch") if target else None) or target_branch(meta)
+            if branch:
+                out["branch"] = branch
+        if "commit" not in out and current.get("via") != "retry":
+            merge_commit = meta.get("mergeCommit")
+            if isinstance(merge_commit, str) and _HEX_COMMIT_RE.fullmatch(merge_commit.strip()):
+                out["commit"] = merge_commit.strip()[:7]
     out["log"] = log
     resolved_live = live_url or current.get("liveUrl")
     if current["state"] == "deployed" and resolved_live:

@@ -1,7 +1,9 @@
 """Acceptance only confirms process start;
 it does not confirm that the agent read or processed the prompt.
 """
+import contextlib
 from dataclasses import dataclass
+import json
 import os
 from pathlib import Path
 import re
@@ -9,16 +11,20 @@ import signal
 import subprocess
 from typing import Literal
 
-import claude_accounts
 import claude_warm_worker
+import compaction_handoff
+import harness_accounts
 import harness_context
 import harnesses
 import headless_session
+import phase_routing
 import power_mode
 import run_chat
 import run_diff
+import run_lifecycle
 import run_rescue
 import run_session
+import session_identity
 
 
 # Matches the chat's "Shell command" bubble: `!!` and a lone `!` stay prose.
@@ -64,15 +70,58 @@ def submit(run_dir: str | os.PathLike[str], text: str, *, on_exit=None) -> Deliv
         return _submit(run_dir, text, user_turn=True, on_exit=on_exit)
 
 
-def submit_from_orc(run_dir: str | os.PathLike[str], text: str, *, on_exit=None) -> Delivery:
+def submit_from_orc(run_dir: str | os.PathLike[str], text: str, *, on_exit=None, phase: str | None = None) -> Delivery:
     """Start the run's next turn with text Orc wrote on its own, such as a
     Ship gate reminder. It carries on the user's last turn, so "Since last
     turn" keeps that turn's baseline."""
     with headless_session.control_lock(os.fspath(run_dir)):
-        return _submit(run_dir, text, user_turn=False, on_exit=on_exit)
+        return _submit(run_dir, text, user_turn=False, on_exit=on_exit, phase=phase)
 
 
-def _submit(run_dir: str | os.PathLike[str], text: str, *, user_turn: bool, on_exit=None) -> Delivery:
+def _stale_handoff_codex_thread(run_dir: str, meta: dict, launch: dict) -> bool:
+    """Whether ``meta['codexThreadId']`` came from before an active compaction handoff."""
+    thread_id = meta.get("codexThreadId")
+    handoff = meta.get("compactionHandoff")
+    if not isinstance(thread_id, str) or not thread_id:
+        return False
+    if not isinstance(handoff, dict) or not handoff.get("pending"):
+        return False
+    first_turn = session_identity.codex_first_turn(meta, run_dir, launch=launch)
+    if first_turn <= 1:
+        return False
+    if headless_session.codex_thread_id(run_dir, first_turn=first_turn) is not None:
+        return False
+    launch_identity_path = os.path.join(run_dir, ".session-launch.json")
+    try:
+        identity = json.loads(Path(launch_identity_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        identity = None
+    if isinstance(identity, dict) and identity.get("codexThreadId") == thread_id:
+        return False
+    return True
+
+
+def _clear_stale_handoff_codex_thread(run_dir: str, launch: dict) -> None:
+    meta_path = Path(run_dir) / "meta.json"
+    try:
+        disk_meta = run_lifecycle.Snapshot(json.loads(meta_path.read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        return
+    changed = disk_meta.pop("codexThreadId", None) is not None
+    handoff = disk_meta.get("compactionHandoff")
+    first_turn = session_identity.codex_first_turn(disk_meta, run_dir, launch=launch)
+    if isinstance(handoff, dict) and first_turn > 1 and handoff.get("firstTurn") != first_turn:
+        disk_meta["compactionHandoff"] = {**handoff, "firstTurn": first_turn}
+        changed = True
+    if not changed:
+        return
+    with contextlib.suppress(OSError, ValueError):
+        run_lifecycle.write_meta(meta_path, disk_meta, caller="compaction handoff recovery")
+        session_identity.remember_launch_identity(disk_meta, run_dir)
+
+
+def _submit(run_dir: str | os.PathLike[str], text: str, *, user_turn: bool, on_exit=None,
+            phase: str | None = None) -> Delivery:
     run_dir = os.path.normpath(os.fspath(run_dir))
     run_id = os.path.basename(run_dir)
     meta = run_session.RunSessions(os.path.dirname(run_dir)).read(run_id).meta
@@ -99,11 +148,36 @@ def _submit(run_dir: str | os.PathLike[str], text: str, *, user_turn: bool, on_e
             session_id = module.session_id(run_dir)
             resume = bool(session_id)
         else:
+            if _stale_handoff_codex_thread(run_dir, meta, launch):
+                _clear_stale_handoff_codex_thread(run_dir, launch)
+                meta = {key: value for key, value in meta.items() if key != "codexThreadId"}
             session_id = meta.get("codexThreadId")
             resume = bool(session_id)
-        account_env = (claude_accounts.launch_env(launch.get("claudeAccount"))
-                       if agent == "claude" and launch.get("claudeAccount") else {})
+        launch_account = harness_accounts.account_from_launch(launch)
+        account = launch_account or harness_accounts.account_from_meta(meta)
+        if account and not launch_account:
+            with contextlib.suppress(OSError):
+                headless_session.save_launch(
+                    run_dir,
+                    agent=launch["agent"],
+                    cwd=launch["cwd"],
+                    extra_args=launch.get("extraArgs") or [],
+                    claude_account=account if launch["agent"] == "claude" else None,
+                    account=account,
+                    first_turn=launch.get("firstTurn") or 1,
+                )
+        account_env = harness_accounts.launch_env(agent, account) if account else {}
         extra_args = current_release_args(launch["extraArgs"])
+        if phase is not None and agent in ("codex", "claude"):
+            route = phase_routing.resolve(
+                agent,
+                phase,
+                repo=meta.get("repoPath"),
+                main_repo=meta.get("mainRepoPath"),
+                config_dir=harness_context._config_dir(run_dir=run_dir),
+            )
+            if route is not None:
+                extra_args = phase_routing.apply_turn_args(agent, extra_args, route)
         fork_from = meta.get("forkSessionFrom") if agent == "claude" and not resume else None
         if isinstance(fork_from, str):
             extra_args += ["--resume", fork_from, "--fork-session"]
@@ -125,16 +199,26 @@ def _submit(run_dir: str | os.PathLike[str], text: str, *, user_turn: bool, on_e
                 turn_base = run_diff.capture_turn_base(run_dir, meta)
             text = run_shell(shell.group(1), cwd, env)
         rescue_checkpoint = None
+        handoff_checkpoint = None
         if not resume and rescue.get("checkpoint"):
             candidate = (Path(run_dir) / str(rescue["checkpoint"])).resolve()
             if not candidate.is_relative_to(Path(run_dir).resolve() / "rescues") or not candidate.is_file():
                 raise run_rescue.RescueError("The rescue checkpoint is unavailable.")
             run_rescue.validate_checkpoint(candidate)
             rescue_checkpoint = candidate
+        elif not resume and isinstance(meta.get("compactionHandoff"), dict) and meta["compactionHandoff"].get("path"):
+            candidate = (Path(run_dir) / str(meta["compactionHandoff"]["path"])).resolve()
+            if candidate.is_relative_to(Path(run_dir).resolve() / compaction_handoff.HANDOFFS_DIR) and candidate.is_file():
+                try:
+                    compaction_handoff.validate_handoff(candidate)
+                    handoff_checkpoint = candidate
+                except compaction_handoff.HandoffError:
+                    handoff_checkpoint = None
         if module is not None:
             text = module.turn_prompt(meta, text, rescue_checkpoint=rescue_checkpoint, run_dir=run_dir)
         else:
             text = harness_context.turn_prompt(meta, text, rescue_checkpoint=rescue_checkpoint,
+                                               handoff_checkpoint=handoff_checkpoint,
                                                run_dir=run_dir, fresh_session=not resume)
     except headless_session.HeadlessBusy:
         return Delivery("definitely_unsent", (409, "the agent is still working, so the text was not sent"), busy=True)
@@ -146,7 +230,7 @@ def _submit(run_dir: str | os.PathLike[str], text: str, *, user_turn: bool, on_e
         warm = (agent == "claude" and claude_warm_worker.eligible_meta(meta, fork_from=fork_from))
         headless_session.start_turn(run_dir, agent=agent, argv=argv, prompt=text, cwd=cwd, env=env,
                                     turn_base=turn_base, user_turn=user_turn, on_exit=on_exit,
-                                    warm=warm, session_id=session_id)
+                                    warm=warm, session_id=session_id, account=account)
     except headless_session.HeadlessBusy:
         if shell:
             # The command already ran; a busy retry would run it again.

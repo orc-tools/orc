@@ -35,9 +35,15 @@ function vaultHue(slug) {
   for (const char of String(slug ?? '')) hash = (hash * 31 + char.codePointAt(0)) % 360;
   return hash;
 }
-function vaultsByNeed(vaults) {
-  const waiting = vault => (Number(vault?.pending) > 0 ? 0 : 1);
-  return [...(vaults || [])].sort((a, b) => waiting(a) - waiting(b));
+// The list's order with one vault moved by `by` places, as Alt and an arrow
+// key move it; null when it is already at that end.
+function vaultMoveSlug(slugs, slug, by) {
+  const from = slugs.indexOf(slug);
+  const to = from + by;
+  if (from < 0 || !by || to < 0 || to >= slugs.length) return null;
+  const next = slugs.filter(other => other !== slug);
+  next.splice(to, 0, slug);
+  return next;
 }
 // A tiny note still shows a sliver, so no listed note has an empty bar.
 function vaultMeterPercent(size, largest) {
@@ -225,7 +231,7 @@ function vaultPlaceNudge(at, key, home) {
 // END TESTABLE: vault helpers
 
 export {
-  VAULT_NOTE_LIMIT, VAULT_SOUL_LIMIT, vaultBuildSource, vaultByteLength, vaultCountLabel, vaultHue, vaultLink, vaultMeterPercent, vaultMode, vaultNotePath, vaultNoteUrl, vaultPageUrl, vaultPlural, vaultSizeLabel, vaultToolLabel, vaultsByNeed,
+  VAULT_NOTE_LIMIT, VAULT_SOUL_LIMIT, vaultBuildSource, vaultByteLength, vaultCountLabel, vaultHue, vaultLink, vaultMeterPercent, vaultMode, vaultNotePath, vaultNoteUrl, vaultPageUrl, vaultPlural, vaultSizeLabel, vaultMoveSlug, vaultToolLabel,
   VAULT_PLACE_HOMES, vaultBuildEndedLine, vaultLayout, vaultPlaceFromPoint, vaultPlaceNudge, vaultPageGesture, vaultPageRequest, vaultPageState, vaultPermalink, vaultTrustsLink,
   vaultKeepDraft, vaultQueue, vaultReadDraft,
 };

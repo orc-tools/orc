@@ -583,12 +583,14 @@ export const showsWaitingOnYou = meta => meta.waitingOnYou === true
 const shipHoldWorking = meta => !!meta?.shipHold && sessionStatus(meta) === 'running';
 // `underWay` says whether a plan's work has started, so a gate can be asked
 // about with or without a Start work still on its way.
+export const stalledRun = meta => (meta?.stalledRun && typeof meta.stalledRun === 'object' && !meta.stalledRun.recovering ? meta.stalledRun : null);
 const attentionWhile = (meta, underWay) => (meta.status === 'escalated'
     && !shipHoldWorking(meta)
     && !(isConflictResolutionPending(meta) && !meta.pendingQuestion))
   || (meta.status === 'awaiting-gate' && !isShipReady(meta) && !underWay)
   || showsWaitingOnYou(meta)
-  || meta.prReview?.attention === true;
+  || meta.prReview?.attention === true
+  || !!stalledRun(meta);
 export const attentionActive = (meta, now = Date.now()) => attentionWhile(meta, planWorkUnderWay(meta, now));
 // The project's Deploy after merge (ui/deploys.py) failed and nobody dismissed it.
 const deployFailed = meta => meta.status === 'merged' && meta.deploy?.state === 'failed' && !meta.deploy.dismissedAt;
@@ -733,10 +735,24 @@ export function prAddressBlocker(meta, sending = false) {
   if (prRepliesPending(meta)) return 'The last review round’s replies are waiting to be posted.';
   return '';
 }
+// Address feedback's two ways, which its split button offers
+// (chat-pr-card.js): the round that plans each comment with the user, the
+// default, or one that takes Orc's recommendation for every comment without
+// asking. Both end at the round's push card, so neither writes to GitHub.
+export const PR_ADDRESS_FIX_ALL = 'fix-everything';
+export const PR_ADDRESS_CHOICES = [
+  { value: 'ask', label: 'Address feedback', line: 'Plan each comment with you, then fix what you pick' },
+  { value: PR_ADDRESS_FIX_ALL, label: 'Fix everything', line: 'Fix every comment Orc’s way, no questions. Nothing pushes until you press Push' },
+];
+// The choice `value` names, or the default for anything else.
+export const prAddressChoice = value => PR_ADDRESS_CHOICES.find(choice => choice.value === value) || PR_ADDRESS_CHOICES[0];
 // The message Address feedback sends: the same review round as asking in
-// Chat, taking only the card's reviewer.
-export const prAddressRequest = item => `Address the review feedback from ${item.who} on PR #${item.number}`
-  + `${/^https:\/\//.test(item.url || '') ? ` (${item.url})` : ''}. Take only ${item.who}’s comments.`;
+// Chat, taking only the card's reviewer. Fix everything adds the sentence
+// the review round reads as the answers given ahead of time
+// (skills/orc-pr/references/pr-feedback-and-ci.md, step 6).
+export const prAddressRequest = (item, choice) => `Address the review feedback from ${item.who} on PR #${item.number}`
+  + `${/^https:\/\//.test(item.url || '') ? ` (${item.url})` : ''}. Take only ${item.who}’s comments.`
+  + (choice === PR_ADDRESS_FIX_ALL ? ' Fix everything: take your recommendation for every comment without asking me, make the fixes, and stop at the push card.' : '');
 // Settings > Projects > Ship action > Push to a PR (serve.py pr_push_action):
 // one click pushes the commits, answers the review comments and asks the PR's
 // review bot for a fresh review; pushes and answers; or pushes the commits
@@ -747,8 +763,8 @@ export const prAddressRequest = item => `Address the review feedback from ${item
 // comment, and it leads when there is one. `{reviewer}` in a line is its name.
 export const PR_PUSH_REREVIEW = 'everything-and-rereview';
 export const PR_PUSH_ACTIONS = [
-  { value: PR_PUSH_REREVIEW, label: 'Push everything & re-review', line: 'Push, reply, then ask {reviewer} to review again' },
-  { value: 'comments-and-commits', label: 'Push comments & commits', line: 'Push, then reply to the review comments' },
+  { value: PR_PUSH_REREVIEW, label: 'Push everything & re-review', line: 'Push, reply, resolve fixed threads, then ask {reviewer} to review again' },
+  { value: 'comments-and-commits', label: 'Push comments & commits', line: 'Push, reply and resolve fixed threads' },
   { value: 'commits', label: 'Push commits', line: 'Push only; replies wait for Push comments' },
 ];
 // The default without a review bot to ask.
@@ -795,7 +811,7 @@ export function prPushRequest(runId, meta, choice = globalThis.ORC_PR_PUSH_ACTIO
   const push = `Push ${meta.branch || 'this run\'s branch'} to its PR${pr ? ` (${pr})` : ''}`;
   if (postReplies) return `${push}, then post the review round's replies${review}.`;
   if (value === 'commits') return `${push}: commits only, leave the review comments for Push comments.`;
-  return `${push}, then reply to and react 👍 on the review comments those commits fix${review} (${prPushActionLabel(value)}).`;
+  return `${push}, then reply to and react 👍 on the review comments those commits fix and resolve their threads${review} (${prPushActionLabel(value)}).`;
 }
 export const isProjectRedirect = meta => meta?.status === 'cancelled'
   && /^redirected to standalone orc-init: \/\S/.test(meta.cancelReason || '');
@@ -1000,6 +1016,11 @@ function ownRunState(meta, files = [], now = Date.now(), { pending = false } = {
     return finished('Merged', reportingSinceMerge(meta) ? merging('Finishing up') : undefined);
   }
   if (isMergeQueued(meta) && (isFinalReady(meta) || meta.status === 'running')) {
+    // The default branch and origin conflict: no merge here lands until a
+    // session merges them, and a fix that stopped needs a person.
+    const origin = meta.mergeOriginSync;
+    if (origin?.state === 'origin-sync-stopped') return state('blocked', origin.detail || 'Main and origin conflict.', 'Needs you', 'merge with origin');
+    if (origin?.state === 'waiting-origin-sync') return merging(origin.detail || 'Waiting for main to be merged with origin', 'waiting on origin');
     const pos = Number.isInteger(meta.mergeQueuePosition) && meta.mergeQueuePosition >= 2 ? meta.mergeQueuePosition : null;
     const want = meta.mergeCheckoutWait ? 'waiting for checkout' : pos ? `${ordinal(pos)} in line` : '';
     const files = Array.isArray(meta.mergeQueueConflict?.files) ? meta.mergeQueueConflict.files : [];
@@ -1049,6 +1070,12 @@ function ownRunState(meta, files = [], now = Date.now(), { pending = false } = {
   if (isHeadlessRun(meta) && meta.sessionActivity === 'idle') {
     if (tasksRunning(meta)) return busy(meta, tasksWaitingText(meta));
     if (meta.messageHeld === true) return state('idle', 'Your message is held. Open Chat to send or edit it.', 'Message held');
+    const stalled = stalledRun(meta);
+    if (stalled) {
+      const want = stalled.action === 'fresh_session' ? 'unstick session'
+        : stalled.dirty ? 'stalled · dirty branch' : 'stalled';
+      return state('blocked', stalled.summary || 'Run stalled mid-work. Open Chat to continue.', 'Needs you', want);
+    }
     return state('idle', 'Reply in Chat to continue.');
   }
   return busy(meta, meta.status === 'running' && meta.phase ? runningLabel(meta) : '');

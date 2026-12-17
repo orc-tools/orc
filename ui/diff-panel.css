@@ -324,6 +324,21 @@
 }
 .assets-item-meta .assets-live-dot { width: 6px; height: 6px; }
 .assets-item.is-removed .assets-item-name { text-decoration: line-through; text-decoration-color: color-mix(in srgb, currentColor 55%, transparent); }
+.assets-empty-note {
+  margin: 0; padding: 16px; color: var(--muted-strong); font-size: 12.5px; line-height: 1.45;
+}
+.assets-explorer-note {
+  margin-top: 6px; padding: 12px 8px 4px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  color: var(--muted-strong); font-size: 12.5px; line-height: 1.45;
+}
+.assets-explorer-link {
+  padding: 0; border: 0; background: none; color: var(--accent-text);
+  font: inherit; font-weight: 500; text-decoration: none;
+  cursor: var(--orc-cursor-pointer, pointer);
+}
+.assets-explorer-link:hover { text-decoration: underline; text-underline-offset: 2px; }
+.assets-explorer-link:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
 #assets-video-modal {
   position: fixed; inset: 0; z-index: 1000; display: flex; flex-direction: column;
   background: var(--bg); color: var(--text); overscroll-behavior: contain;
@@ -568,6 +583,11 @@ a.pr-chip:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; 
 .rr-check[data-tone="warn"] .rr-check-mark { color: var(--yellow-text); }
 .rr-evidence { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0; font-size: 12.5px; }
 .rr-github { padding: 0; }
+/* The author's own PR body, boxed so it reads as their words, not the review's. */
+#run-pr-body .rr-author-body { padding: 12px 14px; border: 1px solid var(--border); border-radius: 8px; overflow-wrap: anywhere; }
+#run-pr-body .rr-author-body > :first-child { margin-top: 0; }
+#run-pr-body .rr-author-body > :last-child { margin-bottom: 0; }
+#run-pr-body .rr-author-body :is(h1, h2, h3) { margin-top: 16px; margin-bottom: 6px; font-size: 14px; }
 .rr-github .pr-checks { width: 100%; }
 
 .run-diff-note { padding: 32px 20px; text-align: center; color: var(--muted-strong); font-size: 12.5px; }

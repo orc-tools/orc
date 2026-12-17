@@ -117,6 +117,9 @@ def actions(meta, status):
             meta.get("runPause") or (meta.get("focusQueue") or {}).get("paused"))
         if turn.get("outcome") in ("failed", "interrupted", "unknown") and idle and not stopped:
             yield _key("turn", turn.get("turn"), turn["outcome"]), True
+        stalled = meta.get("stalledRun")
+        if isinstance(stalled, dict) and idle and not stalled.get("recovering"):
+            yield _key("stalled", stalled.get("turn"), stalled.get("kind")), True
     if (meta.get("prReview") or {}).get("attention"):
         yield "pr-update", idle
     deploy = meta.get("deploy") or {}

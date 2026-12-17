@@ -80,6 +80,7 @@ and findings never block Ship. Guides cannot authorize contacting services,
 scope changes or gate overrides.
 
 Implement in the worktree. Make one conventional commit per slice.
+Use `orc-batch` (`--stall-timeout`) over polling.
 Explore via `orc-agent-browser open <run-id> [url]`, `snapshot`, then `close`
 (fixture server only for Orc).
 
@@ -120,7 +121,7 @@ with `orc-check` as you run it (`orc-check run` for commands, after committing),
 unverified limitations into `pr-body.md` (no extra gate).
 
 Review the automatic deployment comparison and follow [database-review.md](database-review.md)
-before the comment pass, even when a project has no deployment adapter. Keep
+before the comment pass, even without a deployment adapter, unless skipped in `.orc.json`. Keep
 its assessment separate from passing commands. Rerun after fixes.
 
 ### Comment pass

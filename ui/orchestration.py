@@ -7,6 +7,7 @@ import json
 import math
 import os
 import re
+import secrets
 import subprocess
 import tempfile
 import time
@@ -14,11 +15,14 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import harnesses
+import harness_accounts
+import mission_lanes
+import phase_routing
 import run_relationships
 import run_tasks
 import orchestrator_tools
-import claude_accounts
 import project_trust
+import worktree_pool
 
 ROLES = frozenset(orchestrator_tools.ROLES)
 WRITE_ROLES = frozenset({'implementation', 'test', 'general'})
@@ -126,6 +130,8 @@ class Service:
             'stop_task': self.stop, 'thread_list': self.threads,
             'thread_read': self.read, 'thread_send': self.send,
             'thread_wait': self.wait, 'thread_interrupt': self.interrupt,
+            'launch_lanes': self.launch_lanes, 'merge_lanes': self.merge_lanes,
+            'lane_status': self.lane_status,
         }
         aliases = {'orchestrator_capabilities': 'capabilities', 'task_cancel': 'stop_task',
                    'orc_thread_list': 'thread_list', 'orc_thread_read': 'thread_read',
@@ -151,9 +157,12 @@ class Service:
         return meta
 
     def home_provider(self, meta):
-        if meta.get('harness') == 'codex' or meta.get('harness') not in (None, *harnesses.CORE_AGENTS):
-            return meta['harness']
-        return (self.h.run_claude_account(meta) or '.claude').lstrip('.')
+        harness = meta.get('harness')
+        run_acc = getattr(self.h, 'run_account', self.h.run_claude_account)
+        if harness not in (None, *harnesses.CORE_AGENTS):
+            return harness
+        account = run_acc(meta) or harness_accounts.default_account(harness or 'claude')
+        return (account or '.claude').lstrip('.')
 
     def routes(self, meta):
         """{role: route} from the user's Orchestrate rules: where a task with
@@ -181,7 +190,7 @@ class Service:
         on Claude, else the first one signed in."""
         if provider in harnesses.CORE_AGENTS:
             logins = [choice['value'] for choice in self.h.task_agent_choices()
-                      if (choice['value'] == 'codex') == (provider == 'codex')]
+                      if (choice['value'] == provider or choice['value'].startswith(provider + '-'))]
             home = self.home_provider(meta)
             if not logins:
                 return None, harnesses.label(provider) + ' is not installed on this computer'
@@ -279,6 +288,17 @@ class Service:
         # while enabled.
         own = [harness.orchestration_provider() for harness in map(harnesses.get, (home, *routed))
                if harness is not None and hasattr(harness, 'orchestration_provider')]
+        home_agent = phase_routing._normalize_provider(home) or inherited.get('harness') or 'codex'
+        home_models = [key for key, _ in models.get(home_agent, [])]
+        offers_fast = getattr(self.h, 'offers_fast_mode', lambda: False)()
+        phase_routing_info = phase_routing.capabilities_summary(
+            home_agent,
+            repo=inherited.get('repoPath') or inherited.get('mainRepoPath'),
+            main_repo=inherited.get('mainRepoPath'),
+            config_dir=self.h.CONFIG_DIR,
+            offered_models=home_models or None,
+            fast_available=offers_fast,
+        )
         return {'inheritedRuntime': {'permissionMode': inherited.get('launchPermissionMode', 'default'),
                     'effort': inherited.get('launchEffort'), 'fast': inherited.get('launchFast', False)},
                 'enabled': run_tasks.policy(self.h.CONFIG_DIR, run_id).get('enabled', False),
@@ -292,7 +312,15 @@ class Service:
                 'roles': {role: does for role, does in orchestrator_tools.ROLES.items()
                           if inherited.get('route') != 'local-review' or role in READ_ONLY_ROLES},
                 'routes': routes,
+                'phaseRouting': phase_routing_info,
                 'isolation': ['shared', 'worktree'],
+                'missionLanes': {
+                    'maxLanes': mission_lanes.MAX_LANES,
+                    'recommendedLanes': [mission_lanes.RECOMMENDED_MIN_LANES, mission_lanes.RECOMMENDED_MAX_LANES],
+                    'defaultBudgetMinutes': mission_lanes.DEFAULT_LANE_BUDGET_MINUTES,
+                    'budgetRangeMinutes': [mission_lanes.MIN_LANE_BUDGET_MINUTES, mission_lanes.MAX_LANE_BUDGET_MINUTES],
+                    'autoMergeClean': True,
+                },
                 'tools': list(orchestrator_tools.TOOLS_BY_NAME)}
 
     def delegate(self, run_id, args):
@@ -303,6 +331,11 @@ class Service:
             raise ValueError('task must contain 1 to 32000 characters')
         if role not in ROLES:
             raise ValueError('invalid task role')
+        phase = args.get('phase')
+        if phase is not None:
+            if not isinstance(phase, str) or phase.strip().lower() not in phase_routing.ALL_PHASES:
+                raise ValueError('invalid task phase')
+            phase = phase.strip().lower()
         files = args.get('files', [])
         if not isinstance(files, list) or any(not isinstance(item, str) or not item or
                 Path(item).is_absolute() or '..' in Path(item).parts or item.startswith('.git') for item in files):
@@ -362,9 +395,20 @@ class Service:
         request_id = args.get('clientRequestId', args.get('requestId'))
         request = {'text': text.strip(), 'kind': role, 'project': main, 'agent': requested,
                    'model': model, 'files': files, 'isolation': isolation, 'options': options,
-                   'title': args.get('title')}
+                   'title': args.get('title'), **({'phase': phase} if phase is not None else {})}
         prior = next((row for row in run_tasks.list_tasks(self.h.CONFIG_DIR, run_id)
                       if row.get('requestId') == request_id), None)
+        offers_fast = getattr(self.h, 'offers_fast_mode', lambda: False)()
+        phase_agent = phase_routing._normalize_provider(requested) or meta.get('harness')
+        phase_route = None if (found or design_target) else phase_routing.resolve(
+            phase_agent,
+            phase,
+            role=role,
+            repo=meta.get('repoPath') or main,
+            main_repo=main,
+            config_dir=self.h.CONFIG_DIR,
+            fast_available=offers_fast,
+        )
         if prior:
             selection = prior['selection']
         elif refusal:
@@ -372,8 +416,17 @@ class Service:
         elif found:
             selection = self.routed_selection(run_id, role, instance, routed_model, found, options.get('effort'))
         else:
-            effort = (design_target or {}).get('effort') or options.get('effort')
-            selection = self.h.task_selection(run_id, requested, routed_model if design_target else model, effort)
+            effective_model = model if model else (phase_route['model'] if phase_route else None)
+            effective_effort = (
+                options.get('effort') if options.get('effort') is not None
+                else (phase_route['effort'] if phase_route else None)
+            )
+            selection = self.h.task_selection(
+                run_id,
+                requested,
+                routed_model if design_target else effective_model,
+                effective_effort,
+            )
         if model and not prior and not found and not design_target:
             catalogue = self.capabilities(run_id, {})['providers']
             known = next((item['models'] for item in catalogue if item['providerInstanceId'] == requested), [])
@@ -389,7 +442,26 @@ class Service:
             if meta.get('phase') != 'build' or not meta.get('branch') or branch != meta['branch'] \
                     or branch in ('main', 'master', meta.get('defaultBranch')):
                 raise ValueError('writing tasks require the frozen parent build branch')
-        route_fast = design_target['fast'] if design_target else (found.get('fast', False) if found else None)
+            run_dir = Path(self.h.RUNS) / run_id
+            if not parent_worker and (run_dir / mission_lanes.STATE_FILE).is_file():
+                tasks_by_id = {row['taskId']: row for row in run_tasks.list_tasks(self.h.CONFIG_DIR, run_id)}
+                active_mission_lanes = mission_lanes.active_lanes(
+                    mission_lanes.read_state(run_dir), task_lookup=tasks_by_id.get)
+                norm_files = [mission_lanes.normalize_repo_path(item) for item in files]
+                for active_lane in active_mission_lanes:
+                    if request_id and active_lane.get('clientRequestId') == request_id:
+                        continue
+                    for file_a in norm_files:
+                        for file_b in active_lane.get('files') or []:
+                            if mission_lanes.paths_overlap(file_a, file_b):
+                                raise ValueError(
+                                    f"files overlap active mission lane {active_lane['laneId']}: "
+                                    f"{file_a} vs {file_b}")
+        route_fast = (
+            design_target['fast'] if design_target
+            else (found.get('fast', False) if found
+                  else (phase_route['fast'] if phase_route and 'fast' not in options else None))
+        )
         permission_args = self.permissions(meta, selection, options, route_fast=route_fast)
         task, created = run_tasks.reserve(self.h.CONFIG_DIR, run_id, request_id, request, selection)
         if not created:
@@ -410,8 +482,8 @@ class Service:
             title = ' '.join(title.split())
             if len(title) > 60:
                 title = title[:59].rstrip() + '…'
-            account_env = (claude_accounts.launch_env(selection.get('claudeAccount'))
-                           if selection['agent'] == 'claude' else {})
+            account = selection.get('account') or selection.get('claudeAccount')
+            account_env = harness_accounts.launch_env(selection['agent'], account) if account else {}
             # Harness packages keep no per-project trust of Claude's or Codex's kind.
             if selection['agent'] in harnesses.CORE_AGENTS:
                 trust_env = self.h.headless_session.child_env(os.environ, account_env)
@@ -435,7 +507,8 @@ class Service:
             spawn = self.h.spawn_headless_conversation
             result, error = spawn(
                 workspace['repoPath'], selection['agent'], 'orc-task-worker', prompt,
-                permission_args=permission_args, claude_account=selection.get('claudeAccount'),
+                permission_args=permission_args, account=account,
+                claude_account=account if selection['agent'] == 'claude' else None,
                 orchestration=True, worker=worker, on_reserved=reserved)
             if error:
                 run_tasks.finish_launch(self.h.CONFIG_DIR, run_id, task_id, 'failed', error=str(error[1]))
@@ -505,7 +578,19 @@ class Service:
             branch = 'orc/task-' + task['taskId']
             cwd = str(Path(main).parent / (Path(main).name + '-worktrees') / ('orc-task-' + task['taskId']))
             Path(cwd).parent.mkdir(parents=True, exist_ok=True)
-            git(source, 'worktree', 'add', '-b', branch, cwd, base)
+            claimed = worktree_pool.claim_worktree(
+                Path(main), Path(cwd), branch, base, branch_exists=False,
+            )
+            if not claimed:
+                git(source, 'worktree', 'add', '-b', branch, cwd, base)
+                cfg = worktree_pool.pool_config(Path(main))
+                if cfg['seedPaths'] and worktree_pool.cow_supported(Path(cwd)):
+                    worktree_pool.seed_paths_into_worktree(
+                        Path(main), Path(cwd), cfg['seedPaths'],
+                    )
+                worktree_pool.ensure_git_acceleration(Path(main), write_commit_graph=False)
+                if cfg['enabled'] and worktree_pool.cow_supported(Path(cwd)):
+                    worktree_pool.trigger_background_warm(Path(main))
             server_fn = getattr(self.h, '_repo_worktree_server', None)
             server = server_fn({'mainRepoPath': main}) if server_fn else None
             install = server.get('install') if isinstance(server, dict) else None
@@ -764,3 +849,159 @@ class Service:
         child = self.scoped(run_id, args)
         row = self.descendants(run_id)[child]
         return self.wait_task(row['parentRunId'], row['taskId'], self.timeout(args), acknowledge=False, caller=run_id)
+
+    def launch_lanes(self, run_id, args):
+        meta = self.active(run_id)
+        if meta.get('route') == 'orchestration-worker':
+            raise ValueError('only the top-level coordinator may launch multi-lane missions')
+        main = self.h.configured_repo_cwd(meta.get('mainRepoPath') or meta.get('repoPath'))
+        if not main:
+            raise ValueError('run has no configured repository')
+        parent_cwd = meta.get('repoPath') or main
+        branch = git(parent_cwd, 'branch', '--show-current')
+        if meta.get('phase') != 'build' or not meta.get('branch') or branch != meta['branch'] \
+                or branch in ('main', 'master', meta.get('defaultBranch')):
+            raise ValueError('multi-lane missions require the frozen parent build branch')
+
+        mission_id = args.get('missionId')
+        if mission_id is not None:
+            if not isinstance(mission_id, str) or not mission_lanes.MISSION_ID_RE.fullmatch(mission_id):
+                raise ValueError(f'missionId must match {mission_lanes.MISSION_ID_RE.pattern}')
+        else:
+            mission_id = 'mission-' + secrets.token_hex(4)
+        auto_merge_clean = args.get('autoMergeClean', True)
+        if type(auto_merge_clean) is not bool:
+            raise ValueError('autoMergeClean must be boolean')
+
+        run_dir = Path(self.h.RUNS) / run_id
+        state = mission_lanes.read_state(run_dir)
+        tasks_by_id = {row['taskId']: row for row in run_tasks.list_tasks(self.h.CONFIG_DIR, run_id)}
+        existing_mission = next(
+            (m for m in state.get('missions') or [] if isinstance(m, dict) and m.get('missionId') == mission_id),
+            None,
+        )
+        if existing_mission is not None:
+            normalized, _ = mission_lanes.validate_lane_specs(args.get('lanes'))
+            keys = ('laneId', 'task', 'role', 'files', 'budgetMinutes', 'checks', 'title')
+            existing_specs = [{key: lane.get(key) for key in keys} for lane in existing_mission.get('lanes') or []]
+            incoming_specs = [{key: lane.get(key) for key in keys} for lane in normalized]
+            if existing_specs != incoming_specs or bool(existing_mission.get('autoMergeClean', True)) != auto_merge_clean:
+                raise ValueError(f'missionId {mission_id} already exists with different lane specs')
+            active_count = len(mission_lanes.active_lanes(state, task_lookup=tasks_by_id.get))
+            return {
+                'missionId': mission_id,
+                'integrationBranch': existing_mission.get('integrationBranch'),
+                'integrationBaseCommit': existing_mission.get('integrationBaseCommit'),
+                'autoMergeClean': bool(existing_mission.get('autoMergeClean', True)),
+                'lanes': existing_mission.get('lanes') or [],
+                'activeLaneCount': active_count,
+                'maxLanes': mission_lanes.MAX_LANES,
+            }
+
+        active = mission_lanes.active_lanes(state, task_lookup=tasks_by_id.get)
+        active_ids = {lane.get('laneId') for lane in active}
+        normalized, _ = mission_lanes.validate_lane_specs(args.get('lanes'), existing_active_lanes=active)
+        for lane in normalized:
+            if lane['laneId'] in active_ids:
+                raise ValueError(f"laneId {lane['laneId']} is already active")
+
+        base_commit = git(parent_cwd, 'rev-parse', 'HEAD')
+        lane_records = []
+        for lane in normalized:
+            deadline = mission_lanes.lane_deadline(lane['budgetMinutes'])
+            prompt = mission_lanes.format_lane_prompt(
+                lane, mission_id=mission_id, integration_branch=branch, deadline=deadline)
+            request_id = f"lane:{mission_id}:{lane['laneId']}"
+            delegate_args = {
+                'task': prompt,
+                'role': lane['role'],
+                'files': lane['files'],
+                'isolation': 'worktree',
+                'mode': 'async',
+                'clientRequestId': request_id,
+                'title': lane['title'],
+                **({'target': lane['target']} if 'target' in lane else {}),
+                **({'runtimeMode': lane['runtimeMode']} if 'runtimeMode' in lane else {}),
+            }
+            row = self.delegate(run_id, delegate_args)
+            workspace = row.get('workspace') or {}
+            lane_records.append({
+                'laneId': lane['laneId'],
+                'title': lane['title'],
+                'role': lane['role'],
+                'files': lane['files'],
+                'budgetMinutes': lane['budgetMinutes'],
+                'deadline': deadline,
+                'checks': lane['checks'],
+                'task': lane['task'],
+                'clientRequestId': request_id,
+                'taskId': row['taskId'],
+                'childRunId': row.get('childRunId'),
+                'worktreePath': workspace.get('repoPath'),
+                'branch': workspace.get('branch'),
+                'baseCommit': workspace.get('baseCommit') or base_commit,
+                'taskState': row.get('state'),
+                'mergeState': 'pending',
+            })
+
+        mission_record = {
+            'missionId': mission_id,
+            'integrationBranch': branch,
+            'integrationBaseCommit': base_commit,
+            'autoMergeClean': auto_merge_clean,
+            'createdAt': mission_lanes._now_iso(),
+            'lanes': lane_records,
+        }
+        with mission_lanes.locked_state(run_dir) as locked:
+            mission_lanes.record_mission(locked, mission_record)
+            refreshed_tasks = {row['taskId']: row for row in run_tasks.list_tasks(self.h.CONFIG_DIR, run_id)}
+            active_count = len(mission_lanes.active_lanes(locked, task_lookup=refreshed_tasks.get))
+        return {
+            'missionId': mission_id,
+            'integrationBranch': branch,
+            'integrationBaseCommit': base_commit,
+            'autoMergeClean': auto_merge_clean,
+            'lanes': lane_records,
+            'activeLaneCount': active_count,
+            'maxLanes': mission_lanes.MAX_LANES,
+        }
+
+    def merge_lanes(self, run_id, args):
+        meta = self.active(run_id)
+        if meta.get('route') == 'orchestration-worker':
+            raise ValueError('only the top-level coordinator may merge mission lanes')
+        lane_ids = args.get('laneIds')
+        if lane_ids is not None:
+            if not isinstance(lane_ids, list) or any(not isinstance(item, str) or not item for item in lane_ids):
+                raise ValueError('laneIds must be a list of non-empty lane ids')
+        dry_run = args.get('dryRun', False)
+        cleanup = args.get('cleanup', True)
+        if type(dry_run) is not bool or type(cleanup) is not bool:
+            raise ValueError('dryRun and cleanup must be boolean')
+        tasks_by_id = {row['taskId']: row for row in run_tasks.list_tasks(self.h.CONFIG_DIR, run_id)}
+        return mission_lanes.merge_mission_lanes(
+            Path(self.h.RUNS) / run_id,
+            meta,
+            tasks_by_id,
+            lane_ids=lane_ids,
+            dry_run=dry_run,
+            cleanup=cleanup,
+        )
+
+    def lane_status(self, run_id, args):
+        meta = self.h.run_meta(run_id)
+        mission_id = args.get('missionId')
+        if mission_id is not None and (not isinstance(mission_id, str) or not mission_id):
+            raise ValueError('missionId must be a non-empty string')
+        check_mergeability = args.get('checkMergeability', False)
+        if type(check_mergeability) is not bool:
+            raise ValueError('checkMergeability must be boolean')
+        tasks_by_id = {row['taskId']: row for row in run_tasks.list_tasks(self.h.CONFIG_DIR, run_id)}
+        repo_path = meta.get('repoPath') or meta.get('mainRepoPath')
+        return mission_lanes.summarize_state(
+            Path(self.h.RUNS) / run_id,
+            repo_path=repo_path,
+            task_lookup=tasks_by_id.get,
+            mission_id=mission_id,
+            check_mergeability=check_mergeability,
+        )

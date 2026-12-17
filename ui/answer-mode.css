@@ -525,6 +525,10 @@ body.answer-mode-open #run-terminal.terminal-staged #run-terminal-maximise { dis
 .prr-rows { margin: 0; padding: 6px 16px; list-style: none; border-bottom: 1px solid var(--border); }
 .is-review .prr-foot { justify-content: flex-end; gap: 6px 14px; padding: 8px 8px 8px 16px; }
 .is-review .prr-detail { flex: 1 1 auto; }
+/* Once you approve: the PR's Slack post with your picked-up reaction, and
+   Add ✅ in Slack at the right (pr-review-card.js slackDoneHtml). */
+.prr-slack { flex: 1 1 auto; min-width: 0; }
+.prr-slack-error { color: var(--red-text, var(--red)); }
 .prr-post { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 2px; }
 .prr-row { display: flex; align-items: baseline; gap: 10px; min-width: 0; padding: 5px 0; font-size: 14px; }
 .prr-row-what { flex: none; width: 5.5rem; font-size: 13px; color: var(--muted-strong); }

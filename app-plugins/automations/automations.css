@@ -257,7 +257,7 @@
 #automations-view .preview-result { margin: 12px 0; }
 #automations-view .step summary { cursor: pointer; }
 #automations-view .pair { grid-template-columns: repeat(2, minmax(0,1fr)); }
-#automations-view .fields .check { display: flex; align-items: center; gap: 6px; }
+#automations-view > .editor .fields label.check { display: flex; align-items: center; gap: 6px; }
 #automations-view .days { display: flex; flex-wrap: wrap; gap: 6px 10px; }
 #automations-view .days input { margin: 0; }
 #automations-view .fields { min-width: 0; }
@@ -286,4 +286,48 @@
   #automations-view .editor .bar { flex-wrap: wrap; }
   #automations-view .editor .top { align-items: center; }
   #automations-view .editor .row { min-width: 0; }
+}
+#automations-view .preview-result pre, #automations-view .preview pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+#automations-view > .compose .identity { margin: 20px 0 0; padding: 18px 0 0; grid-template-columns: minmax(180px, 1fr) minmax(0, 2fr); gap: 16px; }
+#automations-view > .compose .workspace { grid-template-columns: repeat(auto-fit, minmax(min(100%, 350px), 1fr)); gap: 20px; margin-top: 20px; padding: 0; border: 0; align-items: start; }
+#automations-view > .compose .step-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 14px 16px; }
+#automations-view > .compose .fixed-step .step-head > svg { color: var(--accent-text); width: 18px; height: 18px; }
+#automations-view > .compose .step-head label { display: flex; align-items: center; gap: 12px; flex: 1; font-size: 15px; font-weight: 600; color: var(--heading); min-width: 0; }
+#automations-view > .compose .step-head orc-select { margin-left: auto; max-width: 72%; min-width: 0; font-weight: 400; }
+#automations-view > .compose .step-head orc-select::part(trigger) { font-size: 13px; }
+#automations-view > .compose .step .fields { margin-inline: 16px; padding-block: 14px 16px; grid-template-columns: minmax(0, 1fr); }
+#automations-view > .compose .more:not([open]) summary { margin-bottom: 0; }
+#automations-view > .compose .body-panel h2 { font-size: 15px; }
+#automations-view > .compose .body-panel .step-head { min-height: 62px; }
+#automations-view > .compose .body-panel code { color: var(--muted-strong); }
+#automations-view > .compose .body-panel .sample { padding-top: 16px; }
+#automations-view .editor .sample .preview-result { margin: 0; color: var(--muted-strong); }
+#automations-view .editor .sample .preview-result[data-error] { color: var(--red-text); }
+#automations-view .sample .preview-result:not(:empty) + .preview-hint { display: none; }
+#automations-view .editor .preview-result pre { padding: 12px; margin-top: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text); max-height: 320px; overflow: auto; }
+#automations-view .send-test { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+#automations-view .send-test small:empty { display: none; }
+#automations-view .fields :is(#repo-hint, #payload-hint) { margin-top: -7px; }
+#automations-view .fields .endpoint { position: relative; display: flex; align-items: center; min-width: 0; }
+#automations-view .endpoint code { position: absolute; left: 12px; pointer-events: none; color: var(--accent-text); font-weight: 600; }
+#automations-view .endpoint input { padding-left: 58px; min-width: 0; flex: 1; font-size: 13px; }
+#automations-view .fields:has([data-test-result]) { grid-template-columns: minmax(0, 1fr); }
+#automations-view .editor .fields textarea[data-field="actions.0.payload"] { font-family: var(--orc-font-mono, monospace); line-height: 1.65; padding: 12px; }
+#automations-view .insert-fields { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+#automations-view .insert-fields small { margin-right: 4px; }
+#automations-view .insert-fields button { padding: 3px 7px; font: 12px/1.5 var(--orc-font-mono, monospace); border-radius: 6px; background: var(--bg); color: var(--accent-text); }
+#automations-view .run-events { display: flex; flex-wrap: wrap; gap: 7px; margin: 0; padding: 0; border: 0; min-width: 0; }
+#automations-view .run-events legend { padding: 0; margin-bottom: 7px; font-size: 13px; font-weight: 500; }
+#automations-view > .editor .run-events label.check { cursor: pointer; padding: 6px 9px; border: 1px solid var(--border); border-radius: 7px; font-weight: 400; }
+#automations-view .run-events label:has(:checked) { background: color-mix(in srgb, var(--accent) 10%, var(--panel)); border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); }
+#automations-view .run-events label:hover { border-color: var(--accent); }
+#automations-view .run-events input { margin: 0; width: 14px; height: 14px; accent-color: var(--accent); cursor: pointer; }
+@media (max-width: 540px) {
+  #automations-view > .compose .identity { grid-template-columns: minmax(0, 1fr); gap: 10px; margin-top: 14px; padding-top: 14px; }
+  #automations-view > .compose .step .fields { margin-inline: 12px; }
+  #automations-view > .compose .step-head { padding: 12px; gap: 6px; }
+  #automations-view > .compose .step-head label { gap: 6px; }
+  #automations-view .insert-fields button { min-height: 34px; }
+  #automations-view > .editor .run-events label.check { min-height: 38px; }
 }

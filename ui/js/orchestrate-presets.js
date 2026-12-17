@@ -5,14 +5,13 @@ import { agentMarkHtml } from './agent-marks.js';
 import { bindContextMenu, hideContextMenu, placeContextMenu } from './context-menu.js';
 import { esc } from './core.js';
 import { knownAgentLabel, ncAgentOptions } from './launch-options.js';
-import { reducedMotion } from './motion.js';
+import { glideAll, glideFrom, placesOf } from './motion.js';
 import { trackUsage } from './usage-tracking.js';
 import { MAX_ICON, NAME_LENGTH, presetAvailability, presetDefaultAgent, presetIcon, savedIcon, sharedPreset, shareText, unusedName } from './orchestrate-routes.js';
 
 const PLUS = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9"/></svg>';
 const PASTE = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 3H4.5a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1V4a1 1 0 0 0-1-1h-1M6 2.5h4v1.5H6zM8 6.5v5M5.8 9.3 8 11.5l2.2-2.2"/></svg>';
 
-const GLIDE = { duration: 180, easing: 'cubic-bezier(.2, .8, .2, 1)' };
 // Presets live in the host's config; each browser keeps its own pick.
 const SHARED_HINT = 'Saved on the host, so your paired computers share these presets. Each computer keeps its own pick.';
 const REORDER_HINT = 'Drag to reorder. Alt+Left or Alt+Right to move with the keyboard.';
@@ -320,19 +319,6 @@ export function mountPresets(slot, { signal, saved, saveRules, changed, shown, s
     return save(presets, { undo: true, then: () => show(showing) });
   }
 
-  function glide(before) {
-    if (reducedMotion()) return;
-    for (const other of list.querySelectorAll('[data-preset]')) {
-      const was = before.get(other);
-      if (!was || other === dragging?.tab) continue;
-      const now = other.getBoundingClientRect();
-      const dx = was.left - now.left, dy = was.top - now.top;
-      if (!dx && !dy) continue;
-      other.getAnimations().forEach(animation => animation.cancel());
-      other.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }], GLIDE);
-    }
-  }
-
   const menu = slot.querySelector('#orch-preset-menu');
   let menuId = null;
 
@@ -424,9 +410,9 @@ export function mountPresets(slot, { signal, saved, saveRules, changed, shown, s
         const after = e.clientX > box.left + box.width / 2;
         const anchor = after ? over.nextElementSibling : over;
         if (anchor !== held && anchor !== held.nextElementSibling) {
-          const before = new Map([...list.querySelectorAll('[data-preset]')].map(other => [other, other.getBoundingClientRect()]));
+          const before = placesOf(list.querySelectorAll('[data-preset]'));
           list.insertBefore(held, anchor);
-          glide(before);
+          glideAll(before, held);
         }
       }
       place();
@@ -447,8 +433,7 @@ export function mountPresets(slot, { signal, saved, saveRules, changed, shown, s
       held.classList.remove('dragging');
       list.classList.remove('reordering');
       dragging = null;
-      const to = held.getBoundingClientRect();
-      if (!reducedMotion()) held.animate([{ transform: `translate(${from.left - to.left}px, ${from.top - to.top}px)` }, { transform: 'none' }], GLIDE);
+      glideFrom(held, from);
       const ids = [...list.querySelectorAll('[data-preset]')].map(other => other.dataset.preset);
       const saving = e.type === 'pointerup' ? reorder(ids) : null;
       // Saving repaints; a cancelled drag repaints the tabs where they were.

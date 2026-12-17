@@ -1,7 +1,7 @@
 // orc-ui: Artifact shell: tabs and version history.
 
 import { chatTabAvailable } from './chat-timeline.js';
-import { refresh, bindRunNavigation, hasRunSnapshot, reflectRunChange, revealDiffPanel } from './panel-navigation.js';
+import { refresh, bindRunNavigation, hasRunSnapshot, markRunRead, reflectRunChange, revealDiffPanel } from './panel-navigation.js';
 import { readScroll, saveScroll } from './artifact-load.js';
 import { loadFile } from './artifact-content.js';
 import { byPeople, prChipContent, resolvePrUrls } from './pr-badge.js';
@@ -11,7 +11,7 @@ import { followOpenRun, groupedPlanBuild, isSettledByHand, renderList, settleWit
 import { dismissSidebarEvent } from './sidebar-edge-cue.js';
 import { renderCodexQuestions } from './pending-questions.js';
 import { TERMINAL_ICON, handPlanPageOver, isTerminalOpen, mcpMounted, openAnswerMode, planPageMounted, reviewTabMounted, syncAnswerCard, syncAnswerMode, unmountMcp, unmountPlanPage, unmountReviewTab, updateEvalsPage, updateMcpRun, updatePlanPage, updateReviewTab } from './secondary-screens.js';
-import { DIFF_ICON, answerTabShown, isDiffPanelOpen, sidePanelAvailable, syncDiffPanel } from './diff-panel-state.js';
+import { DIFF_ICON, isDiffPanelOpen, sidePanelAvailable, syncDiffPanel } from './diff-panel-state.js';
 import { amAskHolds, markSentQuestions, questionsPending, releaseSentQuestions, settleSentQuestions } from './answer-mode-state.js';
 import { landingTab, recordPlanReveal, revealedMeta } from './plan-reveal.js';
 import { selectReview } from './review-panel.js';
@@ -410,7 +410,7 @@ setInterval(() => {
 // keeps saying it is loading.
 let loadingRunId = null;
 export function openRun(id, file, opts) {
-  const run = typeof runById === 'function' ? runById(id) : runs.find(r => r.id === id);
+  let run = typeof runById === 'function' ? runById(id) : runs.find(r => r.id === id);
   // A plan paired with its build shows as the build: its links, and a plan
   // page still open when Start work's build arrives, move to the build's
   // same tab. location.replace tells every hash listener, the terminal too.
@@ -462,6 +462,7 @@ export function openRun(id, file, opts) {
   }
   followOpenRun(id);
   dismissSidebarEvent(id);
+  if (run.meta?.unread) run = markRunRead?.(run) || run;
   $('empty').hidden = true;
   $('head').hidden = $('tabs').hidden = $('content').hidden = false;
 
@@ -512,11 +513,10 @@ export function openRun(id, file, opts) {
   if (recapLink) { file = CHAT_KEY; revealDiffPanel('pr'); }
   const evalsLink = meta.route === 'evals' && file === '__evals__';
   if (evalsLink) file = EVALS_REPORT;
-  // The Chat already shows the answer; only an answer the Chat cannot show
-  // whole opens the panel's Answer tab.
+  // A link to the answer opens the panel's Answer tab beside the Chat.
   if (answered && file === 'answer.md' && chatTabAvailable(run)) {
     file = null;
-    if (answerTabShown(run)) revealDiffPanel('answer');
+    revealDiffPanel('answer');
   }
   // The living diagram and the tech doc have no tab of their own; a link to
   // either opens the panel's view.
@@ -637,8 +637,8 @@ export function openRun(id, file, opts) {
   if (!answered && meta.notionUrl) links.push(`<a href="${esc(meta.notionUrl)}" target="_blank">Notion doc ↗</a>`);
   links.push(...runLinkBadges(run));
   if (!answered) links.push(runGroupLineHtml(id, meta));
-  // Chat replaces an answered question's Answer tab: the answer is the
-  // conversation's last reply. A run with no conversation to read keeps it.
+  // An answered question reads in its Chat, with the answer itself in the
+  // side panel's Answer tab. A run with no conversation to read keeps it here.
   const chat = chatTabAvailable(run);
   const tabs = answered
     ? (chat ? [] : tabsFor(run).filter(tab => tab.key === 'answer.md'))

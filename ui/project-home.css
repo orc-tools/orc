@@ -849,9 +849,10 @@ orc-effort-slider { display: block; width: 100%; min-width: 210px; height: 34px;
 }
 #nc-start:has(> #nc-send[disabled])[open] {
   --orc-split-button-overlap: 0px;
+  --orc-button-disabled-opacity: 0.5;
 }
 #nc-start:has(> #nc-send[disabled])[open]::part(trigger) {
-  opacity: 0.5;
+  opacity: var(--orc-button-disabled-opacity);
 }
 #nc-start .nc-start-choice {
   align-items: flex-start; gap: 8px; padding: 7px 10px 7px 8px;
@@ -864,6 +865,8 @@ orc-effort-slider { display: block; width: 100%; min-width: 210px; height: 34px;
 .nc-start-choice-text { display: grid; gap: 1px; min-width: 0; }
 .nc-start-choice-name { color: var(--heading); font-size: 13px; font-weight: 600; line-height: 1.4; }
 .nc-start-choice-line { color: var(--muted-strong); font-size: 12px; line-height: 1.4; }
+/* Sets Review, shown only for a pasted PR link, apart from the usual choices. */
+#nc-start .nc-start-sep { height: 1px; margin: 4px 6px; background: var(--border); }
 .prompt-dictate.is-recording { background: color-mix(in srgb, var(--green) 16%, transparent); border-radius: 6px; }
 .prompt-dictate.is-recording svg { color: var(--green-text); }
 /* The composer's three actions are design-system buttons. Start and Create
@@ -896,7 +899,7 @@ orc-effort-slider { display: block; width: 100%; min-width: 210px; height: 34px;
   .nc-startbar-config > .nc-startbar-time-limit { order: 1; flex: none; }
   /* Keep effort and its limit together even when a short model name leaves room on the first line. */
   .nc-startbar-config:has(.nc-startbar-time-limit:not([hidden]))::before { content: ""; order: 1; flex: 0 0 100%; }
-  .nc-startbar-config:has(.nc-startbar-time-limit:not([hidden])) > .nc-startbar-effort { flex-basis: calc(100% - 112px); }
+  .nc-startbar-config:has(.nc-startbar-time-limit:not([hidden])) > .nc-startbar-effort { flex-basis: calc(100% - 144px); }
   .nc-startbar-effort orc-effort-slider { min-width: 0; }
   .nc-startbar-time-limit .nc-time-limit::part(trigger) { min-block-size: 44px; }
   .nc-startbar-config > :is(.nc-startbar-fast, .nc-startbar-permission, .nc-startbar-cloud, .nc-startbar-auto-merge, .nc-startbar-account) { flex: none; width: auto; }
@@ -956,3 +959,21 @@ orc-effort-slider { display: block; width: 100%; min-width: 210px; height: 34px;
 .nc-time-limit[data-limited]::part(trigger) { background: var(--chip); color: var(--heading); }
 .nc-time-limit::part(trigger):hover, .nc-time-limit[open]::part(trigger) { border-color: var(--orc-green, var(--border)); color: var(--heading); }
 .nc-time-limit button[aria-checked="true"]::after { content: "✓"; margin-left: auto; padding-left: 12px; color: var(--accent-text); }
+.nc-duration {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 5px;
+  width: 158px; padding: 8px 6px 6px; border-top: 1px solid var(--border);
+  font: 400 13px/1.4 var(--orc-font-sans);
+}
+.nc-duration label, .nc-duration-error { grid-column: 1 / -1; font-size: 12px; }
+.nc-duration label { padding-left: 5px; color: var(--muted-strong); }
+.nc-duration input, .nc-duration button { font: inherit; border-radius: var(--orc-radius-sm); min-height: 30px; }
+.nc-duration input { min-width: 0; width: 100%; padding: 5px 7px; border: 1px solid var(--border); background: var(--bg); color: var(--text); }
+.nc-duration input:focus { border-color: var(--orc-green); }
+.nc-duration button { padding: 5px 8px; background: var(--chip); color: var(--accent-text); border: 0; cursor: var(--orc-cursor-pointer, pointer); }
+.nc-duration button:hover { color: var(--heading); }
+.nc-duration input[aria-invalid] { border-color: var(--red); }
+.nc-duration-error { color: var(--red-text); }
+.nc-duration-error:empty { display: none; }
+@media (hover: none) and (pointer: coarse) {
+  .nc-duration :is(input, button) { min-height: 44px; font-size: 16px; }
+}

@@ -31,7 +31,11 @@ export function effectiveSteps(runId, steps = []) {
       .filter(id => !(step.runs || []).some(run => run.id === id));
     if (started.length) step = { ...step, runs: [...(step.runs || []), ...started.map(id => ({ id, title: '' }))] };
     const pending = manualStepSaving.get(`${runId}:${step.id}`);
-    return pending === undefined ? step : { ...step, state: pending, saving: true };
+    if (pending === undefined) return step;
+    if (pending === 'open' && step.autoLinked) {
+      return { ...step, state: pending, saving: true, autoLinked: false, doneBy: null, runs: [], waiting: [] };
+    }
+    return { ...step, state: pending, saving: true };
   });
 }
 

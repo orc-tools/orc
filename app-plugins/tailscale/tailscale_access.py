@@ -1,30 +1,36 @@
-"""Tailscale routes for Orc: private phone access and public shared plans.
+"""Tailscale routes for Orc: private phone access, private Tailnet MCP access,
+and public shared plans.
 Each channel is one Tailscale Serve or Funnel route to a loopback backend that
 Orc starts. Part of the Tailscale plugin; core reaches it only through the
 plugin's backend while the plugin is on."""
 import atexit
 import contextlib
 import fcntl
+import http.client
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 
+
+PLUGIN_NEEDED = "MCP server plugin must be enabled in Settings → Plugins."
 
 CHANNELS = {
     "phone": {"port": 8443, "backend": 4175},
+    "mcp": {"port": 443, "backend": 4174},
     # Keep the existing public address for shared plans on port 10000. The
     # backend stays clear of Orc's own PORT..PORT+3, where a linked laptop's
     # view proxy listens: a public route left on that port would publish it.
     "share": {"port": 10000, "backend": 4190},
 }
 PUBLIC_CHANNEL = "share"
-LEGACY_MCP_ROUTE = {"port": 443, "backend": 4174}
 
 
 class AccessError(ValueError):
@@ -168,7 +174,8 @@ def setup_steps():
 
 
 def origin(host, channel):
-    return "https://%s:%d" % (host, CHANNELS[channel]["port"])
+    port = CHANNELS[channel]["port"]
+    return "https://" + host + ("" if port == 443 else ":%d" % port)
 
 
 def private_phone_url(value):
@@ -214,10 +221,16 @@ def remove_route(host, spec, route):
 
 
 class Backends:
-    def __init__(self, make_server, make_share):
+    def __init__(self, make_server, root=None, orc_port=4173, mcp_cli=None,
+                 make_share=None, bot_provider=None):
         self.make_server = make_server
+        self.root = Path(root) if root is not None else Path.home() / ".orc"
+        self.orc_port = orc_port
+        self.mcp_cli = mcp_cli if callable(mcp_cli) else (lambda: None)
         self.make_share = make_share
+        self.bot_provider = bot_provider if callable(bot_provider) else (lambda: None)
         self.phone = None
+        self.mcp = None
         self.share = None
         # Once closed, a late start (the restore thread racing a disable)
         # must not bind servers nobody will stop.
@@ -225,34 +238,116 @@ class Backends:
         self.lock = threading.Lock()
         atexit.register(self.close)
 
+    def mcp_command(self, public_origin, *args):
+        cli = self.mcp_cli()
+        if cli is None:
+            raise AccessError(PLUGIN_NEEDED)
+        python = self.root / "mcp/venv/bin/python"
+        state_dir = self.root / "mcp/tailscale" / public_origin.removeprefix("https://")
+        return [str(python) if python.is_file() else sys.executable, str(cli), *args,
+                "--state-dir", str(state_dir)]
+
+    def owner_code(self, public_origin):
+        try:
+            result = subprocess.run(self.mcp_command(public_origin, "auth", "code"), capture_output=True,
+                                    text=True, stdin=subprocess.DEVNULL, timeout=20)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise AccessError("Could not create an owner code: " + str(exc)) from exc
+        code = result.stdout.strip()
+        if result.returncode or not re.fullmatch(r"[A-Za-z0-9_-]+", code):
+            raise AccessError((result.stderr.strip() or "Could not create an owner code.")[-1800:])
+        return code
+
     def running(self, channel):
+        if channel == "mcp":
+            return self.mcp is not None and self.mcp.poll() is None
         return getattr(self, channel) is not None
 
     def start(self, channel, public_origin):
         with self.lock:
             if self.closed:
                 raise AccessError("Tailscale is turning off; turn the plugin on again to retry.")
-            if self.running(channel):
-                return
-            address = ("127.0.0.1", CHANNELS[channel]["backend"])
-            if channel == "phone":
-                server = self.make_server(address)
-                server.orc_lan = True
-                server.orc_remote_origin = public_origin
-            else:
-                try:
-                    server = self.make_share(address)
-                except OSError as exc:
-                    raise AccessError("Could not start the share server on port %d: %s" % (address[1], exc)) from exc
+            self._start(channel, public_origin)
+
+    def _start(self, channel, public_origin):
+        if self.running(channel):
+            return
+        address = ("127.0.0.1", CHANNELS[channel]["backend"])
+        if channel == "phone":
+            server = self.make_server(address)
+            server.orc_lan = True
+            server.orc_remote_origin = public_origin
             threading.Thread(target=server.serve_forever, daemon=True).start()
-            setattr(self, channel, server)
+            self.phone = server
+            return
+        if channel == "share":
+            if self.make_share is None:
+                raise AccessError("Sharing plans is not available in this Orc.")
+            try:
+                server = self.make_share(address)
+            except OSError as exc:
+                raise AccessError("Could not start the share server on port %d: %s" % (address[1], exc)) from exc
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.share = server
+            return
+        with socket.socket() as probe:
+            probe.bind(address)
+        with tempfile.TemporaryFile() as errors:
+            self.mcp = subprocess.Popen(
+                self.mcp_command(public_origin, "http",
+                                 "--public-url", public_origin, "--orc-port", str(self.orc_port),
+                                 "--port", str(address[1]), "--managed",
+                                 "--bridge-token-file", str(self.root / "mcp/bridge-token")),
+                stdin=subprocess.PIPE, stdout=errors, stderr=errors)
+            for _ in range(50):
+                if self.mcp.poll() is not None:
+                    break
+                connection = http.client.HTTPConnection("127.0.0.1", address[1], timeout=0.2)
+                try:
+                    connection.request("GET", "/.well-known/oauth-authorization-server",
+                                       headers={"Host": public_origin.removeprefix("https://")})
+                    response = connection.getresponse()
+                    data = json.loads(response.read(65536))
+                    if response.status == 200 and data.get("issuer") == public_origin + "/":
+                        time.sleep(0.1)
+                        if self.mcp.poll() is None:
+                            return
+                except (OSError, ValueError, http.client.HTTPException):
+                    pass
+                finally:
+                    connection.close()
+                time.sleep(0.1)
+            self.stop("mcp")
+            errors.seek(0)
+            detail = errors.read().decode("utf-8", "replace")[-1800:]
+            hint = (self.bot_provider() or {}).get("setupHint") or ""
+            prefix = "MCP server backend could not start." + (" " + hint if hint else "")
+            raise AccessError(prefix + " " + detail)
 
     def stop(self, channel):
-        server = getattr(self, channel)
-        setattr(self, channel, None)
-        if server:
-            server.shutdown()
-            server.server_close()
+        if channel in ("phone", "share"):
+            server = getattr(self, channel)
+            setattr(self, channel, None)
+            if server:
+                server.shutdown()
+                server.server_close()
+        else:
+            process, self.mcp = self.mcp, None
+            if process:
+                try:
+                    if process.stdin:
+                        process.stdin.close()
+                except OSError:
+                    pass
+                try:
+                    process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait()
 
     def close(self):
         with self.lock:
@@ -320,6 +415,13 @@ class Manager:
                 return None
             return private_phone_url(origin(phone.get("host", ""), "phone") + "/")
 
+    def owner_code(self):
+        with self.lock:
+            mcp = self.read().get("mcp", {})
+            if not mcp.get("enabled") or not self.backends.running("mcp"):
+                raise AccessError("Turn on Tailnet access in MCP server settings first.")
+            return self.backends.owner_code(origin(mcp["host"], "mcp"))
+
     def status(self):
         with self.lock:
             state = self.read()
@@ -334,25 +436,31 @@ class Manager:
             for channel in CHANNELS:
                 entry = state.get(channel, {})
                 host = entry.get("host", result["host"])
-                public = entry.get("public", channel == PUBLIC_CHANNEL)
+                available = channel != "mcp" or self.backends.mcp_cli() is not None
+                # MCP is always Tailnet-private; never expose a public route for it.
+                public = True if channel == PUBLIC_CHANNEL else False
+                expected_route = ("public" if entry.get("public") else "private") if channel == "mcp" else ("public" if public else "private")
                 matching = (config is not None and host
-                            and route_state(config, host, CHANNELS[channel]) == ("public" if public else "private"))
+                            and route_state(config, host, CHANNELS[channel]) == expected_route)
                 running = bool(entry.get("enabled") and matching and self.backends.running(channel)
                                and host == result["host"])
+                suffix = "/mcp" if channel == "mcp" else "/"
                 result[channel] = {"enabled": entry.get("enabled", False), "owned": entry.get("owned", False),
-                                   "public": public, "running": running, "url": origin(host, channel) + "/" if host else None,
-                                   "error": self.errors.get(channel), "available": True}
+                                   "public": public, "running": running, "url": origin(host, channel) + suffix if host else None,
+                                   "error": self.errors.get(channel), "available": available}
                 if entry.get("enabled") and not running and not result[channel]["error"]:
                     result[channel]["error"] = "Access is not running. Check Tailscale and retry on this machine."
             return result
 
     def change(self, channel, enabled, public=None):
         if channel not in CHANNELS or type(enabled) is not bool or public not in (None, True, False):
-            raise AccessError("Choose phone or share, and enable or disable.")
+            raise AccessError("Choose phone, mcp or share, and enable or disable.")
         if public and channel != PUBLIC_CHANNEL:
             raise AccessError("Only shared plans can be public.")
         if channel == PUBLIC_CHANNEL:
             public = True
+        elif channel == "mcp":
+            public = False
         with self.editing():
             state = self.read()
             entry = state.get(channel, {})
@@ -426,34 +534,7 @@ class Manager:
             if state.get(PUBLIC_CHANNEL, {}).get("owned"):
                 self._drop_route(PUBLIC_CHANNEL)
 
-    def retire_mcp_route(self):
-        """Remove the retired route after the old Orc owner has shut down."""
-        if not self.path.exists():
-            return
-        with self.editing():
-            state = self.read()
-            entry = state.get("mcp")
-            if entry is None:
-                return
-            if entry["owned"]:
-                host = entry["host"]
-                if hostname() != host:
-                    raise AccessError("The saved Orc MCP route belongs to a different Tailscale name.")
-                route = route_state(command_json("serve", "status", "--json"), host, LEGACY_MCP_ROUTE)
-                if route in ("public", "private") and remove_route(host, LEGACY_MCP_ROUTE, route) != "absent":
-                    raise AccessError("Tailscale could not confirm removal of the retired Orc MCP route.")
-            # Retain the ownership record if inspection or removal fails, so
-            # restarting Orc can retry once Tailscale is available.
-            del state["mcp"]
-            self.save(state)
-
     def restore(self):
-        try:
-            # The installer retires the route after its rollback window closes.
-            if not (self.path.parent / "install.lock").exists():
-                self.retire_mcp_route()
-        except (AccessError, OSError) as exc:
-            print("Tailscale upgrade cleanup will retry: %s" % exc, file=sys.stderr)
         try:
             state = self.read()
         except AccessError:
@@ -464,17 +545,3 @@ class Manager:
                     self.change(channel, True)
                 except AccessError:
                     pass
-
-
-def retire_mcp_route(root):
-    """Upgrade entry point for installations with the Tailscale plugin off."""
-    Manager(root, None).retire_mcp_route()
-
-
-if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        sys.exit("Usage: tailscale_access.py <orc-config-dir>")
-    try:
-        retire_mcp_route(sys.argv[1])
-    except (AccessError, OSError) as exc:
-        sys.exit("Tailscale upgrade cleanup will retry: %s" % exc)

@@ -10,7 +10,7 @@ import { pushPick, pushSplitHtml } from './push-split.js';
 // them) and holds the round's one GitHub write: Push comments & commits (or
 // Push commits, when Settings say so), with every choice in its arrow's menu
 // to pick before pressing it. Once the push lands the card goes, and the conversation keeps what
-// went as Orc's own line (chat-push-events.js).
+// went as Orc's own line (chat-pr-card.js).
 // The threads and their replies, editable until they post, live in the PR
 // comments tab, which the card links to rather than repeating.
 // The card shares the chat's question slot (#answer-card) with Answer mode's

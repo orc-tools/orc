@@ -66,7 +66,7 @@ not a delivery one: nothing is approved, built, or shipped by drafting.
   Add **API changes** or a **State transitions** mermaid diagram when the work
   has either; skip both when it does not.
 
-  **Spike doc** — Ski's numbered investigation shape:
+  **Spike doc** — a numbered investigation shape:
 
   1. **Summary** — owner, date, timebox, status, related tickets and docs.
   2. **What we should know** by the end — the questions the spike answers.

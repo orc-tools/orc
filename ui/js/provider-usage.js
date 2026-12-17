@@ -21,8 +21,9 @@ function isPluginRow(provider) {
 function providerName(provider) {
   if (typeof provider.name === 'string' && provider.name) return provider.name;
   if (typeof provider.account === 'string' && provider.account) {
-    const suffix = provider.account.replace(/^\.claude-/, '');
-    return `Claude ${NUMBER_WORDS[suffix.toLowerCase()] ?? suffix}`;
+    const base = provider.provider === 'codex' ? 'Codex' : 'Claude';
+    const suffix = provider.account.replace(/^\.(?:claude|codex)-/, '');
+    return `${base} ${NUMBER_WORDS[suffix.toLowerCase()] ?? suffix}`;
   }
   if (isPluginRow(provider)) return provider.label;
   return { claude: 'Claude', agy: 'Gemini' }[provider.provider] || 'Codex';
@@ -226,7 +227,7 @@ function emailText(provider) {
 }
 
 function accountKey(provider) {
-  return provider.account ? `claude:${provider.account}` : provider.provider;
+  return provider.account ? `${provider.provider}:${provider.account}` : provider.provider;
 }
 
 // The key of a login's card in Settings → Account, which is also the key of
@@ -289,9 +290,12 @@ function tooltipRenewalRowHtml(provider) {
 function tooltipResetsHtml(provider) {
   const count = Number.isSafeInteger(provider.availableResets) && provider.availableResets >= 0 ? provider.availableResets : null;
   const available = count !== null && count > 0;
+  const key = accountKey(provider);
   const codex = provider.provider === 'codex';
-  const retry = codex && pendingResetKey();
-  const active = codex && (codexAutoReset || retry || redeeming || resetMessage);
+  const retry = codex && pendingResetKey(key);
+  const auto = codex ? autoResetFor(provider) : null;
+  const resetMsg = resetMessages[key] || '';
+  const active = codex && (auto || retry || redeemingKey === key || resetMsg);
   if (!available && !active) {
     return { row: count === 0 ? tooltipRowHtml('Usage resets', 'None available') : '', card: '' };
   }
@@ -305,7 +309,7 @@ function tooltipResetsHtml(provider) {
   return {
     row: '',
     card: `<div class="usage-tip-reset-card">
-      <div class="usage-tip-reset-head"><span class="usage-tip-reset-text"><span class="usage-tip-reset-count">${countHtml}<span class="sr-only">. </span></span>${expiryHtml}${hintHtml}</span>${codex ? redeemButtonHtml(available, retry) : ''}</div>${codex ? autoResetControlHtml() : ''}${codex ? `<span class="settings-note usage-tip-reset-status" role="status" data-usage-reset-status>${esc(resetMessage)}</span>` : ''}</div>`,
+      <div class="usage-tip-reset-head"><span class="usage-tip-reset-text"><span class="usage-tip-reset-count">${countHtml}<span class="sr-only">. </span></span>${expiryHtml}${hintHtml}</span>${codex ? redeemButtonHtml(available, retry, provider) : ''}</div>${codex ? autoResetControlHtml(provider) : ''}${codex ? `<span class="settings-note usage-tip-reset-status" role="status" data-usage-reset-status>${esc(resetMsg)}</span>` : ''}</div>`,
   };
 }
 
@@ -430,15 +434,23 @@ function submitRenewal(form) {
 }
 
 const RESET_ATTEMPT_KEY = 'orc-codex-reset-attempt';
-let redeeming = false;
-let resetMessage = '';
+let redeemingKey = null;
+const resetMessages = {};
 let codexAutoReset = null;
+let codexAutoResets = {};
 let autoResetSaving = false;
-let autoResetError = '';
+const autoResetErrors = {};
 let autoResetRevision = 0;
 
-function autoResetControlHtml() {
-  if (!codexAutoReset) return '';
+function autoResetFor(provider) {
+  const key = accountKey(provider);
+  return codexAutoResets[key] || (key === 'codex' ? codexAutoReset : null);
+}
+
+function autoResetControlHtml(provider) {
+  const status = autoResetFor(provider);
+  if (!status) return '';
+  const key = accountKey(provider);
   const messages = {
     pending: 'Automatic reset could not be confirmed.',
     reset: 'Usage reset redeemed automatically.',
@@ -446,24 +458,30 @@ function autoResetControlHtml() {
     nothingToReset: 'Codex reported no eligible limits to reset.',
     noCredit: 'No usage limit resets remain.',
   };
-  const message = autoResetError || (codexAutoReset.enabled && messages[codexAutoReset.outcome]) || '';
+  const message = autoResetErrors[status.account] || (status.enabled && messages[status.outcome]) || '';
   return `<div class="usage-auto-reset">
-    <button type="button" class="usage-tip-toggle" role="switch" aria-checked="${codexAutoReset.enabled}"
-      aria-disabled="${autoResetSaving}" ${codexAutoReset.enabled ? '' : 'aria-haspopup="dialog"'} data-usage-auto-reset data-track="Toggle Codex auto-reset">
+    <button type="button" class="usage-tip-toggle" role="switch" aria-checked="${status.enabled}"
+      aria-disabled="${autoResetSaving}" ${status.enabled ? '' : 'aria-haspopup="dialog"'} data-usage-auto-reset="${esc(status.account)}" data-usage-key="${esc(key)}" data-track="Toggle Codex auto-reset">
       <span class="usage-switch" aria-hidden="true"></span>Auto-reset at 0%
     </button><span class="settings-note" role="status">${esc(message)}</span></div>`;
 }
 
-function applyAutoReset(status) {
-  const next = typeof status?.account === 'string' && typeof status.enabled === 'boolean' ? status : null;
-  if (next?.account !== codexAutoReset?.account) autoResetError = '';
+function applyAutoReset(status, statuses = null) {
+  const valid = item => typeof item?.account === 'string' && typeof item.enabled === 'boolean';
+  const next = valid(status) ? status : null;
+  if (next?.account !== codexAutoReset?.account) delete autoResetErrors[codexAutoReset?.account];
   codexAutoReset = next;
+  if (statuses && typeof statuses === 'object') {
+    codexAutoResets = Object.fromEntries(Object.entries(statuses).filter(([, v]) => valid(v)));
+  } else if (next) {
+    codexAutoResets = { ...codexAutoResets, ...(codexAutoResets.codex?.account === next.account || !Object.keys(codexAutoResets).length ? { codex: next } : {}) };
+  }
 }
 
 async function saveAutoReset(account, enabled) {
   if (autoResetSaving) return;
   autoResetSaving = true;
-  autoResetError = '';
+  delete autoResetErrors[account];
   renderUsage();
   try {
     const response = await fetch('/api/provider-usage/auto-reset', {
@@ -472,30 +490,37 @@ async function saveAutoReset(account, enabled) {
     });
     const data = await response.json();
     if (!response.ok) {
-      if (codexAutoReset?.account === account) autoResetError = data?.error || 'Could not save Codex auto-reset.';
+      autoResetErrors[account] = data?.error || 'Could not save Codex auto-reset.';
       return;
     }
     if (data?.codexAutoReset?.account !== account || data.codexAutoReset.enabled !== enabled) {
       throw new Error('Could not confirm Codex auto-reset.');
     }
     autoResetRevision++;
-    if (codexAutoReset?.account === account) applyAutoReset(data.codexAutoReset);
+    if (codexAutoReset?.account === account) codexAutoReset = data.codexAutoReset;
+    for (const [key, item] of Object.entries(codexAutoResets)) {
+      if (item.account === account) codexAutoResets[key] = data.codexAutoReset;
+    }
   } catch {
-    if (codexAutoReset?.account === account && !autoResetError) autoResetError = 'Could not save Codex auto-reset.';
+    if (!autoResetErrors[account]) autoResetErrors[account] = 'Could not save Codex auto-reset.';
   } finally {
     autoResetSaving = false;
     renderUsage();
   }
 }
 
-function pendingResetKey() {
-  return sessionStorage.getItem(RESET_ATTEMPT_KEY);
+const resetStorageKey = key => (key === 'codex' ? RESET_ATTEMPT_KEY : `${RESET_ATTEMPT_KEY}:${key}`);
+
+function pendingResetKey(key = 'codex') {
+  return sessionStorage.getItem(resetStorageKey(key));
 }
 
-function redeemButtonHtml(available, retry) {
-  if (!available && !retry && !redeeming) return '';
-  return `<button type="button" class="settings-btn-inline" data-usage-redeem aria-haspopup="dialog"
-    ${redeeming ? 'disabled' : ''}>${redeeming ? 'Redeeming…' : retry ? 'Retry usage reset' : 'Redeem usage reset'}</button>`;
+function redeemButtonHtml(available, retry, provider) {
+  const key = accountKey(provider);
+  const busy = redeemingKey === key;
+  if (!available && !retry && !busy) return '';
+  return `<button type="button" class="settings-btn-inline" data-usage-redeem="${esc(provider?.account || '')}" data-usage-key="${esc(key)}" aria-haspopup="dialog"
+    ${redeemingKey ? 'disabled' : ''}>${busy ? 'Redeeming…' : retry ? 'Retry usage reset' : 'Redeem usage reset'}</button>`;
 }
 
 // The line under a login's row for what its plan holds beyond the windows:
@@ -503,6 +528,7 @@ function redeemButtonHtml(available, retry) {
 // for spending one. Claude Code spends its own, so Claude gets the hint.
 function usageStripHtml(provider) {
   const codex = provider.provider === 'codex';
+  const key = accountKey(provider);
   const facts = [];
   const credits = codex && codexCreditsValue(provider.usageCredits);
   if (credits) {
@@ -517,17 +543,18 @@ function usageStripHtml(provider) {
   } else if (count === 0 && codex) {
     facts.push('No usage resets');
   }
-  const retry = codex && pendingResetKey();
-  const actions = codex ? `${autoResetControlHtml()}${redeemButtonHtml(count > 0, retry)}` : '';
-  const status = codex && (actions || resetMessage)
-    ? `<span class="settings-note" role="status" data-usage-reset-status>${esc(resetMessage)}</span>` : '';
+  const retry = codex && pendingResetKey(key);
+  const resetMsg = resetMessages[key] || '';
+  const actions = codex ? `${autoResetControlHtml(provider)}${redeemButtonHtml(count > 0, retry, provider)}` : '';
+  const status = codex && (actions || resetMsg)
+    ? `<span class="settings-note" role="status" data-usage-reset-status>${esc(resetMsg)}</span>` : '';
   if (!facts.length && !actions && !status) return '';
   return `<div class="login-strip"><p class="login-strip-facts"><span class="login-dots">${facts.map(fact => `<span>${fact}</span>`).join(' ')}</span></p>
     ${actions || status ? `<div class="login-strip-actions">${actions}${status}</div>` : ''}</div>`;
 }
 
-function showResetConfirmation(autoAccount = null) {
-  if (autoAccount ? autoResetSaving : redeeming) return;
+function showResetConfirmation(autoAccount = null, resetTarget = null) {
+  if (autoAccount ? autoResetSaving : Boolean(redeemingKey)) return;
   let dialog = document.getElementById('usage-reset-dialog');
   if (!dialog) {
     dialog = document.createElement('orc-dialog');
@@ -544,25 +571,27 @@ function showResetConfirmation(autoAccount = null) {
   dialog.querySelector('[data-reset-confirm]').onclick = () => {
     dialog.close();
     if (autoAccount) saveAutoReset(autoAccount, true);
-    else redeemReset();
+    else redeemReset(resetTarget);
   };
   if (!dialog.isConnected) document.body.append(dialog);
   dialog.show();
 }
 
-async function redeemReset() {
-  if (redeeming) return;
-  const key = pendingResetKey() || newRequestId();
-  sessionStorage.setItem(RESET_ATTEMPT_KEY, key);
-  redeeming = true;
-  resetMessage = 'Redeeming usage reset…';
+async function redeemReset({ account = '', usageKey = 'codex' } = {}) {
+  if (redeemingKey) return;
+  const storageKey = resetStorageKey(usageKey);
+  const key = pendingResetKey(usageKey) || newRequestId();
+  sessionStorage.setItem(storageKey, key);
+  redeemingKey = usageKey;
+  resetMessages[usageKey] = 'Redeeming usage reset…';
   renderUsage();
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 25000);
   try {
     const response = await fetch('/api/provider-usage/redeem-reset', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ confirmed: true, idempotencyKey: key }), signal: controller.signal,
+      body: JSON.stringify({ confirmed: true, idempotencyKey: key, ...(account ? { account } : {}) }),
+      signal: controller.signal,
     });
     const data = await response.json();
     const messages = {
@@ -570,17 +599,17 @@ async function redeemReset() {
       nothingToReset: 'No usage limits currently need resetting.', noCredit: 'No usage limit resets remain.',
     };
     if (!response.ok && typeof data?.error === 'string') {
-      resetMessage = data.error;
+      resetMessages[usageKey] = data.error;
       return;
     }
     if (!response.ok || !Object.hasOwn(messages, data?.outcome)) throw new Error('Reset not confirmed');
-    resetMessage = messages[data.outcome];
-    sessionStorage.removeItem(RESET_ATTEMPT_KEY);
+    resetMessages[usageKey] = messages[data.outcome];
+    sessionStorage.removeItem(storageKey);
   } catch (_) {
-    resetMessage = 'Could not confirm the reset. Check usage, then retry this attempt. You may need to update Codex or sign in again.';
+    resetMessages[usageKey] = 'Could not confirm the reset. Check usage, then retry this attempt. You may need to update Codex or sign in again.';
   } finally {
     clearTimeout(timeout);
-    redeeming = false;
+    redeemingKey = null;
     const pending = request;
     request = null;
     pending?.abort();
@@ -733,7 +762,7 @@ function syncGemini() {
     return;
   }
   checkedAt = null;
-  if (request && !redeeming) stopRequest();
+  if (request && !redeemingKey) stopRequest();
   refreshUsage();
 }
 
@@ -783,7 +812,7 @@ function scheduleRefresh(delay = REFRESH_MS) {
 }
 
 async function refreshUsage(force = false, { fromTimer = false } = {}) {
-  if (request || suspended || redeeming) return;
+  if (request || suspended || redeemingKey) return;
   if (!force && !fromTimer && checkedAt !== null) {
     const elapsed = Date.now() - checkedAt;
     if (elapsed < REFRESH_MS) {
@@ -808,14 +837,14 @@ async function refreshUsage(force = false, { fromTimer = false } = {}) {
     const codex = list.filter(item => item?.provider === 'codex');
     const agy = list.filter(item => item?.provider === 'agy');
     const plugins = list.filter(item => item && !CORE_PROVIDERS.has(item.provider));
-    if (codex.length !== 1 || agy.length > 1 || claude.filter(item => !item.account).length !== 1 ||
+    if (codex.filter(item => !item.account).length !== 1 || agy.length > 1 || claude.filter(item => !item.account).length !== 1 ||
         new Set(plugins.map(item => item.provider)).size !== plugins.length ||
         plugins.some(item => typeof item.provider !== 'string' || typeof item.label !== 'string' || !item.label) ||
         claude.length + codex.length + agy.length + plugins.length !== list.length) throw new Error('Invalid usage response');
     if (request !== controller) return;
     providers = [...claude, ...codex, ...(geminiEnabled ? agy : []), ...plugins];
     applyExcluded(data.excludedWindows);
-    if (autoRevision === autoResetRevision) applyAutoReset(data.codexAutoReset);
+    if (autoRevision === autoResetRevision) applyAutoReset(data.codexAutoReset, data.codexAutoResets);
     failed = false;
     if (data.excludedWindows !== undefined) moveLegacyExcluded(data.excludedWindows);
   } catch (_) {
@@ -935,12 +964,23 @@ export function startProviderUsage() {
   });
   geminiEnabled = Boolean(harnessFor('gemini'));
   document.addEventListener('click', event => {
-    if (event.target.closest('[data-usage-redeem]')) showResetConfirmation();
+    const redeem = event.target.closest('[data-usage-redeem]');
+    if (redeem) {
+      showResetConfirmation(null, {
+        account: redeem.dataset.usageRedeem || '',
+        usageKey: redeem.dataset.usageKey || 'codex',
+      });
+    }
     const autoReset = event.target.closest('[data-usage-auto-reset]');
-    if (autoReset && codexAutoReset && !autoResetSaving) {
-      autoReset.focus();
-      if (codexAutoReset.enabled) saveAutoReset(codexAutoReset.account, false);
-      else showResetConfirmation(codexAutoReset.account);
+    if (autoReset && !autoResetSaving) {
+      const key = autoReset.dataset.usageKey || 'codex';
+      const account = autoReset.dataset.usageAutoReset || codexAutoReset?.account;
+      const status = codexAutoResets[key] || (account && Object.values(codexAutoResets).find(s => s.account === account)) || codexAutoReset;
+      if (status?.account) {
+        autoReset.focus();
+        if (status.enabled) saveAutoReset(status.account, false);
+        else showResetConfirmation(status.account);
+      }
     }
     const settings = event.target.closest('[data-usage-settings]');
     if (settings) {
@@ -963,16 +1003,27 @@ export function startProviderUsage() {
     refreshUsage();
   });
   // A new login makes the usage read for the old one wrong, not just old.
-  window.addEventListener('orc:account-sign-in', () => {
-    if (request && !redeeming) stopRequest();
+  const refreshLoginUsage = () => {
+    if (request && !redeemingKey) stopRequest();
     refreshUsage(true);
+  };
+  window.addEventListener('orc:account-sign-in', refreshLoginUsage);
+  // Settings can discover a Codex logout before the next sidebar poll.
+  let signedOutCodex = new Set();
+  document.addEventListener('orc:agent-accounts', event => {
+    const previous = signedOutCodex;
+    signedOutCodex = new Set((event.detail?.accounts || [])
+      .filter(row => row.provider === 'codex' && (row.state === 'signin' || row.state === 'missing'))
+      .map(row => 'codex:' + row.account));
+    if (providers?.some(item => item.provider === 'codex' && !item.signedOut
+      && signedOutCodex.has(usageLoginKey(item)) && !previous.has(usageLoginKey(item)))) refreshLoginUsage();
   });
   // A check that failed while Orc restarted would show Unavailable until the
   // next one, a minute on, so check again now. One sent to the old server
   // gives way; one sent just now, for the run list's or the event stream's
   // copy of this signal, is kept.
   document.addEventListener('orc-viewer-reconnected', () => {
-    if (redeeming || (request && Date.now() - requestedAt < RECONNECT_GRACE_MS)) return;
+    if (redeemingKey || (request && Date.now() - requestedAt < RECONNECT_GRACE_MS)) return;
     stopRequest();
     checkedAt = null;
     refreshUsage();

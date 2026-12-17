@@ -1447,11 +1447,17 @@ export function createFactory(container, skin = {}, options = {}) {
     const info = agent?.persistent;
     if (!info) return null;
     const ended = agent.state === 'done' || agent.state === 'stopped';
-    const working = agent.state === 'working';
+    const paused = Boolean(info.waiting || info.pausedAt != null);
+    const working = agent.state === 'working' && !paused;
+    if (info.limited && info.waiting) {
+      return { limited: true, progress: 0, tone: ended ? 'done' : 'active', working: false, overtime: false };
+    }
     if (!info.limited || !Number.isFinite(info.totalMs) || info.totalMs <= 0 || !Number.isFinite(info.deadlineAt)) {
       return { limited: false, progress: 0.43, tone: ended ? 'done' : 'active', working, overtime: false };
     }
-    const refNow = ended && Number.isFinite(info.endedAt) ? info.endedAt : Date.now();
+    const refNow = ended && Number.isFinite(info.endedAt)
+      ? info.endedAt
+      : (paused && Number.isFinite(info.pausedAt) ? info.pausedAt : Date.now());
     const elapsedMs = Math.max(0, refNow - info.startedAt);
     const remainingMs = info.deadlineAt - refNow;
     const overtime = remainingMs < 0;
@@ -1491,7 +1497,7 @@ export function createFactory(container, skin = {}, options = {}) {
       const remain = budget.limited ? (budget.overtime ? 0 : clamp(1 - budget.progress)) : 0.57;
       const grows = budget.limited ? (budget.overtime ? 0.92 : Math.max(0.06, Math.min(0.92, budget.progress))) : 0.43;
       const showTop = remain > 0.02;
-      const showStream = working && !budget.overtime && showTop;
+      const showStream = budget.working && !budget.overtime && showTop;
       const hgKey = `${Math.round(remain * 100)}:${Math.round(grows * 100)}:${showStream}:${sandColour}`;
       if (hall.hourglass.key !== hgKey) {
         hall.hourglass.key = hgKey;
@@ -1550,7 +1556,7 @@ export function createFactory(container, skin = {}, options = {}) {
     if (layout) movingView = placeView(dt);
     if (now >= nextPieces) {
       nextPieces = Infinity;
-      if (!main.judge && main.persistent?.limited && main.state !== 'done' && main.state !== 'stopped') {
+      if (!main.judge && main.persistent?.limited && !main.persistent.waiting && main.persistent.pausedAt == null && main.state !== 'done' && main.state !== 'stopped') {
         nextPieces = Math.min(nextPieces, now + 15);
       }
       for (const record of stations.values()) {

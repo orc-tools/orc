@@ -71,6 +71,9 @@
   font-weight: 600; letter-spacing: .12em; color: var(--heading);
   user-select: text; overflow-wrap: anywhere;
 }
+#cmdk-pairing[data-kind="owner"] #cmdk-pairing-code {
+  font-size: 17px; letter-spacing: .02em; line-height: 1.45;
+}
 #cmdk-pairing-status { margin: 12px 0 20px; color: var(--muted-strong); font-size: 13px; }
 #cmdk-hints {
   display: flex; flex-wrap: wrap; gap: 4px 14px;

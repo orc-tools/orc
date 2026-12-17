@@ -3,6 +3,7 @@
 
 import { $, dateStamp, esc, relativeStamp } from './core.js';
 import { formatElapsed } from './chat-timeline.js';
+import { BUILD_LIVE, buildTitle, buildTone } from './pr-status.js';
 
 const DEPLOY_TITLES = { queued: 'Waiting to deploy', running: 'Deploying', deployed: 'Deployed', failed: 'Deploy failed' };
 const DISMISSED_TITLE = 'Deploy failed · dismissed';
@@ -156,18 +157,11 @@ export function deployRowHtml(deploy, { canFix = false, liveUrl = '' } = {}) {
   </div>`;
 }
 
-// Each card follows one push or dispatch; the local Deploy after merge keeps its own controls.
+// A watched build no PR card holds (a branch push or a dispatch): one card
+// each. The local Deploy after merge keeps its own controls.
 export function buildProgressHtml(build, now = Date.now()) {
   const { provider, state, environment } = build;
-  const names = {
-    waiting: `Waiting for ${provider}`, queued: `${provider} build queued`,
-    building: provider === 'GitHub Actions' ? `Building for ${environment}` : `${provider} is building`,
-    deploying: `Deploying to ${environment}`, success: 'Build succeeded', ready: 'Deployment ready',
-    deployed: `Deployed to ${environment}`, failed: 'Build failed', canceled: 'Build canceled',
-    skipped: 'Deployment skipped', superseded: 'Deployment superseded', lost: 'Status unavailable',
-    unreported: 'No build reported', unconfirmed: 'Deployment unconfirmed',
-  };
-  const live = ['waiting', 'queued', 'building', 'deploying'].includes(state);
+  const live = BUILD_LIVE.has(state);
   const elapsed = Math.max(0, (build.finished || now / 1000) - build.started);
   const remaining = build.estimate - elapsed;
   const time = [formatElapsed(elapsed * 1000) + ' elapsed'];
@@ -179,10 +173,9 @@ export function buildProgressHtml(build, now = Date.now()) {
     ? githubRefLink(`https://github.com/${slug}/commit/${sha}`, sha.slice(0, 7), 'View pushed commit') : esc(sha.slice(0, 7));
   const ref = build.pr ? 'PR #' + build.pr : build.branch;
   const source = [build.project || slug, ref, provider === 'Vercel' && environment].filter(Boolean).map(esc);
-  const tone = state === 'failed' ? 'failed' : ['deployed', 'ready', 'success'].includes(state) ? 'deployed'
-    : live && state !== 'waiting' ? 'running' : 'queued';
+  const tone = { fail: 'failed', ok: 'deployed', live: 'running', quiet: 'queued' }[buildTone(state)];
   return `<div class="chat-row chat-row-deploy chat-build-progress is-${tone}${live ? ' chat-build-live' : ''}">
-    <div class="chat-deploy-head"><span class="chat-deploy-dot" aria-hidden="true"></span><span class="chat-deploy-title" role="status">${esc(names[state] || state)}</span>
+    <div class="chat-deploy-head"><span class="chat-deploy-dot" aria-hidden="true"></span><span class="chat-deploy-title" role="status">${esc(buildTitle(build))}</span>
     <span class="chat-deploy-meta">${esc(time.join(' · '))}</span></div>
     <div class="chat-deploy-cmd chat-mono">${[...source, commit].join(' · ')}${url ? ` · <a class="chat-deploy-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer">View deployment</a>` : ''}</div>
     ${build.lines?.length ? `<pre class="chat-deploy-log chat-mono">${esc(build.lines.join('\n'))}</pre>` : ''}

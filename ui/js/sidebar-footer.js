@@ -460,4 +460,4 @@ new MutationObserver(records => {
   if (!records.some(record => !more.contains(record.target))) return;
   if (!drag?.active) applyOrder();
   layout();
-}).observe(footer, { childList: true, subtree: true, attributeFilter: ['label', 'aria-label', 'data-caption', 'href', 'title'] });
+}).observe(footer, { childList: true, subtree: true, attributeFilter: ['label', 'aria-label', 'data-caption', 'href', 'title', 'data-keep'] });

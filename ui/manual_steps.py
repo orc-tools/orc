@@ -90,6 +90,16 @@ def open_count(run_dir):
     return sum(is_open(item) for item in steps(run_dir))
 
 
+def has_open_follow_up(run_dir):
+    """True when the run has any open follow-up eligible for auto-linking."""
+    if not os.path.exists(os.path.join(run_dir, STEPS_FILE)):
+        return False
+    return any(
+        item.get("kind") == "follow-up" and is_open(item) and not item.get("autoLinkDisabled")
+        for item in steps(run_dir)
+    )
+
+
 def add(run_dir, title, command="", detail="", follow_up=False):
     """Record one step. A follow-up step is a run for the user to start, such
     as a review comment the user moved out of its PR: Chat offers it as a run
@@ -124,7 +134,7 @@ def _find(items, step_id):
     return item
 
 
-def set_state(run_dir, step_id, state, by="user"):
+def set_state(run_dir, step_id, state, by="user", disable_auto_link=False):
     """Mark a step open, done or skipped. Skipped means the user dropped it
     without doing it; it stays listed but no longer holds the run."""
     if state not in STATES:
@@ -139,6 +149,8 @@ def set_state(run_dir, step_id, state, by="user"):
             item.update(doneAt=_now(), doneBy=by)
         elif state == "skipped":
             item["skippedAt"] = _now()
+        elif state == "open" and disable_auto_link:
+            item["autoLinkDisabled"] = True
         _save(run_dir, items)
         return item
 

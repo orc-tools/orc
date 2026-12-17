@@ -1,0 +1,19 @@
+{
+  "apiVersion": 1,
+  "id": "campaigns",
+  "name": "Campaigns",
+  "version": "1.0.0",
+  "description": "Coordinate multi-run features from Linear projects with cached living context, explicit scope decisions, living Mermaid diagrams, grounded chat, and conversational automations.",
+  "icon": "icon.png",
+  "contributes": {
+    "frontend": "frontend.js",
+    "backend": "backend.py",
+    "turnPolicy": "turn_policy.py",
+    "commands": {
+      "orc-campaign": "orc-campaign"
+    },
+    "skills": [
+      "skills/campaigns"
+    ]
+  }
+}

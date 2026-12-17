@@ -79,6 +79,13 @@ def evaluate_turn_exit_nudge(run_dir, meta, *, config_dir=None):
             marker.touch()
         except OSError:
             return None
+        import stalled_watchdog
+        dirty, dirty_files = stalled_watchdog.dirty_worktree_info(meta)
+        dirty_note = (
+            f" Branch `{meta['branch']}` also has {dirty_files} uncommitted "
+            f"edit{'s' if dirty_files != 1 else ''}; inspect `git status` and commit or discard before Ship."
+            if dirty else ""
+        )
         return (
             f"orc run `{run_id}` stopped with branch `{meta['branch']}` before opening the Ship gate, "
             "so Orc shows no Merge or PR button. Finish `minimal-shell.md` Ship now: write `pr-body.md` "
@@ -86,6 +93,7 @@ def evaluate_turn_exit_nudge(run_dir, meta, *, config_dir=None):
             "only with a recorded advance Ship choice "
             "(or for a multi-repo run, publish and validate authority, run `orc-split-children`, and ship "
             "each child). To stop for the user's input instead, set `status=escalated` and ask one question."
+            + dirty_note
         )
 
     if (not meta.get("branch")

@@ -5,6 +5,8 @@ import {
   describeList, filterList, isDefault, listName, mergeBoard, parseTeams, placeBefore, renameList, sharedBoard, stepList, teamsText,
 } from './board-lists.js';
 import { bindDragReorder, filterChipsHtml, openListEditor } from './list-editor.js';
+import { CHANNEL_NAME_RE as CHANNEL, channelName } from './pr-filters.js';
+import { findNote, runsHint } from './run-repos.js';
 
 const GRIP_SVG = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><g fill="currentColor"><circle cx="6" cy="4" r="1.2"/><circle cx="10" cy="4" r="1.2"/><circle cx="6" cy="8" r="1.2"/><circle cx="10" cy="8" r="1.2"/><circle cx="6" cy="12" r="1.2"/><circle cx="10" cy="12" r="1.2"/></g></svg>';
 const PLUS_SVG = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none"/></svg>';
@@ -15,7 +17,6 @@ const STEPS = [
 ];
 const ORG = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/;
 const REPO = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}$/;
-const CHANNEL = /^[a-z0-9][a-z0-9._-]{0,79}$/;
 export const SLACK_SIGN_IN = "Orc isn't signed in to Slack, so Slack is hidden on this page. Sign in from Settings, Slack.";
 export const SLACK_PLUGIN_OFF = 'The Slack plugin is off, so Slack is hidden on this page. Turn it on in Settings, Plugins.';
 
@@ -26,8 +27,12 @@ export function slackBlocked(slack) {
 }
 
 function channelNames(text) {
-  return text.split(',').map(part => part.trim()).filter(Boolean).map(part => part.replace(/^#/, '').toLowerCase());
+  return text.split(',').map(channelName).filter(Boolean);
 }
+
+// The Untagged posts menu's own choices; any other value names a team.
+const SHOW = ':show';
+const SKIP = '';
 
 // Who Orc placed from Slack and nobody typed, one line a team.
 function postedTeamsHtml(team) {
@@ -55,7 +60,9 @@ function repoResults(catalog, draft, loading) {
   const needle = draft.query.trim();
   const low = needle.toLowerCase();
   const orgs = new Map([...draft.orgs, ...catalog.orgs]);
-  const repos = new Map([...draft.repos, ...catalog.repos]);
+  // Repositories your runs worked in come first, most runs first.
+  const found = [...draft.runRepos].map(([key, item]) => [key, item.repo]);
+  const repos = new Map([...found, ...draft.repos, ...catalog.repos]);
   if (REPO.test(needle) && !repos.has(low)) repos.set(low, needle);
   if (ORG.test(needle) && !orgs.has(low)) orgs.set(low, needle);
   const groups = [];
@@ -66,7 +73,9 @@ function repoResults(catalog, draft, loading) {
       if (options === orgs) return choice(name, value, value, `Every repository in ${value}/*`, { checked: draft.orgs.has(key) });
       const owner = key.split('/')[0];
       const covered = draft.orgs.has(owner);
-      return choice(name, value, value, covered ? `Included with ${draft.orgs.get(owner)}/*` : '', { checked: covered || draft.repos.has(key), disabled: covered });
+      const runs = draft.runRepos.get(key);
+      const hint = covered ? `Included with ${draft.orgs.get(owner)}/*` : runs ? runsHint(runs) : '';
+      return choice(name, value, value, hint, { checked: covered || draft.repos.has(key), disabled: covered });
     });
     groups.push(`<fieldset class="prs-repo-group"><legend>${label}</legend>${rows.join('')}</fieldset>`);
   }
@@ -80,8 +89,10 @@ function repositoryStep(draft) {
     ${choice('repo-mode', 'selected', 'Choose repositories', 'Follow specific organizations or repos.', { type: 'radio', checked: !draft.all })}
   </fieldset>
   <div id="prs-onboard-picker"${draft.all ? ' hidden' : ''}>
-    <label class="prs-onboard-search"><span class="sr-only">Search organizations and repositories</span>
+    <div class="prs-onboard-find"><label class="prs-onboard-search"><span class="sr-only">Search organizations and repositories</span>
       <input id="prs-onboard-search" type="search" placeholder="Search an organization or owner/repo" autocomplete="off" spellcheck="false" value="${esc(draft.query)}"></label>
+      <button type="button" id="prs-find-runs" class="settings-btn-inline">Find from my runs</button></div>
+    <p id="prs-find-runs-note" class="prs-setup-note" role="status" hidden></p>
     <div id="prs-onboard-notice"></div>
     <div id="prs-onboard-results" class="prs-onboard-results"></div>
   </div>`;
@@ -96,9 +107,10 @@ function slackStep(draft) {
         <button type="button" id="prs-channel-add" class="settings-btn-inline">Add</button></div>
       <p id="prs-channel-help" class="prs-setup-note">Enter a channel name, or separate several with commas.</p>
       <ul id="prs-channels" aria-label="Selected Slack channels"></ul>
+      <p id="prs-channel-teams-help" class="prs-setup-note" hidden><strong>Show</strong> lists a channel's pull request links that have no <strong>Team:</strong> label. <strong>Skip</strong> leaves them out, and a team tags them as that team's.</p>
       <p id="prs-onboard-slack-note" class="prs-setup-note"${draft.blocked ? '' : ' hidden'}>${esc(draft.blocked)}</p>
       <label for="prs-onboard-teams">Teams</label>
-      <textarea id="prs-onboard-teams" rows="4" autocomplete="off" spellcheck="false" aria-describedby="prs-teams-help" placeholder="Forest: ada-lovelace, grace-hopper&#10;Ski: alan-turing">${esc(draft.teams)}</textarea>
+      <textarea id="prs-onboard-teams" rows="4" autocomplete="off" spellcheck="false" aria-describedby="prs-teams-help" placeholder="Payments: ada-lovelace, grace-hopper&#10;Search: alan-turing">${esc(draft.teams)}</textarea>
       <p id="prs-teams-help" class="prs-setup-note">One team a line: its name, a colon, then GitHub names. Group by team uses these first, in this order, and a name here wins over Slack.</p>
       ${postedTeamsHtml(draft.team)}
     </div>`;
@@ -188,6 +200,11 @@ export function mountBoardSetup(view, snapshot, { saved, cancel, preview, crest,
     orgs: selectedNames(scope?.orgs), repos: selectedNames(scope?.repos), query: '',
     useSlack: editing && snapshot.slack?.enabled !== false,
     channels: editing ? [...(snapshot.slack?.channels || [snapshot.slack?.channel].filter(Boolean))] : [],
+    channelTeams: { ...(editing && snapshot.slack?.channelTeams || {}) },
+    // Channels whose untagged links show. A saved channel keeps what it had;
+    // one added here starts on Show.
+    untagged: new Set(editing ? snapshot.slack?.untaggedChannels || [] : []),
+    runRepos: new Map(), runsNote: '',
     blocked: slackBlocked(snapshot.slack), channelInput: '',
     teams: teamsText(snapshot.team?.teams), team: snapshot.team,
     lists: boardLists(snapshot),
@@ -205,6 +222,7 @@ export function mountBoardSetup(view, snapshot, { saved, cancel, preview, crest,
   let repoTimer;
   let catalogLoaded = false;
   let repoNotice = '';
+  let runsRequest = null;
 
   view.innerHTML = `<div id="prs-onboarding" class="prs-onboard-stage"><form class="prs-onboard-card" aria-labelledby="pr-manager-title" novalidate>
     <header class="prs-setup-head"><span class="prs-setup-brand">${crest}Pull requests</span>${editing ? '<button type="button" id="prs-onboard-cancel" class="prs-quiet-btn">Cancel</button>' : ''}</header>
@@ -270,6 +288,10 @@ export function mountBoardSetup(view, snapshot, { saved, cancel, preview, crest,
 
   function renderCatalog() {
     if (events.signal.aborted || step !== 0 || draft.all) return;
+    $('prs-find-runs').disabled = !!runsRequest;
+    $('prs-find-runs').textContent = runsRequest ? 'Finding…' : 'Find from my runs';
+    $('prs-find-runs-note').hidden = !draft.runsNote;
+    $('prs-find-runs-note').textContent = draft.runsNote;
     const results = $('prs-onboard-results');
     const focused = results.contains(document.activeElement) ? document.activeElement.closest('label')?.dataset.focusKey : null;
     results.innerHTML = repoResults(catalog, draft, !!repoRequest);
@@ -306,6 +328,36 @@ export function mountBoardSetup(view, snapshot, { saved, cancel, preview, crest,
         renderCatalog();
       }
     }
+  }
+
+  // Ticks the repositories a run worked in lately and lists the older ones
+  // unticked, each with its run count. Nothing saves until the setup does.
+  async function findFromRuns() {
+    if (runsRequest) return;
+    const controller = new AbortController();
+    runsRequest = controller;
+    renderCatalog();
+    try {
+      const res = await fetch('/api/prs/run-repos', { signal: controller.signal, cache: 'no-store' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not read your runs.');
+      const found = (data.repos || []).filter(item => typeof item?.repo === 'string');
+      draft.runRepos = new Map(found.map(item => [item.repo.toLowerCase(), item]));
+      const ticked = found.filter(item => item.recent && !draft.orgs.has(item.repo.split('/')[0].toLowerCase()));
+      for (const item of ticked) draft.repos.set(item.repo.toLowerCase(), item.repo);
+      draft.runsNote = findNote(found.length, ticked.length, found.filter(item => !item.recent).length);
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      draft.runsNote = error.message || 'Could not read your runs.';
+    } finally {
+      if (runsRequest === controller) runsRequest = null;
+    }
+    renderCatalog();
+    sync();
+    // Brings the run repositories into view: they sit below the organizations.
+    const results = $('prs-onboard-results');
+    const group = draft.runRepos.size && results?.querySelector('input[name="prs-onboard-repo"]')?.closest('fieldset');
+    if (group) results.scrollTop += group.getBoundingClientRect().top - results.getBoundingClientRect().top;
   }
 
   // Redraws the lists, keeping focus on the control it was on.
@@ -428,8 +480,23 @@ export function mountBoardSetup(view, snapshot, { saved, cancel, preview, crest,
     renderShare(refocus);
   }
 
+  // The teams a channel's untagged posts can count as: typed teams, then
+  // those Slack posts already name, then any a channel already uses.
+  function channelTeamNames() {
+    const names = [...parseTeams(draft.teams).map(team => team.name), ...(draft.team?.tags || []), ...Object.values(draft.channelTeams)];
+    return [...new Map(names.filter(name => name && name.toLowerCase() !== 'all').map(name => [name.toLowerCase(), name])).values()];
+  }
+
   function renderChannels() {
-    $('prs-channels').innerHTML = draft.channels.map(name => `<li><span>#${esc(name)}</span><button type="button" data-remove-channel="${esc(name)}" aria-label="Remove #${esc(name)}">×</button></li>`).join('');
+    const teams = channelTeamNames();
+    $('prs-channels').innerHTML = draft.channels.map(name => {
+      const chosen = draft.channelTeams[name] || (draft.untagged.has(name) ? SHOW : SKIP);
+      const option = (value, label) => `<option value="${esc(value)}"${value === chosen ? ' selected' : ''}>${esc(label)}</option>`;
+      const options = [option(SHOW, 'Show'), option(SKIP, 'Skip'), ...teams.map(team => option(team, team))].join('');
+      return `<li><span class="prs-channel-name">#${esc(name)}</span><label class="prs-channel-team">Untagged posts
+        <orc-select size="compact" data-channel-team="${esc(name)}" aria-label="Untagged posts in #${esc(name)}">${options}</orc-select></label><button type="button" data-remove-channel="${esc(name)}" aria-label="Remove #${esc(name)}">×</button></li>`;
+    }).join('');
+    $('prs-channel-teams-help').hidden = !draft.channels.length;
   }
 
   function show(index, focus = true) {
@@ -453,6 +520,7 @@ export function mountBoardSetup(view, snapshot, { saved, cancel, preview, crest,
 
   function addChannels() {
     if (!valid(1)) return;
+    for (const name of pendingChannels()) if (!draft.channels.includes(name)) draft.untagged.add(name);
     draft.channels = pendingChannels();
     draft.channelInput = '';
     $('prs-onboard-channel').value = '';
@@ -487,11 +555,18 @@ export function mountBoardSetup(view, snapshot, { saved, cancel, preview, crest,
     } else if (event.target.id === 'prs-onboard-teams') {
       draft.teams = event.target.value;
       $('prs-onboard-error').textContent = '';
+      renderChannels();
     }
   });
   form.addEventListener('change', event => {
     const field = event.target;
-    if (field.name === 'repo-mode') {
+    if (field.dataset?.channelTeam) {
+      const name = field.dataset.channelTeam;
+      delete draft.channelTeams[name];
+      draft.untagged.delete(name);
+      if (field.value === SHOW) draft.untagged.add(name);
+      else if (field.value !== SKIP) draft.channelTeams[name] = field.value;
+    } else if (field.name === 'repo-mode') {
       draft.all = field.value === 'all';
       $('prs-onboard-picker').hidden = draft.all;
       if (!draft.all) {
@@ -529,6 +604,7 @@ export function mountBoardSetup(view, snapshot, { saved, cancel, preview, crest,
     else if (button.id === 'prs-onboard-cancel') cancel();
     else if (button.id === 'prs-onboard-back') go(step - 1);
     else if (button.id === 'prs-onboard-retry-repos') loadRepos(draft.query.trim(), true);
+    else if (button.id === 'prs-find-runs') findFromRuns();
     else if (button.id === 'prs-channel-add') addChannels();
     else if (button.hasAttribute('data-board-export')) exportBoard();
     else if (button.hasAttribute('data-board-import')) importBoard();
@@ -599,6 +675,9 @@ export function mountBoardSetup(view, snapshot, { saved, cancel, preview, crest,
       mode: draft.all ? 'all' : 'selected', orgs: draft.all ? [] : [...draft.orgs.values()], repos: draft.all ? [] : [...draft.repos.values()],
       useSlack: draft.useSlack, slackChannels: draft.useSlack ? pendingChannels() : draft.channels,
       teams: parseTeams(draft.teams),
+      slackChannelTeams: Object.fromEntries(pendingChannels().filter(name => draft.channelTeams[name]).map(name => [name, draft.channelTeams[name]])),
+      // A channel typed but never added with Add starts on Show too.
+      slackUntaggedChannels: pendingChannels().filter(name => !draft.channelTeams[name] && (draft.untagged.has(name) || !draft.channels.includes(name))),
       boardLists: draft.lists,
       columns: Object.keys(COLUMNS).filter(id => draft.columns.has(id)),
     };
@@ -625,5 +704,6 @@ export function mountBoardSetup(view, snapshot, { saved, cancel, preview, crest,
     document.getElementById('prs-list-dialog')?.close?.();
     clearTimeout(repoTimer);
     repoRequest?.abort();
+    runsRequest?.abort();
   };
 }

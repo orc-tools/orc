@@ -2,11 +2,9 @@
 // zipping one of the source checkout's private plugins into Downloads.
 
 import { toast } from './core.js';
+import { formatBytes } from './download-notice.js';
 
-export function formatBytes(size) {
-  if (!Number.isFinite(size)) return '';
-  return size < 1024 * 1024 ? `${Math.max(1, Math.round(size / 1024))} KB` : `${(size / 1024 / 1024).toFixed(1)} MB`;
-}
+export { formatBytes };
 
 export const fileManagerName = () => (window.ORC_INSTANCE?.windows ? 'Explorer' : 'Finder');
 

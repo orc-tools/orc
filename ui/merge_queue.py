@@ -236,6 +236,7 @@ class DispatchChecks:
     session_working: Callable[[str, dict], bool]
     # True while this process is still handing the run its resolution steps.
     resolution_sending: Callable[[str], bool] = lambda run_id: False
+    prepared_fix_ready: Callable[[str, dict, dict], bool] = lambda run_id, meta, entry: False
 
 
 def entry_for(data, run_id):
@@ -628,7 +629,7 @@ class MergeQueue:
         # fails or Orc restarts in between, the entry keeps its claim so
         # recovery can finish instead of stranding the queue in `merging`.
         if meta.get("status") == "merging":
-            meta["status"] = "awaiting-gate"
+            meta["status"] = "escalated" if _main_conflict(meta) else "awaiting-gate"
             self._write_run(run_id, meta)
         _release(entry)
         _set_error(entry, detail)
@@ -687,10 +688,16 @@ class MergeQueue:
                     and not checks.session_working(run_id, meta):
                 self._give_back_resolution(run_id, meta, tx, data, entry)
                 return Dispatch("resolution-abandoned")
-        if meta.get("status") == "escalated" and isinstance(meta.get("mergeConflict"), dict):
+        prepared_conflict = (
+            not entry.get("claimToken")
+            and meta.get("status") == "escalated"
+            and _main_conflict(meta)
+            and checks.prepared_fix_ready(run_id, meta, entry)
+        )
+        if meta.get("status") == "escalated" and isinstance(meta.get("mergeConflict"), dict) and not prepared_conflict:
             return Dispatch("pinned")
         ready = (meta.get("host") == checks.local_host
-                 and meta.get("status") == "awaiting-gate"
+                 and (meta.get("status") == "awaiting-gate" or prepared_conflict)
                  and checks.final_phase(meta.get("phase")))
         if not entry.get("claimToken") and ready:
             wait = checks.checkout_wait(meta)
@@ -760,6 +767,9 @@ class MergeQueue:
             token = entry["claimToken"]
             _clear_error(entry)
             self._save(data)
+            if prepared_conflict and isinstance(meta.get("mergeConflict"), dict):
+                meta["mergeConflict"].pop("resolutionPending", None)
+                meta["mergeConflict"].pop("resolutionMode", None)
             meta["status"] = "merging"
             try:
                 self._write_run(run_id, meta)
@@ -814,12 +824,15 @@ class MergeQueue:
             if not _main_conflict(meta):
                 meta["mergeConflict"] = {
                     "target": "main", "detail": tx.get("failure") or "merge conflicted"}
-                if released is None and tx.get("claimToken") is not None:
-                    # The fix is owed from the moment the conflict is recorded,
-                    # not once orc-ui has read the helper's exit code: an
-                    # orc-ui that restarts in between still finds it pending.
-                    # A merge outside the queue has no claim and nobody to send it.
-                    meta["mergeConflict"]["resolutionPending"] = True
+            elif released is None and tx.get("failure"):
+                meta["mergeConflict"]["detail"] = tx["failure"]
+            if released is None and tx.get("claimToken") is not None:
+                # The fix is owed from the moment the conflict is recorded,
+                # not once orc-ui has read the helper's exit code: an
+                # orc-ui that restarts in between still finds it pending.
+                # A merge outside the queue has no claim and nobody to send it.
+                meta["mergeConflict"].pop("resolutionMode", None)
+                meta["mergeConflict"]["resolutionPending"] = True
             if released is not None:
                 meta["mergeConflict"][RESOLUTION_RELEASED] = released
             meta.pop("mergeMainTransaction", None)
@@ -955,7 +968,16 @@ class MergeTransaction:
         else:
             self._next_stage("prepare")
             if self._record is not None:
-                self._require_claim(meta)
+                settled_conflict = (
+                    self._record.get("stage") == "conflicted"
+                    and not meta.get("mergeMainTransaction")
+                    and meta.get("status") == "merging"
+                    and _main_conflict(meta)
+                )
+                if settled_conflict:
+                    self._require_phase(meta)
+                else:
+                    self._require_claim(meta)
         direct_resolution = self.resolving and self._record.get("claimToken") is None
         recorded = None if direct_resolution else self.queue.claim_for_merge(
             self.run_id, source_branch, source_head, token,

@@ -355,7 +355,10 @@ orc-button.plan-chat-call[data-tone="ask"] { --orc-green: var(--orange); }
 .plan-builds-model { min-width: 0; max-width: 100%; }
 .plan-builds-effort { flex: none; width: auto; min-width: 0; }
 .plan-builds-flags { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; }
-.plan-builds-flags > [hidden] { display: none; }
+.plan-builds-flags > [hidden], .plan-builds-limit[hidden] { display: none; }
+.plan-builds-limit { display: inline-flex; flex: none; }
+/* The time limit pill stands as tall as the controls beside it. */
+.plan-work .plan-builds-limit .nc-time-limit::part(trigger) { height: 30px; block-size: 30px; min-block-size: 30px; }
 .plan-work :is(.plan-builds-model, .plan-builds-effort)::part(trigger) {
   gap: 6px; padding: 4px 8px;
 }
@@ -363,16 +366,17 @@ orc-button.plan-chat-call[data-tone="ask"] { --orc-green: var(--orange); }
   /* Extend the hit areas into the gaps, including between wrapped rows. */
   .plan-work :is(.plan-builds-row, .plan-builds-flags) { row-gap: 10px; }
   .plan-work .plan-builds-flags { column-gap: 8px; }
-  .plan-work :is(.plan-builds-model, .plan-builds-effort)::part(trigger),
+  .plan-work :is(.plan-builds-model, .plan-builds-effort, .nc-time-limit)::part(trigger),
   .plan-work .plan-builds-flags > *::part(button) {
     position: relative; min-height: 36px;
   }
   .plan-work .plan-builds-flags > *::part(button) { width: auto; min-width: 36px; height: 36px; }
-  .plan-work :is(.plan-builds-model, .plan-builds-effort)::part(trigger)::after,
+  .plan-work :is(.plan-builds-model, .plan-builds-effort, .nc-time-limit)::part(trigger)::after,
   .plan-work .plan-builds-flags > *::part(button)::after {
     content: ""; position: absolute; inset: -5px -1px;
   }
   .plan-work .plan-builds-flags > *::part(button)::after { inset-inline: -5px; }
+  .plan-work .plan-builds-limit .nc-time-limit::part(trigger) { height: 36px; block-size: 36px; min-block-size: 36px; }
 }
 .plan-builds-note { margin: 0; color: var(--muted-strong); font-size: 12px; line-height: 1.45; }
 .plan-builds-note.is-error { color: var(--red-text, var(--red)); }

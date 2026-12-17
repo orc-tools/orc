@@ -4,15 +4,17 @@ export const e = value => esc(String(value ?? ''));
 export const days = 'mon tue wed thu fri sat sun'.split(' ');
 export const github = { ci: 'A GitHub Actions check fails', review: 'The author pushes commits',
   feedback: 'New review comments', main: 'CI fails after I merge' };
-export const triggers = { days: 'On selected days', once: 'Once', every: 'At an interval', meeting: 'Before a calendar meeting', ...github };
+export const runEvents = {plan: 'Plan ready', completed: 'Run completed', failed: 'Run failed', merged: 'Run merged', attention: 'Needs input'};
+export const triggers = { lifecycle: 'A plan or run changes', days: 'On selected days', once: 'Once', every: 'At an interval', meeting: 'Before a calendar meeting', ...github };
 export const actions = { page: 'Update a vault page', proposal: 'Propose a note', run: 'Start an Orc run',
   prompt: 'Prepare a draft', remind: 'Send a reminder', release: 'Check Codex releases', models: 'Check new models',
   linear: 'Collect Linear updates' };
 export const special = {ci: 'Recover failing CI', main: 'Check my merges', review: 'Verify my comments', feedback: 'Address review feedback'};
-export const templates = {blank: 'Custom instructions', prep: '1:1 prep', meeting: 'Meeting notes', goals: 'Goal evidence',
+export const templates = {blank: 'Custom instructions', webhook: 'Run webhook', prep: '1:1 prep', meeting: 'Meeting notes', goals: 'Goal evidence',
   release: 'Codex releases', linear: 'Linear updates', remind: 'Reminder', models: 'New models', ...special};
 export const status = {ran: 'Ran', failed: 'Failed', skipped: 'Skipped', running: 'Running'};
 const paths = {
+  webhook: '<circle cx="6" cy="12" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="18" cy="18" r="3"/><path d="m9 11 6-4M9 13l6 4"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   meeting: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4m8-4v4M8 14h2m4 0h2m-8 3h2"/>',
   filter: '<path d="M3 5h18l-7 8v5l-4 2v-7L3 5Z"/>',
@@ -47,6 +49,8 @@ export function template(id, data) {
     trigger: {type: 'days', days: ['mon'], times: ['09:00']}, actions: [{type: 'prompt', text: ''}]};
   if (id in special) return {...rule, trigger: {type: id}, actions: [{type: id, text: ''}]};
   switch (id) {
+    case 'webhook': return {...rule, trigger: {type: 'lifecycle', events: Object.keys(runEvents), repos: []},
+      actions: [{type: 'webhook', url: '', auth: 'none'}]};
     case 'prep': return {...rule, title: 'Prepare my 1:1', trigger: {type: 'meeting', minutes: 15},
       filters: [{field: 'title', value: '1:1'}],
       actions: [page('Bring forward open actions from our last 1:1. Add what I shipped since then, link the PRs and suggest three talking points. Flag goals that need a decision.')]};
@@ -65,6 +69,8 @@ export function template(id, data) {
 
 export function when(rule) {
   const t = rule.trigger;
+  if (t.type === 'lifecycle') return t.events.length === Object.keys(runEvents).length
+    ? 'All run events' : t.events.map(key => runEvents[key]).join(', ') || 'Choose an event';
   if (t.type === 'meeting') return `${t.minutes} min before ${rule.filters[0]?.value === '1:1' ? 'a 1:1' : 'a meeting'}`;
   if (t.type === 'days') return `${t.days.length === 7 ? 'Daily' : t.days.map(d => d[0].toUpperCase() + d.slice(1)).join(', ')} at ${t.times.join(', ')}`;
   if (t.type === 'every') return `Every ${t.minutes} minutes`;
@@ -80,7 +86,9 @@ export const relative = at => {
   return minutes < 1 ? 'Just now' : minutes < 60 ? `${minutes} min ago` : minutes < 1440 ? `${Math.floor(minutes / 60)}h ago` : dateText(at);
 };
 export const scope = (rule, data) => {
+  if (rule.campaignName) return rule.campaignName + ' campaign';
   const first = rule.actions[0];
+  if (first.type === 'webhook') return 'Webhook · ' + (rule.trigger.repos.join(', ') || 'All repositories');
   if (first.vault) return (data.vaults[first.vault] || first.vault) + ' vault';
   if (rule.project) return rule.project.split('/').pop();
   if (first.type === 'linear') return `Linear · ${first.value}`;

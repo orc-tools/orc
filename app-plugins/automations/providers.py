@@ -1,6 +1,8 @@
 """Adapters for schedules created by Vaults."""
 from __future__ import annotations
 
+import webhooks
+
 from .engine import DAYS, require
 
 
@@ -34,6 +36,12 @@ def vault_rules(service, store):
                    "notify": item["notify"], "ranFor": item.get("ranFor", [])}
 
 
+def campaign_rules(service):
+    if not service or not hasattr(service, "rules_for_automations"):
+        return
+    yield from service.rules_for_automations()
+
+
 def save_vault(service, store, rule, alert):
     _, slug, identifier = rule["id"].split(":")
     first = rule["actions"][0]
@@ -55,3 +63,46 @@ def previous(service, rule):
     elif rule.get("last"):
         yield {"at": rule["last"], "event": {"title": rule["title"]}, "status": "failed" if rule.get("error") else "ran",
                "result": rule.get("error") or "Last scheduled run", "steps": []}
+
+
+def webhook_rules(config, store):
+    """Settings and Automations share one rule. The secret stays in config.json."""
+    hooks = webhooks.entries(config)
+    options = store.webhook_options() if hooks else {}
+    for hook in hooks:
+        try:
+            webhooks.validate(hook)
+        except ValueError:
+            continue
+        key = "webhook:" + hook["id"]
+        extra = options.get(key, {})
+        step = {field: hook[field] for field in ("url", "header", "payload") if field in hook}
+        step.update(type="webhook", auth=webhooks.mode(hook), hasSecret=bool(hook.get("secret")))
+        yield {"id": key, "title": hook.get("name") or "Run webhook", "enabled": hook.get("enabled", True),
+               "trigger": {"type": "lifecycle", "events": hook.get("events", list(webhooks.EVENTS)),
+                           "repos": hook.get("repos", [])},
+               "actions": [step, *extra.get("after", [])], "filters": extra.get("filters", []),
+               "notify": extra.get("notify", False), "model": extra.get("model", ""), "tools": extra.get("tools", "default")}
+
+
+def webhook_draft(rule, step, config):
+    hook = {k: step[k] for k in ("url", "header", "auth", "secret", "hasSecret", "payload") if k in step}
+    hook.update(id=rule["id"].split(":", 1)[-1], name=rule["title"], enabled=rule["enabled"],
+                events=rule["trigger"]["events"], repos=rule["trigger"]["repos"])
+    return webhooks.resolve([hook], config)[0]
+
+
+def edit_webhook(context, key, transform):
+    def change(config):
+        rows = webhooks.entries(config)
+        old = next((h for h in rows if h.get("id") == key), None)
+        new = transform(config, old)
+        if old is None:
+            require(new is not None, "This webhook no longer exists.")
+            rows.append(new)
+        elif new is None:
+            rows.remove(old)
+        else:
+            rows[rows.index(old)] = new
+        return {**config, "webhooks": rows}
+    context["update_config"](change)

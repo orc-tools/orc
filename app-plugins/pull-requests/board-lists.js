@@ -230,7 +230,7 @@ export function duplicateList(lists, id, { random } = {}) {
   return addList(lists, { name, description: entry.description || '', filters: entry.filters, group: entry.group, sort: entry.sort, icon: entry.icon }, { after: id, random });
 }
 
-// Teams typed one a line, as `Forest: ada-lovelace, grace-hopper`.
+// Teams typed one a line, as `Payments: ada-lovelace, grace-hopper`.
 export function parseTeams(text) {
   return String(text || '').split('\n').map(line => line.trim()).filter(Boolean).map(line => {
     const at = line.indexOf(':');

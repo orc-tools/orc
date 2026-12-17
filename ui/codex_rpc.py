@@ -64,10 +64,10 @@ def thread_status(home, thread_id, *, for_completion=False):
         return status
 
 
-def launch_args():
+def launch_args(home=None):
     """Keep CLI config overrides from selecting an unreachable embedded server."""
-    home = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex")))
-    path = home.resolve() / "app-server-control/app-server-control.sock"
+    codex_home = Path(home) if home is not None else Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex")))
+    path = codex_home.resolve() / "app-server-control/app-server-control.sock"
     args = ["-c", "check_for_update_on_startup=false"]
     if path.exists():
         args.extend(["--remote", "unix://" + str(path)])
@@ -116,9 +116,9 @@ class RpcTimeout(RpcError):
 
 
 class Client:
-    def __init__(self, path=None):
-        home = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex")))
-        self.path = path or home / "app-server-control/app-server-control.sock"
+    def __init__(self, path=None, home=None):
+        codex_home = Path(home) if home is not None else Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex")))
+        self.path = path or codex_home / "app-server-control/app-server-control.sock"
         self.sock = None
         self.stream = None
         self.sequence = 0

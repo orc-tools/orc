@@ -1,9 +1,8 @@
 import { $, afterFirstPaint, isQuestionRun, runById } from './core.js';
 import { SHEET_MEDIA } from './layout-media.js';
 import { hasAssets } from './assets-state.js';
-import { chatTabAvailable } from './chat-timeline.js';
 import { bindSidePanelNavigation, revealDiffPanel } from './panel-navigation.js';
-import { isFinalReady, isFlashcardRun, isLocalReviewRun, isPlanningComplete } from './run-presentation.js';
+import { isFinalReady, isLocalReviewRun, isPlanningComplete } from './run-presentation.js';
 import { prBodyPaths } from './pr-panel-state.js';
 import { shortcutMatches, shortcutsShareKey } from './shortcuts.js';
 
@@ -13,12 +12,11 @@ export { revealDiffPanel };
 // half fills in while the panel is open.
 export const DIFF_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path class="side-panel-fill" d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4z" fill="currentColor" stroke="none"/><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/></svg>';
 
-// An answered question's reply is the Chat's last message, so the panel only
-// shows the answer when the Chat cannot: a flashcard's card, an interactive
-// view only the panel draws, or a run with no conversation to read.
+// Every answered question keeps its Answer tab. The Chat's last reply is not
+// always the answer: a follow-up that adds pictures updates answer.md and
+// replies with a summary and a link, and that link must have somewhere to go.
 export function answerTabShown(run) {
-  if (!isQuestionRun(run)) return false;
-  return isFlashcardRun(run) || run.files.some(file => file.path === 'answer.ui.json') || !chatTabAvailable(run);
+  return isQuestionRun(run);
 }
 
 export function sidePanelAvailable(run) {

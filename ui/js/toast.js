@@ -60,7 +60,7 @@ export function toast(title, options = {}) {
   const el = document.createElement('li');
   el.className = 'toast';
   el.innerHTML = `<span class="toast-icon"></span>
-    <div class="toast-body"><p class="toast-title"></p><p class="toast-description"></p><div class="toast-actions"></div></div>
+    <div class="toast-body"><p class="toast-title"></p><p class="toast-description"></p><p class="toast-detail"></p><div class="toast-actions"></div></div>
     <button type="button" class="toast-close" aria-label="Dismiss">${CLOSE_ICON}</button>`;
   el.querySelector('.toast-close').addEventListener('click', () => remove(item));
   item.el = handle.element = el;
@@ -82,7 +82,7 @@ export function showToast(message) {
 function render(item, next) {
   const before = item.options;
   item.options = { ...before, ...next };
-  const { title, description = '', tone = 'info', actions = [], kind = '' } = item.options;
+  const { title, description = '', detail = '', tone = 'info', actions = [], kind = '' } = item.options;
   const el = item.el;
   el.dataset.tone = tone;
   if (kind) el.dataset.kind = kind;
@@ -93,6 +93,10 @@ function render(item, next) {
   const desc = el.querySelector('.toast-description');
   desc.replaceChildren(...descriptionNodes(description));
   desc.hidden = !desc.textContent;
+  // A longer quote, such as the start of a comment, under the description.
+  const quote = el.querySelector('.toast-detail');
+  quote.textContent = detail;
+  quote.hidden = !detail;
   const row = el.querySelector('.toast-actions');
   if (next.actions) row.replaceChildren(...actions.map(action => {
     const button = document.createElement('button');

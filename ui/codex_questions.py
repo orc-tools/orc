@@ -11,6 +11,8 @@ import sqlite3
 import threading
 import time
 
+import codex_accounts
+
 THREAD_ID = re.compile(r"[0-9a-fA-F-]{36}\Z")
 READ_BUDGET = 2 * 1024 * 1024
 LINE_LIMIT = 1024 * 1024
@@ -28,11 +30,37 @@ def home():
     return _home().resolve()
 
 
+def homes():
+    """Every Codex home directory to inspect for sessions and state. An explicit
+    ``CODEX_HOME`` isolates tests and overrides to that single home."""
+    primary = home()
+    if os.environ.get("CODEX_HOME"):
+        return [primary]
+    found = [primary]
+    for folder in codex_accounts.home_dirs():
+        try:
+            resolved = folder.resolve()
+        except OSError:
+            continue
+        if resolved not in found:
+            found.append(resolved)
+    return found
+
+
+def rollout_home(thread_id):
+    """``(codex_home, rollout_path)`` indexed for this thread, or ``(None, None)``."""
+    if not isinstance(thread_id, str) or not THREAD_ID.fullmatch(thread_id):
+        return None, None
+    for codex_home in homes():
+        found = _rollout(codex_home, thread_id)
+        if found is not None:
+            return codex_home, found
+    return None, None
+
+
 def rollout_path(thread_id):
     """The rollout file Codex indexed for this thread, or None."""
-    if not isinstance(thread_id, str) or not THREAD_ID.fullmatch(thread_id):
-        return None
-    return _rollout(home(), thread_id)
+    return rollout_home(thread_id)[1]
 
 
 def _rollout(home, thread_id):

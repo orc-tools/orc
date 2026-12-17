@@ -1,7 +1,31 @@
 import { $, announce } from '/js/core.js';
-import { e, icon, back, checked, template, relative, dateText, when, scope, github } from './rules.js';
+import { e, icon, back, checked, template, relative, dateText, when, scope, github, runEvents } from './rules.js';
 import { editor, history } from './editor.js';
 import { decisions } from './decisions.js';
+
+function insertField(area, key) {
+  const token = '{{' + key + '}}';
+  const prefix = area.value.slice(0, area.selectionStart);
+  const inString = prefix.replace(/\\./g, '').split('"').length % 2 === 0;
+  if (inString || area.selectionStart !== area.selectionEnd || /:\s*$/.test(prefix)) {
+    area.setRangeText(inString ? token : JSON.stringify(token), area.selectionStart, area.selectionEnd, 'end');
+  } else {
+    let body;
+    try { body = JSON.parse(area.value.trim() || '{}'); } catch { body = null; }
+    if (body && typeof body === 'object' && !Array.isArray(body)) {
+      let name = key;
+      for (let i = 2; Object.hasOwn(body, name); i++) name = key + i;
+      const end = area.value.lastIndexOf('}');
+      const property = JSON.stringify(name) + ': ' + JSON.stringify(token);
+      area.value = (end < 0 ? '{' : area.value.slice(0,end).trimEnd()) +
+        (Object.keys(body).length ? ',' : '') + '\n  ' + property + '\n}';
+    } else {
+      area.setRangeText(JSON.stringify(token), area.selectionStart, area.selectionEnd, 'end');
+    }
+  }
+  area.focus();
+  area.dispatchEvent(new Event('input', {bubbles:true}));
+}
 
 function latest(rule) {
   const row = rule.history.find(h => h.needs && !h.stale) || rule.history[0];
@@ -94,6 +118,8 @@ export function activate({signal,base,commands,view}) {
     } else if (page) inner = draft ? editor(draft,data,templateId,open) : `<div class="stage">${back}Automation unavailable.</div>`;
     else inner = overview(data,filter,search);
     root.innerHTML = `<div class="message" role="status">${e(data.errors.join(' '))}</div>${inner}`;
+    const secret = find('input[type=password]');
+    if (secret) secret.value = draft.actions[0].secret || '';
   }
   async function load(refresh = false) {
     const id = ++requestId;
@@ -134,6 +160,7 @@ export function activate({signal,base,commands,view}) {
     root.hidden = false;
     root.scrollTop = 0;
     [,page,templateId] = String(hash || location.hash).split('/');
+    if (page?.startsWith('webhook:')) page = decodeURIComponent(page);
     templateId ||= page === 'new' ? 'blank' : '';
     dirty = false;
     draft = null;
@@ -145,15 +172,28 @@ export function activate({signal,base,commands,view}) {
     clearTimeout(timer);
     root.hidden = true;
     root.replaceChildren();
+    draft = null;
   }
   view({hash:'automations',subroutes:true,show,hide});
-  const opened = () => [...root.querySelectorAll('[data-step][open]')].map(el => el.dataset.step);
+  const opened = () => [...root.querySelectorAll('[data-step][open], .fixed-step')].map(el => el.dataset.step);
   const ruleData = () => {
     const {history: ignored, ...rule} = draft;
     return {id:draft.id,rule};
   };
+  let revision = 0;
   const edit = el => {
-    if (!el.dataset.field && !el.dataset.day) return;
+    if (!el.dataset.field && !el.dataset.day && !el.dataset.runEvent) return;
+    revision++;
+    if (draft?.trigger.type === 'lifecycle') {
+      find('.preview-result')?.replaceChildren();
+      find('[data-test-result]')?.replaceChildren();
+    }
+    if (el.dataset.runEvent) {
+      dirty = true;
+      draft.trigger.events = [...root.querySelectorAll('[data-run-event]:checked')].map(c => c.dataset.runEvent);
+      root.querySelectorAll('[data-step=trigger] .step-copy small, .scheduled').forEach(node => node.textContent = when(draft));
+      return;
+    }
     dirty = true;
     if (el.dataset.day) {
       draft.trigger.days = [...root.querySelectorAll('[data-day]:checked')].map(d => d.dataset.day);
@@ -163,18 +203,27 @@ export function activate({signal,base,commands,view}) {
     const key = parts.pop(), obj = parts.reduce((o,k) => o[k], draft);
     const previous = obj[key];
     obj[key] = el.type === 'checkbox' ? el.checked : el.type === 'number' ? Number(el.value) :
+      key === 'repos' ? el.value.split(',').map(v => v.trim()).filter(Boolean) :
       key === 'times' ? el.value.split(',').map(v => v.trim()) : el.value;
     if (el.dataset.field === 'trigger.type') {
       const type = el.value;
-      draft.trigger = type === 'days' ? {type,days:['mon'],times:['09:00']} : {type,minutes:15};
+      if (type === 'lifecycle' && draft.actions.some(a => a.type === 'run')) {
+        draft.actions = draft.actions.map(a => a.type === 'run' ? {type:'prompt', text:a.text} : a);
+      }
+      if (previous === 'lifecycle' && draft.actions[0].type === 'webhook') draft.actions[0] = {type:'prompt',text:''};
+      draft.trigger = type === 'lifecycle' ? {type, events:Object.keys(runEvents), repos:[]} : type === 'days' ? {type,days:['mon'],times:['09:00']} : {type,minutes:15};
       draft.filters = [];
       if (type in github || previous in github) draft.actions[0] = {type:type in github ? type : 'prompt',text:''};
     } else if (key === 'type') {
       const step = {type:el.value,text:obj.text || '',vault:['page','proposal'].includes(el.value) ? obj.vault || '' : undefined};
+      if (el.value === 'webhook') Object.assign(step,{auth:'none',url:'',text:''});
       if (el.value === 'linear') Object.assign(step,{scope:'team',value:''});
       draft.actions[Number(parts[1])] = step;
     }
-    if (el.tagName === 'ORC-SELECT') draw(opened());
+    if (el.tagName === 'ORC-SELECT') {
+      if (key === 'auth') { delete obj.secret; delete obj.header; }
+      draw(opened());
+    }
   };
   root.addEventListener('input', ({target:el}) => {
     if (el.type === 'search') {
@@ -204,6 +253,7 @@ export function activate({signal,base,commands,view}) {
     if (!el || busy) return;
     const {act, filter:choice, preview, path, rule, event:id, commit, index} = el.dataset;
     if (choice) { filter = choice; draw(); return; }
+    if (act === 'insert') { insertField(find('[data-field="actions.0.payload"]'), el.dataset.key); return; }
     if (act === 'rename') { find('[data-name]').hidden = false; find('[data-field=title]').focus(); return; }
     if (['remove','add','filter'].includes(act)) {
       dirty = true;
@@ -221,12 +271,41 @@ export function activate({signal,base,commands,view}) {
       draw(open);
       return;
     }
+    const version = revision;
     busy = true;
     try {
-      if (act === 'preview' || preview) {
+      if (act === 'test-webhook') {
+        const result = find('[data-test-result]');
+        result.textContent = 'Sending a sample run…';
+        const response = await fetch('/api/webhooks/test', {
+          method:'POST', headers:{'Content-Type':'application/json'}, signal,
+          body:JSON.stringify({webhook:{...draft.actions[0], id:draft.id?.replace(/^webhook:/, '') || 'draft'}}),
+        });
+        const body = await response.json();
+        if (version !== revision) return;
+        result.textContent = response.ok && body.ok ? 'Test webhook delivered.' : body.error || 'Test failed.';
+      } else if (act === 'preview' || preview) {
         const target = preview ? el.nextElementSibling : find('.preview-result');
-        const p = await api('preview',{...ruleData(),event:preview});
-        target.textContent = [p.reason, p.event?.title, dateText(p.event?.at), p.steps.join(' → '), 'No actions ran.'].filter(Boolean).join(' · ');
+        let p;
+        try {
+          p = await api('preview',{...ruleData(),event:preview});
+        } catch (error) {
+          if (version !== revision) return;
+          target.setAttribute('data-error','');
+          target.textContent = error.message;
+          target.scrollIntoView({block:'nearest'});
+          return;
+        }
+        if (version !== revision) return;
+        target.removeAttribute('data-error');
+        target.textContent = p.payload && target.closest('.sample')
+          ? (runEvents[p.event?.event] || 'Sample run') + ' · Nothing sent'
+          : [p.reason, p.event?.title, dateText(p.event?.at), p.steps.join(' → '), 'No actions ran.'].filter(Boolean).join(' · ');
+        if (p.payload) {
+          const body = document.createElement('pre');
+          body.textContent = JSON.stringify(p.payload, null, 2);
+          target.append(body);
+        }
         if (!preview) target.scrollIntoView({block:'nearest'});
       } else if (act === 'save') {
         const saved = draft.builtin ? await api('toggle',{id:draft.id,enabled:draft.enabled}) : await api('save',ruleData());
@@ -254,7 +333,15 @@ export function activate({signal,base,commands,view}) {
         if (result.run) location.hash = result.run;
         else { await load(); message('Fix pushed. Watching CI.'); }
       }
-    } catch (err) { el.disabled = false; message(err.message); }
+    } catch (err) {
+      el.disabled = false;
+      if (act === 'test-webhook') {
+        if (version === revision && el.isConnected) find('[data-test-result]').textContent = 'Test failed. Check the connection and try again.';
+      } else {
+        message(err.message);
+        find('.message')?.scrollIntoView({block:'nearest'});
+      }
+    }
     finally { busy = false; }
   }, {signal});
   return () => { hide(); style.remove(); root.remove(); link.remove(); };

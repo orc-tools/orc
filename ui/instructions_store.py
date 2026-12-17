@@ -14,6 +14,7 @@ import tempfile
 
 import agent_accounts
 import claude_accounts
+import codex_accounts
 
 MAX_BYTES = 256 * 1024
 MAIN_NAME = 'AGENTS.md'
@@ -293,6 +294,19 @@ class Store:
                     pass
         return [folder for folder in folders if (self.home / folder).is_dir()]
 
+    def codex_folders(self):
+        folders = list(codex_accounts.available(self.home))
+        if self.home == Path.home().resolve():
+            configured = os.environ.get('CODEX_HOME', '').strip()
+            if configured:
+                where = self.home / configured[2:] if configured.startswith('~/') else Path(configured)
+                try:
+                    if where.resolve().parent == self.home and where.name not in folders:
+                        folders.append(where.name)
+                except OSError:
+                    pass
+        return [folder for folder in folders if (self.home / folder).is_dir()]
+
     def discover(self):
         """Every target in order: Claude logins (the default first), Codex,
         Antigravity. Only harnesses whose folder exists are listed."""
@@ -302,10 +316,11 @@ class Store:
             default = agent_accounts.label('claude', folder)
             found.append({'id': 'claude:%s' % folder, 'kind': 'claude', 'label': names.get('claude:%s' % folder) or default,
                           'defaultLabel': default, 'folderName': folder, 'fileName': 'CLAUDE.md'})
-        if (self.home / '.codex').is_dir():
-            default = agent_accounts.label('codex', '.codex')
-            found.append({'id': 'codex', 'kind': 'codex', 'label': names.get('codex:.codex') or default,
-                          'defaultLabel': default, 'folderName': '.codex', 'fileName': 'AGENTS.md'})
+        for folder in self.codex_folders():
+            default = agent_accounts.label('codex', folder)
+            target_id = 'codex' if folder == codex_accounts.DEFAULT else 'codex:%s' % folder
+            found.append({'id': target_id, 'kind': 'codex', 'label': names.get('codex:%s' % folder) or default,
+                          'defaultLabel': default, 'folderName': folder, 'fileName': 'AGENTS.md'})
         if (self.home / '.gemini').is_dir():
             found.append({'id': 'gemini', 'kind': 'gemini', 'label': GEMINI_LABEL, 'defaultLabel': GEMINI_LABEL,
                           'folderName': '.gemini', 'fileName': 'GEMINI.md'})
@@ -357,8 +372,8 @@ class Store:
             real = os.path.realpath(str(target['path']))
             if real != os.path.realpath(str(self.main_path)):
                 notes.append('A symlink to %s; syncing writes that file.' % self.display(real))
-        if target['kind'] == 'codex' and (self.home / '.codex/AGENTS.override.md').exists():
-            notes.append('~/.codex/AGENTS.override.md takes precedence over this file.')
+        if target['kind'] == 'codex' and (self.home / target['folderName'] / 'AGENTS.override.md').exists():
+            notes.append('~/%s/AGENTS.override.md takes precedence over this file.' % target['folderName'])
         if target['kind'] == 'gemini':
             for extra in GEMINI_EXTRA:
                 if (self.home / extra).exists():

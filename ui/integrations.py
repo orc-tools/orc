@@ -69,7 +69,12 @@ _LAST: dict[str, float] = {}
 RATE_LIMITED_RE = re.compile(r"rate limit", re.I)
 RATE_LIMIT_FALLBACK_PAUSE = 15 * 60
 RATE_LIMIT_MAX_PAUSE = HOUR + 60
+# Background GraphQL reads also stop once fewer than this many points of the
+# hour are left, so a push, a merge or a reply the user clicks never finds it
+# spent. Only GraphQL waits: REST reads, relays and deployments carry on.
+GITHUB_RESERVE = 1000
 _GITHUB_PAUSED_UNTIL = 0.0
+_GRAPHQL_RESERVED_UNTIL = 0.0
 
 
 def rate_limit_reset(now: float) -> float:
@@ -97,17 +102,48 @@ def github_refused(message, now: float | None = None, reset=None) -> float | Non
     """Read a failed gh call's message. A rate-limit refusal pauses GitHub
     background checks until the limit resets and returns that epoch;
     anything else returns None and changes nothing."""
-    global _GITHUB_PAUSED_UNTIL
     if not isinstance(message, str) or not RATE_LIMITED_RE.search(message):
         return None
     now = time.time() if now is None else now
     with _LOCK:
         if _GITHUB_PAUSED_UNTIL > now:
             return _GITHUB_PAUSED_UNTIL
-    until = min(max((reset or rate_limit_reset)(now), now + 60), now + RATE_LIMIT_MAX_PAUSE)
+    return _pause_github((reset or rate_limit_reset)(now), now)
+
+
+def _pause_github(until: float, now: float) -> float:
+    global _GITHUB_PAUSED_UNTIL
+    until = min(max(until, now + 60), now + RATE_LIMIT_MAX_PAUSE)
     with _LOCK:
         _GITHUB_PAUSED_UNTIL = max(_GITHUB_PAUSED_UNTIL, until)
         return _GITHUB_PAUSED_UNTIL
+
+
+def github_budget(remaining, reset, now: float | None = None) -> float | None:
+    """Read the limit headers of a successful GraphQL call. Under
+    GITHUB_RESERVE points left, background GraphQL reads wait until `reset`
+    (an epoch) and this returns it; otherwise it returns None and changes
+    nothing. It never pauses what `enabled` allows."""
+    global _GRAPHQL_RESERVED_UNTIL
+    try:
+        remaining, reset = int(remaining), float(reset)
+    except (TypeError, ValueError):
+        return None
+    if remaining >= GITHUB_RESERVE:
+        return None
+    now = time.time() if now is None else now
+    until = min(max(reset, now + 60), now + RATE_LIMIT_MAX_PAUSE)
+    with _LOCK:
+        _GRAPHQL_RESERVED_UNTIL = max(_GRAPHQL_RESERVED_UNTIL, until)
+        return _GRAPHQL_RESERVED_UNTIL
+
+
+def graphql_waits(now: float | None = None) -> bool:
+    """Whether background GraphQL reads wait: GitHub refused for its rate
+    limit, or the hour is down to its reserve."""
+    now = time.time() if now is None else now
+    with _LOCK:
+        return max(_GITHUB_PAUSED_UNTIL, _GRAPHQL_RESERVED_UNTIL) > now
 
 
 def github_paused_until(now: float | None = None) -> float | None:
@@ -144,11 +180,11 @@ def activity(now: float | None = None) -> dict:
 
 def reset() -> None:
     """Forget every count and any rate-limit pause. For tests."""
-    global _GITHUB_PAUSED_UNTIL
+    global _GITHUB_PAUSED_UNTIL, _GRAPHQL_RESERVED_UNTIL
     with _LOCK:
         _CALLS.clear()
         _LAST.clear()
-        _GITHUB_PAUSED_UNTIL = 0.0
+        _GITHUB_PAUSED_UNTIL = _GRAPHQL_RESERVED_UNTIL = 0.0
 
 
 def switched_on(config, service: str) -> bool:

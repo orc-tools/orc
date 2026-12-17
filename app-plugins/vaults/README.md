@@ -211,7 +211,17 @@ cannot schedule anything.
 
 ### Notifications
 
-Ask in chat, for example, "When Morning docs finds a new document, tell me
+Orc tells you when a build you asked for ends, the first one from **Create
+and build** included: "Page is ready", or "Build failed:" with the reason.
+When an ask waits behind a build, the alert waits for the last one. A build
+you stop, and one an automation starts, stays quiet. It also tells you when
+an agent proposes an entry: "Proposal waiting for approval", and **Open
+vault** goes straight to the proposals. While that vault is open in front of
+you, the alert goes to the bell without a pop-up. Both start on; switch them
+off with **Vault is ready** and **Vault proposal waiting** in **Settings →
+Sounds → Notifications**.
+
+An automation can alert you too. Ask in chat, for example, "When Morning docs finds a new document, tell me
 'New meeting reading is ready'." In **Settings → Automations**, review the
 condition and message, then turn on **Notify me** for that automation. With
 no custom rule the alert says when the check succeeds. The switch starts

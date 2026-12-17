@@ -9,12 +9,15 @@ import app_plugins
 import chat_settings
 import claude_permissions
 import code_ownership
+import compaction_handoff
 import delegation_policy
 import harnesses
 import linear_review
 import local_review
 import orc_context
 import orchestration_launch
+import persistent_mode
+import phase_routing
 import power_mode
 import project_settings
 import run_chat
@@ -79,7 +82,7 @@ def delegation_context(meta, config_dir=None):
     if delegation_policy.active(meta) and meta.get("orchestration") is True:
         try:
             return orchestration_launch.hook_context(
-                _config_dir(config_dir=config_dir), meta["runId"])
+                _config_dir(config_dir=config_dir), meta["runId"], meta=meta)
         except (OSError, ValueError) as exc:
             return "[orc hook] Cannot load run-scoped orchestration instructions: " + str(exc)
     return delegation_policy.hook_context(meta)
@@ -202,9 +205,19 @@ def turn_policy(meta, *, run_dir=None, config_dir=None):
               "--workflow-run <Actions run ID>. This only observes the build."
               if run_dir and meta and SAFE_RUN_ID.fullmatch(meta.get("runId") or "")
               and not unplaced and meta.get("route") != "orchestration-worker" else ""),
+             (f"For intermediate game captures and build copies use the folder printed by "
+              f"`orc-scratch --run-id {meta['runId']}` instead of shared /tmp. Keep evidence outside "
+              "scratch in the run's shots/ or media/. Register each identical disposable file with "
+              f"`orc-scratch --run-id {meta['runId']} --register <scratch-relative-file> "
+              "<run-relative-retained-file>` so Orc can remove it after merge and shutdown."
+              if run_dir and meta and SAFE_RUN_ID.fullmatch(meta.get("runId") or "")
+              and not unplaced and meta.get("route") != "orchestration-worker" else ""),
              _plugin_turn_guidance(cfg, meta),
              "" if unplaced else linear_review.guidance(cfg, meta),
              "" if unplaced else project_settings.deploy_command_hook_context(meta, cfg),
+             "" if unplaced else persistent_mode.hook_context(meta, run_dir=run_dir, config_dir=cfg),
+             "" if unplaced else phase_routing.hook_context(meta, config_dir=cfg),
+             "" if unplaced else project_settings.repo_check_skip_hook_context(meta, config_dir=cfg),
              project_settings.pr_push_hook_context(meta, cfg),
              local_review.round_context(meta, run_dir)]
     return "\n\n".join(part for part in parts if part) + agent_browser.hook_context(meta)
@@ -287,6 +300,13 @@ HEADLESS = ("This run is headless: every turn is a non-interactive process with 
             "redirect, a `VAR=` prefix or a helper path held in a shell variable "
             "no longer matches the rules that let auto mode run Orc's helpers, so the call may "
             "be denied. Write files with a helper's own `--out` flag or your file tools instead.\n\n"
+            "For parallel or hang-prone commands, use `orc-batch` instead of polling "
+            "`wait`/`write_stdin` loops or bespoke JS `store()`/`poll()` wrappers: "
+            "`orc-batch --jobs 4 --stall-timeout 20 -- \"<cmd1>\" \"<cmd2>\"` "
+            "(or `--manifest <file|->`) runs commands concurrently, blocks until completion, "
+            "aborts hung subprocesses with process-tree diagnostics, and returns structured JSON. "
+            "For single hang-prone checks, pass `--stall-timeout <seconds>` to `orc-batch` or "
+            "`orc-check run`.\n\n"
             "On macOS, never run broad `find` scans over `$HOME`, `~/Library/Containers`, or "
             "`~/Library/Group Containers`: macOS attributes them to Orc and pops up repeated "
             "\"access data from other apps\" permission dialogs. Search specific project directories "
@@ -498,7 +518,7 @@ def answer_follow_up_context(meta, text, *, run_dir=None, config_dir=None):
             "  {curl}\n"
             "{continued}"
             "  Otherwise print [Open run](http://127.0.0.1:4173/#<childRunId>) and stop.\n"
-            "  For an explicit launch choice (`agent`, `claudeAccount`, `model`, `effort`), "
+            "  For an explicit launch choice (`agent`, `account`, `claudeAccount`, `model`, `effort`), "
             "add those top-level keys to the separate-run command below.\n"
             "- LARGER OR SEPARATE WORK (NUDGE, NOT BLOCK): if the ask looks like a new "
             "feature, big scope, or unrelated change — and the user did not already ask "
@@ -520,7 +540,7 @@ def answer_follow_up_context(meta, text, *, run_dir=None, config_dir=None):
             "  {curl}\n"
             "{continued}"
             "  Otherwise print [Open run](http://127.0.0.1:4173/#<childRunId>) and stop.\n"
-            "  For an explicit launch choice, add top-level `agent`, `claudeAccount`, "
+            "  For an explicit launch choice, add top-level `agent`, `account` (or `claudeAccount`), "
             "`model`, and `effort` to that JSON; any supported agent can start another. "
             "Code `follow_up_agent_mismatch` means the active child runs on another agent "
             "or account: move it with `POST http://127.0.0.1:4173/runs/<childRunId>/rescue`, "
@@ -672,8 +692,8 @@ def continued_answer_context(meta, run_dir):
         no_project=no_project(meta))
 
 
-def turn_prompt(meta, text, policy=None, *, rescue_checkpoint=None, run_dir=None, config_dir=None,
-                embed_skill=False, fresh_session=False):
+def turn_prompt(meta, text, policy=None, *, rescue_checkpoint=None, handoff_checkpoint=None,
+                run_dir=None, config_dir=None, embed_skill=False, fresh_session=False):
     cfg = _config_dir(run_dir=run_dir, config_dir=config_dir)
     follow_up = answer_follow_up_context(meta, text, run_dir=run_dir, config_dir=cfg)
     skill = skill_commands.orc_skill_path(text) if follow_up is None else None
@@ -681,6 +701,8 @@ def turn_prompt(meta, text, policy=None, *, rescue_checkpoint=None, run_dir=None
     parts = []
     if rescue_checkpoint is not None:
         parts.append(rescue_binding(meta, run_dir, rescue_checkpoint))
+    elif handoff_checkpoint is not None:
+        parts.append(compaction_handoff.handoff_binding(meta, run_dir, handoff_checkpoint))
     imported = imported_conversation(meta, run_dir) if fresh_session else None
     if imported:
         parts.append(imported)

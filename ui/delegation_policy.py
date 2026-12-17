@@ -32,16 +32,38 @@ def session_meta(config_dir, session_id, harness):
     return matches[0] if len(matches) == 1 else None
 
 
+def is_persistent_run(meta):
+    return isinstance(meta, dict) and (
+        meta.get('launchEffort') == 'persistent'
+        or isinstance(meta.get('launchTimeLimit'), dict)
+    )
+
+
 # The one native-subagent use Orc allows: reading whose result is cheap to
 # check, which keeps verbose output out of the coordinator's context. Orc names
 # no model for it, so the harness and the user's own settings pick one.
 # Anything that writes or decides stays on the tracked paths below.
 READ_ONLY_HELPERS = (
     'Native subagents may run as read-only helpers for work whose result you can check '
-    'cheaply, such as file search, reading logs, or running targeted tests and reporting '
-    'which failed and why. A helper reads and reports; you decide what its findings mean, '
+    'cheaply, such as codebase research, file search, reading logs, visual critique of '
+    'screenshots or contact sheets, or running targeted tests and reporting which failed and why. '
+    'A helper reads and reports; you decide what its findings mean, '
     'and editing, committing, planning and review stay with you. Record its model with '
     'orc-record-model. Use no other native subagents or native agent APIs. ')
+
+PERSISTENT_BOUNDED_SUBAGENTS = (
+    'Persistent run subagents: you are explicitly authorized to spawn up to 3 concurrent '
+    'bounded read-only subagents (`fork_turns="none"`, no file edits or commits) for '
+    'parallel codebase research and visual critique of contact sheets, screenshots, or '
+    'numeric telemetry. ')
+
+PERSISTENT_MULTI_LANE = (
+    'Parallel multi-lane mission coordinator: for multi-target persistent prompts with 3-5 '
+    'independent targets or disjoint file groups, call `launch_lanes` to split work into 3-5 '
+    'concurrent CoW worktree lanes (45-60 minute budget each, strict disjoint file ownership). '
+    'Clean completed lanes auto-merge into the integration branch (or call `merge_lanes`); finish '
+    'with one holistic final QA and verification pass. Keep single-target or tightly coupled '
+    'changes in one lane using bounded read-only research and visual-critique subagents. ')
 
 # The one place per-turn hook text states delivery consent. Every other block
 # that rides on the same turn (code ownership, power mode, Orchestrate)
@@ -76,6 +98,10 @@ def hook_context(meta):
     else:
         policy += ('Orchestrate is off: the coordinator must work inline on anything that '
                    'writes or decides. Do not delegate that work through Orc or any other path. ')
+    if is_persistent_run(meta) and meta.get('route') != 'orchestration-worker':
+        policy += PERSISTENT_BOUNDED_SUBAGENTS
+        if meta.get('orchestration') is True:
+            policy += PERSISTENT_MULTI_LANE
     return policy + START_RUNS + ('Keep trusted run ownership, worker file and role restrictions, gates, '
                      'and delivery rules. ' + DELIVERY_CONSENT)
 

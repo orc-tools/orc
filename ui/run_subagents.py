@@ -499,11 +499,14 @@ _CODEX_CHILD_INDEX = CodexChildIndex()
 
 
 def codex_children(owner):
-    for db in sorted(codex_questions.home().glob("state_*.sqlite"), reverse=True)[:3]:
-        try:
-            return _CODEX_CHILD_INDEX.children(db, owner)
-        except (OSError, sqlite3.Error):
-            continue
+    for codex_home in codex_questions.homes():
+        for db in sorted(codex_home.glob("state_*.sqlite"), reverse=True)[:3]:
+            try:
+                rows = _CODEX_CHILD_INDEX.children(db, owner)
+                if rows:
+                    return rows
+            except (OSError, sqlite3.Error):
+                continue
     return []
 
 
@@ -524,11 +527,11 @@ def snapshot(harness, path, summary, reader_for, locate, active, billed=None, re
             if ident not in paths:
                 paths[ident] = locate("codex", ident)
         candidates = []
-        root = (codex_questions.home() / "sessions").resolve()
+        roots = [(codex_home / "sessions").resolve() for codex_home in codex_questions.homes()]
         for ident, child_path in paths.items():
             if child_path:
                 resolved = Path(child_path).resolve()
-                if resolved.is_relative_to(root):
+                if any(resolved.is_relative_to(root) for root in roots):
                     candidates.append((ident, resolved))
     else:
         rows.update({value["id"]: dict(value) for value in summary.calls.values()})

@@ -22,7 +22,7 @@ import github_cli
 from github_provider import component
 import merge_target
 from ship_when_done import choice_enabled
-from linked_pr import cli_delivery_supported, linked_pr_url, query_open_pr
+from linked_pr import cli_delivery_supported, linked_pr_url, pr_endpoint, pr_fields, query_open_pr
 from pr_body_images import local_paths
 import pr_body_sync
 import pr_updates
@@ -123,10 +123,18 @@ def remote_contains(repo, branch, head):
 VERIFY_RETRY_SECONDS = (0.5, 1, 2, 3, 4)
 
 
+def pr_view(url, repo):
+    """The PR's state, head and body as `gh pr view --json` names them, read
+    over REST so a spent GraphQL hour never stops a delivery."""
+    try:
+        return pr_fields(json.loads(command(["gh", "api", pr_endpoint(url)], repo)))
+    except ValueError as error:
+        raise DeliveryError(f"GitHub did not return {url}: {error}") from None
+
+
 def verify_delivery(repo, url, branch, head, body=None, *, pushed_elsewhere=False):
-    fields = "state,headRefName,headRefOid" + (",body" if body else "")
     for wait in (*VERIFY_RETRY_SECONDS, None):
-        published = json.loads(command(["gh", "pr", "view", url, "--json", fields], repo))
+        published = pr_view(url, repo)
         if published.get("state") != "OPEN" or published.get("headRefName") != branch:
             raise DeliveryError(f"{url} is no longer an open PR on {branch}")
         shown = published.get("headRefOid")
@@ -176,8 +184,7 @@ def pr_target(repo, branch, meta, linked):
     fetch_slug = github_repo(command(["git", "remote", "get-url", "origin"], repo))
     if not slug or not fetch_slug or slug.casefold() != fetch_slug.casefold():
         raise DeliveryError("origin must have a single matching GitHub fetch and push repository")
-    default = command(["gh", "repo", "view", slug, "--json", "defaultBranchRef",
-                       "--jq", ".defaultBranchRef.name"], repo)
+    default = command(["gh", "api", f"repos/{slug}", "--jq", ".default_branch"], repo)
     base = (meta.get("baseBranch") or merge_target.chosen_branch(meta)
             or meta.get("defaultBranch") or default)
     if not default or branch in (base, default):
@@ -326,7 +333,7 @@ def publish_body(run_dir, repo, url, current):
     body, images = pr_body(run_dir, repo)
     component("ship").edit_body(command, repo, url, body, images)
     # GitHub CLI updates the body even when an attachment upload fails.
-    shown = json.loads(command(["gh", "pr", "view", url, "--json", "body"], repo)).get("body") or ""
+    shown = pr_view(url, repo)["body"]
     if local_paths(shown, body):
         raise DeliveryError(f"{url} still references a local screenshot; update the body again")
     if pr_body_sync.digest(run_dir) != current:

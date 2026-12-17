@@ -1,5 +1,5 @@
 import { esc, fileUrl } from './core.js';
-import { knownAgentLabel, ncAgentOptions } from './launch-options.js';
+import { agentAccountNamesMap, agentAccountsMap, knownAgentLabel, ncAgentOptions } from './launch-options.js';
 import { canRescueRun, failedFirstLaunch, isSettledSession, rescueExpectedOwner, switchBlocker } from './run-rescue-state.js';
 export { canRescueRun, failedFirstLaunch, isSettledSession, rescueExpectedOwner, switchBlocker };
 
@@ -25,7 +25,7 @@ export function rescueSectionHtml(run) {
       : 'Out of usage or stuck? Stop the old session and carry this run into a fresh one. Your branch, unfinished edits and decisions stay with the run.'}</p>
     <form class="control-rescue" data-run-rescue>
       <div class="control-rescue-field"><span>Agent</span><orc-select name="agent" aria-label="Rescue agent">${agents.map(([id, label]) => `<option value="${esc(id)}"${agent === id ? ' selected' : ''}>${esc(label)}</option>`).join('')}</orc-select></div>
-      <div class="control-rescue-field" data-rescue-account${agent !== 'claude' ? ' hidden' : ''}><span>Claude account</span><orc-select name="claudeAccount" aria-label="Rescue Claude account" disabled><option value="" selected>Loading accounts…</option></orc-select></div>
+      <div class="control-rescue-field" data-rescue-account${agent !== 'claude' ? ' hidden' : ''}><span>${esc(knownAgentLabel(agent) || 'Agent')} account</span><orc-select name="claudeAccount" aria-label="Rescue account" disabled><option value="" selected>Loading accounts…</option></orc-select></div>
       <label>Model (optional)<input name="model" type="text" maxlength="200" autocomplete="off" placeholder="Use Orc's default model" aria-describedby="control-rescue-help"></label>
       ${unstarted ? '' : `<orc-accordion data-recovery-notes label="Recovery handoff (optional)">
         <p class="control-help">Record what the replacement should know. Saved artifacts and recent chat are included automatically. These notes do not approve delivery or certify checks.</p>
@@ -42,7 +42,7 @@ export function rescueSectionHtml(run) {
     </form>
     <p data-rescue-status class="control-status-line${failed ? ' control-error' : ''}" role="status" aria-live="polite">${esc(message || '')}</p>
     ${contextPath ? `<a href="${esc(fileUrl(run.id, contextPath))}" target="_blank" rel="noopener" data-text-stage data-text-title="Rescue context" data-text-path="${esc(contextPath)}" data-copy-label="Copy context">Read rescue context</a>` : ''}
-    ${history.length ? `<orc-accordion label="${history.length} superseded session${history.length === 1 ? '' : 's'}"><ul>${history.map(row => `<li>${esc(row.harness)} ${esc(row.claudeAccount || '')} <code>${esc(row.sessionId || row.codexThreadId || row.providerSessionId || 'unrecorded')}</code></li>`).join('')}</ul></orc-accordion>` : ''}
+    ${history.length ? `<orc-accordion label="${history.length} superseded session${history.length === 1 ? '' : 's'}"><ul>${history.map(row => `<li>${esc(row.harness)} ${esc(row.agentAccount || row.claudeAccount || '')} <code>${esc(row.sessionId || row.codexThreadId || row.providerSessionId || 'unrecorded')}</code></li>`).join('')}</ul></orc-accordion>` : ''}
   </fieldset>`;
 }
 
@@ -51,15 +51,49 @@ export async function bindRunRescue(run, root, refresh) {
   if (!form) return;
   const agent = form.querySelector('[name="agent"]');
   const account = form.querySelector('[name="claudeAccount"]');
-  const accountLabel = form.querySelector('[data-rescue-account]');
+  const accountField = form.querySelector('[data-rescue-account]');
+  const accountFieldLabel = accountField.querySelector('span');
   const button = form.querySelector('button[type="submit"]');
   const status = root.querySelector('[data-rescue-status]');
   let busy = false;
   let accountsReady = false;
+  let accountsByAgent = {};
+  let namesByAgent = {};
+  let renderedAgent = null;
+  const syncAccountOptions = () => {
+    const selected = agent.value;
+    if (!accountsReady) return;
+    const list = accountsByAgent[selected] || [];
+    const customNames = namesByAgent[selected] || {};
+    const show = selected === 'claude' ? list.length >= 1 : list.length > 1;
+    if (accountFieldLabel) accountFieldLabel.textContent = `${knownAgentLabel(selected) || 'Agent'} account`;
+    if (renderedAgent !== selected) {
+      renderedAgent = selected;
+      const recorded = run.meta?.agentAccount || run.meta?.claudeAccount;
+      const wanted = list.includes(recorded) ? recorded : list[0] || '';
+      const defaultName = selected === 'claude' ? 'Default account' : (customNames[`.${selected}`] || 'Default account');
+      account.replaceChildren(...list.map((name, idx) => new Option(
+        customNames[name] || (idx === 0 && name.startsWith('.') ? defaultName : name),
+        name,
+        name === wanted,
+        name === wanted,
+      )));
+      account.syncCustomSelect?.();
+    }
+    accountField.hidden = !show;
+    account.disabled = !show || busy;
+  };
   const updateAccount = () => {
-    accountLabel.hidden = agent.value !== 'claude';
-    account.disabled = agent.value !== 'claude' || !accountsReady || busy;
-    button.disabled = busy || (agent.value === 'claude' && !accountsReady);
+    syncAccountOptions();
+    if (!accountsReady) {
+      accountField.hidden = agent.value !== 'claude';
+      account.disabled = true;
+      button.disabled = busy || agent.value === 'claude';
+      return;
+    }
+    const list = accountsByAgent[agent.value] || [];
+    const needsAccount = agent.value === 'claude' || list.length > 1;
+    button.disabled = busy || (needsAccount && list.length === 0);
   };
   agent.addEventListener('change', updateAccount);
   updateAccount();
@@ -78,7 +112,10 @@ export async function bindRunRescue(run, root, refresh) {
       if (text) recoveryNotes[key] = text;
     }
     if (Object.keys(recoveryNotes).length) payload.recoveryNotes = recoveryNotes;
-    if (agent.value === 'claude') payload.claudeAccount = account.value;
+    if (!accountField.hidden && account.value) {
+      if (agent.value === 'claude') payload.claudeAccount = account.value;
+      else payload.account = account.value;
+    }
     form.querySelectorAll('input, textarea, orc-select, button').forEach(control => { control.disabled = true; });
     status.classList.remove('control-error');
     status.textContent = 'Stopping the old session, saving context and starting the replacement…';
@@ -107,11 +144,9 @@ export async function bindRunRescue(run, root, refresh) {
     const response = await fetch('/api/config', { cache: 'no-store', headers: { 'X-Orc-Config-Scope': 'slim' } });
     if (!response.ok) throw new Error('Could not load accounts.');
     const config = await response.json();
-    const names = Array.isArray(config.claudeAccounts) ? config.claudeAccounts : [];
-    const wanted = names.includes(run.meta?.claudeAccount) ? run.meta.claudeAccount : names[0] || '';
-    account.replaceChildren(...names.map(name => new Option(name === '.claude' ? 'Default account' : name, name, name === wanted, name === wanted)));
-    account.syncCustomSelect?.();
-    accountsReady = names.length > 0;
+    accountsByAgent = agentAccountsMap(config);
+    namesByAgent = agentAccountNamesMap(config);
+    accountsReady = true;
   } catch {
     account.replaceChildren(new Option('Accounts unavailable. Reopen Run settings to retry.', '', true, true));
     account.syncCustomSelect?.();

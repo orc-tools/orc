@@ -1,6 +1,6 @@
 // orc-ui: Saved filter views, the filter menu, search, and the run list.
 
-import { refresh, chatComposerReady, focusChatComposer, updateChatRun, orcRegisterOverlayCloser, prefetchChat, prefetchPlan } from './panel-navigation.js';
+import { clearFailedRead, markRunRead, refresh, chatComposerReady, focusChatComposer, updateChatRun, orcRegisterOverlayCloser, prefetchChat, prefetchPlan } from './panel-navigation.js';
 import { chatTabAvailable } from './chat-timeline.js';
 import { landingTab, openSameRunPlan } from './plan-reveal.js';
 import { matchingPrUrl, prBadgeHtml, prQuery, resolvePrUrls } from './pr-badge.js';
@@ -1027,15 +1027,19 @@ export function runHarness(meta) {
     : meta.codexThreadId ? 'codex' : meta.sessionId ? 'claude' : '')).toLowerCase();
   return harnessMark(inferred) ? inferred : '';
 }
-// One Claude login needs no name, so the account replaces "Claude" only when
+// One login needs no name, so the account replaces the harness name only when
 // there is a second to tell it from. A run older than accounts ran on the first.
 export function harnessMarkLabel(meta) {
   const agent = runHarness(meta);
   const config = cachedConfigData();
-  const accounts = agent === 'claude' && Array.isArray(config?.claudeAccounts) ? config.claudeAccounts : [];
-  const account = accounts.length > 1 ? meta.claudeAccount || accounts[0] : '';
+  const mapped = config?.agentAccounts?.[agent];
+  const accounts = Array.isArray(mapped) ? mapped : (agent === 'claude' && Array.isArray(config?.claudeAccounts) ? config.claudeAccounts : []);
+  const recorded = meta.agentAccount || meta.claudeAccount;
+  const account = accounts.length > 1 ? recorded || accounts[0] : '';
   const effort = effortLabel(meta.launchEffort);
-  return [account ? config.claudeAccountNames?.[account] || `~/${account}` : harnessMark(agent)?.[0],
+  const names = config?.agentAccountNames?.[agent] || (agent === 'claude' ? config?.claudeAccountNames : null) || {};
+  const accountText = account ? names[account] || (account.startsWith('.') ? `~/${account}` : account) : '';
+  return [accountText || harnessMark(agent)?.[0],
     effort && `${effort} effort`].filter(Boolean).join(' · ');
 }
 export function harnessMarkHtml(meta) {
@@ -2246,7 +2250,7 @@ export function renderList({ trustRunRefs = false } = {}) {
       ? `<button class="settle-run unsettle-run" type="button" data-key="unsettle-${esc(r.id)}" data-run-id="${esc(r.id)}" aria-label="${esc(`Un-settle ${title}`)}" title="Un-settle"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg></button>`
       : `${shelved || settledInList ? '' : `<button class="settle-run" type="button" data-key="settle-${esc(r.id)}" data-run-id="${esc(r.id)}" aria-label="${esc(`Settle ${title}`)}" title="Moves this run to the Settled shelf and closes its session, terminals and worktree; keeps the branch, PR and history."><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>Settle</button>`}`;
     const priorityRootId = !shelved && priorityRoot.get(r.id);
-    // The reader is on this run already, and Chat reports it read.
+    // The reader is on this run already; opening it reports it read.
     const unread = Boolean(badges.unread && !reviewing && !(r.id === activeId && document.hasFocus()));
     const planMatch = hit?.where === 'plan' && r.files?.some(file => file.path === PLANNING_PAGE)
       && (!isPlanTabHidden(meta) || isPlanRevealPending(meta));
@@ -2499,7 +2503,10 @@ export function renderList({ trustRunRefs = false } = {}) {
   const hasRunRowTheme = typeof themeComponent === 'function' && Boolean(themeComponent('runRow'));
   const hasStatusLampTheme = typeof themeComponent === 'function' && Boolean(themeComponent('statusLamp'));
   const cfg = cachedConfigData();
-  const cfgAccountsKey = cfg ? JSON.stringify([cfg.claudeAccounts || null, cfg.claudeAccountNames || null]) : '';
+  const cfgAccountsKey = cfg ? JSON.stringify([
+    cfg.claudeAccounts || null, cfg.claudeAccountNames || null,
+    cfg.agentAccounts || null, cfg.agentAccountNames || null,
+  ]) : '';
   const activeThemeKey = `${activeTheme}|${hasRunRowTheme ? 1 : 0}|${hasStatusLampTheme ? 1 : 0}`;
   const globalContextKey = `${activeThemeKey}|${cfgAccountsKey}`;
   const docHasFocus = typeof document !== 'undefined' && document.hasFocus?.() ? 1 : 0;
@@ -3012,6 +3019,13 @@ onListReconciled = () => {
   }
 };
 
+function markSidebarRunRead(id, { redraw = true } = {}) {
+  const opening = id && (typeof runById === 'function' ? runById(id) : runs.find(r => r.id === id));
+  if (!opening?.meta?.unread) return;
+  if (typeof clearFailedRead === 'function') clearFailedRead(opening.id);
+  if (typeof markRunRead === 'function') markRunRead(opening, { redraw });
+}
+
 function openSidebarRow(row, event) {
   const planLink = event?.target?.closest?.('.run-plan-link, [data-task-wait]');
   if (planLink && (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) return;
@@ -3024,18 +3038,24 @@ function openSidebarRow(row, event) {
   if (focusRunDestination && (planLink ? location.hash === planLink.hash : alreadySelected)) {
     event.preventDefault();
     setFocusRunDestination(false);
+    markSidebarRunRead(opens, { redraw: true });
     $('title').focus();
     return;
   }
-  if (planLink) return;
+  if (planLink) {
+    markSidebarRunRead(opens, { redraw: false });
+    return;
+  }
   // Keep Run Control when switching runs from that tab.
   const keepControl = !alreadySelected && location.hash.slice(1).split('/').slice(1).join('/') === CONTROL_KEY;
   if (keepControl) event.preventDefault();
   else if (openSameRunPlan(opens)) {
     event.preventDefault();
+    markSidebarRunRead(opens, { redraw: true });
     return;
   }
   location.hash = encodeURIComponent(opens) + (keepControl ? `/${CONTROL_KEY}` : '');
+  markSidebarRunRead(opens, { redraw: true });
 }
 
 $('list').addEventListener('click', async event => {

@@ -45,8 +45,11 @@ repeat that line to the user and leave the stash alone.
 3. **Resolve each hunk.** Preserve both intents where possible. Where
    incompatible, pick the one matching the merge's stated goal and note the
    trade-off. Do **not** invent new behaviour. Stop rather than guess when primary evidence does not determine intent. For generated files configured in project settings, run `orc-merge-main <run-id> --regenerate-generated` after staging resolved code files instead of merging them by hand.
-4. Discover the project's **automated checks** and run them — typically
-   typecheck, then tests, then format. Fix anything the merge broke.
+4. Discover the project's **automated checks** and run only checks scoped
+   strictly to the conflicted files (trusting the full Ship verification the
+   branch already passed — do not run unrelated test suites or full browser
+   E2E specs), typically typecheck and targeted unit tests for the touched
+   files. Fix anything the merge broke.
 5. **Finish the merge.** Stage everything and commit (a normal merge commit —
    never `--amend` here, and never push).
 
@@ -93,17 +96,20 @@ repeat that line to the user and leave the stash alone.
 
 ## Resolve now, before the run reaches the front
 
-A `Resolve now action (<run-id>)` comes from the merge queue's Resolve now
+Orc automatically starts a fast fresh off-queue conflict resolver in a scratch
+worktree for conflicting queued runs and conflicted merges (falling back to the
+run's session off-queue when intent is ambiguous or scoped checks fail), so
+clean queued runs keep landing without waiting behind a conflict. A
+`Resolve now action (<run-id>)` also comes from the merge queue's Resolve now
 button: the run is still waiting, and that click is consent for one attempt to
 prepare its fix early. It spends nothing of the at-front attempt above.
 
 1. Run `orc-merge-main <run-id> --prepare-early-resolution`. It merges the
    default branch into the queued HEAD in a scratch checkout and prints where.
-2. Resolve there with the Resolution steps above, run the checks, and commit
-   the merge. Add no other commit: the fix must be that one merge.
-   `--regenerate-generated` only works inside a claim at the front, so here
-   regenerate a configured generated file with the project's own command,
-   or, if you cannot, release and leave it to the front.
+2. Resolve there with the Resolution steps above, run the scoped checks, and
+   commit the merge. Add no other commit: the fix must be that one merge.
+   `orc-merge-main <run-id> --regenerate-generated` works inside an active
+   scratch checkout as well as at the front.
 3. Run `orc-merge-main <run-id> --save-early-resolution`. Orc lands the fix
    when the run reaches the front; if the default branch has moved past it,
    Orc resolves again there.
@@ -111,6 +117,6 @@ prepare its fix early. It spends nothing of the at-front attempt above.
 Do not touch the run branch or its worktree, the queue or `meta.json`, and do
 not reopen the Ship gate: Ship's approval stays valid because none of them
 change. If the helper says the run is merging or no longer queued, stop. If it
-cannot be resolved safely, run
-`orc-merge-main <run-id> --release-early-resolution --reason '<why>'` and say
-why.
+cannot be resolved safely, abort the merge in the scratch checkout and run
+`orc-merge-main <run-id> --release-early-resolution --reason '<why>'` (adding
+`--superseded` when nothing on the branch should land) and say why.

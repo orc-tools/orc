@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""Read and update Orc Campaigns (~/.orc/campaigns/<slug>/).
+
+  orc-campaign list [--json]
+  orc-campaign show <slug> [--json]
+  orc-campaign update-context <slug> (--text <md> | --file <path>) [--append] [--section <heading>]
+  orc-campaign add-decision <slug> --kind included|excluded|decided --title <text>
+                            [--rationale <text>] [--ref <pr-or-run>] [--date YYYY-MM-DD]
+  orc-campaign update-diagram <slug> [--name flow.mmd] (--text <mmd> | --file <path>)
+  orc-campaign link-run <slug> <run-id>
+"""
+import argparse
+import json
+import os
+import pathlib
+import sys
+
+# Orc refuses packages that hold bytecode caches.
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import campaign_store  # noqa: E402
+
+CONFIG_DIR = pathlib.Path(os.environ.get("ORC_HOME", "~/.orc")).expanduser()
+
+
+def _read_input(text: str | None, file_path: str | None) -> str:
+    if text is not None:
+        return sys.stdin.read() if text == "-" else text
+    if file_path:
+        return pathlib.Path(file_path).expanduser().read_text(encoding="utf-8")
+    raise campaign_store.invalid("Provide --text or --file.")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="orc-campaign", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_list = sub.add_parser("list", help="list all campaigns")
+    p_list.add_argument("--json", action="store_true")
+
+    p_show = sub.add_parser("show", help="show campaign context, decisions, diagrams, and runs")
+    p_show.add_argument("slug")
+    p_show.add_argument("--json", action="store_true")
+
+    p_ctx = sub.add_parser("update-context", help="replace or append to context.md")
+    p_ctx.add_argument("slug")
+    p_ctx.add_argument("--text")
+    p_ctx.add_argument("--file")
+    p_ctx.add_argument("--append", action="store_true")
+    p_ctx.add_argument("--section")
+    p_ctx.add_argument("--json", action="store_true")
+
+    p_dec = sub.add_parser("add-decision", help="log an INCLUDED, EXCLUDED, or DECIDED entry")
+    p_dec.add_argument("slug")
+    p_dec.add_argument("--kind", required=True, choices=["included", "excluded", "decided"])
+    p_dec.add_argument("--title", required=True)
+    p_dec.add_argument("--rationale", default="")
+    p_dec.add_argument("--ref", default="")
+    p_dec.add_argument("--date", default="")
+    p_dec.add_argument("--json", action="store_true")
+
+    p_diag = sub.add_parser("update-diagram", help="write a diagram under diagrams/")
+    p_diag.add_argument("slug")
+    p_diag.add_argument("--name", default="flow.mmd")
+    p_diag.add_argument("--text")
+    p_diag.add_argument("--file")
+    p_diag.add_argument("--json", action="store_true")
+
+    p_link = sub.add_parser("link-run", help="link an Orc run ID to this campaign")
+    p_link.add_argument("slug")
+    p_link.add_argument("run_id")
+    p_link.add_argument("--json", action="store_true")
+
+    args = parser.parse_args(argv)
+    store = campaign_store.Store(CONFIG_DIR)
+    try:
+        if args.command == "list":
+            rows = store.list()
+            if args.json:
+                print(json.dumps({"campaigns": rows}, indent=2, ensure_ascii=False))
+            elif not rows:
+                print("No campaigns yet. Create one in Orc under Campaigns (#campaigns).")
+            else:
+                for row in rows:
+                    counts = row.get("runCounts") or {}
+                    print(f"{row['slug']} ({row['name']}): {counts.get('merged', 0)}/{counts.get('total', 0)} runs merged, {row.get('progressPercent', 0)}% complete")
+        elif args.command == "show":
+            detail = store.detail(args.slug)
+            if args.json:
+                print(json.dumps(detail, indent=2, ensure_ascii=False))
+            else:
+                c = detail["campaign"]
+                print(f"# {c['name']} ({c['slug']})")
+                print(f"Repos: {', '.join(c.get('repos') or []) or 'none'}")
+                print(f"Runs: {c['runCounts']['merged']}/{c['runCounts']['total']} merged")
+                print("\n## context.md\n" + detail["context"].strip())
+                print("\n## decisions.md\n" + detail["decisionsText"].strip())
+        elif args.command == "update-context":
+            body = _read_input(args.text, args.file)
+            if args.append:
+                out = store.append_context(args.slug, body, section=args.section)
+            else:
+                out = store.save_context(args.slug, body)
+            if args.json:
+                print(json.dumps({"ok": True, "bytes": len(out.encode("utf-8"))}, indent=2))
+            else:
+                print(f"Updated {args.slug}/context.md")
+        elif args.command == "add-decision":
+            entry = store.append_decision(
+                args.slug,
+                args.kind,
+                args.title,
+                rationale=args.rationale,
+                ref=args.ref,
+                date=args.date,
+            )
+            if args.json:
+                print(json.dumps(entry, indent=2, ensure_ascii=False))
+            else:
+                print(f"Logged [{entry['kind'].upper()}] {entry['title']} to {args.slug}/decisions.md")
+        elif args.command == "update-diagram":
+            body = _read_input(args.text, args.file)
+            diag = store.save_diagram(args.slug, args.name, body)
+            if args.json:
+                print(json.dumps(diag, indent=2, ensure_ascii=False))
+            else:
+                print(f"Updated {args.slug}/diagrams/{diag['name']}")
+        elif args.command == "link-run":
+            meta = store.link_run(args.slug, args.run_id, link=True)
+            if args.json:
+                print(json.dumps({"ok": True, "linkedRuns": meta["linkedRuns"]}, indent=2))
+            else:
+                print(f"Linked {args.run_id} to {args.slug}")
+    except (campaign_store.CampaignError, OSError) as exc:
+        print(f"orc-campaign: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

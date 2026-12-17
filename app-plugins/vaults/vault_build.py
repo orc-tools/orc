@@ -72,6 +72,8 @@ QUEUE_MAX = 10
 INSTRUCTIONS = "instructions.md"
 PROMPT_MAX = 8000
 REPLY_MAX = 2000
+# A failed build's reason, as far as a pop-up and a lock screen show it.
+ALERT_REASON_MAX = 120
 RECENT = 6
 MEETINGS_SHOWN = 20
 MEETING_TEXT_MAX = 2000
@@ -250,6 +252,7 @@ class Builder:
     def __init__(self, store, *, meetings=None, start_turn=None, clock=time.monotonic, read_config=None, notify=None):
         self.store = store
         self._notify = notify
+        self._proposals_seen = None
         self.managed = lambda: False
         self._meetings = meetings
         # Orc's config, for the Notion switch on Settings' Integrations page.
@@ -638,6 +641,16 @@ class Builder:
             if current and current["notify"] and current["alert"] == pending["alert"]:
                 message = current["alert"]["message"] or current["title"] + " finished."
                 self._notify(slug, self.store.name(slug), message)
+        if self._notify and pending["source"] == "you" and outcome != "interrupted":
+            failed = error or (result.get("is_error") if ended else True)
+            items, queue_error = self._queue(slug)
+            # An ask waiting behind this one builds next, so the page is not ready yet.
+            if failed or not items or queue_error:
+                reason = str(error or "it did not finish.")
+                if len(reason) > ALERT_REASON_MAX:
+                    reason = reason[:ALERT_REASON_MAX - 1].rstrip() + "…"
+                message = "Build failed: " + reason if failed else "Page is ready"
+                self._notify(slug, self.store.name(slug), message, "vaultReady")
 
     # ---------- Builds nobody asked for ----------
 
@@ -664,10 +677,28 @@ class Builder:
             self.store.claim_automation(slug, identifier, moment or datetime.now().astimezone(), meeting)
             return status
 
+    def _watch_proposals(self):
+        """Tell the user once about each proposal that arrived since the last
+        look. The first look only learns what already waits."""
+        seen = {}
+        for slug in self.store.slugs():
+            with contextlib.suppress(vault_store.VaultError, OSError):
+                seen[slug] = self.store.pending_proposal_ids(slug)
+        previous, self._proposals_seen = self._proposals_seen, seen
+        if previous is None or not self._notify:
+            return
+        for slug, ids in seen.items():
+            fresh = len(ids - previous.get(slug, set()))
+            if fresh:
+                message = ("Proposal waiting for approval" if fresh == 1
+                           else "%d proposals waiting for approval" % fresh)
+                self._notify(slug, self.store.name(slug), message, "vaultProposal")
+
     def tick(self, moment=None):
         """Settle finished builds and start what is due: approved entries
         first, then each vault's first due automation."""
         moment = moment or datetime.now().astimezone()
+        self._watch_proposals()
         idle, running = [], 0
         for slug in self.store.slugs():
             try:

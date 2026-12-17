@@ -140,6 +140,26 @@ SKILLS_DSTS=()
 for claude_home in "${CLAUDE_HOMES[@]}"; do
   SKILLS_DSTS+=("$claude_home/skills")
 done
+CODEX_HOMES=("$HOME/.codex")
+for codex_home in "$HOME"/.codex-*; do
+  [ -d "$codex_home" ] && { [ -f "$codex_home/auth.json" ] || [ -f "$codex_home/.orc-account" ]; } && CODEX_HOMES+=("$codex_home")
+done
+if [ -n "${CODEX_HOME:-}" ]; then
+  configured_codex_home="$CODEX_HOME"
+  case "$configured_codex_home" in
+    '~/'*) configured_codex_home="$HOME/${configured_codex_home#\~/}" ;;
+    /*) ;;
+    *) configured_codex_home="$PWD/$configured_codex_home" ;;
+  esac
+  found_codex_home=false
+  for codex_home in "${CODEX_HOMES[@]}"; do
+    [ "$codex_home" = "$configured_codex_home" ] && found_codex_home=true
+  done
+  [ "$found_codex_home" = true ] || CODEX_HOMES+=("$configured_codex_home")
+fi
+for codex_home in "${CODEX_HOMES[@]}"; do
+  SKILLS_DSTS+=("$codex_home/skills")
+done
 SKILLS_DSTS+=("$HOME/.agents/skills")
 # Where older installs put the OpenCode adapter, so
 # remove_managed_opencode_files can find what to retire.
@@ -711,7 +731,7 @@ trap 'on_error $LINENO' ERR
 
 # Skills invoke these helpers through PATH; missing links encourage agents to
 # invent replacements. tests/test_installer_bins.py binds this list to skills/.
-BINS=(orc-app-plugin orc-browser-failures orc-ui orc-init orc-why orc-record-model orc-phase-handoff orc-run-project orc-publish-question orc-publish-diagram orc-qa-steps orc-secret orc-skills orc-push-setup orc-manual-step orc-watch-deployment orc-check orc-verification-guides orc-cloud orc-settings-backup orc-setting orc-merge-main orc-merge-watch orc-sync-main orc-worktree orc-validate-shots orc-shots-stale orc-mockup-scaffold orc-design-check orc-plan-lint orc-plan-ready orc-plan-start orc-start-run orc-sibling orc-note orc-pr orc-pr-body-lint orc-pr-replies orc-pr-review orc-test-select orc-ticket-evidence orc-local-review orc-bring-to-main orc-hook-policy orc-delivery-authority orc-split-children orc-decision orc-record-delivery orc-ship-hold orc-escalate orc-clarification-done orc-complete-parent orc-evals-report orc-theme orc-agent-browser orc-task orc-orchestrator orc-routes)
+BINS=(orc-app-plugin orc-batch orc-browser-failures orc-ui orc-init orc-why orc-record-model orc-phase-handoff orc-run-project orc-publish-question orc-publish-diagram orc-qa-steps orc-secret orc-skills orc-push-setup orc-manual-step orc-watch-deployment orc-check orc-verification-guides orc-cloud orc-scratch orc-settings-backup orc-setting orc-merge-main orc-merge-watch orc-sync-main orc-worktree orc-validate-shots orc-shots-stale orc-mockup-scaffold orc-design-check orc-plan-lint orc-plan-ready orc-plan-start orc-start-run orc-sibling orc-note orc-pr orc-pr-body-lint orc-pr-replies orc-pr-review orc-test-select orc-ticket-evidence orc-local-review orc-bring-to-main orc-hook-policy orc-delivery-authority orc-split-children orc-decision orc-record-delivery orc-ship-hold orc-escalate orc-clarification-done orc-complete-parent orc-evals-report orc-theme orc-agent-browser orc-task orc-orchestrator orc-routes orc-lanes orc-handoff)
 available_bins=()
 for b in "${BINS[@]}"; do
   [ ! -f "$REPO_DIR/bin/$b" ] || available_bins+=("$b")
@@ -1090,7 +1110,8 @@ PY
 }
 
 retire_codex_user_hooks() {
-  python3 - "${CODEX_HOME:-$HOME/.codex}/hooks.json" "$MODE" "$CURRENT_LINK" "$REPO_DIR" <<'PY' | labeled "codex:    "
+  for codex_home in "${CODEX_HOMES[@]}"; do
+    python3 - "$codex_home/hooks.json" "$MODE" "$CURRENT_LINK" "$REPO_DIR" <<'PY' | labeled "codex:    "
 import json, sys
 path, mode, current_link, repo_dir = sys.argv[1:5]
 try:
@@ -1155,8 +1176,9 @@ if mode == "install":
     else:
         print("user hooks untouched")
 else:
-    print(f"removed {removed} orc hook(s) from ~/.codex/hooks.json")
+    print(f"removed {removed} orc hook(s) from {path}")
 PY
+  done
 }
 
 check_public_install() {
@@ -1964,15 +1986,6 @@ else
   rm -rf "$PROMOTION_TXN"
 fi
 PROMOTION_ACTIVE=false
-MCP_RETIREMENT="$RUNTIME_RELEASE/ui/retire_mcp.py"
-if [ -f "$MCP_RETIREMENT" ]; then
-  python3 -I -B "$MCP_RETIREMENT" --source "$REPO_DIR" | rail_pipe \
-    || warn "could not clean up all old Orc MCP registrations; rerun install.sh to retry"
-fi
-if [ -f "$ORC_HOME/tailscale.json" ] && [ -f "$RUNTIME_RELEASE/app-plugins/tailscale/tailscale_access.py" ]; then
-  python3 -I -B "$RUNTIME_RELEASE/app-plugins/tailscale/tailscale_access.py" "$ORC_HOME" | rail_pipe \
-    || warn "could not retire the old Orc MCP route; reconnect Tailscale and rerun install.sh to retry"
-fi
 retire_legacy_skill_plugins || warn "could not clean up all legacy skill plugins"
 retire_claude_user_hooks || warn "could not clean up all legacy Claude hooks"
 retire_codex_user_hooks || warn "could not clean up all legacy Codex hooks"

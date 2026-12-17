@@ -142,20 +142,42 @@ def inherited(run_dir, ids=None):
     return pending
 
 
-def recheck_main(repo, run_dir, pending):
-    """A missing file, moved main or uncertain result keeps the original failure visible."""
-    import run_checks
-
-    if not pending or not is_source(repo):
-        return set()
+def recheck(repo, files, timeout=45):
+    """Run `files` on local main: (main's commit, the files still failing,
+    the files that ran), or None when the result is uncertain: not Orc's
+    checkout, none of them on main, main moved while they ran, or a failure
+    no complete log names. A file main does not have is left out, so one
+    renamed test cannot cost the others their result."""
+    if not files or not is_source(repo):
+        return None
     try:
         ref = ("git", "rev-parse", "--verify", "refs/heads/main")
         head = _checked(repo, *ref)
-        files = sorted(set().union(*(paths for _, paths in pending.values())))
         with snapshot(repo, head) as main:
-            code, _ = _tests(main, files, timeout=45)
-        if not code and head == _checked(repo, *ref):
-            return run_checks.resolved_on_main(run_dir, [item for item, _ in pending.values()], head)
+            ran = {path for path in files if TEST_PATH.fullmatch(path) and (main / path).is_file()}
+            if not ran:
+                return None
+            code, output = _tests(main, sorted(ran), timeout=timeout)
+        if head != _checked(repo, *ref):
+            return None
     except (OSError, ValueError):
-        pass
-    return set()
+        return None
+    if not code:
+        return head, set(), ran
+    failing = failed_files(output) & ran
+    return (head, failing, ran) if failing else None
+
+
+def recheck_main(repo, run_dir, pending, timeout=45):
+    """Mark the inherited failures whose tests now pass on main. A missing
+    file, moved main or uncertain result keeps the original failure visible."""
+    import run_checks
+
+    if not pending:
+        return set()
+    found = recheck(repo, set().union(*(paths for _, paths in pending.values())), timeout)
+    if found is None:
+        return set()
+    head, failing, ran = found
+    passed = [item for item, paths in pending.values() if paths <= ran and not paths & failing]
+    return run_checks.resolved_on_main(run_dir, passed, head) if passed else set()

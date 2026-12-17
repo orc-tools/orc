@@ -28,6 +28,7 @@ from pathlib import Path
 
 import agent_accounts
 import claude_accounts
+import codex_accounts
 import headless_session
 import run_chat
 
@@ -116,16 +117,21 @@ class Chats:
     # -- what the screen reads --
 
     def agents(self) -> list[dict]:
-        """The agents a chat can run on: each Claude login, then Codex."""
+        """The agents a chat can run on: each Claude login, then each Codex login."""
+        home = self.context.get("home")
         found = [{"agent": "claude", "account": account, "label": agent_accounts.label("claude", account),
                   "available": headless_session.available("claude")}
-                 for account in claude_accounts.available(self.context.get("home"))]
-        return found + [{"agent": "codex", "account": None, "label": agent_accounts.label("codex", None),
-                         "available": headless_session.available("codex")}]
+                 for account in claude_accounts.available(home)]
+        found.extend({"agent": "codex", "account": account, "label": agent_accounts.label("codex", account),
+                      "available": headless_session.available("codex")}
+                     for account in codex_accounts.available(home))
+        return found
 
     def public(self, chat) -> dict:
-        return {"id": chat["id"], "agent": chat.get("agent"), "account": chat.get("account"),
-                "label": agent_accounts.label(chat.get("agent"), chat.get("account") or claude_accounts.DEFAULT),
+        agent = chat.get("agent")
+        default = codex_accounts.DEFAULT if agent == "codex" else claude_accounts.DEFAULT
+        return {"id": chat["id"], "agent": agent, "account": chat.get("account"),
+                "label": agent_accounts.label(agent, chat.get("account") or default),
                 "title": chat.get("title") or "", "startedAt": chat.get("startedAt")}
 
     def require(self, environment_id, chat_id) -> dict:
@@ -202,6 +208,7 @@ class Chats:
             extra = claude_accounts.launch_env(chat.get("account") or claude_accounts.DEFAULT)
         else:
             config, extra = codex_config(servers)
+            extra = {**extra, **codex_accounts.launch_env(chat.get("account"), self.context.get("home"))}
             argv = codex_argv(headless_session.agent_binary("codex"), self._thread(environment_id, chat),
                               folder, config)
         try:
@@ -216,7 +223,7 @@ class Chats:
         """Starts a chat on one agent with its first message."""
         text = self._text(data)
         agent = data.get("agent")
-        account = data.get("account") if agent == "claude" else None
+        account = data.get("account") if agent in ("claude", "codex") else None
         choice = next((item for item in self.agents()
                        if item["agent"] == agent and item["account"] == (account or item["account"])), None)
         if agent not in AGENTS or choice is None:

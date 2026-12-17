@@ -12,7 +12,7 @@ import { undoSettingChange } from './chat-settings.js';
 import { syncStack } from './stack-health.js';
 import { SHIP_ACTION_SETTINGS_HASH, requestDeployCommandEdit, requestDevServerSetup, requestLiveDeploymentEdit } from './settings-state.js';
 import { pushPick, pushSplitHtml, setPushPick } from './push-split.js';
-import { $, CHAT_KEY, PLANNING_PAGE, announce, relativeStamp, calendarAvailable, esc, flashcardMeeting, FLASHCARD_ASK, isFlashcardRun, parseFlashcardPrompt, fileUrl, linkHtml, hasOwnedLivePane, isDone, isHeadlessRun, isQuestionRun, isReadOnlyRun, isShipReady, mergeWrappingUp, takesReviewRound, reviewsForRun, runState, runs, sessionStatus, showInCalendar, showToast, startWorkLabel, stateText } from './core.js';
+import { $, CHAT_KEY, PLANNING_PAGE, announce, relativeStamp, calendarAvailable, esc, flashcardMeeting, FLASHCARD_ASK, isFlashcardRun, parseFlashcardPrompt, downloadFile, fileUrl, linkHtml, hasOwnedLivePane, isDone, isHeadlessRun, isQuestionRun, isReadOnlyRun, isShipReady, mergeWrappingUp, takesReviewRound, reviewsForRun, runState, runs, sessionStatus, showInCalendar, showToast, startWorkLabel, stateText } from './core.js';
 import { bindReproduce, stageReportFiles } from './reproduce.js';
 import { ATTACH_ACCEPT, autoGrow, bindPromptComposer, composerText, promptComposerHtml } from './prompt-composer.js';
 import { shortcutHint, shortcutMatches } from './shortcuts.js';
@@ -25,12 +25,12 @@ import { bindChatLinkMenu } from './chat-link-menu.js';
 import { buildProgressHtml, deployFixRequest, deployRowHtml, openDeployLog } from './deploy-card.js';
 import { FEEDBACK_HANDOFF, ROWS_EARLIER, ROWS_SHOWN, TURN_OUTLINE_MIN, activeTurnIndex, attachmentUrl, chatRows, chatTurnOutline, chatWorking, earlierToggleKey, failedExit, filePathParts, formatDuration, formatElapsed, hasDetail, isVideoAttachment, mediaKind, mergeBadgeLabel, mediaReferencePath, pairedChatRows, pausedLabel, runFolderClips, splitAttachments, stepToggleKey, summarizeWork, windowStart, workLabel, workLogState } from './chat-timeline.js';
 import { EFFORT_NAMES, JOBS, LEAD, PICTURE_TOOLS } from './orchestrate-routes.js';
-import { launchFastControlState, ncAgents, ncDefaultAgent, runModelLabel, sessionModelBadge, sessionModelBadgeHtml, switchDividerLabel } from './launch-options.js';
+import { agentAccountNamesMap, agentAccountsMap, launchFastControlState, ncAgents, ncDefaultAgent, runModelLabel, sessionModelBadge, sessionModelBadgeHtml, switchDividerLabel } from './launch-options.js';
 import { knownHarness } from './harnesses.js';
 import { createLaunchSelection, launchModelFor, projectCloudAvailability } from './launch-selection.js';
 import { failedFirstLaunch, isSettledSession, rescueExpectedOwner, switchBlocker } from './run-rescue-state.js';
 import { launchAttempts } from './launch-attempts.js';
-import { isDesignRun, chatChecksReady, conflictResolutionWaitingText, modelLabel, deployHoldsRun, isConflictResolutionPending, isDraftingPlan, isMerged, isPlanReady, isPlanRevealPending, isPlanningComplete, isSidebarDone, manualStepsDue, openManualSteps, pairedPlanOf, hasOpenPullRequest, prBodyPending, prHasUnpushedCommits, prAddressBlocker, prAddressRequest, prNeedsAttention, prPushButton, reviewRequestName, prPushPending, prPushRequest, prRepliesPending, runWait, shipGateMissing, shipMergingButtonHtml, shipMergingLabel, shotsStaleText, showsWaitingOnYou, tasksRunning, tasksWaitingText, waitRunNames, waitingOnBackgroundTasks } from './run-presentation.js';
+import { isDesignRun, chatChecksReady, conflictResolutionWaitingText, modelLabel, deployHoldsRun, isConflictResolutionPending, isDraftingPlan, isMerged, isPlanReady, isPlanRevealPending, isPlanningComplete, isSidebarDone, manualStepsDue, openManualSteps, pairedPlanOf, hasOpenPullRequest, prBodyPending, prHasUnpushedCommits, prAddressBlocker, prAddressChoice, prAddressRequest, prNeedsAttention, prPushButton, reviewRequestName, prPushPending, prPushRequest, prRepliesPending, runWait, shipGateMissing, shipMergingButtonHtml, shipMergingLabel, shotsStaleText, showsWaitingOnYou, stalledRun, tasksRunning, tasksWaitingText, waitRunNames, waitingOnBackgroundTasks } from './run-presentation.js';
 import { planUnseen, revealPlan, revealedMeta } from './plan-reveal.js';
 import { feedbackBatchModel, feedbackBatchPreview, openNoteImages, planNotesCount, planNotesTurn, sentNotesHtml } from './plan-notes-model.js';
 import { clearRunWarning, isSettledByHand, settleWithScene, stepsWarningShown } from './filters.js';
@@ -45,11 +45,13 @@ import { pendingQuestionKey, markSentQuestions, releaseSentQuestions, settleSent
 import { notePrRoundPush, prRoundCardPending, repaintPrRoundCard } from './pr-review-state.js';
 import { prFooterEligible } from './pr-panel-state.js';
 import { SHEET_MEDIA } from './layout-media.js';
-import { PUSH_KINDS, addressButtonHtml, followReview, pushRowHtml } from './chat-push-events.js';
+import { followPullRequests, prCardHtml, prStatuses, setAddressChoice } from './chat-pr-card.js';
+import { groupPullRequests, openPrWork } from './pr-status.js';
 import { ASSET_ICONS, onRunDiffFiles, resolveRunAsset, runAssets, runDiffFiles } from './assets-state.js';
 import { openAssetClips, openRunAsset, bindDictation, cancelDictation, canFinishDictation, finishDictation, ensureLaunchControls } from './secondary-screens.js';
 import { textDiagramSvg } from './text-diagram.js';
 import { iconButtonTooltip } from './control-tooltip.js';
+import { chatDetailsExtension } from './chat-details.js';
 import { USER_MARKDOWN_TOKENIZER, replaceOutsideCode } from './user-markdown.js';
 import { reducedMotion } from './motion.js';
 import { liveEventsWatchRun, onLiveEvent, setLiveChatRun } from './live-events.js';
@@ -573,7 +575,9 @@ function applyPayload(session, data) {
   session.more = data.more === true;
   session.data = {
     supported: data.supported !== false, harness: data.harness || null,
-    effort: data.effort || null, model: data.model || null, claudeAccount: data.claudeAccount || null,
+    effort: data.effort || null, model: data.model || null,
+    agentAccount: data.agentAccount || data.claudeAccount || null,
+    claudeAccount: data.claudeAccount || null,
     state: data.state || null, startPrompt: data.startPrompt || null, launch: data.launch || null,
     queued: Array.isArray(data.queued) ? data.queued : [], queueError: data.queueError || null, queueHeld: data.queueHeld === true, runPause: data.runPause || null,
     focusPaused: data.focusPaused === true, pauses: Array.isArray(data.pauses) ? data.pauses : [],
@@ -646,15 +650,8 @@ function promptCount(session, text, resumed = false) {
   return count;
 }
 
-function markChatRead() {
-  if (mounted?.session.loaded && mounted.run.meta.unread && chatOnScreen()) {
-    reportSeen(mounted.runId, 'read', mounted.run.meta.unreadVersion);
-  }
-}
-window.addEventListener('focus', markChatRead);
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden && chatOnScreen()) {
-    markChatRead();
     schedulePoll(0);
   }
 });
@@ -708,11 +705,6 @@ const DAY_TIME = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'sh
 const FULL_TIME = new Intl.DateTimeFormat(undefined, { dateStyle: 'full', timeStyle: 'medium' });
 // The dividers that head each part of a plan shown with its build.
 const PART_DIVIDERS = { plan: 'is-plan', 'start-work': 'is-start-work' };
-const PR_UPDATE_MARKS = {
-  approved: '✅', 'slack-approved': '✅', 'picked-up': '👀', 'slack-picked-up': '👀', comment: '💬', changes: '📝',
-  'body-updated': '📄',
-};
-
 const TIME_CACHE_MAX = 2000;
 const timeHtmlCache = new Map();
 let timeCacheDay = new Date().toDateString();
@@ -819,11 +811,7 @@ async function downloadChatFile(path) {
   const response = await fetch(`${url}&check=1`);
   const result = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(result.error || 'Could not download the file');
-  const link = Object.assign(document.createElement('a'), { href: url, download: result.name });
-  document.body.append(link);
-  link.click();
-  link.remove();
-  announce(`Downloading ${result.name}`);
+  downloadFile(url, result.name);
 }
 function revealInFinder(path) {
   // A linked view would open Finder on the other laptop.
@@ -892,7 +880,7 @@ function markdownParser(breaks, followups = false, user = false, runnable = true
   let linkDepth = 0;
   markdownParsers[key] = marked && marked.Marked ? new marked.Marked({
     gfm: true, breaks,
-    extensions: followups ? [codexFollowupExtension(esc)] : [],
+    extensions: followups ? [codexFollowupExtension(esc), chatDetailsExtension(esc, ICONS.chevron)] : [],
     tokenizer: user ? USER_MARKDOWN_TOKENIZER : undefined,
     renderer: {
       html(token) { return esc(String(token.text ?? token.raw ?? '')); },
@@ -931,7 +919,7 @@ function markdownParser(breaks, followups = false, user = false, runnable = true
         const value = rawCode?.includes("\n")
           ? rawCode.replace(/[ \t]*\r?\n[ \t]*/g, "").trim() : token.text;
         if (mounted && /^\/(?!\/)[^\r\n]+\.(?:png|jpe?g|webp|gif|bmp|avif)$/i.test(value)) {
-          return chatImageHtml(`/api/runs/${encodeURIComponent(mounted.runId)}/chat-image?path=${encodeURIComponent(value)}`, value.split('/').pop());
+          return chatImageHtml(`/api/runs/${encodeURIComponent(mounted.runId)}/chat-image?path=${encodeURIComponent(value)}`, value.split('/').pop(), { source: value });
         }
         const run = runRefHtml(value);
         if (run) return run;
@@ -989,7 +977,9 @@ function markdownParser(breaks, followups = false, user = false, runnable = true
         const label = esc(String(token.text || token.href || 'image'));
         const source = localImageSource(String(token.href || ''));
         if (source && !/^[a-z][a-z0-9+.-]*:|^\/\//i.test(source) && mounted) {
-          return chatImageHtml(`/api/runs/${encodeURIComponent(mounted.runId)}/chat-image?path=${encodeURIComponent(source)}`, token.text || 'Image');
+          const normalized = normalizeImagePath(source);
+          const alt = token.text || humanizeImageLabel(normalized) || 'Image';
+          return chatImageHtml(`/api/runs/${encodeURIComponent(mounted.runId)}/chat-image?path=${encodeURIComponent(source)}`, alt, { source: normalized });
         }
         return href ? linkHtml(href, label) : label;
       },
@@ -1017,8 +1007,10 @@ function markdownHtml(text, { breaks = false, followups = false, user = false, r
   if (html !== undefined) markdownCache.delete(key);
   else {
     const parser = markdownParser(breaks, followups, user, runnable);
-    try { html = parser ? parser.parse(text) : `<p>${esc(text)}</p>`; }
-    catch (error) { html = `<p>${esc(text)}</p>`; }
+    try {
+      html = parser ? parser.parse(text) : `<p>${esc(text)}</p>`;
+      if (!user && html.includes('chat-image')) html = groupChatImagesHtml(html);
+    } catch (error) { html = `<p>${esc(text)}</p>`; }
   }
   markdownCache.set(key, html);
   if (markdownCache.size > MARKDOWN_KEPT) markdownCache.delete(markdownCache.keys().next().value);
@@ -1035,14 +1027,157 @@ function localImageSource(href) {
   } catch (error) { return ''; }
 }
 
-function chatImageHtml(url, label) {
-  return `<a class="chat-image" href="${esc(url)}" target="_blank" rel="noopener" aria-label="${esc(label)}"><img src="${esc(url)}" alt="${esc(label)}" loading="lazy"><span class="chat-image-error" role="status" hidden>Image unavailable: ${esc(label)}</span></a>`;
+function normalizeImagePath(value) {
+  return String(value || '').trim().replace(/^\.\//, '');
+}
+
+function humanizeImageLabel(path) {
+  const base = normalizeImagePath(path).split('/').pop()?.replace(/\.[^.]+$/, '') || '';
+  const words = base.replace(/[-_]+/g, ' ').trim();
+  return words ? words.charAt(0).toUpperCase() + words.slice(1) : 'Image';
+}
+
+function chatImageCaption(label, source) {
+  const text = String(label || '').trim();
+  if (text && text !== 'Image') return text;
+  return source ? humanizeImageLabel(source) : '';
+}
+
+function chatImageGalleryHtml(cards) {
+  const count = cards.length;
+  return `<div class="chat-image-gallery" data-count="${count}" data-cols="${Math.min(count, 3)}">${cards.join('')}</div>`;
+}
+
+function isImageOnlyParagraph(node) {
+  if (!node || node.nodeType !== 1 || node.tagName !== 'P') return false;
+  let hasImage = false;
+  for (const child of node.childNodes) {
+    if (child.nodeType === 3) {
+      if (child.textContent.trim()) return false;
+      continue;
+    }
+    if (child.nodeType !== 1) return false;
+    if (child.tagName === 'BR') continue;
+    if (child.matches('a.chat-image')) {
+      hasImage = true;
+      continue;
+    }
+    return false;
+  }
+  return hasImage;
+}
+
+function groupChatImagesHtml(html) {
+  const tpl = document.createElement('template');
+  tpl.innerHTML = html;
+  const children = [...tpl.content.childNodes];
+  for (let i = 0; i < children.length; i += 1) {
+    if (!isImageOnlyParagraph(children[i])) continue;
+    const run = [];
+    let j = i;
+    while (j < children.length) {
+      if (isImageOnlyParagraph(children[j])) {
+        run.push(children[j]);
+        j += 1;
+        continue;
+      }
+      if (children[j].nodeType === 3 && !children[j].textContent.trim()) {
+        j += 1;
+        continue;
+      }
+      break;
+    }
+    const images = run.flatMap(p => [...p.querySelectorAll('a.chat-image')]);
+    if (images.length >= 2) {
+      const gallery = document.createElement('div');
+      gallery.className = 'chat-image-gallery';
+      gallery.dataset.count = String(images.length);
+      gallery.dataset.cols = String(Math.min(images.length, 3));
+      for (const img of images) gallery.append(img);
+      run[0].replaceWith(gallery);
+      for (let k = 1; k < run.length; k += 1) run[k].remove();
+    } else if (images.length === 1 && run.length === 1) {
+      run[0].replaceWith(images[0]);
+    }
+    i = j - 1;
+  }
+  return tpl.innerHTML;
+}
+
+function chatImageHtml(url, label, { source = '', caption = true } = {}) {
+  const captionText = caption ? chatImageCaption(label, source) : '';
+  const pathAttr = source ? ` data-chat-image-path="${esc(normalizeImagePath(source))}"` : '';
+  return `<a class="chat-image" href="${esc(url)}" target="_blank" rel="noopener" aria-label="${esc(label)}"${pathAttr}><span class="chat-image-frame"><img src="${esc(url)}" alt="${esc(label)}" loading="lazy"><span class="chat-image-error" role="status" hidden>Image unavailable: ${esc(label)}</span></span>${captionText ? `<span class="chat-image-caption">${esc(captionText)}</span>` : ''}</a>`;
 }
 
 function toolImagesHtml(items) {
   if (!mounted) return '';
   return items.flatMap(item => (item.images || []).map((key, index) =>
-    chatImageHtml(`/api/runs/${encodeURIComponent(mounted.runId)}/chat-image?image=${encodeURIComponent(key)}`, `Tool image ${index + 1}`))).join('');
+    chatImageHtml(`/api/runs/${encodeURIComponent(mounted.runId)}/chat-image?image=${encodeURIComponent(key)}`, `Tool image ${index + 1}`, { caption: false }))).join('');
+}
+
+let answerMediaVersion = 0;
+const answerMediaCache = new Map();
+
+function parseAnswerMediaMeta(markdown) {
+  const order = [];
+  const captions = new Map();
+  const seen = new Set();
+  const pattern = /!\[([^\]]*)\]\(\s*(?:<([^>\r\n]+)>|([^\s)]+))(?:\s+"[^"\r\n]*")?\s*\)/g;
+  for (const match of String(markdown || '').matchAll(pattern)) {
+    const rawPath = normalizeImagePath(match[2] || match[3] || '');
+    if (!rawPath.startsWith('media/') || seen.has(rawPath)) continue;
+    seen.add(rawPath);
+    order.push(rawPath);
+    const alt = match[1].trim();
+    if (alt) captions.set(rawPath, alt);
+  }
+  return { order, captions };
+}
+
+function answerMediaMetaFor(run) {
+  const answer = (run?.files || []).find(file => file.path === 'answer.md');
+  if (!answer) return null;
+  const key = `${run.id}:${answer.size}:${run.mtime}`;
+  const cached = answerMediaCache.get(key);
+  if (cached === 'loading') return null;
+  if (cached) return cached;
+  answerMediaCache.set(key, 'loading');
+  fetch(fileUrl(run.id, 'answer.md'), { cache: 'no-store' })
+    .then(response => (response.ok ? response.text() : null))
+    .catch(() => null)
+    .then(text => {
+      answerMediaCache.set(key, text !== null ? parseAnswerMediaMeta(text) : { order: [], captions: new Map() });
+      answerMediaVersion += 1;
+      if (mounted?.runId === run.id) renderChat({ syncScroll: false });
+    });
+  return null;
+}
+
+function publishedMediaHtml(paths, existingHtml) {
+  if (!paths?.length || !mounted) return '';
+  const tpl = document.createElement('template');
+  tpl.innerHTML = existingHtml;
+  const rendered = new Set(
+    [...tpl.content.querySelectorAll('[data-chat-image-path]')]
+      .map(el => normalizeImagePath(el.getAttribute('data-chat-image-path')))
+  );
+  const missing = paths.map(normalizeImagePath).filter(path => path && !rendered.has(path));
+  if (!missing.length) return '';
+  const meta = answerMediaMetaFor(mounted.run);
+  const ordered = meta?.order?.length
+    ? [...missing].sort((a, b) => {
+        const ia = meta.order.indexOf(a);
+        const ib = meta.order.indexOf(b);
+        return (ia === -1 ? Infinity : ia) - (ib === -1 ? Infinity : ib);
+      })
+    : missing;
+  const cards = ordered.map(path => {
+    const label = meta?.captions.get(path) || humanizeImageLabel(path);
+    const url = `/api/runs/${encodeURIComponent(mounted.runId)}/chat-image?path=${encodeURIComponent(path)}`;
+    return chatImageHtml(url, label, { source: path });
+  });
+  return cards.length >= 2 ? chatImageGalleryHtml(cards) : cards[0];
 }
 
 document.addEventListener('error', event => {
@@ -1392,10 +1527,15 @@ function questionCardHtml(questions) {
 function assistantRowHtml(row) {
   const item = row.item;
   const questions = Array.isArray(item.questions) && item.questions.length ? item.questions : null;
+  let bodyHtml = '';
+  if (!questions) {
+    bodyHtml = markdownHtml(item.text || '', { followups: true });
+    if (row.publishedMedia?.length) bodyHtml += publishedMediaHtml(row.publishedMedia, bodyHtml);
+  }
   // The time follows the content so a phone, which has no gutter, can set
   // the final reply's time below its text.
   return `<div class="chat-row chat-row-assistant${questions ? ' chat-row-question' : ''}${row.terminal ? ' is-terminal' : ''}" data-part="transcript-message">
-    ${questions ? questionCardHtml(questions) : `<div class="chat-md">${markdownHtml(item.text || '', { followups: true })}</div>`}
+    ${questions ? questionCardHtml(questions) : `<div class="chat-md">${bodyHtml}</div>`}
     ${row.timeOnFold ? '' : gutterTimeHtml(item.at)}
   </div>`;
 }
@@ -1558,7 +1698,8 @@ function rowSpecKey(row, context) {
   if (row.kind === 'assistant') {
     const text = row.item?.text || '';
     if (/media\/[\w.-]+\.html/i.test(text)) return null;
-    return `${mounted?.runId || ''}|${day}|${row.terminal ? 1 : 0}|${row.timeOnFold ? 1 : 0}|${runRefsKey(text)}`;
+    const mediaKey = row.publishedMedia?.length ? `${row.publishedMedia.join(',')}|${answerMediaVersion}` : '';
+    return `${mounted?.runId || ''}|${day}|${row.terminal ? 1 : 0}|${row.timeOnFold ? 1 : 0}|${runRefsKey(text)}|${mediaKey}`;
   }
   if (row.kind === 'user') {
     const item = row.item;
@@ -1756,24 +1897,7 @@ function rowHtml(row, context) {
         <div class="chat-md"><p>Orc merged <code>${esc(branch)}</code> into <code>${esc(target)}</code> at <code>${esc(commit)}</code>.</p>${notes}</div>
         ${gutterTimeHtml(at)}</div>`;
     }
-    case 'pr-update': {
-      const item = row.item;
-      if (PUSH_KINDS.has(item.kind)) return pushRowHtml(item, context.pushReview, { canAddress: context.canSwitch, blocker: context.addressBlocker });
-      const where = [item.number ? `PR #${item.number}` : 'Pull request', item.source === 'slack' ? 'Slack' : 'GitHub'].join(' · ');
-      const body = `<span class="chat-pr-update-mark" aria-hidden="true">${PR_UPDATE_MARKS[item.kind] || '🔔'}</span>`
-        + `<span class="chat-pr-update-body"><span class="chat-pr-update-text">${esc(item.text || '')}</span><span class="chat-pr-update-where">${esc(where)}</span></span>`;
-      const linked = /^https:\/\//.test(item.url || '');
-      const link = cls => `<a class="${cls}" href="${esc(item.url)}" target="_blank" rel="noopener" data-focus-key="${esc(row.id)}">${body}</a>`;
-      // A review's card also starts the round that addresses it; the link
-      // and the button sit side by side, since a button cannot go in a link.
-      // A re-review's card leaves the button to the push's Zerohands line.
-      const address = item.address && item.who && context.canSwitch && context.pushReview?.address?.id !== item.id
-        ? addressButtonHtml(item, `${row.id}:address`, context.addressBlocker) : '';
-      const card = address
-        ? `<div class="chat-pr-update has-action">${linked ? link('chat-pr-update-link') : `<span class="chat-pr-update-link">${body}</span>`}${address}</div>`
-        : linked ? link('chat-pr-update') : `<div class="chat-pr-update">${body}</div>`;
-      return `<div class="chat-row chat-row-pr-update" data-kind="${esc(item.kind || '')}">${card}${gutterTimeHtml(item.at)}</div>`;
-    }
+    case 'pr-card': return prCardHtml(row.status, { expanded: context.expanded, canAddress: context.canSwitch, blocker: context.addressBlocker });
     case 'setting-change': return settingChangeRowHtml(row);
     case 'auto-merge': {
       const { enabled, at } = row.item;
@@ -1803,7 +1927,8 @@ function rowHtml(row, context) {
     case 'background': return backgroundRowHtml(row);
     case 'build-progress': return buildProgressHtml(row.build);
     case 'deploy': return deployRowHtml(row.deploy, { canFix: context.canMessage, liveUrl: context.liveUrl });
-    case 'turn-failed': return `<div class="chat-row chat-row-launch is-failed"><orc-callout variant="red"><p>${esc(row.text)}</p><div class="chat-callout-actions"><button type="button" class="chat-action" data-chat-action="retry" data-turn="${esc(String(row.turn))}" data-focus-key="retry:${esc(String(row.turn))}">Retry</button>${context.canSwitch ? `<button type="button" class="chat-action" data-chat-action="switch-model" data-focus-key="switch-turn:${esc(String(row.turn))}">Switch model or account</button>` : ''}</div></orc-callout></div>`;
+    case 'turn-failed': return turnFailedHtml(row, context);
+    case 'run-stalled': return runStalledHtml(row, context);
     case 'queue-held': return queueHeldHtml(row);
     case 'run-wait': return heldLineHtml({ icon: 'pause', action: 'wait-continue', label: 'Continue now',
       title: 'Resume the run now, without waiting for the merge',
@@ -1868,6 +1993,40 @@ function queueHeldHtml(row) {
     html: `<strong>${esc(held.lead)}</strong> ${esc(held.text)}` });
 }
 
+function turnFailedHtml(row, context) {
+  const stalled = row.stalled;
+  const switchBtn = context.canSwitch
+    ? `<button type="button" class="chat-action" data-chat-action="switch-model" data-focus-key="switch-turn:${esc(String(row.turn))}">Switch model or account</button>`
+    : '';
+  const retryBtn = `<button type="button" class="chat-action" data-chat-action="retry" data-turn="${esc(String(row.turn))}" data-focus-key="retry:${esc(String(row.turn))}">Retry</button>`;
+  if (!stalled) {
+    return `<div class="chat-row chat-row-launch is-failed"><orc-callout variant="red"><p>${esc(row.text)}</p><div class="chat-callout-actions">${retryBtn}${switchBtn}</div></orc-callout></div>`;
+  }
+  const fresh = stalled.action === 'fresh_session';
+  const note = stalled.autoAttempted
+    ? `<p class="chat-stalled-note">${esc(stalled.autoError || (fresh ? 'Orc tried starting a fresh session once and it stopped again.' : 'Orc nudged once automatically and it stopped again.'))}</p>`
+    : '';
+  const primary = fresh
+    ? `<button type="button" class="chat-action is-primary" data-chat-action="unstick" data-unstick-mode="fresh_session" data-focus-key="unstick:${esc(String(row.turn))}">Unstick session</button>`
+    : `<button type="button" class="chat-action is-primary" data-chat-action="unstick" data-unstick-mode="continue" data-focus-key="unstick:${esc(String(row.turn))}">Continue</button>${retryBtn}`;
+  return `<div class="chat-row chat-row-launch is-failed"><orc-callout variant="red"><p>${esc(row.text)}</p>${note}<div class="chat-callout-actions">${primary}${switchBtn}</div></orc-callout></div>`;
+}
+
+function runStalledHtml(row, context) {
+  const stalled = row.stalled;
+  const mode = stalled.action || 'auto';
+  const note = stalled.autoAttempted
+    ? `<p class="chat-stalled-note">${esc(stalled.autoError || 'Orc nudged once automatically and it stopped again.')}</p>`
+    : '';
+  const freshBtn = mode !== 'fresh_session' && context.canSwitch
+    ? '<button type="button" class="chat-action" data-chat-action="unstick" data-unstick-mode="fresh_session" data-focus-key="unstick-fresh">Fresh session</button>'
+    : '';
+  const switchBtn = context.canSwitch
+    ? '<button type="button" class="chat-action" data-chat-action="switch-model" data-focus-key="switch-stalled">Switch model or account</button>'
+    : '';
+  return `<div class="chat-row chat-row-launch is-stalled"><orc-callout variant="orange"><p class="chat-stalled-summary">${esc(stalled.summary || '')}</p>${note}<div class="chat-callout-actions"><button type="button" class="chat-action is-primary" data-chat-action="unstick" data-unstick-mode="${esc(mode)}" data-focus-key="unstick:${esc(String(stalled.turn ?? ''))}">${esc(stalled.actionLabel || 'Continue')}</button>${freshBtn}${switchBtn}</div></orc-callout></div>`;
+}
+
 function elementFrom(html) {
   const template = document.createElement('template');
   template.innerHTML = html.trim();
@@ -1913,6 +2072,7 @@ function reconcileRows(list, rows) {
   let changed = false;
   const wanted = new Set(rows.map(row => row.id));
   const focused = list.contains(document.activeElement) ? document.activeElement : null;
+  let replacementSummary;
   const focusKey = focused?.dataset.focusKey || null;
   const focusRow = focused?.closest('[data-row-id]')?.dataset.rowId || null;
   const existing = new Map();
@@ -1944,7 +2104,18 @@ function reconcileRows(list, rows) {
       const fresh = elementFrom(html) || document.createElement('div');
       fresh.dataset.rowId = id;
       fresh._chatHtml = html;
-      if (element) element.replaceWith(fresh);
+      if (element) {
+        if (element.matches('.chat-row-assistant')) {
+          const previous = element.querySelectorAll('.chat-details');
+          fresh.querySelectorAll('.chat-details').forEach((section, i) => {
+            const old = previous[i];
+            if (!old || old.firstElementChild.textContent !== section.firstElementChild.textContent) return;
+            section.open = old.open;
+            if (focused === old.firstElementChild) replacementSummary = section.firstElementChild;
+          });
+        }
+        element.replaceWith(fresh);
+      }
       element = fresh;
       changed = true;
       inserted = true;
@@ -1969,7 +2140,7 @@ function reconcileRows(list, rows) {
       message.focus({ preventScroll: true });
       return changed;
     }
-    const target = (focusKey && list.querySelector(`[data-focus-key="${CSS.escape(focusKey)}"]`))
+    const target = replacementSummary || (focusKey && list.querySelector(`[data-focus-key="${CSS.escape(focusKey)}"]`))
       || row?.querySelector('button, a[href]') || $('chat-prompt');
     target?.focus({ preventScroll: true });
   }
@@ -2586,7 +2757,7 @@ function syncDonePush(host, state) {
 // Sends a v4 review round's approved push or replies straight to orc-pr. The
 // request holds until GitHub has both, so the round's card shows it under way.
 // The server then leaves what happened, pushed or failed, as a card in the
-// conversation (chat-push-events.js), which the next poll brings in.
+// PR's card at the foot of Chat (chat-pr-card.js), which the next poll brings in.
 async function sendRoundAction(run, session, body, failure) {
   notePrRoundPush(run, 'sending', { postReplies: body.postReplies, requestReview: body.requestReview });
   let reply = null;
@@ -2793,10 +2964,13 @@ async function addressFeedback(run, session, button) {
   if (!item?.address) return;
   const blocker = prAddressBlocker(run.meta || {}, session.sending);
   if (blocker) { showToast(blocker); return; }
-  trackUsage('chat.address-feedback', 'Chat › Address feedback', { kind: item.kind });
+  const choice = prAddressChoice(button.dataset.addressChoice);
+  trackUsage('chat.address-feedback', `Chat › ${choice.label}`, { kind: item.kind, choice: choice.value });
+  // The way used last is the one the button offers next time.
+  setAddressChoice(choice.value);
   session.sending = true;
   syncComposer();
-  if (!await postChat(run.id, session, prAddressRequest(item))) return;
+  if (!await postChat(run.id, session, prAddressRequest(item, choice.value))) return;
   item.address = false;
   if (chatMounted(run.id)) renderChat();
   // The host forgets the button too; if that fails, the next round's card
@@ -3132,6 +3306,15 @@ function renderChat(options) {
       }).catch(() => {});
     }
   }
+  // One card per pull request, read again while its checks or review run.
+  const { cards: prCards, leftover: looseBuilds } = groupPullRequests(session.data.prUpdates || [], session.data.buildProgress || []);
+  const prDetails = followPullRequests(runId, prCards, {
+    active: !isMerged(meta) && meta.status !== 'cancelled' && !['closed', 'merged'].includes(meta.prState),
+    repaint: () => { if (mounted?.runId === runId) renderChat(); },
+  });
+  const prCardStatuses = prStatuses(prCards, prDetails, reviewRequestName());
+  // A failed check or a review still running: the run is delivered, not done.
+  const prOpen = isMerged(meta) ? '' : openPrWork(prCardStatuses);
   // Settling would strand commits the PR is still missing, so push them first.
   const push = prHasUnpushedCommits(meta);
   // A turn that rewrote pr-body.md or retook its screenshots: one click puts
@@ -3161,14 +3344,16 @@ function renderChat(options) {
     const doneButton = done.querySelector('.chat-done-main');
     const settleButton = done.querySelector('.chat-done-settle');
     const updating = session.prBodyUpdating === true;
-    const showStages = !push && !meta.noDiffCompletion;
-    const doneAria = push ? 'Unpushed commits' : body ? 'PR body not updated' : 'Run done';
+    const open = !push && !body && !stepsLeft && prOpen;
+    const showStages = !push && !open && !meta.noDiffCompletion;
+    const doneAria = push ? 'Unpushed commits' : body ? 'PR body not updated' : open ? 'Delivered, with PR work open' : 'Run done';
     if (done.getAttribute('aria-label') !== doneAria) done.setAttribute('aria-label', doneAria);
     // Screenshots older than the branch's UI commits: a push retakes them.
     const stale = shotsStaleText(meta);
     const doneSay = [push ? 'Commits not on the PR yet.'
       : body ? 'PR body changes not on the PR yet.'
-        : stepsLeft ? 'This run is done. Tick off your steps above to settle it.' : 'This run is done.', stale]
+        : stepsLeft ? 'This run is done. Tick off your steps above to settle it.'
+          : open ? `Delivered, with ${open}.` : 'This run is done.', stale]
       .filter(Boolean).join(' ');
     const doneSayEl = done.querySelector('.chat-done-say');
     if (doneSayEl.textContent !== doneSay) doneSayEl.textContent = doneSay;
@@ -3179,7 +3364,14 @@ function renderChat(options) {
     const stageLabel = isMerged(meta) ? 'Merged' : 'Delivered';
     if (stage.textContent !== stageLabel) stage.textContent = stageLabel;
     stage.classList.toggle('is-merged', stageLabel === 'Merged');
-    done.querySelector('.chat-done-note').hidden = push;
+    const note = done.querySelector('.chat-done-note');
+    note.hidden = push;
+    const noteText = open ? 'Settle closes its session, terminals and worktree; keeps the branch and PR.'
+      : 'Closes its session, terminals and worktree; keeps the branch and PR.';
+    if (note.textContent !== noteText) note.textContent = noteText;
+    // Settle steps back while something on the PR is still open.
+    const settleVariant = open ? 'ghost' : 'primary';
+    if (doneButton.getAttribute('variant') !== settleVariant) doneButton.setAttribute('variant', settleVariant);
     // Unpushed commits get Push to PR's split button: the default push, and
     // the arrow's menu with both push choices.
     doneButton.hidden = push;
@@ -3221,15 +3413,16 @@ function renderChat(options) {
     waitingOnYou,
     queueError: session.data.queueHeld ? null : session.data.queueError || null,
     turnFailure: session.data.turnFailure || null,
+    stalled: stalledRun(meta),
     permissionFallback: session.data.permissionFallback || null,
     answer: session.answer || null,
     detailed: true,
     mergeConfirmation: session.data.mergeConfirmation,
-    prUpdates: session.data.prUpdates || [],
+    prCards: prCardStatuses,
     pluginIntro: session.tail ? {} : session.data.pluginIntro,
     settingChanges: session.data.settingChanges || [],
     autoMergeChanges: [...session.data.autoMergeChanges || [], ...session.pressedAutoMerge?.values() || []],
-    buildProgress: session.data.buildProgress,
+    buildProgress: looseBuilds,
     deploy: session.data.deploy || null,
     pauses: session.data.pauses || [],
     background: meta.headlessTurn?.state === 'running' && meta.headlessTurn.backgroundTasks?.length
@@ -3253,7 +3446,6 @@ function renderChat(options) {
     }), rows, { planLabel: runModelLabel(paired.plan.meta, planAgent), buildLabel: runModelLabel(meta, agent) });
   }
   if (session.loaded && prNeedsAttention(meta)) reportSeen(runId, 'pr-updates-seen');
-  markChatRead();
   if (session.data.queueHeld) {
     rows.push({ kind: 'queue-held', id: 'queue-held', runPause: session.data.runPause, error: session.data.queueError,
       focusPaused: session.data.focusPaused === true, focus: meta.focusQueue || null });
@@ -3278,8 +3470,7 @@ function renderChat(options) {
   const context = { expanded: session.expanded, agent, runId, planning, planningWord: isDesignRun(meta) ? 'Designing' : 'Planning', queueHeld: session.data.queueHeld, runPause: session.data.runPause, focusPaused: session.data.focusPaused, queueError: session.data.queueError, canSwitch: mounted.view.mode !== 'readonly',
     canMessage: !session.sending && composerTakesMessage(mounted.view.mode),
     liveUrl: meta.deliveryStatus?.live?.url || '',
-    addressBlocker: prAddressBlocker(meta, session.sending),
-    pushReview: followReview(runId, session.data.prUpdates || [], () => { if (mounted?.runId === runId) renderChat(); }) };
+    addressBlocker: prAddressBlocker(meta, session.sending) };
   const rawChecks = session.data.checks || [];
   const checksPassed = rawChecks.length > 0
     && !rawChecks.some(c => c && (c.status === 'fail' || c.status === 'main' || c.status === 'running' || c.status === 'unfinished'))
@@ -3364,11 +3555,13 @@ function renderChat(options) {
       ? { ...agent, status: 'unknown' } : agent);
   const agentsRunning = subagents.some(agent => agent.status === 'running');
   // A held queue (a Stop included) means the person stopped it, not the agent.
-  root.querySelector('.chat-ship-missing').hidden = !!session.data.queueHeld || !shipGateMissing(meta, working || agentsRunning);
+  root.querySelector('.chat-ship-missing').hidden = !!session.data.queueHeld || !!stalledRun(meta) || !shipGateMissing(meta, working || agentsRunning);
   const tasksWaiting = root.querySelector('.chat-tasks-waiting');
   const waitingOnTasks = !working && tasksRunning(meta) > 0 && meta.status === 'running' && !meta.pendingQuestion;
   const waitingHtml = waitingOnTasks ? esc(tasksWaitingText(meta))
-    : !working && waitingToResolveConflict ? conflictWaitingHtml(meta) : '';
+    // A queued run's Ship bar says what Orc is doing with the conflict, so
+    // the line under it would only repeat it.
+    : !working && waitingToResolveConflict && !meta.mergeQueued ? conflictWaitingHtml(meta) : '';
   if (tasksWaiting._waitingHtml !== waitingHtml) {
     tasksWaiting.innerHTML = waitingHtml;
     tasksWaiting._waitingHtml = waitingHtml;
@@ -3510,7 +3703,8 @@ const chatConfigState = {
   loaded: false,
   loadedAt: 0,
   loading: null,
-  claudeAccounts: [],
+  agentAccounts: {},
+  agentAccountNames: {},
   capabilities: {},
   raw: null,
   projects: [],
@@ -3521,14 +3715,15 @@ const chatConfigState = {
 const CHAT_CONFIG_MAX_AGE_MS = 60_000;
 function applyChatConfigPayload(config) {
   chatConfigState.raw = config || {};
-  chatConfigState.claudeAccounts = Array.isArray(config?.claudeAccounts) ? config.claudeAccounts : [];
+  chatConfigState.agentAccounts = agentAccountsMap(config);
+  chatConfigState.agentAccountNames = agentAccountNamesMap(config);
   chatConfigState.capabilities = config?.launchEffort || {};
   chatConfigState.projects = Array.isArray(config?.projects) ? config.projects : [];
   chatConfigState.loaded = true;
   chatConfigState.loadedAt = Date.now();
   if (mounted) {
     if (mounted.session.switcherSelection) {
-      mounted.session.switcherSelection.refresh(chatConfigState.capabilities, chatConfigState.claudeAccounts);
+      mounted.session.switcherSelection.refresh(chatConfigState.capabilities, chatConfigState.agentAccounts);
       applyChatSwitcherProjectScope(mounted.session, mounted.run);
     }
     syncComposer();
@@ -3570,9 +3765,10 @@ function initChatSwitcherSelection(session, run) {
   const meta = run?.meta || {};
   const activeAgent = session.data.harness || meta.harness || (meta.sessionId ? 'claude' : ncDefaultAgent());
   const presetAgent = ncAgents().includes(activeAgent) ? activeAgent : ncDefaultAgent();
-  const accounts = chatConfigState.claudeAccounts.length
-    ? chatConfigState.claudeAccounts
-    : (session.data.claudeAccount || meta.claudeAccount ? [session.data.claudeAccount || meta.claudeAccount] : ['.claude']);
+  const recordedAccount = session.data.agentAccount || session.data.claudeAccount || meta.agentAccount || meta.claudeAccount;
+  const accounts = Object.keys(chatConfigState.agentAccounts).length
+    ? chatConfigState.agentAccounts
+    : (recordedAccount ? { [activeAgent]: [recordedAccount] } : { claude: ['.claude'] });
   const kept = new Map();
   const selection = createLaunchSelection({
     storage: { getItem: key => kept.get(key) ?? null, setItem: (key, value) => kept.set(key, String(value)) },
@@ -3592,8 +3788,8 @@ function initChatSwitcherSelection(session, run) {
   const rawEffort = session.data.effort?.level || meta.launchEffort;
   if (rawEffort) selection.restore({ effort: rawEffort });
   if (meta.launchFast) selection.restore({ fast: meta.launchFast });
-  const currentAccount = session.data.claudeAccount || meta.claudeAccount || accounts[0];
-  if (currentAccount) selection.choose({ claudeAccount: currentAccount }, { remember: false });
+  const currentAccount = recordedAccount || accounts[presetAgent]?.[0];
+  if (currentAccount) selection.choose({ account: currentAccount }, { remember: false });
   return selection;
 }
 
@@ -3652,7 +3848,7 @@ function ensureChatSwitcherMounted(session) {
   switcherAccount.addEventListener('change', () => {
     if (!session.switcherSelection) return;
     session.switcherError = '';
-    session.switcherSelection.choose({ claudeAccount: switcherAccount.value }, { remember: false });
+    session.switcherSelection.choose({ account: switcherAccount.value }, { remember: false });
     renderChatSwitcher();
   });
   $('chat-switcher-cancel').addEventListener('click', () => closeChatSwitcher({ restoreFocus: true }));
@@ -3690,16 +3886,21 @@ function renderChatSwitcher() {
   fastToggle.selection = state;
   fastToggle.unavailable = fastControl.unavailable;
   fastToggle.hidden = !fastControl.visible;
-  const showAccount = value.agent === 'claude' && state.claudeAccounts.length > 1;
+  const accounts = state.accounts || [];
+  const showAccount = accounts.length > 1;
   accountField.hidden = !showAccount;
   if (showAccount) {
-    if (JSON.stringify(accountToggle.accounts) !== JSON.stringify(state.claudeAccounts)) {
-      accountToggle.accounts = state.claudeAccounts;
+    const names = chatConfigState.agentAccountNames[value.agent] || {};
+    accountToggle.agent = value.agent;
+    accountToggle.names = names;
+    if (JSON.stringify(accountToggle.accounts) !== JSON.stringify(accounts)) {
+      accountToggle.accounts = accounts;
     }
-    accountToggle.value = selection.claudeAccount || state.claudeAccounts[0];
-    const accountLabel = `~/${accountToggle.value}`;
-    const longestAccount = state.claudeAccounts.reduce(
-      (max, account) => Math.max(max, (`~/${account}`).length),
+    accountToggle.value = selection.account || accounts[0];
+    const formatAccount = acc => (acc.startsWith('.') ? `~/${acc}` : (names[acc] || acc));
+    const accountLabel = formatAccount(accountToggle.value);
+    const longestAccount = accounts.reduce(
+      (max, account) => Math.max(max, formatAccount(account).length),
       accountLabel.length,
     );
     accountName.style.setProperty('--account-name-ch', `${longestAccount}ch`);
@@ -3789,19 +3990,22 @@ async function submitChatSwitcher() {
   if (switchBlocker(meta) || selection.blocker) return;
   const { agent, model, effort, fast } = selection.value;
   const takesEffort = selection.snapshot().takesEffort;
-  const claudeAccount = selection.claudeAccount;
+  const account = selection.account;
   const prompt = $('chat-prompt');
   const typed = prompt ? composerText(prompt.value).trim() : '';
   const draft = prompt ? (window.orcAppendAttachmentReferences?.(typed, prompt) ?? typed).trim() : '';
   const activeTurn = mounted.view.working || mounted.view.starting;
   const prevHarness = session.data.harness || meta.harness || '';
-  const prevAccount = session.data.claudeAccount || meta.claudeAccount || '';
+  const prevAccount = session.data.agentAccount || session.data.claudeAccount || meta.agentAccount || meta.claudeAccount || '';
   const payload = { agent, expectedOwner: rescueExpectedOwner(meta) };
   if (meta.sessionRescue?.token) payload.expectedGeneration = meta.sessionRescue.token;
   if (model) payload.model = model;
   if (takesEffort && effort) payload.effort = effort;
   if (fast) payload.fast = fast;
-  if (agent === 'claude' && claudeAccount) payload.claudeAccount = claudeAccount;
+  if (account) {
+    if (agent === 'claude') payload.claudeAccount = account;
+    else payload.account = account;
+  }
   if (draft) payload.prompt = draft;
   session.switcherError = '';
   trackUsage('chat.rescue', 'Chat › Switch session', { agent, activeTurn });
@@ -3829,9 +4033,10 @@ async function submitChatSwitcher() {
   }
   const switchedModel = model && model !== 'default' ? model : null;
   const switchedEffort = takesEffort && effort ? effort : null;
-  const switchedAccount = agent === 'claude' ? claudeAccount : null;
+  const switchedAccount = account || null;
+  const switchedClaudeAccount = agent === 'claude' ? account : null;
   const dividerId = `switch:${body.token || Date.now()}`;
-  const accountChanged = agent === 'claude' && prevHarness === 'claude'
+  const accountChanged = agent === prevHarness
     && Boolean(switchedAccount) && switchedAccount !== prevAccount;
   if (!session.items.has(dividerId)) {
     session.orderedItems = null;
@@ -3843,7 +4048,8 @@ async function submitChatSwitcher() {
       harness: agent,
       ...(switchedModel && { model: switchedModel }),
       ...(switchedEffort && { effort: switchedEffort }),
-      ...(switchedAccount && { claudeAccount: switchedAccount }),
+      ...(switchedAccount && { agentAccount: switchedAccount }),
+      ...(switchedClaudeAccount && { claudeAccount: switchedClaudeAccount }),
       ...(accountChanged && { accountChanged: true }),
     });
   }
@@ -3851,7 +4057,8 @@ async function submitChatSwitcher() {
   session.data.harness = agent;
   session.data.model = switchedModel;
   session.data.effort = switchedEffort ? { level: switchedEffort, source: 'launch' } : null;
-  session.data.claudeAccount = switchedAccount;
+  session.data.agentAccount = switchedAccount;
+  session.data.claudeAccount = switchedClaudeAccount;
   session.data.turnFailure = null;
   const turnStarted = body.turnStarted !== false;
   if (run.meta) {
@@ -3862,7 +4069,8 @@ async function submitChatSwitcher() {
       launchModel: switchedModel || undefined,
       launchEffort: switchedEffort || undefined,
       launchFast: fast,
-      claudeAccount: switchedAccount || undefined,
+      agentAccount: switchedAccount || undefined,
+      claudeAccount: switchedClaudeAccount || undefined,
       sessionActivity: turnStarted ? 'running' : 'idle',
       sessionAlive: turnStarted,
       sessionRescue: {
@@ -4453,6 +4661,34 @@ async function retryTurn(runId, turn, button) {
   }
 }
 
+async function unstickTurn(runId, mode, button) {
+  button.disabled = true;
+  const isFresh = mode === 'fresh_session';
+  setStatus(mounted.session, isFresh ? 'Starting fresh session…' : 'Continuing…');
+  try {
+    const response = await fetch(`/runs/${encodeURIComponent(runId)}/chat-unstick`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: mode || 'auto' }),
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!mounted || mounted.runId !== runId) return;
+    if (!response.ok) {
+      setStatus(mounted.session, body.error || 'Could not continue', 'error');
+    } else {
+      mounted.session.data.turnFailure = null;
+      announce(isFresh ? 'Fresh session started' : 'Continuing');
+      setStatus(mounted.session, isFresh ? 'Fresh session started' : 'Continuing');
+      await refresh({ force: true });
+    }
+    schedulePoll(0);
+  } catch {
+    if (mounted) setStatus(mounted.session, 'Could not continue', 'error');
+  } finally {
+    button.disabled = false;
+  }
+}
+
 onRunDiffFiles(runId => { if (mounted?.runId === runId) renderChat(); });
 // The Ship line links the run's files only while the side panel is shut.
 document.addEventListener('orc:side-panel', () => { if (mounted?.root.isConnected) renderChat(); });
@@ -4483,6 +4719,7 @@ async function chatAction(action, button) {
     return;
   }
   if (action === 'retry') { retryTurn(runId, Number(button.dataset.turn), button); return; }
+  if (action === 'unstick') { unstickTurn(runId, button.dataset.unstickMode || 'auto', button); return; }
   if (action === 'stop-background') { stopChat(null, button, { backgroundOnly: true }); return; }
   if (action === 'deploy-log') { openDeployLog(runId, mounted.session.data.deploy); return; }
   if (action === 'deploy-fix') {
@@ -4494,6 +4731,16 @@ async function chatAction(action, button) {
   if (action === 'switch-model') { openChatSwitcher({ focusPicker: true }); return; }
   if (action === 'undo-setting') { undoChatSetting(runId, button); return; }
   if (action === 'address-feedback') { addressFeedback(run, session, button); return; }
+  if (action === 'address-pick') {
+    // A menu pick only selects, as Push to PR's does: the main half takes its
+    // name, and the pick is remembered for every review card on this device.
+    const { value, label } = prAddressChoice(button.dataset.addressChoice);
+    setAddressChoice(value);
+    trackUsage('chat.address-pick', `Chat › Pick ${label}`);
+    renderChat();
+    announce(`${label} picked. Press ${label} to start it.`);
+    return;
+  }
   if (action === 'dismiss-push') { dismissPushCard(runId, session, button); return; }
   // The link itself opens the project's page; this rings its setting block.
   if (action === 'edit-dev-server') { requestDevServerSetup(button.dataset.project); return; }
@@ -4961,7 +5208,7 @@ function wireChat(root, session) {
   });
   const onPluginsChanged = () => {
     if (mounted?.session !== session || !session.switcherSelection) return;
-    session.switcherSelection.refresh(chatConfigState.capabilities, chatConfigState.claudeAccounts);
+    session.switcherSelection.refresh(chatConfigState.capabilities, chatConfigState.agentAccounts);
     applyChatSwitcherProjectScope(session, mounted.run);
     if (session.switcherOpen) renderChatSwitcher();
   };
