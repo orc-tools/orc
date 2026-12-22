@@ -52,7 +52,7 @@ function load(entry, runId) {
   const version = ++entry.version;
   return fetchModel(runId).then(model => {
     if (version !== entry.version) return;
-    if (entry.model?.state === 'posted' && model.state !== 'posted') return;
+    if (entry.model?.state === 'posted' && model.state !== 'posted' && entry.model.round === model.round) return;
     entry.model = model;
     entry.error = '';
   }, error => {

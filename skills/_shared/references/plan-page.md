@@ -25,8 +25,8 @@ step then **stacks**: its run
 starts from the branch of the step it waits on (from the later step's
 branch, with the other's merged in, when it waits on two), brings that
 step's new commits in whenever it stops in Build, and brings main in once
-that step merges. Its PR targets that step's branch and moves to main by
-itself once that step merges. Cancelling a step stops the step stacked on
+that step merges. Its PR targets that step's branch; once that step merges,
+the PR's card offers **Point at main**. Cancelling a step stops the step stacked on
 it, which then offers Start again, from main. Each step's run at Ship
 shows **Merge** on the plan page, held for a stacked step until the step
 below it merges. In Queue mode the button reads **Queue run**; under One PR,

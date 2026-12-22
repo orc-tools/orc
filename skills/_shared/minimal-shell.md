@@ -133,6 +133,13 @@ if it adds, edits, removes, or borders comments, run
 that checkout (repo standards win), commit fixes separately, rerun affected
 checks, and log the head and fix count via `bin/orc-decision`.
 
+### Checks before the push
+
+After the last code commit, run `orc-check project --run-dir "$RUN_DIR"` beside
+the live checks, and again until it exits 0. It starts what enabled plugins ask of
+this repository's pushes, waits under a minute while they carry on, and says how to
+answer a failure. Review stays shut while one is open.
+
 ## 4. Evidence & PR body
 
 - Read `../_shared/ship-worktree-links.md` only when visible UI changed,

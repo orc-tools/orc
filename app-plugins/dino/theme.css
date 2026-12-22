@@ -211,6 +211,22 @@
 }
 :root[data-dino] .chat-time { background: var(--bg); border-radius: 3px; }
 
+/* Alongside the Home bell, clear of its hit area and dropdown. */
+.dino-total {
+  position: absolute; top: 16px; right: 62px; pointer-events: none;
+  font: 500 12px/30px var(--orc-font-sans); font-variant-numeric: tabular-nums;
+  color: var(--muted-strong);
+}
+@media (max-width: 1000px) {
+  .dino-total span { display: none; }
+}
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
+  .dino-total {
+    position: fixed; top: calc(var(--orc-shell-row-top, 7px) + var(--orc-safe-top, 0px));
+    right: calc(max(14px, env(safe-area-inset-right)) + 52px); line-height: 44px;
+  }
+}
+
 /* The ledge and the 3D stage scale together. The static plate also serves
    the script-free window in the theme gallery. */
 #dino-jungle, :root[data-dino] main:has(> #new-view):not(:has(> #tabbar))::before {

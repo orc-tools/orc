@@ -98,6 +98,9 @@ export function pullRequestQa(run, allRuns = []) {
 // which shows the other laptop's runs, opens QA as a browser would.
 const nativeQa = () => (window.ORC_LINK_VIEW ? null : window.webkit?.messageHandlers?.orcQa || null);
 const qaHost = () => (window.ORC_INSTANCE?.remote || window.ORC_LINK_VIEW ? null : window.orcQaHost || null);
+// Orc's own page when QA opens in place in it, which is where a page of the app
+// can sit beside something else (`beside` in qa-host.js).
+export const qaInPlace = () => (qaBrowserEnabled() ? qaHost() : null);
 const POPUP = 'popup,width=1440,height=900';
 
 // A popup must open before the first await, or the browser blocks it: a

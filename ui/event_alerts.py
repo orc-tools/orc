@@ -19,6 +19,23 @@ def vault_alert_on(settings, kind):
     return kind in VAULT_LABELS and settings.get(kind) is not False
 
 
+def review_prompts_on(settings):
+    """The pop-ups that bring a review round's buttons to whichever run is
+    open (ui/js/review-prompts.js). They start on too."""
+    return settings.get("reviewPrompts") is not False
+
+
+def push_gate(event, meta):
+    """The commit whose push ``event`` waits for, or None when it says anything
+    more than that the run stopped to have its review fixes pushed. The pop-up
+    with Push on it (ui/js/review-prompts.js) says that once for each commit."""
+    feedback = meta.get("prFeedback") or {}
+    if (event and event[0] == "attention" and feedback.get("state") == "awaiting-push"
+            and all(key.startswith("gate:") or key == "pr-update" for key in event[1])):
+        return feedback.get("commit") or feedback.get("round") or ""
+    return None
+
+
 # An alert's identity for a reply to a follow-up on a finished run.
 REPLY = ("reply-to-follow-up",)
 
@@ -107,11 +124,14 @@ class Notifications:
         self.push = push
         self.previous = None
         self.notified_plan_sizes = {}
+        self.push_gates = {}
         self.outbox = queue.Queue(maxsize=64)
         self.lock = threading.Lock()
         self.sending = False
 
-    def observe(self, rows, settings, on_transition=None):
+    def observe(self, rows, settings, on_transition=None, listed=lambda _run_id: True):
+        """``listed`` says whether a run is off the Settled shelf, where no
+        pop-up comes for it."""
         previous = self.previous
         current, pending = {}, []
         for row in rows:
@@ -119,6 +139,10 @@ class Notifications:
             old = previous.get(name) if previous else None
             event = run_event(meta, old)
             current[name] = event
+            push = push_gate(event, meta)
+            has_pop_up = push is not None and self.push_gates.get(name) != push
+            if has_pop_up:
+                self.push_gates[name] = push
             # A revision can briefly disappear while editing or retrying a launch.
             if event and event[0] == "plan" and len(event) == 3:
                 if self.notified_plan_sizes.get(name) == event[2]:
@@ -131,19 +155,32 @@ class Notifications:
             if event[0] not in LABELS or settings.get(event[0]) is not True:
                 continue
             message = "Replied" if event[0] == "attention" and event[1][:1] == REPLY else LABELS[event[0]]
-            pending.append((meta.get("title") or name, message, "#" + quote(name, safe="")))
+            pending.append((meta.get("title") or name, message, "#" + quote(name, safe=""),
+                            has_pop_up and review_prompts_on(settings) and listed(name)))
         self.notified_plan_sizes = {name: size for name, size in self.notified_plan_sizes.items()
                                     if name in current}
+        self.push_gates = {name: push for name, push in self.push_gates.items() if name in current}
         self.previous = current
-        for title, message, url in pending:
-            self.send(title, message, url, settings)
+        for title, message, url, quiet in pending:
+            self.send(title, message, url, settings, quiet=quiet)
 
-    def send(self, title, message, url, settings, detail=""):
+    def send(self, title, message, url, settings, detail="", quiet=False, design=None):
+        """``quiet`` goes to the bell's list with no pop-up on the page, which
+        has one of its own for it. The phone is told either way. ``design`` is
+        how somebody laid their automation's notification out (Automations'
+        notices.py): the page draws it, and its ``phone``, when it has one,
+        decides over Settings' switch."""
         event = {"type": "notification", "title": title, "message": message, "url": url}
         if detail:
             event["detail"] = detail
+        if quiet:
+            event["quiet"] = True
+        phone = settings.get("phone") is True
+        if design:
+            event["design"] = {key: value for key, value in design.items() if key != "phone"}
+            phone = design.get("phone", phone)
         self.broadcast(event)
-        if settings.get("phone") is not True:
+        if not phone:
             return
         # Network calls must never hold a vault's build lock or delay the next run scan.
         with self.lock:

@@ -499,7 +499,7 @@ def card_model(run_dir, meta):
     if draft is None or not _bound(draft, meta):
         return None
     return {
-        "digest": draft["digest"], "pr": draft["pr"],
+        "digest": draft["digest"], "pr": draft["pr"], "round": draft["round"],
         "number": int(PR_URL.fullmatch(draft["pr"]).group(3)),
         "author": draft["author"], "authorName": draft["authorName"],
         "verdict": draft["verdict"], "recommended": draft["recommended"],
@@ -671,8 +671,10 @@ def _upload_images(run_dir, draft, owner, repo, run, upload):
 
 
 def post(run_dir, meta_path, event, digest, run: Callable[..., str] = gh,
-         upload: Callable[..., str] = upload_asset):
-    """Post the draft as one GitHub review and record it. Returns the record."""
+         upload: Callable[..., str] = upload_asset, commit=None):
+    """Post the draft as one GitHub review and record it. Returns the record.
+    With `commit`, the head the person approved from a list, a PR that has
+    moved past it is refused: they have not seen what is new."""
     if event not in EVENTS:
         raise DraftError("the review must be Request changes, Comment or Approve", 400)
     with _locked(run_dir, wait=False):
@@ -696,6 +698,8 @@ def post(run_dir, meta_path, event, digest, run: Callable[..., str] = gh,
             if pr.get("state") != "OPEN":
                 raise DraftError("PR #%s is %s, so it takes no review"
                                  % (number, str(pr.get("state") or "closed").lower()))
+            if commit and pr.get("headRefOid") != commit:
+                raise DraftError("PR #%s has commits newer than this review, so review it again" % number)
             files = _pr_files(owner, repo, number, run)
             # Checked before any upload, since an upload cannot be taken back.
             review_payload(draft, event, pr.get("headRefOid"), files,

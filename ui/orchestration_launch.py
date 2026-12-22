@@ -116,7 +116,8 @@ with `{fallback} orchestrator_capabilities --arguments '{{}}'`.
 For delegate_task, pass a JSON object with task, role, handle, files for writing work,
 mode, isolation, clientRequestId, and optional target.providerInstanceId/model.
 Give each task the role that names its work: orchestrator_capabilities says under
-roles what each one is for and whether it writes.
+roles what each one is for and whether it writes. Pass requestedByUser true only on a task
+the user's own message asked for, so its row stays in their sidebar while it works.
 A plan, build or review the user asks you to start is not a task: open it with
 orc-start-run, which gives it its own run with a plan page, Start work or Ship.
 Finish implementation and stop at Orc's normal delivery gate. Swarm does

@@ -26,6 +26,7 @@ class Event(NamedTuple):
     actor: str = ""
     snippet: str = ""
     bot: bool = False
+    approval: bool = False
 
 
 BURST_SECONDS = 120
@@ -139,7 +140,8 @@ def discussion_events(pull, viewer):
             continue
         verb = "reviewed your PR" if item.get("submittedAt") else "commented on your PR"
         yield Event(item["id"], when, pr, "github-discussion", f"{login} {verb}", github_url(item.get("url"), pr),
-                    "reviews" if item.get("submittedAt") else "comments", login, snippet(item.get("bodyText")), bot)
+                    "reviews" if item.get("submittedAt") else "comments", login, snippet(item.get("bodyText")), bot,
+                    item.get("state") == "APPROVED")
 
 
 def check_contexts(rollup, job):
@@ -192,7 +194,8 @@ def delivery_event(event, payload):
                 "category": "reviews" if review else "comments",
                 "at": item.get("submitted_at") or item.get("created_at"), "kind": "github-discussion",
                 "message": login + (" reviewed your PR" if review else " commented on your PR"), "url": item.get("html_url"),
-                "snippet": snippet(item.get("body")), "bot": bot}
+                "snippet": snippet(item.get("body")), "bot": bot,
+                "approval": review and str(item.get("state")).casefold() == "approved"}
     if event == "check_run" and action == "completed":
         job = payload.get("check_run") or {}
         if (job.get("conclusion") or "").upper() in FAILURES and job.get("node_id"):
@@ -225,7 +228,8 @@ def matched_delivery(item, pull, viewer):
         key = item["key"]
     pr = pull["url"]
     return Event(key, item["at"], pr, item["kind"], item["message"], github_url(item.get("url"), pr),
-                 item.get("category", "checks"), item.get("actor") or "", item.get("snippet") or "", item.get("bot", False))
+                 item.get("category", "checks"), item.get("actor") or "", item.get("snippet") or "", item.get("bot", False),
+                 item.get("approval", False))
 
 
 def bursts(events, window=BURST_SECONDS):
@@ -248,6 +252,26 @@ def bursts(events, window=BURST_SECONDS):
             open_burst[who] = burst = [item]
             groups.append(burst)
     return groups
+
+
+def comment(events):
+    """``(who, newest time)`` when one person's burst says something, else None.
+    A bot's words, a failed check and an approval with nothing written do not
+    count. Comments drafted in a review are dated when written, so the review
+    that published them, a bare approval too, can give the time."""
+    said = [event for event in events if event.kind == "github-discussion" and event.actor and not event.bot]
+    if not any(event.snippet or not event.approval for event in said):
+        return None
+    return said[0].actor, max(event.at for event in said)
+
+
+def feedback(events):
+    """Whether one person's burst brings comments a review round can answer,
+    by pr_manager.feedback_since's rule: an approval brings none, and a bot's
+    count only when it reviews."""
+    said = [event for event in events if event.kind == "github-discussion"]
+    return (not any(event.approval for event in said)
+            and any(not event.bot or event.category == "reviews" for event in said))
 
 
 def combined(events):

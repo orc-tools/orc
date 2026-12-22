@@ -38,6 +38,7 @@ import { mountSettingsSections, settingsRowHtml, settingsSectionGroupHtml, setti
 import { connectSettingsHtml, githubSettingsHtml, devicesSettingsHtml, mountConnect } from './cloud-account.js';
 import { connectOwner } from './connect-status.js';
 import { accountLoginsHtml, mountAccountLogins } from './account-logins.js';
+import { reloadHiddenUsage } from './provider-usage.js';
 import { locationRow, mountProjectLocation } from './project-location.js';
 import { openAddProject } from './dialogs.js';
 import { githubRepoName, projectRepos } from './project-repos.js';
@@ -115,6 +116,7 @@ export async function loadSettings({ useCache = false } = {}) {
         || shortcutRecordingActive());
     setSettingsDeferredData(defer ? data : null);
     if (!defer) setSettingsData(data);
+    if (data.config) reloadHiddenUsage(data.config);
     setShortcutOverrides(data.config?.ui?.shortcuts);
     setSidebarProjectOrder(projectOrderFromConfigPayload(data));
     renderList();
@@ -860,7 +862,10 @@ const ALERT_ROWS = [
   { key: 'finished', sound: 'finished' },
 ];
 
-// Vault alerts start on, so Settings saves them only when switched off.
+// These groups start on, so Settings saves a row only when switched off.
+const REVIEW_ALERT_ROWS = [
+  { key: 'reviewPrompts', label: 'Pull request needs you', hint: 'A review to answer, fixes to push, or a PR to ask about, nudge or merge, for a run you do not have open. The pop-up has the buttons, and nothing starts until you press one.', soundNote: 'No sound', on: 'default' },
+];
 const VAULT_ALERT_ROWS = [
   { key: 'vaultReady', label: 'Vault is ready', hint: 'A vault’s page finished building, or its build failed.', soundNote: 'No sound', on: 'default' },
   { key: 'vaultProposal', label: 'Vault proposal waiting', hint: 'A note proposed for a vault is waiting for you to approve it.', soundNote: 'No sound', on: 'default' },
@@ -893,10 +898,10 @@ function alertsHtml(ui) {
         <span role="columnheader">When</span><span role="columnheader">Pop-up</span><span role="columnheader">Sound</span>
       </div>
       <div role="rowgroup" id="event-sound-rows">${rows(ALERT_ROWS)}</div>
-      <div role="rowgroup" aria-labelledby="alert-group-vaults">
-        <div class="settings-alert-group" role="row"><span role="rowheader" id="alert-group-vaults">Vaults</span></div>
-        ${rows(VAULT_ALERT_ROWS)}
-      </div>
+      ${[['reviews', 'Pull requests', REVIEW_ALERT_ROWS], ['vaults', 'Vaults', VAULT_ALERT_ROWS]].map(([id, name, list]) => `<div role="rowgroup" aria-labelledby="alert-group-${id}">
+        <div class="settings-alert-group" role="row"><span role="rowheader" id="alert-group-${id}">${name}</span></div>
+        ${rows(list)}
+      </div>`).join('')}
     </div>
     <div class="settings-alert-foot">
       <div class="settings-automute">
@@ -1039,13 +1044,9 @@ export function renderSettingsForm({ focusPlugin = null } = {}) {
         <p class="settings-hint" id="hint-offer-permissions">Shows a switch when you start a conversation, so one run can differ from the default. Hidden, every run uses the default, as runs started from tickets always do.</p>
       </div>
       ${fastModeSettingsHtml(ui)}
-      <div class="settings-subblock" data-settings-anchor="fix-red-main">
-        <orc-switch class="settings-check" id="set-fix-red-main" name="set-fix-red-main" label="Fix red main by itself" aria-describedby="hint-fix-red-main" ${ui.fixRedMain !== false ? 'checked' : ''}></orc-switch>
-        <p class="settings-hint" id="hint-fix-red-main">When a run finds a test failing on Orc’s own main, Orc reruns it there. If it still fails, Orc starts one run to fix it for every run that hit it. That run stops at Ship for you.</p>
-      </div>
       <div class="settings-subblock" data-settings-anchor="proactive-planning">
         <orc-switch class="settings-check" id="set-proactive-planning" name="set-proactive-planning" label="Proactive planning" aria-describedby="hint-proactive-planning" ${ui.proactivePlanning === true ? 'checked' : ''}></orc-switch>
-        <p class="settings-hint" id="hint-proactive-planning">When a review leaves comments on a run’s PR, Orc plans the fixes in the background straight away, so Address feedback opens a ready plan. It changes nothing until you choose. Each plan uses the model below.</p>
+        <p class="settings-hint" id="hint-proactive-planning">When a review leaves comments on a run’s PR, Orc plans the fixes in the background straight away, so Address feedback opens a ready plan. Planning itself changes nothing. Each plan uses the model below.</p>
         ${settingsRowHtml('Planning model', `<orc-select id="set-proactive-planning-model" name="set-proactive-planning-model" label="Planning model" aria-describedby="hint-proactive-planning">
             ${qaChatModelOptionsHtml(planning.model, planning.model, PROACTIVE_PLANNING_DEFAULT.model)}
           </orc-select>`)}
@@ -1060,7 +1061,7 @@ export function renderSettingsForm({ focusPlugin = null } = {}) {
       <div class="settings-group" data-settings-anchor="run-mode">
         ${settingsChoiceHtml('power-mode', RUN_MODE_LABEL, powerModeOf(ui), POWER_MODES,
           'Queue mode follows sidebar priority order and caps test and build workers.')}
-        <div class="settings-queue-builds" id="queue-builds" ${powerModeOf(ui) === 'low' ? '' : 'hidden'}>
+        <div class="settings-dependent" id="queue-builds" ${powerModeOf(ui) === 'low' ? '' : 'hidden'}>
           ${settingsRowHtml('Runs working at once', `<orc-select id="set-queue-runs-at-once" name="set-queue-runs-at-once" label="Runs working at once">
               ${queueRunsAtOnceOptions.map(option => `<option value="${option.value}" ${queueRunsAtOnce === option.value ? 'selected' : ''}>${esc(option.label)}</option>`).join('')}
             </orc-select>`)}
@@ -1948,11 +1949,23 @@ export function buildConfigFromForm() {
   }
   // Only the answer that differs from the default is persisted — same rule as
   // writeProjectBoolean() applies to the project booleans.
-  for (const [id, key, fallback] of [['set-sounds', 'sounds', true], ['set-offer-fast', 'offerFastMode', true], ['set-offer-permissions', 'offerPermissionSwitch', false], ['set-show-usage', 'showUsage', true], ['set-five-hour-limits', 'showFiveHourLimits', true], ['set-queue-builds', 'queueBuildsOnly', true], ['set-auto-update', 'autoUpdate', Boolean(globalThis.ORC_INSTANCE?.checkoutUpdates)], ['set-fix-red-main', 'fixRedMain', true], ['set-proactive-planning', 'proactivePlanning', false], ['set-shortcut-tips', 'shortcutTips', true]]) {
+  for (const [id, key, fallback] of [['set-sounds', 'sounds', true], ['set-offer-fast', 'offerFastMode', true], ['set-offer-permissions', 'offerPermissionSwitch', false], ['set-show-usage', 'showUsage', true], ['set-five-hour-limits', 'showFiveHourLimits', true], ['set-queue-builds', 'queueBuildsOnly', true], ['set-auto-update', 'autoUpdate', Boolean(globalThis.ORC_INSTANCE?.checkoutUpdates)], ['set-proactive-planning', 'proactivePlanning', false], ['set-shortcut-tips', 'shortcutTips', true]]) {
     const control = $(id);
     if (!control) continue;
     if (control.checked === fallback) delete cfg.ui[key];
     else cfg.ui[key] = control.checked;
+  }
+  // A plugin that reports nothing now, such as one signed out, has no switch
+  // and keeps its saved answer.
+  const usageSwitches = [...($('sidebar-usage-card')?.querySelectorAll?.('[data-usage-shown]') || [])];
+  if (usageSwitches.length) {
+    const hidden = new Set(Array.isArray(cfg.ui.hiddenUsage) ? cfg.ui.hiddenUsage : []);
+    for (const control of usageSwitches) {
+      if (control.checked) hidden.delete(control.dataset.usageShown);
+      else hidden.add(control.dataset.usageShown);
+    }
+    if (hidden.size) cfg.ui.hiddenUsage = [...hidden].sort();
+    else delete cfg.ui.hiddenUsage;
   }
   // Only mounted rows prove the choices were read from this config.
   if ($('set-sound-ship')) {

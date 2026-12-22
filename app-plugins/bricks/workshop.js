@@ -124,7 +124,7 @@ function hop(node) {
   node._hopTimer = setTimeout(() => node.classList.remove('bricks-hop'), 360);
 }
 
-export function buildWorkshop({ panels, projectSessions }) {
+export function buildWorkshop({ panels, allSessions, openSession }) {
   const stage = document.createElement('div');
   stage.id = 'bricks-workshop';
   stage.className = 'bricks-workshop';
@@ -156,7 +156,7 @@ export function buildWorkshop({ panels, projectSessions }) {
   const controller = new AbortController();
   const { signal } = controller;
   const seats = new Map(), scenery = new Map();
-  let project, newest = 0, primed = false, inView = false, moving = false;
+  let newest = 0, primed = false, inView = false, moving = false;
   let walkingSheets;
   let primary, reaction;
   let hovered = null;
@@ -229,7 +229,8 @@ export function buildWorkshop({ panels, projectSessions }) {
     }
   }
 
-  function station(id, slot) {
+  function station(run, slot) {
+    const { id } = run;
     const point = workPlaces[slot];
     const seat = span('bricks-station', yard);
     seat.dataset.run = id;
@@ -260,7 +261,7 @@ export function buildWorkshop({ panels, projectSessions }) {
       ev.stopPropagation();
       hop(seat);
       burstStuds(seat);
-      location.hash = encodeURIComponent(id);
+      openSession(run);
     }, { signal });
     return { node: seat, slot, point };
   }
@@ -316,7 +317,11 @@ export function buildWorkshop({ panels, projectSessions }) {
     const y = headroom + (floorHeight - (top + bottom) * zoom) / 2;
     const camera = 'translate(' + x + 'px,' + y + 'px) scale(' + zoom + ')';
     yard.style.transform = roomCamera.style.transform = camera;
-    const reach = Math.max(view.clientWidth, view.clientHeight + stage.clientHeight) / zoom
+    const stageBox = stage.getBoundingClientRect(), pane = view.getBoundingClientRect();
+    // A long list of variants can push the floor several screens down.
+    const stageY = stageBox.top - pane.top + scroller.scrollTop;
+    const height = Math.max(view.clientHeight, stageY) + stage.clientHeight;
+    const reach = Math.max(view.clientWidth, height) / zoom
       + Math.max(Math.abs(left), Math.abs(right), Math.abs(top), Math.abs(bottom));
     room.style.setProperty('--room-reach', Math.ceil(reach / (stud * 4) + 2) * stud * 4 + 'px');
     // Stand the wall between two rows of studs behind the farthest figure, so
@@ -334,7 +339,6 @@ export function buildWorkshop({ panels, projectSessions }) {
     // right edges. Keep those cuts at the edges of the pane at every zoom.
     const print = Math.min(.42 + zoom * .34, view.clientWidth * .35 / roomPhoto.wingWidth) / zoom;
     horizon.style.setProperty('--bricks-wall-size', roomPhoto.wallWidth * print + 'px ' + roomPhoto.wallHeight * print + 'px');
-    const stageBox = stage.getBoundingClientRect(), pane = view.getBoundingClientRect();
     const roomLeft = (pane.left - stageBox.left - x) / zoom;
     const bleed = 72 / zoom;
     lastFrame = {
@@ -356,7 +360,7 @@ export function buildWorkshop({ panels, projectSessions }) {
     fittings.style.setProperty('--bricks-wing', roomPhoto.wingWidth * print + 'px');
     alignRoom();
     // Measure from the top of the page, so scrolling never moves a room.
-    const floorY = stageBox.top - pane.top + scroller.scrollTop + y + zoom * back.y;
+    const floorY = stageY + y + zoom * back.y;
     nooks.frame({
       pane: { w: view.clientWidth, h: view.clientHeight },
       floorY,
@@ -376,9 +380,10 @@ export function buildWorkshop({ panels, projectSessions }) {
   }
 
   function populate() {
-    if (project === undefined || !inView || view.hidden || document.hidden) return;
-    const sessions = projectSessions(project, { workingOnly: true });
-    const crew = sessions ? sessions.slice(0, workPlaces.length).reverse() : [];
+    if (!inView || view.hidden || document.hidden) return;
+    const sessions = allSessions({ workingOnly: true });
+    if (!sessions) return;
+    const crew = sessions.slice(0, workPlaces.length).reverse();
     const ids = crew.map(run => run.id);
     runTitles.clear();
     for (const run of crew) runTitles.set(run.id, run.title || run.meta?.title || run.id);
@@ -386,7 +391,7 @@ export function buildWorkshop({ panels, projectSessions }) {
     if (crew.length) newest = Math.max(newest, crew.at(-1).startedAt);
     const wanted = new Set(ids);
     if (seats.size === wanted.size && ids.every(id => seats.has(id))) {
-      primed = sessions !== null;
+      primed = true;
       return;
     }
     const occupied = new Set();
@@ -404,10 +409,11 @@ export function buildWorkshop({ panels, projectSessions }) {
     // Leave the last arrivals room to walk down their aisles.
     const entrants = new Set(crew.filter(run => !seats.has(run.id) && run.startedAt >= previousNewest)
       .slice(-4).map(run => run.id));
-    for (const id of ids) {
+    for (const run of crew) {
+      const { id } = run;
       if (seats.has(id)) continue;
       while (occupied.has(slot)) slot++;
-      const seat = station(id, slot++);
+      const seat = station(run, slot++);
       seats.set(id, seat);
       if (moving && primed && entrants.has(id) && ids.length > 1) arrive(seat);
     }
@@ -446,12 +452,12 @@ export function buildWorkshop({ panels, projectSessions }) {
     stage.toggleAttribute('data-bricks-reframe', primed && moving);
     backdrop.toggleAttribute('data-bricks-reframe', primed && moving);
     fit();
-    primed = sessions !== null;
+    primed = true;
   }
 
   function motion() {
     const enabled = !still.matches && !root.hasAttribute('data-animations-off');
-    moving = enabled && inView && !document.hidden && !view.hidden && !view.matches('[data-design], [data-evals]');
+    moving = enabled && inView && !document.hidden && !view.hidden && !view.hasAttribute('data-evals');
     stage.toggleAttribute('data-bricks-moving', moving);
     backdrop.toggleAttribute('data-bricks-moving', moving);
     nooks.motion(moving);
@@ -479,36 +485,22 @@ export function buildWorkshop({ panels, projectSessions }) {
   visibility.observe(stage);
   const size = new ResizeObserver(fit);
   size.observe(stage);
+  size.observe(stage.parentElement);
   size.observe(view);
   size.observe(view.querySelector('.nc-startbar'));
   scroller.addEventListener('scroll', alignRoom, { passive: true, signal });
   const changes = new MutationObserver(motion);
   changes.observe(root, { attributeFilter: ['data-animations-off'] });
   changes.observe(view, { attributeFilter: ['hidden', 'data-evals', 'data-design'] });
-  document.addEventListener('orc:runs', populate, { signal });
-  document.addEventListener('orc:settled-changed', populate, { signal });
+  for (const type of ['orc:runs', 'orc:settled-changed', 'orc:linked-runs']) {
+    document.addEventListener(type, populate, { signal });
+  }
   document.addEventListener('visibilitychange', motion, { signal });
   still.addEventListener('change', motion);
 
   return {
-    update(path) {
-      if (project === path) {
-        populate();
-        return;
-      }
-      project = path;
-      primed = false;
-      newest = 0;
-      nooks.project(path);
-      updateHover(null);
-      for (const seat of seats.values()) {
-        seat.arrival?.stop();
-        seat.node.remove();
-      }
-      seats.clear();
-      primary = reaction = null;
-      for (const entry of scenery.values()) entry.node.remove();
-      scenery.clear();
+    // The crew is every project's, so another project leaves it where it stands.
+    update() {
       populate();
       if (!seats.size) fit();
     },

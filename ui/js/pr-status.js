@@ -10,7 +10,10 @@ import { formatElapsed } from './chat-timeline.js';
 
 export const PUSH_KINDS = new Set(['pushed', 'replies-posted', 'push-failed']);
 export const LIVE_REVIEWS = new Set(['asked', 'queued', 'reviewing']);
-export const REVIEW_VERDICTS = new Set(['passed', 'commented', 'failed', 'done']);
+export const REVIEW_VERDICTS = new Set(['passed', 'clear', 'commented', 'failed', 'done']);
+// Zerohands says the PR looks good: with its own approval (`passed`), or
+// leaving that to a person (`clear`), as it does for anything over low risk.
+export const reviewPassed = review => review?.state === 'passed' || review?.state === 'clear';
 const REVIEWER_KINDS = new Set(['approved', 'changes', 'comment', 'picked-up', 'slack-picked-up', 'slack-approved', 'github-discussion']);
 const PR_URL = /^(https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+)(?=$|[/#?])/;
 // A push that asked no one still looks for a review that started on its own
@@ -189,9 +192,19 @@ export function prApproved(detail) {
 export const mergeUnsettled = detail => detail?.state === 'open' && prApproved(detail)
   && [detail.mergeable, detail.mergeState].includes('UNKNOWN');
 
+// A stacked PR targets its parent's branch until a press points it at main.
+// Once the parent has landed, Orc notes main's name on the run
+// (`prBaseLanded`), and this says which branch the PR should move from and
+// to. null otherwise, as when someone already moved it on GitHub.
+export function landedBase(meta, url, detail) {
+  return meta?.prBaseLanded && meta.prUrl === url && detail?.state === 'open' && detail.baseBranch === meta.prBase
+    ? { from: meta.prBase, to: meta.prBaseLanded } : null;
+}
+
 // What the card's merge line says for an approved, open PR: ready, or the
-// first thing holding it back. null when there is no line to show.
-function mergeState(detail, checks, review, unpushed) {
+// first thing holding it back. null when there is no line to show. A merge
+// goes to main once the PR's own base (`from`) has `landed` there.
+function mergeState(detail, checks, review, unpushed, landed) {
   if (detail?.state !== 'open' || !prApproved(detail)) return null;
   const base = detail.baseBranch || 'the base branch';
   const reason = detail.mergeable === 'CONFLICTING' || detail.mergeState === 'DIRTY' ? `Conflicts with ${base}`
@@ -202,7 +215,8 @@ function mergeState(detail, checks, review, unpushed) {
             : mergeUnsettled(detail) ? 'GitHub is still checking'
               : detail.mergeState === 'BEHIND' ? `The branch is behind ${base}`
                 : detail.mergeState === 'BLOCKED' ? 'GitHub is holding this merge' : '';
-  return { state: reason ? 'blocked' : 'ready', reason, base, head: detail.headOid || '' };
+  return { state: reason ? 'blocked' : 'ready', reason, base, head: detail.headOid || '',
+    ...(landed && { base: landed.to, from: landed.from }) };
 }
 
 // Whether Chat should read the PR again in 30 seconds: a review the push
@@ -295,6 +309,32 @@ function checksRow(card, detail) {
 
 export const reviewRisk = review => review?.risk ? `${review.risk} risk` : '';
 
+// The review's steps for the Review row's fold (ui/zerohands_review.py
+// `steps`), with what each finished reviewer already found (`findings`, by
+// voice) shown as early: Zerohands may still drop one before it posts.
+const EARLY_SHOWN = 3;
+const STEP_TONES = { done: 'ok', running: 'live', waiting: 'quiet', failed: 'fail' };
+export function reviewSteps(review, now = Date.now()) {
+  if (!Array.isArray(review?.steps) || !review.steps.length) return null;
+  const found = review.findings || {};
+  const steps = review.steps.map(step => {
+    const early = step.voice && step.state === 'done' && Array.isArray(found[step.voice]) ? found[step.voice] : null;
+    const started = time(step.startedAt);
+    const ended = time(step.completedAt);
+    const ms = !started ? 0 : step.state === 'running' ? now - started : ended ? ended - started : 0;
+    const detail = early ? (early.length ? plural(early.length, 'early finding') : 'nothing found')
+      : step.state === 'running' ? 'running' : step.state === 'waiting' ? 'waiting' : step.state === 'failed' ? 'failed' : '';
+    return { name: String(step.name || ''), state: step.state, detail, elapsed: ms >= 1000 ? formatElapsed(ms) : '',
+      tone: early?.length ? 'warn' : STEP_TONES[step.state] || 'quiet',
+      early: (early || []).slice(0, EARLY_SHOWN).map(item => ({ headline: String(item.headline || ''), why: item.why ? String(item.why) : '',
+        path: item.path ? String(item.path) : '', line: Number.isInteger(item.line) ? item.line : null })),
+      moreEarly: early ? Math.max(0, early.length - EARLY_SHOWN) : 0 };
+  });
+  const done = steps.filter(step => step.state === 'done').length;
+  const early = steps.reduce((sum, step) => sum + step.early.length + step.moreEarly, 0);
+  return { steps, done, total: steps.length, early, url: https(review.url), failed: steps.find(step => step.state === 'failed') || null };
+}
+
 function zerohandsRow(review, name, push, now) {
   const run = https(review.url) ? { url: review.url, label: 'Open run' } : null;
   const openReview = https(push?.url) ? { url: push.url, label: 'Open review' } : null;
@@ -305,6 +345,16 @@ function zerohandsRow(review, name, push, now) {
       ? { tone: 'warn', state: `${name} has not finished`, detail: [`started ${since}`], link: run }
       : { tone: 'warn', state: `${name} has not started`, detail: [`asked ${since}`], link: run };
   }
+  const listed = review.state === 'reviewing' || review.state === 'failed' ? reviewSteps(review, now) : null;
+  if (listed && review.state === 'reviewing') {
+    const since = review.startedAt ? `since ${clock(review.startedAt, now)}` : '';
+    return { tone: 'live', state: `${name} reviewing`, link: null, review: listed, progress: `${listed.done} of ${listed.total}`,
+      detail: [`${listed.done} of ${plural(listed.total, 'step')}`, listed.early ? plural(listed.early, 'early finding') : '', since] };
+  }
+  if (listed) {
+    return { tone: 'fail', state: `${name}'s review failed`, link: null, review: listed,
+      detail: [finished, listed.failed ? `${listed.failed.name} failed` : ''] };
+  }
   switch (review.state) {
     case 'asked': return { tone: 'live', state: `${name} asked`, detail: ['waiting for the review to start'] };
     case 'queued': return { tone: 'live', state: `${name} queued`, detail: ['waiting for a runner'], link: run };
@@ -314,7 +364,8 @@ function zerohandsRow(review, name, push, now) {
       const since = review.startedAt ? `since ${clock(review.startedAt, now)}` : '';
       return { tone: 'live', state: `${name} reviewing`, detail: [[who, since].filter(Boolean).join(', ')], link: run };
     }
-    case 'passed': return { tone: 'ok', state: `${name}: looks good to merge`, detail: [finished], link: openReview,
+    case 'passed':
+    case 'clear': return { tone: 'ok', state: `${name}: looks good to merge`, detail: [finished], link: openReview,
       optional: suggestionsOf(review).length };
     case 'commented':
       return { tone: 'warn', state: `${name} left ${review.comments ? plural(review.comments, 'comment') : 'a review'}`,
@@ -328,7 +379,7 @@ function zerohandsRow(review, name, push, now) {
 // The suggestions a passing review marks optional (ui/zerohands_review.py).
 // Each field is coerced to what the card draws, so a stray type from the
 // host cannot break Chat's render.
-export const suggestionsOf = review => (review?.state === 'passed' && Array.isArray(review.suggestions)
+export const suggestionsOf = review => (reviewPassed(review) && Array.isArray(review.suggestions)
   ? review.suggestions.filter(item => item?.headline).map(item => ({
     headline: String(item.headline), why: item.why ? String(item.why) : '', path: item.path ? String(item.path) : '',
     line: Number.isInteger(item.line) ? item.line : null, url: https(String(item.url || '')) }))
@@ -342,7 +393,7 @@ function reviewRow(card, detail, reviewerName, now) {
   // the Review row's "also" and History's Address feedback.
   // A pass stands for its card only when every comment it left is optional;
   // otherwise the card keeps its own Address feedback for the rest.
-  const covered = (review?.state === 'commented' || (suggestionsOf(review).length && !review.otherComments)) && review.reviewer
+  const covered = review?.reviewer && (review.state === 'commented' || (reviewPassed(review) && !review.otherComments))
     ? card.items.filter(item => belongsToReview(item, push, review)) : [];
   const coveredIds = new Set(covered.map(item => item.id));
   // Each reviewer's newest card that the re-review does not already stand for.
@@ -408,6 +459,13 @@ function deployRow(card, now) {
     lines: (live || build.state === 'failed') && build.lines?.length ? build.lines : null, live };
 }
 
+// The row of a stacked PR whose parent has landed, with Point at main. `move`
+// is that press while it runs ({ pending }) or why GitHub refused ({ error }).
+function baseRow(landed, move) {
+  return { name: 'Base', tone: 'warn', state: `${landed.from} landed on ${landed.to}`, detail: ['this PR still points at the old branch'],
+    move: { to: landed.to, pending: !!move?.pending }, error: move?.error };
+}
+
 // ---------- history ----------
 function historyEntry(item, prUrl) {
   // A link that only opens the PR again is left to the card's View PR.
@@ -444,13 +502,14 @@ function buildEntry(build) {
 // ---------- the card ----------
 // Everything the card draws for one PR. `detail` is the PR as the Pull
 // request panel last read it, or null; `reviewerName` names the review bot
-// a push asks when the push card does not.
-export function prStatus(card, { detail = null, reviewerName = null, unpushed = false, now = Date.now() } = {}) {
+// a push asks when the push card does not; `landed` (landedBase) and `move`
+// draw the Base row.
+export function prStatus(card, { detail = null, reviewerName = null, unpushed = false, landed = null, move = null, now = Date.now() } = {}) {
   const review = reviewRow(card, detail, reviewerName, now);
   const checks = checksRow(card, detail);
   const approved = prApproved(detail);
   review.approved = approved && review.tone === 'ok';
-  const rows = [pushedRow(card, detail, now), checks, review, deployRow(card, now)].filter(Boolean);
+  const rows = [pushedRow(card, detail, now), checks, review, deployRow(card, now), landed && baseRow(landed, move)].filter(Boolean);
   const inRow = new Set(rows.map(row => row.address?.id).filter(Boolean));
   const history = [
     ...card.items.map(item => {
@@ -473,12 +532,14 @@ export function prStatus(card, { detail = null, reviewerName = null, unpushed = 
     // 'open', 'merged' or 'closed' once Chat has read the PR, else null.
     state: detail?.state || null,
     approved,
-    merge: mergeState(detail, checks, review, unpushed),
+    merge: mergeState(detail, checks, review, unpushed, landed),
     historyLabel: history.length ? label : '',
     failedChecks: rows.find(row => row.name === 'Checks')?.failed || 0,
     reviewRunning: review.live,
     suggestions: review.suggestions,
     headline: prHeadline(rows),
+    // "3 of 6" after the minimized head's headline while the review runs.
+    progress: review.live && review.review ? review.progress : '',
   };
 }
 

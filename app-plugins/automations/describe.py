@@ -20,7 +20,13 @@ trigger is one of:
 - {"type":"ci"} a GitHub Actions check fails, {"type":"main"} CI fails after I merge, {"type":"review"} the author pushes commits after my review, {"type":"feedback"} new review comments; each needs a project with a GitHub origin and a first action of the same type
 - {"type":"lifecycle","events":["plan","completed","failed","merged","attention"],"repos":[]} when an Orc run changes
 actions is a list of 1-8 steps, each {"type", "text"}:
-- "prompt": prepare a draft with Claude; "remind": send a reminder (text is the message); "note": leave a note
+- "prompt": prepare a draft with Claude; "note": leave a note
+- "remind": send a notification. For a plain reminder "text" is the message. To lay it out, leave "text" out and give
+  "title" (the header) and "parts", shown in order: {"type":"text"|"quote","text"} and {"type":"button","label","does"},
+  where does is "result" (open what it made), "link" (with "url"), "run" (start an Orc plan run, with "project" and
+  "text"), "automation" (run another one, with its "automation" id), "later" (remind again, with "wait": "1h", "3h" or
+  "tomorrow") or "copy" (with "text"). Optional: "tone" ("info", "success" or "error"), "stays":"close" to keep it up
+  until closed, "phone" true or false. Add only the buttons the person asked for
 - "page": update a vault page (add "vault"); "proposal": propose a vault note for review (add "vault")
 - "run": start an Orc plan run in "project" (never after a lifecycle trigger)
 - "linear": collect Linear updates, {"type":"linear","scope":"team"|"project","value":"..."} then usually a "prompt" step
@@ -33,6 +39,10 @@ actions is a list of 1-8 steps, each {"type", "text"}:
 - "ci"|"main"|"review"|"feedback": the GitHub step paired with its trigger; text holds extra instructions
 - "webhook": send a webhook, only as the first step after a lifecycle trigger
 A watch may only use "run", "note" and "remind" steps.
+A step may have a "name"; without one it is "Linear", "Draft", "Script", "Vault page", "Orc run" and so on, then "Draft 2".
+Later steps can use fields in "text", "title", "label" and "url": {{Date}}, {{Automation}}, {{Draft: first line}} and
+{{Draft}} (the whole of it) for a "prompt" or "script", {{Linear: result}} and {{Linear}} for the others, and what
+started it: {{Meeting}} and {{Starts}}, {{Pull request}} and {{Number}}, {{Run}} and {{Summary}}, or {{What it saw}}.
 filters: [{"field","value","exclude":false}] for meeting, GitHub and lifecycle (fields "title","repo","phase") triggers.
 model: a Claude model id or alias (such as "sonnet" or "opus") for drafts, or "" for the default.
 notify: true to be told when it succeeds."""
@@ -45,7 +55,7 @@ Rules:
 - Change the current draft when the person asks for a change; keep everything else as it was.
 - When a needed choice is missing (which vault, which project, which pull request), set "rule" to null and ask one
   short question in "reply".
-- Use only the projects and vaults listed. Write step text as instructions to Orc in the person's own words.
+- Use only the projects, vaults and automations listed. Write step text as instructions to Orc in the person's own words.
 - A request with no timing runs once, now.
 - Never invent secrets, tokens or webhook URLs."""
 
@@ -60,13 +70,13 @@ def conversation(messages):
     return rows
 
 
-def draft(data, projects, vaults, now=None):
+def draft(data, projects, vaults, automations=None, now=None):
     """Orc's reply to the conversation in `data`, with a checked draft when it has one."""
     require(isinstance(data, dict), "Send a JSON object.")
     messages = conversation(data.get("messages"))
     model = engine.clean(data.get("model") or "sonnet", 100)
     now = now or datetime.now().astimezone()
-    context = {"now": now.strftime("%A %Y-%m-%dT%H:%M"), "projects": projects, "vaults": vaults,
+    context = {"now": now.strftime("%A %Y-%m-%dT%H:%M"), "projects": projects, "vaults": vaults, "automations": automations or {},
                "currentDraft": data.get("draft"), "conversation": messages}
     prompt = TASK + "\n\n" + SCHEMA + "\n\n" + json.dumps(context, ensure_ascii=False)
     problem = refused = ""
@@ -82,6 +92,9 @@ def draft(data, projects, vaults, now=None):
             return {"reply": reply, "rule": None, "suggestions": suggestions}
         try:
             rule = engine.definition(answer["rule"], projects, vaults)
+            require(all(part.get("does") != "automation" or part["automation"] in (automations or {})
+                        for step in rule["actions"] for part in step.get("parts", [])),
+                    "A button can only run an automation that exists.")
         except ValueError as error:
             # One more go with the editor's own complaint usually fixes a slip.
             refused = str(error)

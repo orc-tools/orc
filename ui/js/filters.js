@@ -13,7 +13,7 @@ import { effortLabel } from './launch-options.js';
 import { reducedMotion } from './motion.js';
 import { knownHarnesses } from './harnesses.js';
 import { unpushedMainHtml, watchRepoSync } from './repo-sync.js';
-import { isDesignRun, externalReviewAuthor, groupCountsLabel, groupWaitLabel, groupStepOf, isExternalReview, isLocalReviewRun, isOrchestrationWorker, isPlanGroupRoot, isPlanningRun, isPlanRevealPending, isPlanTabHidden, openManualSteps, pairedBuildOf, shownManualSteps, planStartingSince, presentRun, runNoteLabel, stateText } from './run-presentation.js';
+import { isDesignRun, externalReviewAuthor, groupCountsLabel, groupStepOf, groupWait, isExternalReview, isLocalReviewRun, isOrchestrationWorker, isRequestedWorker, isPlanGroupRoot, isPlanningRun, isPlanRevealPending, isPlanTabHidden, openManualSteps, pairedBuildOf, shownManualSteps, planStartingSince, presentRun, runNoteLabel, stateText } from './run-presentation.js';
 import { waitForPaneClosed } from './session-close.js';
 import { JOB_VERBS, jobRole } from './orchestrate-routes.js';
 import { shortcutMatches } from './shortcuts.js';
@@ -612,6 +612,7 @@ async function undoLastSettle() {
   else [...document.querySelectorAll('#list .run-link')].find(link => link.dataset.id === run.id)?.focus();
 }
 export const isSettledByHand = id => id in settledAt;
+export const settledByHand = () => settledAt;
 // The open run, for the one draw that follows settling it here: its row
 // leaves for the shelf ahead of the page, so the settle scene has the gap to
 // close.
@@ -1253,8 +1254,8 @@ function setSettledExpanded(open) {
   if (drawerMotion) drawerMotionTimer = setTimeout(() => { drawerMotion = null; renderList(); }, DRAWER_MS[drawerMotion.dir]);
   renderList();
 }
-// Orchestrating runs whose fork toggle is open. Workers are rarely worth a
-// look, so their rows start hidden on every page load.
+// Orchestrating runs whose fork toggle is open. Workers a run chose for itself
+// are rarely worth a look, so their rows start hidden on every page load.
 const expandedForkRuns = new Set();
 // A search can match every run, so it draws its best rows a page at a time.
 const SEARCH_PAGE = 50;
@@ -1967,17 +1968,20 @@ $('list')?.addEventListener?.('pointerleave', () => {
   clearTimeout(listHoverPrefetchTimer);
   listHoverPrefetchTimer = 0;
 });
-// A plan's step waiting on another run: its repository, its name and what it
-// waits on, in the plan's group until its own run starts and takes the row.
+// A plan's step waiting on other runs: its repository, its name and how many
+// it waits on, in the plan's group until its own run starts and takes the row.
+// It names the agent it will start on as a run's meta does (waiting_agent in
+// ui/run_relationships.py), so its row ends in the same mark.
 function waitingStepRowHtml(r, last, withProject, owner) {
   const target = r.owner ? ` data-owner="${esc(r.owner)}" data-original="${esc(r.originalId)}"` : '';
   const href = (r.owner ? owner.href : '') + '#' + encodeURIComponent(r.originalId || r.planId);
   const step = r.waitingStep;
+  const wait = groupWait(r.group, step);
   const since = step.since ? new Date(step.since) : new Date((r.mtime || 0) * 1000);
   return `<div class="run fork-child run-waiting-step${last ? ' fork-last' : ''}" data-id="${esc(r.id)}" data-opens="${esc(r.planId)}"${target} data-part="run-row" data-state="waiting">
-    ${withProject && r.spans && step.repo ? `<div class="run-project" data-part="run-project">${step.path ? projectIconHtml(step.path, step.repo) : projectMonogramHtml(step.repo)}<span class="run-project-name">${esc(step.repo)}</span></div>` : ''}
+    ${withProject && r.group.repos > 1 && step.repo ? `<div class="run-project" data-part="run-project">${step.path ? projectIconHtml(step.path, step.repo) : projectMonogramHtml(step.repo)}<span class="run-project-name">${esc(step.repo)}</span></div>` : ''}
     <a class="run-link" href="${esc(href)}" data-id="${esc(r.planId)}" title="${esc(step.title)}"><div class="name" data-part="run-title"><span class="sr-only">Step ${step.step} of the plan — </span>${esc(step.title)}</div></a>
-    <div class="sub" data-part="run-meta"><span class="sub-tags"><span class="state-tag state-waiting" data-part="state-tag" data-state="waiting" title="Starts by itself when that run reaches Ship">${esc(groupWaitLabel(step))}</span></span><span class="run-end">${Number.isNaN(since.getTime()) ? '' : `<time class="run-age" datetime="${since.toISOString()}">${compactAge(since)}</time>`}</span></div>
+    <div class="sub" data-part="run-meta"><span class="sub-tags"><span class="state-tag state-waiting" data-part="state-tag" data-state="waiting" title="${esc(wait.title)}">${esc(wait.label)}</span></span><span class="run-end">${Number.isNaN(since.getTime()) ? '' : `<time class="run-age" datetime="${since.toISOString()}">${compactAge(since)}</time>`}${harnessMarkHtml(step)}</span></div>
   </div>`;
 }
 
@@ -2081,7 +2085,11 @@ function renderSidebarRows({ runs, settledAt, ownerOf }, trustRunRefs) {
       reviewsByParent.get(parent.id).push(run);
     }
   });
-  const orchestrating = id => (childRuns.get(id) || []).some(child => isOrchestrationWorker(child.meta));
+  // A worker the user asked for keeps its row while it is live, then folds
+  // away with the workers the coordinator chose for itself.
+  const foldsAway = run => isOrchestrationWorker(run.meta) && !(isRequestedWorker(run.meta)
+    && !settledIds.has(run.id) && !isSidebarDone(run.meta, run.files || []) && sessionStatus(filterMeta(run)) !== 'offline');
+  const orchestrating = id => (childRuns.get(id) || []).some(foldsAway);
   // A worker under a closed fork toggle leaves the list with all beneath it;
   // a search spans every run, so it collapses nothing, but it still knows
   // which runs the toggles fold away, for the note that it went past them.
@@ -2097,7 +2105,7 @@ function renderSidebarRows({ runs, settledAt, ownerOf }, trustRunRefs) {
   const collapse = foldInto(collapsedIds);
   const foldedIds = q ? new Set() : collapsedIds;
   childRuns.forEach((children, pid) => {
-    if (!expandedForkRuns.has(pid)) children.filter(child => isOrchestrationWorker(child.meta)).forEach(foldInto(foldedIds));
+    if (!expandedForkRuns.has(pid)) children.filter(foldsAway).forEach(foldInto(foldedIds));
   });
   // A run found inside whose title only matches loosely is listed with the
   // content matches, where it says what matched.
@@ -2441,7 +2449,7 @@ function renderSidebarRows({ runs, settledAt, ownerOf }, trustRunRefs) {
       // Children arrive in step order already; a stable sort slots each wait in.
       rows.sort((a, b) => a.step - b.step);
       rows.forEach(({ run, member }) => (run ? walkInto(run, depth + 1, into)
-        : into.push([{ id: `${r.id}~step-${member.step}`, waitingStep: member, planId: r.id, owner: r.owner, originalId: r.originalId, spans: r.meta.runGroup.repos > 1, meta: {}, mtime: r.mtime }, depth + 1])));
+        : into.push([{ id: `${r.id}~step-${member.step}`, waitingStep: member, group: r.meta.runGroup, planId: r.id, owner: r.owner, originalId: r.originalId, meta: {}, mtime: r.mtime }, depth + 1])));
     };
     const markLast = tree => {
       if (tree.length > 1) tree[tree.length - 1].push(true);

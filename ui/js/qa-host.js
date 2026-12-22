@@ -159,7 +159,10 @@ function disposeSessionNow() {
   emitSessionChange();
 }
 
-export async function openEmbeddedQa(runId, { step = null, tool = null, preserveReturn = false } = {}) {
+// `beside` puts one page of the app beside something else in the steps' place,
+// as the Design tab does with Figma (setBeside in qa-window.js). An ordinary
+// opening has none and brings the steps back.
+export async function openEmbeddedQa(runId, { step = null, tool = null, preserveReturn = false, beside = null } = {}) {
   const host = hostEl();
   if (!host || !runId) return false;
 
@@ -193,7 +196,7 @@ export async function openEmbeddedQa(runId, { step = null, tool = null, preserve
   // Resume existing session for this run without discarding state.
   if (session && session.runId === runId) {
     enterShellUi(host);
-    session.controller.show({ step, tool, backLabel });
+    session.controller.show({ step, tool, backLabel, beside });
     emitSessionChange();
     return true;
   }
@@ -219,6 +222,7 @@ export async function openEmbeddedQa(runId, { step = null, tool = null, preserve
     backLabel,
     initialStep: step,
     initialTool: tool,
+    beside,
     onBack: () => hideEmbeddedQa(),
     onClose: () => requestCloseEmbeddedQa(),
     onOpenRun: hash => {

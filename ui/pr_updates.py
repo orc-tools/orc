@@ -4,7 +4,8 @@ orc-ui's watch loop reads your open PRs from the Pull requests plugin and
 compares each one with what the run last saw: a reviewer picking it up,
 approving it, asking for changes or commenting, and its Slack post gaining a
 reaction. Each change becomes a card in the run's Chat and marks the run as
-needing attention until you open it. Kept in the run's ``pr-updates.json``.
+needing attention until you open it. A person's comment also brings a settled
+run back to the list, once (``hear``). Kept in the run's ``pr-updates.json``.
 """
 from __future__ import annotations
 
@@ -160,6 +161,7 @@ def record(run_dir, rows, channel=None, now=None):
         data = _read(run_dir)
         saved = data.get("prs") if isinstance(data.get("prs"), dict) else {}
         items = [item for item in data.get("items") or [] if isinstance(item, dict)]
+        _heard(data)  # before this read replaces what it starts from
         prs, cards = {}, []
         for row in rows:
             key = "%s#%s" % (row.get("repo"), row.get("number"))
@@ -178,11 +180,54 @@ def record(run_dir, rows, channel=None, now=None):
         return True, cards
 
 
+def _heard(data):
+    """The newest comment handled from each person on each PR. A run from
+    before Orc kept this starts from the feedback it had already read, so old
+    comments bring nothing back."""
+    if not isinstance(data.get("heard"), dict):
+        data["heard"] = {
+            _heard_key(pr["url"], login): {"at": at}
+            for pr in (data.get("prs") or {}).values() if isinstance(pr, dict) and pr.get("url")
+            for login, at in (pr.get("feedback") or {}).items()}
+    return data["heard"]
+
+
+def _heard_key(pr_url, who):
+    return "%s %s" % (key_for_url(pr_url), who.casefold())
+
+
+def known_prs(run_dir):
+    """The URLs of the PRs an earlier read already saved."""
+    return {pr.get("url") for pr in (_read(run_dir).get("prs") or {}).values() if isinstance(pr, dict)}
+
+
+def hear(run_dir, pr_url, who, at, settled):
+    """Note a person's comment, which two readers each report in their own
+    time. Returns (bring_back, opens_run): whether this first word of it finds
+    the run settled, and whether its pop-up should open the run, as for the
+    comment that brought it back and any more before you open its Chat. Listed
+    runs are noted too, or the slower reader would bring back a run settled
+    in between."""
+    with _locked(run_dir, LOCK_FILE):
+        data = _read(run_dir)
+        heard, key = _heard(data), _heard_key(pr_url, who)
+        known = heard.get(key)
+        if known and at <= known["at"]:
+            return False, bool(known.get("opensRun"))
+        opens_run = settled or bool(data.get("broughtBack"))
+        heard[key] = {"at": at, **({"opensRun": True} if opens_run else {})}
+        if settled:
+            data["broughtBack"] = True
+        _write_json(os.path.join(run_dir, UPDATES_FILE), data)
+        return settled, opens_run
+
+
 def _save_updates(run_dir, data, items, cards, now):
-    """A label can arrive after its review. Retire covered bot cards without
-    clearing a person's unread feedback or losing the saved history."""
-    verdicts = {pr["url"]: pr.get("zerohands", {}) for pr in (data.get("prs") or {}).values()
-                if isinstance(pr, dict) and pr.get("url")}
+    """A label, or Orc's own read of the review, can arrive after its card.
+    Retire covered bot cards without clearing a person's unread feedback or
+    losing the saved history."""
+    passes = {pr["url"]: _pass(pr, _saved(data, "verdicts").get(key_for_url(pr["url"])))
+              for pr in (data.get("prs") or {}).values() if isinstance(pr, dict) and pr.get("url")}
     unread = set(data.get("unreadIds", ()))
     if data.get("attentionAt") and "unreadIds" not in data:
         unread.update(item["id"] for item in items if item.get("id") and item.get("kind") not in PUSH_KINDS + ("body-updated",))
@@ -190,7 +235,7 @@ def _save_updates(run_dir, data, items, cards, now):
     data["items"] = (items + cards)[-ITEMS_MAX:]
     for item in data["items"]:
         if item.get("bot") and zerohands_review.covered_by_approval(
-                verdicts.get(item.get("prUrl"), {}), item.get("who"), item.get("at")):
+                passes.get(item.get("prUrl"), {}), item.get("who"), item.get("at")):
             item["superseded"] = True
             item.setdefault("addressedAt", now)
     data["unreadIds"] = [item["id"] for item in data["items"]
@@ -200,6 +245,22 @@ def _save_updates(run_dir, data, items, cards, now):
     else:
         data.pop("attentionAt", None)
     _write_json(os.path.join(run_dir, UPDATES_FILE), data)
+
+
+def _saved(data, field):
+    """What the file keeps by PR under ``field``, {} when it is damaged."""
+    value = data.get(field)
+    return value if isinstance(value, dict) else {}
+
+
+def _pass(pr, verdict):
+    """The PR's approval label, or the pass Orc read when Zerohands left the
+    approval to a person and asked for nothing (covered_by_approval)."""
+    label = pr.get("zerohands") or {}
+    if not label.get("approved") and isinstance(verdict, dict) and verdict.get("state") in ("passed", "clear") \
+            and not verdict.get("otherComments"):
+        return {"approved": True, "reviewedAt": verdict.get("reviewedAt")}
+    return label
 
 
 def note(run_dir, kind, url=None, now=None, push=None):
@@ -240,6 +301,7 @@ def acknowledge(run_dir):
     with _locked(run_dir, LOCK_FILE):
         data = _read(run_dir)
         data.pop("unreadIds", None)
+        data.pop("broughtBack", None)
         if not data.pop("attentionAt", None):
             return False
         _write_json(os.path.join(run_dir, UPDATES_FILE), data)
@@ -249,23 +311,101 @@ def acknowledge(run_dir):
 def record_reviewer_runs(run_dir, runs):
     """Save where the review bot's workflow run stands on each PR, keyed by PR
     URL (zerohands_review.progress). A None, which is gh not answering, keeps
-    what was saved. Returns (changed, finished): whether anything moved, and
-    whether a review ended since the last read."""
+    what was saved. Returns whether anything moved."""
     with _locked(run_dir, LOCK_FILE):
         data = _read(run_dir)
-        saved = data.get("reviewerRuns") if isinstance(data.get("reviewerRuns"), dict) else {}
-        current, finished = dict(saved), False
-        for url, run in runs.items():
-            key = key_for_url(url)
-            if not key or run is None:
-                continue
-            finished |= key in saved and run.get("state") == "finished" and run != saved[key]
-            current[key] = run
-        if current == saved:
-            return False, False
-        data["reviewerRuns"] = current
+        if not _keep(data, "reviewerRuns", runs):
+            return False
         _write_json(os.path.join(run_dir, UPDATES_FILE), data)
-        return True, finished
+        return True
+
+
+def _keep(data, field, by_url):
+    """Add what is known of ``by_url`` (None is not) to the PRs kept under
+    ``field``. Returns whether that changed anything."""
+    known = {key_for_url(url): value for url, value in by_url.items() if key_for_url(url) and value is not None}
+    current = {**_saved(data, field), **known}
+    if current == data.get(field, {}):
+        return False
+    data[field] = current
+    return True
+
+
+def verdicts(run_dir):
+    """What Zerohands' newest finished review of each PR said, keyed like
+    key_for_url: {"state", "head", "startedAt", "reviewedAt", "risk",
+    "otherComments"}. The watch loop's list of PRs does not carry it."""
+    return _saved(_read(run_dir), "verdicts")
+
+
+def record_verdicts(run_dir, judged):
+    """Save the verdicts just read, by PR URL, and retire the card of a review
+    that asked for nothing. Returns whether anything moved."""
+    with _locked(run_dir, LOCK_FILE):
+        data = _read(run_dir)
+        if not _keep(data, "verdicts", judged):
+            return False
+        items = [item for item in data.get("items") or [] if isinstance(item, dict)]
+        _save_updates(run_dir, data, items, [], _now())
+        return True
+
+
+def verdict_pending(run_dir, url):
+    """Whether the review bot's newest run on the PR has left a card and Orc
+    has not read yet whether it was a pass, which would retire that card."""
+    key, data = key_for_url(url), _read(run_dir)
+    started = (_saved(data, "reviewerRuns").get(key) or {}).get("startedAt")
+    judged = (_saved(data, "verdicts").get(key) or {}).get("startedAt")
+    return bool(started and started != judged
+                and any((iso_epoch(card.get("at")) or 0) >= (iso_epoch(started) or 0) for card in items(run_dir)
+                        if card.get("kind") in FEEDBACK_KINDS and zerohands_review.is_reviewer(card.get("who"))
+                        and not card.get("addressedAt") and not card.get("superseded")
+                        and key_for_url(card.get("prUrl")) == key))
+
+
+def passed(run_dir, url):
+    """Whether the review bot passed the PR and left nothing to answer."""
+    key, data = key_for_url(url), _read(run_dir)
+    return bool(_pass((data.get("prs") or {}).get(key) or {}, _saved(data, "verdicts").get(key)).get("approved"))
+
+
+def record_next(run_dir, presses):
+    """Save the press each PR waits for (pr_next.presses), each with when it
+    was first found. Returns whether that changed."""
+    if not presses and not next_presses(run_dir):
+        return False
+    with _locked(run_dir, LOCK_FILE):
+        data = _read(run_dir)
+        same = lambda press: (press.get("kind"), press.get("url"), press.get("head"))  # noqa: E731
+        found = {same(press): press.get("foundAt") for press in data.get("next") or []}
+        presses = [{**press, "foundAt": found.get(same(press)) or _now()} for press in presses]
+        if (data.get("next") or []) == presses:
+            return False
+        data["next"] = presses
+        _write_json(os.path.join(run_dir, UPDATES_FILE), data)
+        return True
+
+
+def next_presses(run_dir):
+    """The presses saved by record_next."""
+    return [press for press in _read(run_dir).get("next") or [] if isinstance(press, dict)]
+
+
+def press_found_since(run_dir, url, moment):
+    """The press to ask about or merge the PR at ``url``, when it was found at
+    or after ``moment`` (an ISO time), else None: one from before is on screen
+    already, or was closed."""
+    return next((press for press in next_presses(run_dir)
+                 if press.get("kind") != "nudge" and key_for_url(press.get("url")) == key_for_url(url)
+                 and (iso_epoch(press.get("foundAt")) or 0) >= (iso_epoch(moment) or 0)), None)
+
+
+def _next(data, meta):
+    """The saved presses, without one for the run's own PR once Orc knows it
+    merged or closed: the list of open PRs they came from is read less often."""
+    over = key_for_url(meta.get("prUrl")) if meta.get("prState") in ("merged", "closed") else None
+    return [press for press in data.get("next") or [] if isinstance(press, dict)
+            and key_for_url(press.get("url")) not in (None, over)]
 
 
 def _posted_at(data, pr, key, login):
@@ -285,8 +425,7 @@ def _with_reviewer(data, meta, prs, now):
     you asked for is unanswered, and it has not posted since."""
     request = meta.get("reviewRequest") if isinstance(meta.get("reviewRequest"), dict) else {}
     asked_key = key_for_url(request.get("pr")) if isinstance(request.get("pr"), str) else None
-    saved = data.get("reviewerRuns") if isinstance(data.get("reviewerRuns"), dict) else {}
-    runs = {key: run for key, run in saved.items() if isinstance(run, dict)}
+    runs = {key: run for key, run in _saved(data, "reviewerRuns").items() if isinstance(run, dict)}
     if not asked_key and not any(run.get("state") in REVIEWER_LIVE for run in runs.values()):
         return None
     config = zerohands_review.reviewer()
@@ -314,7 +453,8 @@ def _with_reviewer(data, meta, prs, now):
 def summary(run_dir, meta, now=None):
     """The review state of the run's open PRs for the run list, or None. A
     run with several PRs is approved only when every one is. ``reviewing``
-    names the review bot while it has one of them."""
+    names the review bot while it has one of them, and ``next`` lists the press
+    each PR waits for (ui/pr_next.py)."""
     if meta.get("status") in CLOSED_STATUSES or meta.get("prState") == "closed":
         return None
     saved = os.path.exists(os.path.join(run_dir, UPDATES_FILE))
@@ -356,6 +496,9 @@ def summary(run_dir, meta, now=None):
     if reviewing:
         result["reviewing"] = reviewing[0]
         result["reviewingUntil"] = datetime.fromtimestamp(reviewing[1], timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    waiting = _next(data, meta)
+    if waiting:
+        result["next"] = waiting
     return result
 
 

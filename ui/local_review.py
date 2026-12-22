@@ -250,6 +250,14 @@ def gh_json(repo, *args):
         return None
 
 
+def gh_items(repo, path):
+    """Every object in a paged GitHub list, in GitHub's order; empty when
+    GitHub cannot say."""
+    pages = gh_json(repo, "api", "--paginate", "--slurp", path)
+    return [item for page in pages if isinstance(page, list) for item in page
+            if isinstance(item, dict)] if isinstance(pages, list) else []
+
+
 def named_pull_request(repo, text):
     """The PR URL a request names for this checkout's repository."""
     slug = review_context.repository(repo)
@@ -284,10 +292,7 @@ BACKGROUND = " (background, not a checklist)"
 
 def review_threads(repo, number):
     """Inline review comments grouped by thread so answered points stay settled."""
-    pages = gh_json(repo, "api", "--paginate", "--slurp",
-                    "repos/{owner}/{repo}/pulls/%s/comments" % number)
-    comments = [comment for page in pages if isinstance(page, list) for comment in page
-                if isinstance(comment, dict)] if isinstance(pages, list) else []
+    comments = gh_items(repo, "repos/{owner}/{repo}/pulls/%s/comments" % number)
     replies = {}
     for comment in comments:
         if comment.get("in_reply_to_id"):
@@ -848,9 +853,24 @@ def _after(stamp, since):
     return isinstance(stamp, str) and isinstance(since, str) and stamp > since
 
 
+def requested_again(repo, number, since):
+    """Whether your review was asked for by name after `since`, and the
+    request still stands."""
+    changes = [event for event in gh_items(repo, "repos/{owner}/{repo}/issues/%s/timeline" % number)
+               if event.get("event") in ("review_requested", "review_request_removed")
+               and isinstance(event.get("requested_reviewer"), dict) and _after(event.get("created_at"), since)]
+    if not changes:
+        return False
+    you = gh_json(repo, "api", "user")
+    login = str(you.get("login") or "").lower() if isinstance(you, dict) else ""
+    yours = [event["event"] for event in changes
+             if login and str(event["requested_reviewer"].get("login") or "").lower() == login]
+    return bool(yours) and yours[-1] == "review_requested"
+
+
 def round_news(meta, run_dir):
-    """What reached the pull request since the newest round: new commits, and
-    the author's replies. None when the run takes no other round, or GitHub
+    """What reached the pull request since the newest round: new commits, the
+    author's replies, and your review requested again. None when the run takes no other round, or GitHub
     cannot say."""
     if not published(meta):
         return None
@@ -872,28 +892,49 @@ def round_news(meta, run_dir):
     except ReviewError:
         return None
     oids = [c.get("oid") for c in pr.get("commits") or [] if isinstance(c, dict)]
-    if pr.get("headRefOid") == reviewed:
-        commits = 0
+    pr_url = state["prUrl"].rstrip("/")
+    head = pr.get("headRefOid")
+    if head == reviewed:
+        commits, commits_url = 0, None
     elif reviewed in oids:
         commits = len(oids) - oids.index(reviewed) - 1
+        # One new commit opens itself; several open the diff of just those.
+        commits_url = ("%s/commits/%s" % (pr_url, head) if commits == 1
+                       else "%s/files/%s..%s" % (pr_url, reviewed, head))
     else:
-        # A force push rewrote what was reviewed.
+        # A force push rewrote what was reviewed: the commit list is all there is to open.
         commits = max(1, sum(1 for c in pr.get("commits") or []
                              if isinstance(c, dict) and _after(c.get("committedDate"), since)))
+        commits_url = pr_url + "/commits"
     author = ((pr.get("author") or {}).get("login") or "").lower()
 
     def by_author(item, login_key="author"):
         who = item.get(login_key) or {}
         return isinstance(who, dict) and str(who.get("login") or "").lower() == author
 
-    replies = sum(1 for c in pr.get("comments") or []
-                  if isinstance(c, dict) and by_author(c) and _after(c.get("createdAt"), since))
-    replies += sum(1 for r in pr.get("reviews") or []
-                   if isinstance(r, dict) and by_author(r) and (r.get("body") or "").strip()
-                   and _after(r.get("submittedAt"), since))
+    # Each reply as (when, address, review node id); a review body has no
+    # address in `gh pr view`, so it is looked up only if it is the earliest.
+    found = [(c.get("createdAt"), c.get("url"), None) for c in pr.get("comments") or []
+             if isinstance(c, dict) and by_author(c) and _after(c.get("createdAt"), since)]
+    found += [(r.get("submittedAt"), None, r.get("id")) for r in pr.get("reviews") or []
+              if isinstance(r, dict) and by_author(r) and (r.get("body") or "").strip()
+              and _after(r.get("submittedAt"), since)]
     number = pr_number(state["prUrl"])
-    pages = gh_json(repo, "api", "--paginate", "--slurp", "repos/{owner}/{repo}/pulls/%s/comments" % number)
-    if isinstance(pages, list):
-        replies += sum(1 for page in pages if isinstance(page, list) for c in page
-                       if isinstance(c, dict) and by_author(c, "user") and _after(c.get("created_at"), since))
-    return {"round": state.get("round") or 1, "commits": commits, "replies": replies}
+    found += [(c.get("created_at"), c.get("html_url"), None)
+              for c in gh_items(repo, "repos/{owner}/{repo}/pulls/%s/comments" % number)
+              if by_author(c, "user") and _after(c.get("created_at"), since)]
+    replies_url = None
+    if found:
+        _, replies_url, node = min(found, key=lambda reply: reply[0])
+        if node:
+            replies_url = next((r.get("html_url") for r in
+                                gh_items(repo, "repos/{owner}/{repo}/pulls/%s/reviews" % number)
+                                if r.get("node_id") == node), None)
+        replies_url = replies_url or pr_url
+    news = {"round": state.get("round") or 1, "commits": commits, "replies": len(found),
+            "requested": requested_again(repo, number, since)}
+    if commits_url:
+        news["commitsUrl"] = commits_url
+    if replies_url:
+        news["repliesUrl"] = replies_url
+    return news

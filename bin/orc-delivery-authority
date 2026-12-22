@@ -139,6 +139,28 @@ def require_committed_worktrees(participants: list[dict]) -> None:
                 "commit them, delete them, or add them to .gitignore, then publish again")
 
 
+def open_project_checks(run_dir: Path, participants: list[dict], whens: tuple | None = None) -> list[dict]:
+    """The plugins' checks still open before this push (run_checks.project_gaps).
+    Plugins Orc cannot read never hold a build: say so and carry on."""
+    import run_checks
+
+    try:
+        return run_checks.project_gaps(
+            str(run_dir), whens or run_checks.push_whens(read_object(run_dir / "meta.json")),
+            {item["participantId"]: item["head"] for item in participants})
+    except run_checks.CheckError as error:
+        print(f"Note: {error}", file=sys.stderr)
+        return []
+
+
+def require_project_checks(run_dir: Path, participants: list[dict]) -> None:
+    import run_checks
+
+    gaps = open_project_checks(run_dir, participants)
+    if gaps:
+        raise ValueError(run_checks.gap_message(gaps, run_dir))
+
+
 def ticket_binding(run_dir: Path) -> dict | None:
     path = run_dir / "evidence/manifest.json"
     return artifact(run_dir, "evidence/manifest.json", "ticketEvidence") if path.is_file() else None
@@ -414,6 +436,9 @@ def ship_template(args: argparse.Namespace) -> int:
         print(f"Warning: check {check['id']} ({check['label']}) is still failing{at_head}. "
               f"Fix it and rerun `orc-check run {check['id']}`, or mark a base-commit failure with "
               f"`orc-check fail {check['id']} --on-main --detail \"...\"`.", file=sys.stderr)
+    gaps = open_project_checks(args.run_dir, participants)
+    if gaps:
+        print(f"Review stays shut for now. {run_checks.gap_message(gaps, args.run_dir)}", file=sys.stderr)
     if not any(filled.values()):
         print("No `orc-check run` check passed at the current commit: fill buildProof[].commands "
               "with the checks you ran there.", file=sys.stderr)
@@ -599,6 +624,7 @@ def gate_inputs(args, meta):
             "or add passing checks run at that HEAD, before retrying."
         ) from exc
     require_committed_worktrees(participants)
+    require_project_checks(args.run_dir, participants)
     return participants, supplied
 
 
@@ -666,6 +692,8 @@ def checked_gate(args, *, manual):
         participants, supplied = gate_inputs(args, meta)
         if not manual:
             participants = sync_for_ship(args, participants, supplied)
+            # Main may have just been merged in: those checks have not seen this commit.
+            require_project_checks(args.run_dir, participants)
         primary = participants[0]
         if not merge_checks.is_source(primary["repoPath"]):
             yield meta, participants, supplied
@@ -759,6 +787,29 @@ def reset_base_to_merged_main(run_dir: Path) -> tuple[str, str] | None:
         return base, merged_sha
 
 
+def rerun_project_checks(run_dir: Path, participant: dict, mark) -> None:
+    """Bring the checks plugins want on every push up to the live commit."""
+    import run_checks
+
+    whens = (run_checks.EVERY_PUSH,)
+    if not open_project_checks(run_dir, [participant], whens):
+        return
+    mark("running", check={"id": "project", "label": "Checks before every push"})
+    helper = Path(__file__).resolve().parent / "orc-check"
+    command = [sys.executable, str(helper), "project", "--when", run_checks.EVERY_PUSH, "--run-dir", str(run_dir)]
+    again = ["--again"]
+    while True:
+        # Each call waits a short while; the checks themselves carry on.
+        subprocess.run([*command, *again], stdout=subprocess.DEVNULL, check=False)
+        again = []
+        gaps = open_project_checks(run_dir, [participant], whens)
+        if not any(gap["gap"] == "running" and gap["when"] == run_checks.EVERY_PUSH for gap in gaps):
+            break
+    if gaps:
+        mark("failed", check={"id": gaps[0]["id"], "label": gaps[0]["label"]}, detail=gaps[0]["why"])
+        raise ValueError(run_checks.gap_message(gaps, run_dir))
+
+
 def rerun_checks(run_dir: Path, participant: dict, mark) -> int:
     """Rerun each passing `orc-check run` check that ran at an older commit,
     at the live one. Returns how many checks the proof holds; raises on the
@@ -818,6 +869,7 @@ def reverify(args: argparse.Namespace) -> int:
         if reset:
             print(f"Moved the diff base from {reset[0][:7]} to {reset[1][:7]}, the main commit "
                   "the branch already holds.", file=sys.stderr)
+        rerun_project_checks(run_dir, participant, mark)
         total = rerun_checks(run_dir, participant, mark)
         if deployment.has_configured_adapter(run_dir):
             deployment.ensure(run_dir)

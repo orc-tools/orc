@@ -6,6 +6,7 @@ import { newRequestId } from './request-id.js';
 import { GEAR_ICON, afterFirstPaint, esc } from './core.js';
 import { harnessFor } from './harnesses.js';
 import { loadStyle } from './lazy-css.js';
+import { bindManualResets, manualExpiryText, manualResets, manualResetsClick, manualResetsHtml, manualResetsInput, manualResetsKey, manualResetsRevision, setRemindersOn } from './manual-resets.js';
 
 const NUMBER_WORDS = { two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9 };
 const CORE_PROVIDERS = new Set(['claude', 'codex', 'agy']);
@@ -162,9 +163,51 @@ async function moveLegacyExcluded(hostChoices) {
   if (keys.length) renderUsage();
 }
 
+// Plugins whose sidebar row Settings → Account switches off (`ui.hiddenUsage`),
+// by provider id. Their figures stay in Settings.
+let hiddenUsage = new Set();
+// Switches whose save has not landed yet, so nothing older undoes them.
+const savingHidden = new Map();
+let hiddenRevision = 0;
+
+export const usageHidden = provider => hiddenUsage.has(provider.provider);
+
+function applyHidden(saved) {
+  if (!Array.isArray(saved)) return;
+  hiddenUsage = new Set(saved);
+  savingHidden.forEach((hidden, id) => { if (hidden) hiddenUsage.add(id); else hiddenUsage.delete(id); });
+}
+
+export function hideUsage(id, hidden) {
+  savingHidden.set(id, hidden);
+  hiddenRevision++;
+  applyHidden([...hiddenUsage]);
+  renderUsage();
+}
+
+// A usage reply asked for before this save still holds the old list, so
+// refreshUsage drops the list of any reply that spans a revision.
+function applySavedConfig(config) {
+  const list = Array.isArray(config?.ui?.hiddenUsage) ? config.ui.hiddenUsage : [];
+  savingHidden.forEach((hidden, id) => { if (list.includes(id) === hidden) savingHidden.delete(id); });
+  hiddenRevision++;
+  applyHidden(list);
+  renderUsage();
+}
+
+// Settings read the config afresh, dropping any press it had not saved. Its
+// switches must show that file's answers, or its next save undoes them.
+export function reloadHiddenUsage(config) {
+  savingHidden.clear();
+  applySavedConfig(config);
+}
+
+function reportedWindows(provider) {
+  return (Array.isArray(provider.windows) ? provider.windows : []).filter(window => Number.isFinite(window?.remainingPercent));
+}
+
 function lowestWindow(provider, include) {
-  const windows = Array.isArray(provider.windows) ? provider.windows : [];
-  return windows.filter(window => Number.isFinite(window?.remainingPercent) && include(window))
+  return reportedWindows(provider).filter(include)
     .reduce((lowest, window) => !lowest || window.remainingPercent < lowest.remainingPercent ? window : lowest, null);
 }
 
@@ -175,6 +218,13 @@ function isFableWindow(window) {
 function headlineWindow(provider, separateFable = false) {
   return lowestWindow(provider, window => isHeadline(provider, window) &&
     !(separateFable && isFableWindow(window)) && !excluded(provider, window));
+}
+
+// A plugin's second allowance, drawn to the right of its first when the plugin
+// marks it `sidebar: true`.
+function besideWindow(provider) {
+  if (!isPluginRow(provider)) return null;
+  return reportedWindows(provider).find(window => window.sidebar === true && !isHeadline(provider, window)) || null;
 }
 
 function fiveHourWindow(provider) {
@@ -199,8 +249,15 @@ function usageLevel(remaining) {
   return remaining > 50 ? 'high' : remaining >= 20 ? 'medium' : 'low';
 }
 
-// Orc only reads Claude reset grants; Claude Code spends them.
+// Where Claude resets can always be used, whatever Orc can do with them.
 const CLAUDE_RESET_HINT = 'Run /limit-reset in Claude Code to use one';
+
+// Why a Claude login has no reset count, or '' while Anthropic reports one.
+const RESET_CHECK_TEXT = {
+  refused: 'Orc can’t check usage resets for this login',
+  failed: 'Orc couldn’t check usage resets just now',
+};
+const resetCheckText = provider => (provider.status === 'available' && RESET_CHECK_TEXT[provider.resetCheck]) || '';
 
 function resetExpiryText(count, nextResetExpiresAt) {
   const expiry = dateText(nextResetExpiresAt);
@@ -231,9 +288,16 @@ function pluginCreditsValue(credits) {
   return { text: strong + rest, strong, rest };
 }
 
+// Prepaid money a plugin reports as it should read, such as "$25.64".
+function balanceValue(provider) {
+  const { balance } = provider;
+  if (!isPluginRow(provider) || typeof balance !== 'string' || !balance.trim() || balance.length > 24) return null;
+  return { text: `${balance} left`, strong: balance, rest: ' left' };
+}
+
 function creditsValue(provider) {
   if (provider.provider === 'codex') return codexCreditsValue(provider.usageCredits);
-  return isPluginRow(provider) ? pluginCreditsValue(provider.credits) : null;
+  return isPluginRow(provider) ? pluginCreditsValue(provider.credits) || balanceValue(provider) : null;
 }
 
 function planText(provider) {
@@ -319,6 +383,9 @@ function tooltipResetsHtml(provider) {
     ? (auto || retry || redeemingKey === key || resetMsg)
     : claude && (auto?.enabled || auto?.outcome || auto?.unsupported || retry || redeemingKey === key || resetMsg);
   if (!available && !active) {
+    const own = resetCheckText(provider) ? manualResets(key, provider) : null;
+    const ownText = own?.count ? [`<strong>${own.count}</strong>`, esc(manualExpiryText(own, weekdayDate))].filter(Boolean).join(' · ') : '';
+    if (ownText) return { row: tooltipRowHtml('Your usage resets', ownText), card: '' };
     return { row: count === 0 ? tooltipRowHtml('Usage resets', 'None available') : '', card: '' };
   }
   const countHtml = available
@@ -356,13 +423,20 @@ function windowToggleHtml(provider, window, label = window.label.replace(/^Weekl
     title="${esc(`Count ${window.label} in the sidebar bar`)}"><span class="usage-switch" aria-hidden="true"></span>${esc(label)}</button>`;
 }
 
+// WebKit can drop author styles from a meter's track and paint its grey
+// default, so the wrapper draws the battery and a meter inside it stays for
+// assistive tech.
+function batteryHtml(remaining, inside = '') {
+  return `<span class="usage-battery" style="--usage-fill: ${remaining}%"${inside ? '' : ' aria-hidden="true"'}>${inside}</span>`;
+}
+
 function tooltipWindowHtml(provider, window, primary) {
   const { remaining, elapsed: passed, percent: left, level } = windowState(window);
   const comma = '<span class="sr-only">, </span>';
   const state = level + (excluded(provider, window) ? ' usage-tip-excluded' : '');
   return `<span class="usage-tip-window${primary ? ' usage-tip-primary' : ''}${state}"><span class="usage-tip-label">${esc(window.label)}</span>${passed
     ? `<span class="usage-tip-passed">${comma}reset passed; awaiting next check</span>`
-    : `<span class="usage-battery" style="--usage-cells: ${Math.ceil(remaining / 20)}" aria-hidden="true"></span><span class="usage-tip-percent">${comma}${esc(left)}%<span class="sr-only"> left</span></span><span class="usage-tip-reset">${comma}${esc(tooltipResetText(window.resetsAt))}</span>`}</span>`;
+    : `${batteryHtml(remaining)}<span class="usage-tip-percent">${comma}${esc(left)}%<span class="sr-only"> left</span></span><span class="usage-tip-reset">${comma}${esc(tooltipResetText(window.resetsAt))}</span>`}</span>`;
 }
 
 function mcpText(provider) {
@@ -385,9 +459,10 @@ function creditActionHtml(provider) {
 
 function tooltipHtml(provider, id, headline) {
   const name = providerName(provider);
-  const windows = (Array.isArray(provider.windows) ? provider.windows : []).filter(window => Number.isFinite(window?.remainingPercent));
+  const windows = reportedWindows(provider);
   const usage = provider.status === 'available' && windows.length
     ? `<span class="usage-tip-windows">${windows.map(window => tooltipWindowHtml(provider, window, window === headline)).join('')}</span>`
+    : provider.status === 'available' && balanceValue(provider) ? ''
     : `<span class="usage-tip-message">${esc(provider.message || 'Weekly usage is not reported. Try refreshing usage in Settings.')}</span>`;
   const toggles = provider.status === 'available' ? windows.map(window => windowToggleHtml(provider, window)).join('') : '';
   const resets = tooltipResetsHtml(provider);
@@ -515,7 +590,8 @@ function autoResetControlHtml(provider) {
     notNextGrant: `${name} requires claiming your next reset grant first.`,
     rejected: `${name} rejected the reset request. ${CLAUDE_RESET_HINT}.`,
   };
-  const message = autoResetErrors[status.account] || (status.enabled && messages[status.outcome]) || '';
+  const refused = status.enabled && provider.resetCheck === 'refused' ? 'Can’t work on this login: Claude doesn’t let Orc use its resets.' : '';
+  const message = autoResetErrors[status.account] || refused || (status.enabled && messages[status.outcome]) || '';
   return `<div class="usage-auto-reset">
     <button type="button" class="usage-tip-toggle" role="switch" aria-checked="${status.enabled}"
       aria-disabled="${autoResetSaving}" ${status.enabled ? '' : 'aria-haspopup="dialog"'} data-usage-auto-reset="${esc(status.account)}" data-usage-key="${esc(key)}" data-usage-provider="${esc(provider.provider)}" data-track="Toggle ${name} auto-reset">
@@ -623,6 +699,8 @@ function usageStripHtml(provider) {
   } else if (count === 0 && codex) {
     facts.push('No usage resets');
   }
+  const unchecked = resetCheckText(provider);
+  if (unchecked) facts.push(esc(unchecked));
   const retry = controls && pendingResetKey(key, provider.provider);
   const resetMsg = resetMessages[key] || '';
   const showActions = codex || (claude && controls && (count > 0 || auto?.enabled || auto?.outcome || retry || redeemingKey === key));
@@ -630,8 +708,9 @@ function usageStripHtml(provider) {
   const status = controls && (showActions || resetMsg)
     ? `<span class="settings-note" role="status" data-usage-reset-status>${esc(resetMsg)}</span>` : '';
   if (!facts.length && !actions && !status) return '';
+  const own = unchecked ? manualResetsHtml(key, provider, providerName(provider), weekdayDate) : '';
   return `<div class="login-strip"><p class="login-strip-facts"><span class="login-dots">${facts.map(fact => `<span>${fact}</span>`).join(' ')}</span></p>
-    ${actions || status ? `<div class="login-strip-actions">${actions}${status}</div>` : ''}</div>`;
+    ${actions || status ? `<div class="login-strip-actions">${actions}${status}</div>` : ''}${own}</div>`;
 }
 
 function showResetConfirmation(autoTarget = null, resetTarget = null) {
@@ -720,13 +799,15 @@ const WEEK_LABEL = '<span class="usage-week">Weekly</span><span class="usage-wee
 
 function sidebarLimit(name, window, label = '') {
   const { remaining, elapsed, level, percent } = windowState(window, 0);
-  const value = elapsed ? '<span class="usage-row-unavailable">Reset passed</span>' : `<span class="usage-battery" style="--usage-cells: ${Math.ceil(remaining / 20)}"><meter min="0" max="100" value="${remaining}" aria-label="${esc(name + ' allowance remaining, ' + window.label)}" aria-valuetext="${esc(percent)}% left"></meter></span>
-    <span class="usage-row-percent">${esc(percent)}%<span class="sr-only"> left</span></span>`;
-  if (label) return `<span class="usage-limit${level}"><span class="usage-period">${label}</span>${value}</span>`;
-  if (elapsed) return value;
+  const value = elapsed ? '<span class="usage-row-unavailable">Reset<span class="usage-passed"> passed</span></span>'
+    : batteryHtml(remaining, `<meter min="0" max="100" value="${remaining}" aria-label="${esc(name + ' allowance remaining, ' + window.label)}" aria-valuetext="${esc(percent)}% left"></meter><span class="usage-row-percent" aria-hidden="true">${esc(percent)}</span>`);
+  return `<span class="usage-limit${level}${elapsed ? ' usage-limit-passed' : ''}">${label ? `<span class="usage-period">${label}</span>` : ''}${value}</span>`;
+}
+
+function sidebarReset(window) {
+  if (windowState(window).elapsed) return '';
   const reset = shortResetText(window.resetsAt);
-  return `${value}
-    <span class="usage-row-reset">${reset ? `<span class="sr-only">resets ${/m$/.test(reset) ? 'in ' : ''}</span>${esc(reset)}` : 'Reset unknown'}</span>`;
+  return `<span class="usage-row-reset">${reset ? `<span class="sr-only">resets ${/m$/.test(reset) ? 'in ' : ''}</span>${esc(reset)}` : 'Reset unknown'}</span>`;
 }
 
 // Headings and cells use the same order, including blanks for missing limits.
@@ -745,6 +826,7 @@ function sidebarSummaryHtml(providers, dense) {
       headline: available && headlineWindow(provider, separateFable),
       fable: separateFable && lowestWindow(provider, window => isFableWindow(window) && !excluded(provider, window)),
       short: available && fiveHourWindow(provider),
+      beside: available && besideWindow(provider),
     };
   });
   const columns = dense ? SIDEBAR_COLUMNS.filter(([key]) =>
@@ -754,35 +836,42 @@ function sidebarSummaryHtml(providers, dense) {
   return headings + rows.map(row => providerRowHtml(row, dense, columns)).join('');
 }
 
+// Each battery in a row, left to right: a plugin's own one or two, a cell
+// under every heading, or in a short list the limits with their names.
+function rowLimits({ provider, headline, fable, short, beside }, dense, columns) {
+  const name = providerName(provider);
+  if (isPluginRow(provider)) return headline ? [headline, beside].filter(Boolean).map(window => sidebarLimit(name, window)) : [];
+  if (dense) {
+    const row = { headline, fable, short };
+    return headline || fable || short
+      ? columns.map(([key]) => row[key] ? sidebarLimit(name, row[key]) : '<span aria-hidden="true"></span>') : [];
+  }
+  if (short) return [sidebarLimit(name, short, '5h'), headline ? sidebarLimit(name, headline, WEEK_LABEL) : ''];
+  return headline ? [sidebarLimit(name, headline)] : [];
+}
+
 function providerRowHtml(row, dense, columns) {
-  const { provider, headline, fable, short } = row;
+  const { provider, headline, short, beside } = row;
   const name = providerName(provider);
   const plugin = isPluginRow(provider);
   const id = `usage-tooltip-${provider.provider}${provider.account ? `-${provider.account.replace(/[^\w-]/g, '')}` : ''}`;
-  const action = creditActionHtml(provider);
-  const balance = headline && provider.creditSetup;
-  const verified = balance && provider.mcpVerifiedAt;
-  const stale = balance && provider.stale;
-  const label = `<span class="usage-row-label">${esc(name)}</span>`;
-  const identity = verified
-    ? `<span class="usage-credit-identity">${label}<span class="usage-credit-status">MCP verified</span></span>` : label;
-  const shared = dense && !plugin && (headline || fable || short);
-  const level = headline && !shared && !short ? windowState(headline).level : '';
-  let limits = '<span class="usage-row-unavailable">Unavailable</span>';
-  if (shared) {
-    const cells = columns.map(([key, label]) => row[key]
-      ? sidebarLimit(name, row[key], label) : '<span aria-hidden="true"></span>');
-    limits = `<span class="usage-limits">${cells.join('')}</span>`;
-  } else if (short) {
-    const weekly = headline ? sidebarLimit(name, headline, WEEK_LABEL) : '';
-    limits = `<span class="usage-limits">${sidebarLimit(name, short, '5h')}${weekly}</span>`;
-  } else if (headline) {
-    const period = dense && plugin ? `<span class="usage-period">${esc(headline.label)}</span>` : '';
-    limits = period + sidebarLimit(name, headline);
+  const balance = !headline && provider.status === 'available' ? balanceValue(provider) : null;
+  const stale = plugin && (headline || balance) && provider.stale;
+  let identity = `<span class="usage-row-label">${esc(name)}</span>`;
+  if (plugin) {
+    // No heading names a plugin's batteries, so its own row does.
+    const holds = headline ? [headline, beside].filter(Boolean).map(window => window.label).join(' · ') : '';
+    const verified = headline && provider.creditSetup && provider.mcpVerifiedAt;
+    identity = `<span class="usage-row-identity">${identity}${holds ? `<span class="usage-row-holds">${esc(holds)}</span>` : ''}${
+      verified ? '<span class="usage-credit-status">MCP verified</span>' : ''}</span>`;
   }
-  return `<div class="usage-row${plugin ? ' usage-plugin' : ''}${action || verified || stale ? ' usage-credit-row' : ''}${level}" tabindex="0" role="group" aria-label="${esc(name)} subscription usage" aria-describedby="${id}">
+  const limits = rowLimits(row, dense, columns).join('');
+  let left = '<span class="usage-row-unavailable">Unavailable</span>';
+  if (balance) left = `<span class="usage-row-balance">${esc(balance.text)}</span>`;
+  else if (limits) left = `<span class="usage-limits${dense || plugin ? ' usage-joined' : ''}">${limits}</span>${!dense && headline && !short ? sidebarReset(headline) : ''}`;
+  return `<div class="usage-row${plugin ? ' usage-plugin' : ''}" tabindex="0" role="group" aria-label="${esc(name)} subscription usage" aria-describedby="${id}">
     <div class="usage-row-name">${identity}${stale ? '<span class="usage-credit-status">Stale</span>' : ''}${tooltipHtml(provider, id, headline)}</div>
-    ${action || limits}
+    ${creditActionHtml(provider) || left}
     </div>`;
 }
 
@@ -863,26 +952,46 @@ function usageWindowsHtml(provider) {
   }).join('')}</div>`;
 }
 
+function allowanceFootHtml(facts) {
+  const shown = facts.filter(Boolean);
+  return shown.length ? `<div class="login-meter-foot"><div class="login-dots">${shown.map(fact => `<span>${esc(fact)}</span>`).join(' ')}</div></div>` : '';
+}
+
+// One allowance: what it is and what is left, a bar, then when it refills.
+function allowanceWindowHtml(provider, window, { title = window.label, left = '', facts = [] } = {}) {
+  const { remaining, percent, elapsed, level } = windowState(window);
+  const refills = elapsed ? 'Awaiting next check' : sentence(resetText(window.resetsAt).replace(/^resets/, 'refills'));
+  return `<div class="login-meter${level}">
+    <div class="login-meter-top"><span>${esc(title)}</span>${elapsed ? '<span class="login-meter-passed">Reset passed</span>' : left || `<strong>${esc(percent)}% left</strong>`}</div>
+    ${elapsed ? '' : usageBarHtml(remaining, percent, `${providerName(provider)} allowance remaining, ${window.label}`)}
+    ${allowanceFootHtml([refills, ...facts])}</div>`;
+}
+
 // A plugin's allowance: no login to manage, so it
 // sits in the Other allowances card.
 function allowanceHtml(provider) {
-  const name = providerName(provider);
-  const headline = provider.status === 'available' ? headlineWindow(provider) : null;
+  const available = provider.status === 'available';
+  const headline = available ? headlineWindow(provider) : null;
+  const beside = headline && besideWindow(provider);
+  const balance = available ? balanceValue(provider) : null;
   const plan = planText(provider) ? `<span class="agent-account-plan" translate="no">${esc(planText(provider))}</span>` : '';
-  const who = `<div class="login-allowance-who"><span class="login-allowance-name">${esc(name)}</span>${plan}</div>`;
-  const anchor = `data-settings-anchor="${esc(summaryAnchor(provider))}"`;
-  if (!headline) {
-    return `<div class="login-meter login-allowance" ${anchor}>${who}
-      <p class="login-meter-note">Unavailable. ${esc(provider.message || 'Its allowance is not reported.')}</p>${creditActionHtml(provider)}</div>`;
+  const stale = provider.stale ? `Showing the check from ${dateText(provider.checkedAt) || 'earlier'}. ${provider.message || ''}`.trim() : '';
+  let body;
+  if (headline) {
+    const credits = pluginCreditsValue(provider.credits);
+    // What is true of the whole check goes under its first allowance.
+    body = allowanceWindowHtml(provider, headline, {
+      title: headline.label + (provider.creditSetup ? ' API key credits' : ''),
+      left: credits ? `<strong title="${esc(credits.text)}">${esc(credits.strong)} credits left</strong>` : '',
+      facts: [balance && `${balance.strong} credits left`, stale],
+    }) + (beside ? allowanceWindowHtml(provider, beside) : '');
+  } else if (balance) {
+    body = `<div class="login-meter"><div class="login-meter-top"><span>Credits</span><strong>${esc(balance.text)}</strong></div>${allowanceFootHtml([stale])}</div>`;
+  } else {
+    body = `<p class="login-meter-note">Unavailable. ${esc(provider.message || 'Its allowance is not reported.')}</p>${creditActionHtml(provider)}`;
   }
-  const { remaining, percent, elapsed, level } = windowState(headline);
-  const credits = pluginCreditsValue(provider.credits);
-  const left = credits ? `<strong title="${esc(credits.text)}">${esc(credits.strong)} credits left</strong>` : `<strong>${esc(percent)}% left</strong>`;
-  return `<div class="login-meter login-allowance${level}" ${anchor}>${who}
-    <div class="login-meter-top"><span>${esc(headline.label)}${provider.creditSetup ? ' API key credits' : ''}</span>${elapsed ? '<span class="login-meter-passed">Reset passed</span>' : left}</div>
-    ${elapsed ? '' : usageBarHtml(remaining, percent, `${name} allowance remaining, ${headline.label}`)}
-    <div class="login-meter-foot"><div class="login-dots"><span>${elapsed ? 'Awaiting next check' : esc(sentence(resetText(headline.resetsAt).replace(/^resets/, 'refills')))}</span>${provider.stale
-      ? ` <span>${esc(`Showing the check from ${dateText(provider.checkedAt) || 'earlier'}. ${provider.message || ''}`.trim())}</span>` : ''}</div></div></div>`;
+  return `<div class="login-allowance" data-settings-anchor="${esc(summaryAnchor(provider))}">
+    <div class="login-allowance-who"><span class="login-allowance-name">${esc(providerName(provider))}</span>${plan}</div>${body}</div>`;
 }
 
 const REFRESH_MS = 60000;
@@ -918,8 +1027,10 @@ function syncGemini() {
 }
 
 // Signed-out Codex (including when the CLI is not installed) stays out of
-// the sidebar list, freeing a row slot; Settings → Account keeps its card.
+// the sidebar list, freeing a row slot; Settings → Account keeps its card. So
+// does a plugin switched off there.
 function visibleInSidebar(provider) {
+  if (isPluginRow(provider)) return !usageHidden(provider);
   return !(provider.provider === 'codex' && provider.signedOut === true);
 }
 
@@ -984,6 +1095,8 @@ async function refreshUsage(force = false, { fromTimer = false } = {}) {
   request = controller;
   requestedAt = Date.now();
   const autoRevision = autoResetRevision;
+  const hiddenAt = hiddenRevision;
+  const manualAt = manualResetsRevision();
   const timeout = setTimeout(() => controller.abort(), 25000);
   renderUsage();
   try {
@@ -1000,8 +1113,17 @@ async function refreshUsage(force = false, { fromTimer = false } = {}) {
         plugins.some(item => typeof item.provider !== 'string' || typeof item.label !== 'string' || !item.label) ||
         claude.length + codex.length + agy.length + plugins.length !== list.length) throw new Error('Invalid usage response');
     if (request !== controller) return;
+    if (manualAt !== manualResetsRevision()) {
+      // This check began before a save, so its counts are older than the page's.
+      for (const row of claude) {
+        const shown = providers?.find(item => accountKey(item) === accountKey(row));
+        if (shown) row.manualResets = shown.manualResets;
+      }
+    }
+    setRemindersOn(data.reminders);
     providers = [...claude, ...codex, ...(geminiEnabled ? agy : []), ...plugins];
     applyExcluded(data.excludedWindows);
+    if (hiddenAt === hiddenRevision) applyHidden(data.hiddenUsage);
     if (autoRevision === autoResetRevision) applyAutoReset(data.codexAutoReset, data.codexAutoResets, data.claudeAutoResets);
     failed = false;
     if (data.excludedWindows !== undefined) moveLegacyExcluded(data.excludedWindows);
@@ -1046,12 +1168,15 @@ function cancelRenewal(root, key) {
 // the element they are drawn in.
 function mountSettings(root) {
   loadStyle('/provider-usage.css');
+  root.onchange = manualResetsInput;
   root.oninput = event => {
+    manualResetsInput(event);
     const form = event.target.closest('[data-renewal-form]');
     if (form && event.target.matches('[data-renewal-input]')) renewalDrafts.set(form.dataset.account, event.target.value);
   };
   // Settings is one <form>, and unhandled Escape closes a mobile sidebar (core.js).
   root.onkeydown = event => {
+    manualResetsKey(root, event);
     const form = event.target.closest('[data-renewal-form]');
     if (!form || event.isComposing) return;
     if (event.key === 'Enter' && event.target.matches('[data-renewal-input]')) {
@@ -1063,6 +1188,7 @@ function mountSettings(root) {
     }
   };
   root.onclick = event => {
+    manualResetsClick(root, event);
     const form = event.target.closest('[data-renewal-form]');
     if (!form) return;
     const key = form.dataset.account;
@@ -1101,6 +1227,8 @@ function showSidebarUsage(shown, fiveHour = globalThis.ORC_SHOW_FIVE_HOUR_LIMITS
   const panel = document.getElementById('sidebar-usage');
   if (panel) panel.hidden = !shown || !usageStyled;
 }
+
+bindManualResets({ find: key => providers?.find(item => accountKey(item) === key), render: renderUsage });
 
 export const mountUsageSettings = mountSettings;
 export const refreshProviderUsage = refreshUsage;
@@ -1171,6 +1299,7 @@ export function startProviderUsage() {
   });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshUsage(); });
   window.addEventListener('focus', () => { if (!document.hidden) refreshUsage(); });
+  window.addEventListener('orc-config-changed', event => applySavedConfig(event.detail?.config));
   window.addEventListener('orc:account-names', () => {
     checkedAt = null;
     refreshUsage();

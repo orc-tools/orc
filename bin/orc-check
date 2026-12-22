@@ -23,16 +23,27 @@ parts of a split suite "Targeted tests 2/5" and give WebKit captures `webkit-`
 ids: Chat shows each set as one row. A `bin/test` that stops OVER BUDGET
 (exit 4) before anything ran is recorded as skipped with the parts it asked
 for, and Chat folds it into their row once one is reported.
+`orc-check fail <id> --accept "<why>"` says why a failure already recorded may
+stand, such as findings fixed since or not worth fixing, and its row shows it.
+`orc-check project` runs the checks enabled plugins name for this repository's
+pushes, side by side, at the current commit: the ones every push needs, and
+before a branch's first push the ones that run once. It runs only what is
+still due, and exits 1 while any is open. A missing command, a timeout or exit
+2 is a skip with its reason. The checks run on in their own process: a call
+waits up to 50 seconds for them, so call it again until it exits 0. One that
+failed runs again at a new commit if every push needs it, else with --again.
 `orc-check list` prints the run's checks, and `orc-check remove ID` drops one.
 
 Give a check its --label the first time you report it. A hand-reported pass
-never fills Ship's proof, and no check holds Ship.
+never fills Ship's proof. Only a project check still open holds a gate shut.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import re
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -51,6 +62,10 @@ ANSI = batch_runner.ANSI_RE
 clean_line = batch_runner.clean_line
 LOG_MAX_BYTES = 256 * 1024
 CAPTURE_LINES_MAX = 2000
+# How long one `orc-check project` waits. Chat messages land between commands.
+PROJECT_WAIT_SECONDS = 50
+PROJECT_LOCK_FILE = ".project-checks.lock"
+FAILURE_TAIL_LINES = 40
 
 _UNITTEST_FAIL_RE = re.compile(r"^(?:ERROR|FAIL):\s+(\S+)\s+\([^)]+\)")
 _PYTEST_FAIL_RE = re.compile(r"^FAILED\s+(\S+(?:::\S+|\.py))\b")
@@ -104,7 +119,7 @@ def report(args):
     item = run_checks.report(str(run_dir), args.id, STATUS_FOR[args.command], label=args.label,
                              verification_head=head,
                              detail=clip(args.detail), artifact=args.artifact,
-                             on_main=getattr(args, "on_main", False))
+                             on_main=getattr(args, "on_main", False), accepted=getattr(args, "accept", ""))
     print(summary_line(run_dir, item))
 
 
@@ -207,6 +222,18 @@ def _remove_failure_log(run_dir, check_id):
         pass
 
 
+def failure_outcome(run_dir, check_id, result):
+    """(detail, saved log) for a command that failed, stalled or ran out of time."""
+    log_text = result["logText"]
+    if result["status"] not in ("stalled", "timed_out"):
+        return failure_summary(result["lines"], result["exitCode"]), _write_failure_log(run_dir, check_id, log_text)
+    error_line = result.get("error") or ("Stalled" if result["stalled"] else "Timed out")
+    if "[orc-watchdog]" not in log_text:
+        log_text = (log_text + ("\n" if log_text and not log_text.endswith("\n") else "")
+                    + "[orc-check] %s\n" % error_line)
+    return clip(error_line), _write_failure_log(run_dir, check_id, log_text)
+
+
 def _env_stall_timeout():
     raw = os.environ.get("ORC_CHECK_STALL_TIMEOUT", "").strip()
     if raw:
@@ -219,7 +246,8 @@ def _env_stall_timeout():
     return 0.0
 
 
-def execute_watched(argv, cwd, *, stall_timeout=0.0, wall_timeout=0.0, heartbeat_path=None, cancel_event=None):
+def execute_watched(argv, cwd, *, stall_timeout=0.0, wall_timeout=0.0, heartbeat_path=None, cancel_event=None,
+                    stream=True):
     """Run ``argv`` with output streaming, line/byte bounds, and stall/wall watchdogs."""
     return batch_runner.run_watched(
         argv,
@@ -228,7 +256,7 @@ def execute_watched(argv, cwd, *, stall_timeout=0.0, wall_timeout=0.0, heartbeat
         stall_timeout=stall_timeout,
         wall_timeout=wall_timeout,
         heartbeat_path=heartbeat_path or None,
-        stream_to=sys.stdout.buffer,
+        stream_to=sys.stdout.buffer if stream else None,
         max_lines=CAPTURE_LINES_MAX,
         max_log_bytes=LOG_MAX_BYTES * 2,
         cancel_event=cancel_event,
@@ -293,7 +321,6 @@ def run(args, argv):
     timing = took()
     code = result["exitCode"]
     lines = result["lines"]
-    log_text = result["logText"]
     proof = {"command": command, "exitCode": code}
     after = run_checks.commit(checkout[1]) if checkout else None
     if before and before == after:
@@ -307,17 +334,10 @@ def run(args, argv):
     elif code == 0:
         _remove_failure_log(run_dir, args.id)
         detail = last_line(lines) or "exit 0"
-    elif result["status"] in ("stalled", "timed_out"):
-        error_line = result.get("error") or ("Stalled" if result["stalled"] else "Timed out")
-        if "[orc-watchdog]" not in log_text:
-            log_text = (log_text + ("\n" if log_text and not log_text.endswith("\n") else "")
-                        + "[orc-check] %s\n" % error_line)
-        artifact = _write_failure_log(run_dir, args.id, log_text)
-        detail = clip(error_line)
-        print("orc-check: %s" % error_line, file=sys.stderr)
     else:
-        artifact = _write_failure_log(run_dir, args.id, log_text)
-        detail = failure_summary(lines, code)
+        detail, artifact = failure_outcome(run_dir, args.id, result)
+        if result["status"] in ("stalled", "timed_out"):
+            print("orc-check: %s" % detail, file=sys.stderr)
     try:
         item = run_checks.report(str(run_dir), args.id, "skip" if split or refused else "pass" if code == 0 else "fail",
                                  detail=detail, artifact=artifact, proof=proof, split=split,
@@ -346,6 +366,131 @@ def run(args, argv):
     if "head" in proof and deployment.has_configured_adapter(run_dir, participant=checkout[0]):
         deployment.ensure(run_dir, participant=checkout[0], expected=before)
     raise SystemExit(code)
+
+
+def run_project_check(run_dir, check, cancel_event):
+    """Run one plugin check at the commit it is due for and record it, unless
+    its row was answered meanwhile."""
+    head, where = check["head"], check["checkout"]
+    argv = [str(check["path"])]
+    for arg in check["args"]:
+        argv.append(arg.replace("{runDir}", str(run_dir)).replace("{checkout}", where))
+    started_at, started = run_checks._now(), time.monotonic()
+    result = execute_watched(argv, where, wall_timeout=check["timeoutMinutes"] * 60, cancel_event=cancel_event,
+                             stream=False)
+    timing = {"startedAt": started_at, "seconds": round(time.monotonic() - started, 1)}
+    code, artifact = result["exitCode"], ""
+    proof = {"participantId": check["participantId"], "head": head,
+             "command": run_checks.command_line(argv, where), "exitCode": code}
+    if result["status"] == "cancelled":
+        status, detail, proof = "fail", "Stopped before it finished", {}
+    elif code == 0:
+        _remove_failure_log(run_dir, check["id"])
+        status, detail = "pass", last_line(result["lines"]) or "exit 0"
+    else:
+        # 126 and 127: the command itself could not start.
+        cannot_run = result["status"] in ("stalled", "timed_out") or code in (2, 126, 127)
+        status = "skip" if cannot_run else "fail"
+        detail, artifact = failure_outcome(run_dir, check["id"], result)
+        if result["status"] == "timed_out":
+            detail = "Took longer than %d minutes" % check["timeoutMinutes"]
+    # A first-push check may outlast the commit it started at: it read that one.
+    # A skip read nothing, so it holds for the commit it was asked about.
+    if proof and status != "skip" and check["when"] == run_checks.EVERY_PUSH and run_checks.commit(where) != head:
+        proof = {"command": proof["command"], "exitCode": code}
+        detail = "The checkout changed while it ran. Commit any changes it made and run it again. %s" % detail
+    return run_checks.report(str(run_dir), check["id"], status, label=check["label"], when=check["when"],
+                             detail=clip(detail), artifact=artifact, proof=proof, owner=os.getpid(),
+                             timing=None if status == "skip" else timing)
+
+
+def project_runner(args):
+    """The process `orc-check project` leaves behind to run the checks it
+    started, so no command has to wait for the longest of them."""
+    run_dir = run_dir_args.resolve(args, "orc-check")[0].resolve()
+    stop = threading.Event()
+    for number in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(number, lambda *_: stop.set())
+
+    def mine():
+        return {item["id"] for item in run_checks.checks(str(run_dir))
+                if item["status"] == "running" and item.get("runner") == os.getpid()}
+
+    # The caller holds the lock until the rows carry this process.
+    with run_checks._locked(str(run_dir), PROJECT_LOCK_FILE):
+        rows = mine()
+        checks = [{**check, "head": run_checks._checkout_head(check["checkout"])}
+                  for check in run_checks.project_checks(str(run_dir)) if check["id"] in rows]
+    cancelled = {check["id"]: threading.Event() for check in checks}
+    with ThreadPoolExecutor(max_workers=max(1, len(checks))) as pool:
+        running = [pool.submit(run_project_check, run_dir, check, cancelled[check["id"]]) for check in checks]
+        while not all(work.done() for work in running):
+            # A row answered by hand, such as a skip, no longer needs its command.
+            rows = set() if stop.wait(0.5) else mine()
+            for check_id, event in cancelled.items():
+                if check_id not in rows:
+                    event.set()
+    for work in running:
+        work.result()
+
+
+def project(args):
+    run_dir = run_dir_args.resolve(args, "orc-check")[0].resolve()
+    deadline = time.monotonic() + args.wait
+    whens = (args.when,) if args.when else run_checks.push_whens(run_checks.read_object(run_dir))
+    try:
+        checks = [check for check in run_checks.project_checks(str(run_dir)) if check["when"] in whens]
+    except run_checks.CheckError as error:
+        print("Note: %s. No push waits for them." % error)
+        return
+    if not checks:
+        print("No plugin names a check for this push.")
+        return
+
+    def gaps():
+        return run_checks.project_gaps(str(run_dir), whens, checks=checks)
+
+    # Two calls at once must not both start the same check.
+    runner = None
+    with run_checks._locked(str(run_dir), PROJECT_LOCK_FILE):
+        # A failure is reported, not repeated: it may have come in since the last call.
+        due = [gap for gap in gaps() if gap["gap"] == "due" or gap["gap"] == "fail" and args.again]
+        for where in dict.fromkeys(check["checkout"] for check in due):
+            if run_checks.commit(where) is None:
+                raise run_checks.CheckError(
+                    "%s has uncommitted changes, and a push check counts for a commit. Commit them and run this again, "
+                    "or record why it cannot run with `orc-check skip <id> --detail \"<why>\"`." % where)
+        if due:
+            log = run_dir / "checks" / "project-runner.log"
+            log.parent.mkdir(exist_ok=True)
+            with open(log, "wb") as output:
+                runner = subprocess.Popen(
+                    [sys.executable, os.path.abspath(__file__), "project-runner", "--run-dir", str(run_dir)],
+                    stdin=subprocess.DEVNULL, stdout=output, stderr=output, start_new_session=True)
+        for check in due:
+            run_checks.report(str(run_dir), check["id"], "running", label=check["label"], when=check["when"],
+                              runner=runner.pid, detail=clip("`%s`" % " ".join([check["command"], *check["args"]])))
+            print("Running %s (%s), up to %d minutes" % (check["label"], check["id"], check["timeoutMinutes"]), flush=True)
+    left = gaps()
+    watched = {check["id"] for check in due} | {gap["id"] for gap in left if gap["gap"] != "due"}
+    while any(gap["gap"] == "running" for gap in left) and time.monotonic() < deadline:
+        if runner is not None:
+            runner.poll()  # a runner that ended is reaped, so its rows read as stopped
+        time.sleep(0.5)
+        left = gaps()
+    for item in run_checks.checks(str(run_dir)):
+        if item["id"] not in watched or item["status"] == "running":
+            continue
+        print("%s: %s. %s" % (item["label"], item["status"], item["detail"]))
+        if item.get("artifact"):
+            log = run_dir / item["artifact"]
+            if item["status"] == "fail":
+                print("\n".join("  " + clean_line(line) for line in log.read_text(errors="replace").splitlines()[-FAILURE_TAIL_LINES:]))
+            print("  Whole output: %s" % log)
+    if left:
+        print(run_checks.gap_message(left, run_dir))
+        raise SystemExit(1)
+    print("Nothing left to run before this push: %s." % ", ".join(check["label"] for check in checks))
 
 
 def simulate(args):
@@ -473,7 +618,17 @@ def main():
         if name == "fail":
             reported.add_argument("--on-main", action="store_true",
                                   help="it fails on the base commit too, so this run did not break it")
+            reported.add_argument("--accept", default="", metavar="WHY",
+                                  help="why the failure already recorded may stand")
         reported.set_defaults(handler=report)
+    pushes = commands.add_parser("project", help="run the checks plugins name for this repository's pushes")
+    pushes.add_argument("--when", choices=(run_checks.EVERY_PUSH, run_checks.FIRST_PUSH),
+                        help="only these")
+    pushes.add_argument("--again", action="store_true", help="repeat the ones that failed too")
+    pushes.add_argument("--wait", type=float, default=PROJECT_WAIT_SECONDS, metavar="SECONDS",
+                        help="how long to wait for them; they carry on after it (default %(default)s)")
+    pushes.set_defaults(handler=project)
+    commands.add_parser("project-runner").set_defaults(handler=project_runner)
     db = commands.add_parser("database", help="inspect, record or apply a reviewed database proposal")
     db.add_argument("--participant")
     choice = db.add_mutually_exclusive_group()

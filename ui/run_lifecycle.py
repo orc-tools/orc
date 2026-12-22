@@ -212,7 +212,7 @@ MODEL_SOURCES = {"self-report", "requested", "inherited"}
 GENERIC_LAUNCH_MODELS = {"unknown", "<synthetic>", "claude-code", "inherited"}
 
 
-def _inherited_launch_model(meta):
+def inherited_launch_model(meta):
     model = meta.get("launchModel")
     if isinstance(model, str):
         model = model.strip()
@@ -236,7 +236,7 @@ def record_models(run_dir, entries):
     if not isinstance(value, dict):
         raise ValueError("expected a JSON object")
     meta = Snapshot(value)
-    launch_model = _inherited_launch_model(meta)
+    launch_model = inherited_launch_model(meta)
     subagent_models = meta.setdefault("subagentModels", {})
     recorded = []
     for phase, role, model, source in normalized:

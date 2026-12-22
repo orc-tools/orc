@@ -1251,7 +1251,16 @@ export function mountLaunchSelection(root, { capabilities = {}, presetAgent, acc
   // Not saved with the draft: each composer opens on the Settings default.
   let skipPermissions = permissionDefaultSkips();
   const cloudToggle = root.querySelector('#nc-cloud');
+  // Where each action of an external agent runs, as last switched on this page.
   const externalCloud = new Map();
+  let externalAction = null;
+  const externalCloudKey = agent => JSON.stringify([agent, externalAction?.id]);
+  const takesExternalCloud = agent => externalCloud.get(externalCloudKey(agent.id))
+    ?? externalAction?.defaultCloud ?? agent.externalRun.defaultCloud ?? false;
+  const syncExternalCloud = external => {
+    const hint = ['Turn off to run on this computer.', externalAction?.cloudHint].filter(Boolean).join(' ');
+    cloudToggle.harness = { cloud: { label: external.cloudLabel, hint } };
+  };
   const effortNotice = root.querySelector('#nc-effort-notice');
   const cliNotice = root.querySelector('#nc-cli-notice');
   // The Auto merge package keeps its own choice; the composer only hides it while Evals is on.
@@ -1394,8 +1403,8 @@ export function mountLaunchSelection(root, { capabilities = {}, presetAgent, acc
     const external = harness?.externalRun;
     if (external) {
       cloudToggle.hidden = cloudToggle.closest('.newconv-field').hidden = !external.cloudLabel;
-      cloudToggle.harness = { cloud: { label: external.cloudLabel, hint: 'Turn off to run on this computer.' } };
-      cloudToggle.checked = externalCloud.get(state.agent) ?? external.defaultCloud ?? false;
+      syncExternalCloud(external);
+      cloudToggle.checked = takesExternalCloud(harness);
       cloudToggle.unavailable = '';
     } else {
       const cloud = cloudHarness();
@@ -1461,7 +1470,7 @@ export function mountLaunchSelection(root, { capabilities = {}, presetAgent, acc
   });
   cloudToggle.addEventListener('change', () => {
     const agent = selection.value.agent;
-    if (harnessFor(agent)?.externalRun) externalCloud.set(agent, cloudToggle.checked);
+    if (harnessFor(agent)?.externalRun) externalCloud.set(externalCloudKey(agent), cloudToggle.checked);
     else render(selection.choose({ cloud: cloudToggle.checked }));
   });
   if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
@@ -1711,7 +1720,13 @@ export function mountLaunchSelection(root, { capabilities = {}, presetAgent, acc
     },
     get externalCloud() {
       const agent = this.externalAgent;
-      return agent && (externalCloud.get(agent.id) ?? agent.externalRun.defaultCloud ?? false);
+      return agent && takesExternalCloud(agent);
+    },
+    // What Start does with the external agent, which the start menu decides.
+    set externalAction(action) {
+      if (externalAction === action) return;
+      externalAction = action;
+      if (this.externalAgent) syncExternalCloud(this.externalAgent.externalRun);
     },
     get account() { return selection.account; },
     get claudeAccount() { return selection.claudeAccount; },

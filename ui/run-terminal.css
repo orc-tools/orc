@@ -14,7 +14,7 @@
 }
 /* Tabs: the agent session first, then numbered shells. Each tab is a select
    button plus its own close button, so both stay native and focusable. */
-#run-terminal-tabs { display: flex; align-items: center; gap: 2px; min-width: 0; flex: 0 0 auto; max-width: 40%; overflow-x: auto; scrollbar-width: none; }
+#run-terminal-tabs { display: flex; align-items: center; gap: 2px; min-width: 0; flex: 0 1 auto; max-width: 40%; overflow-x: auto; scrollbar-width: none; }
 .terminal-tab {
   display: flex; align-items: center; flex-shrink: 0; border-radius: 6px; color: var(--muted-strong);
 }
@@ -40,11 +40,20 @@
 /* Truncates from the left so the folder name stays; the page wraps the
    path in LRM marks so RTL flow cannot move its leading slash. */
 #run-terminal-cwd {
-  flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left;
+  flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left;
   font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px;
 }
 #run-terminal-status { flex: 0 1 28ch; max-width: 35%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
 #run-terminal-status:empty { display: none; }
+/* Looks like Chat's Terminal button, which typed the command it answers. */
+#run-terminal-send {
+  flex-shrink: 0; height: 26px; padding: 0 10px; border: 1px solid var(--accent-text); border-radius: 8px;
+  background: none; color: var(--accent-text); font: inherit; font-weight: 600; line-height: 1; white-space: nowrap;
+  cursor: var(--orc-cursor-pointer, pointer);
+}
+#run-terminal-send:hover { background: color-mix(in srgb, var(--accent-text) 12%, transparent); }
+#run-terminal-send:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+#run-terminal-send[hidden] { display: none; }
 #run-terminal-bar orc-icon-button { flex-shrink: 0; }
 #run-terminal-body { flex: 1; min-height: 0; display: flex; }
 #run-terminal-screen { flex: 1; min-width: 0; min-height: 0; padding: 0 0 4px 12px; }

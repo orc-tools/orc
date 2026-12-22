@@ -436,35 +436,13 @@
   // Figma's measuring: the gap between the picked element and another, or
   // from it to each edge of one that holds it. Labels sit at each line's middle.
   function measure(from, to) {
-    const a = from.getBoundingClientRect(), b = to.getBoundingClientRect();
-    const lines = [];
-    const add = (x1, y1, x2, y2, value) => {
-      if (Math.abs(value) < 0.5) return;
-      lines.push({ kind: 'line', x1: round(x1), y1: round(y1), x2: round(x2), y2: round(y2), label: String(Math.round(value)) });
-    };
-    if (to.contains(from)) {
-      const cx = a.left + a.width / 2, cy = a.top + a.height / 2;
-      add(cx, b.top, cx, a.top, a.top - b.top);
-      add(cx, a.bottom, cx, b.bottom, b.bottom - a.bottom);
-      add(b.left, cy, a.left, cy, a.left - b.left);
-      add(a.right, cy, b.right, cy, b.right - a.right);
-    } else if (from.contains(to)) {
-      const cx = b.left + b.width / 2, cy = b.top + b.height / 2;
-      add(cx, a.top, cx, b.top, b.top - a.top);
-      add(cx, b.bottom, cx, a.bottom, a.bottom - b.bottom);
-      add(a.left, cy, b.left, cy, b.left - a.left);
-      add(b.right, cy, a.right, cy, a.right - b.right);
-    } else {
-      const overlapX = [Math.max(a.left, b.left), Math.min(a.right, b.right)];
-      const overlapY = [Math.max(a.top, b.top), Math.min(a.bottom, b.bottom)];
-      const x = overlapX[0] < overlapX[1] ? (overlapX[0] + overlapX[1]) / 2 : a.left + a.width / 2;
-      const y = overlapY[0] < overlapY[1] ? (overlapY[0] + overlapY[1]) / 2 : a.top + a.height / 2;
-      if (b.top >= a.bottom) add(x, a.bottom, x, b.top, b.top - a.bottom);
-      else if (a.top >= b.bottom) add(x, b.bottom, x, a.top, a.top - b.bottom);
-      if (b.left >= a.right) add(a.right, y, b.left, y, b.left - a.right);
-      else if (a.left >= b.right) add(b.right, y, a.left, y, a.left - b.right);
-    }
-    return lines;
+    const box = element => { const rect = element.getBoundingClientRect(); return { x: rect.left, y: rect.top, width: rect.width, height: rect.height }; };
+    const relation = to.contains(from) ? 'inside' : from.contains(to) ? 'around' : null;
+    // js/measure-gaps.js runs just before this file.
+    // eslint-disable-next-line no-undef
+    return gapLines(box(from), box(to), relation).map(line => ({
+      kind: 'line', x1: round(line.x1), y1: round(line.y1), x2: round(line.x2), y2: round(line.y2), label: String(Math.round(line.value)),
+    }));
   }
 
   // ---------- state ----------
@@ -476,7 +454,85 @@
     marked: null,      // highlighted from the panel's tree, or the element a note is being written on
     measuring: null,   // the element measured to while ⌥ is held
     pins: [],          // [{id, selector}] notes on this page
+    to: null,          // the second element of a pair being compared with its design
   };
+
+  // ---------- beside a design ----------
+
+  // While the page sits beside its design, each layer's element is found by its
+  // selector, so the same two parts can be measured on both sides.
+  let design = null;   // { root, layers: {id: selector}, guides: {x, y} }
+  let layerIds = new WeakMap();
+  let layersStale = false;
+  let lastLayers = '';
+  let lastPlace = '';
+  let lastAim = '';
+
+  function find(selector) {
+    try { return selector ? document.querySelector(selector) : null; } catch { return null; }
+  }
+  const designRoot = () => (design ? find(design.layers[design.root]) : null);
+
+  function placeIn(root, element) {
+    const at = root.getBoundingClientRect(), rect = element.getBoundingClientRect();
+    return { x: round(rect.left - at.left), y: round(rect.top - at.top), width: round(rect.width), height: round(rect.height) };
+  }
+
+  // The layer of an element, or of the one it fills.
+  function partOf(root, element) {
+    if (!element?.isConnected) return null;
+    const box = placeIn(root, element);
+    let layer = null;
+    for (let at = element; at && !layer; at = at.parentElement) {
+      if (JSON.stringify(placeIn(root, at)) !== JSON.stringify(box)) break;
+      layer = layerIds.get(at) || null;
+    }
+    return { layer, name: nameOf(element) || shortName(element), box };
+  }
+
+  function postDesign() {
+    const root = designRoot();
+    if (layersStale) {
+      layersStale = false;
+      layerIds = new WeakMap();
+      const boxes = {};
+      for (const [id, selector] of root ? Object.entries(design.layers) : []) {
+        const element = find(selector);
+        if (!element) continue;
+        layerIds.set(element, id);
+        boxes[id] = placeIn(root, element);
+      }
+      const key = JSON.stringify(boxes);
+      if (key !== lastLayers) {
+        lastLayers = key;
+        send({ event: 'layers', boxes });
+      }
+    }
+    const corner = root?.getBoundingClientRect();
+    const origin = corner ? { x: round(corner.left), y: round(corner.top) } : null;
+    const place = JSON.stringify(origin);
+    if (place !== lastPlace) {
+      lastPlace = place;
+      send({ event: 'place', origin });
+    }
+    if (!root) return;
+    const aim = { from: partOf(root, state.selected), to: partOf(root, state.measuring || state.to) };
+    const key = JSON.stringify(aim);
+    if (key === lastAim) return;
+    lastAim = key;
+    // A pair picked in the design comes back to it as nothing new.
+    if (aimedHere) send({ event: 'aim', ...aim });
+  }
+  let aimedHere = false;
+
+  function guideLines() {
+    const corner = design && designRoot()?.getBoundingClientRect();
+    if (!corner) return [];
+    return [
+      ...design.guides.x.map(x => ({ kind: 'line', x1: round(corner.left + x), x2: round(corner.left + x), y1: 0, y2: innerHeight })),
+      ...design.guides.y.map(y => ({ kind: 'line', x1: 0, x2: innerWidth, y1: round(corner.top + y), y2: round(corner.top + y) })),
+    ];
+  }
 
   let lastOverlay = '';
   function postOverlay() {
@@ -493,7 +549,8 @@
       }
     } else if (state.mode !== 'off') {
       const selected = state.selected?.isConnected ? state.selected : null;
-      const measuring = state.measuring?.isConnected ? state.measuring : null;
+      const against = state.measuring || state.to;
+      const measuring = against?.isConnected ? against : null;
       if (selected && measuring && measuring !== selected) {
         const lines = measure(selected, measuring);
         shapes = [outline(measuring, true), outline(selected), ...lines.map(({ label, ...line }) => line)];
@@ -504,11 +561,11 @@
         ];
       } else {
         const focus = state.marked?.isConnected ? state.marked : state.hovered?.isConnected ? state.hovered : null;
-        if (focus) shapes = boxShapes(focus);
+        if (focus) shapes = design ? [outline(focus)] : boxShapes(focus);
         if (selected && selected !== focus) shapes.push(outline(selected));
       }
     }
-    message.shapes = shapes;
+    message.shapes = [...guideLines(), ...shapes];
     message.labels = labels;
     const key = JSON.stringify(message);
     if (key === lastOverlay) return;
@@ -540,6 +597,7 @@
       postOverlay();
       if (state.pins.length || lastPins !== '') postPins();
       if (hoverPending) postHover();
+      if (design) postDesign();
     });
   }
 
@@ -547,7 +605,7 @@
   let hoverPending = false;
   function postHover() {
     hoverPending = false;
-    const element = state.mode === 'pick' && state.hovered?.isConnected && !state.measuring ? state.hovered : null;
+    const element = state.mode === 'pick' && !design && state.hovered?.isConnected && !state.measuring ? state.hovered : null;
     if (!element) {
       if (lastHover !== null) send({ event: 'hover', node: null });
       lastHover = null;
@@ -574,6 +632,7 @@
     const measuring = event.altKey && state.selected?.isConnected && element && element !== state.selected ? element : null;
     const hovered = picking() ? element : null;
     if (measuring === state.measuring && hovered === state.hovered) return;
+    if (measuring !== state.measuring) aimedHere = true;
     state.measuring = measuring;
     state.hovered = hovered;
     hoverPending = true;
@@ -592,7 +651,18 @@
     event.stopImmediatePropagation();
     const element = target(event);
     if (!element) return;
-    if (state.mode === 'pick') {
+    if (state.mode === 'pick' && design) {
+      // Picking goes on, as on the design: ⌥ picks the pair's second part.
+      aimedHere = true;
+      const second = event.altKey && state.selected?.isConnected && element !== state.selected;
+      if (second) state.to = element;
+      else {
+        state.selected = element === state.selected && !state.to ? null : element;
+        state.to = null;
+      }
+      state.measuring = null;
+      refresh();
+    } else if (state.mode === 'pick') {
       state.selected = element;
       state.hovered = null;
       state.measuring = null;
@@ -611,9 +681,31 @@
     }
   }
 
+  function stopMeasuring() {
+    if (!state.measuring) return;
+    state.measuring = null;
+    refresh();
+  }
+
+  // Beside a design ⌥ measures to what is already under the pointer. Either
+  // side can have the keyboard, so each tells the other about the key.
+  function altBesideDesign(down) {
+    if (!down) return stopMeasuring();
+    if (!picking() || !state.selected || !state.hovered || state.hovered === state.selected || state.measuring) return;
+    aimedHere = true;
+    state.measuring = state.hovered;
+    refresh();
+  }
+
   function onKey(event) {
+    if (event.key === 'Alt' && design) {
+      if (event.repeat) return;
+      altBesideDesign(event.type === 'keydown');
+      send({ event: 'alt', down: event.type === 'keydown' });
+      return;
+    }
     if (event.key === 'Alt' && state.selected) {
-      if (event.type === 'keyup' && state.measuring) { state.measuring = null; refresh(); }
+      if (event.type === 'keyup') stopMeasuring();
       return;
     }
     if (event.type === 'keydown' && event.key === 'Escape' && picking()) {
@@ -631,7 +723,12 @@
   window.addEventListener('keydown', onKey, true);
   window.addEventListener('keyup', onKey, true);
   window.addEventListener('scroll', refresh, true);
-  window.addEventListener('resize', refresh);
+  // The key can come up while something else has the keyboard.
+  window.addEventListener('blur', stopMeasuring);
+  const moved = () => { layersStale = true; refresh(); };
+  window.addEventListener('resize', moved);
+  // A picture or a stylesheet that arrives late moves what is below it.
+  window.addEventListener('load', moved, true);
   document.addEventListener('mouseleave', () => {
     if (!state.hovered && !state.measuring) return;
     state.hovered = null;
@@ -643,11 +740,12 @@
   // The tree follows the page: a change tells the QA window to ask again.
   let changeTimer = null;
   const watch = new MutationObserver(() => {
-    if (state.mode === 'off' && !state.pins.length) return;
+    if (state.mode === 'off' && !state.pins.length && !design) return;
     clearTimeout(changeTimer);
     changeTimer = setTimeout(() => {
       if (state.selected && !state.selected.isConnected) state.selected = null;
-      refresh();
+      if (state.to && !state.to.isConnected) state.to = null;
+      moved();
       if (state.mode !== 'off') send({ event: 'changed' });
     }, 250);
   });
@@ -669,7 +767,7 @@
         state.mode = mode;
         state.hovered = null;
         state.measuring = null;
-        if (mode === 'off') { state.selected = null; state.marked = null; }
+        if (mode === 'off') { state.selected = null; state.to = null; state.marked = null; }
         if (mode !== 'annotate') state.marked = null;
         hoverPending = true;
         refresh();
@@ -706,6 +804,38 @@
         refresh();
         return true;
       }
+      // The design this page sits beside, or null for none.
+      case 'design': {
+        const layers = cmd.layers && typeof cmd.layers === 'object' ? cmd.layers : null;
+        const guides = axis => (Array.isArray(cmd.guides?.[axis]) ? cmd.guides[axis].filter(Number.isFinite).slice(0, 20) : []);
+        design = layers ? { root: cmd.root, layers, guides: { x: guides('x'), y: guides('y') } } : null;
+        lastLayers = lastPlace = lastAim = '';
+        layersStale = true;
+        aimedHere = false;
+        if (!design) state.to = null;
+        refresh();
+        return Boolean(designRoot());
+      }
+      case 'guides':
+        if (!design) return null;
+        for (const axis of ['x', 'y']) design.guides[axis] = (Array.isArray(cmd[axis]) ? cmd[axis] : []).filter(Number.isFinite).slice(0, 20);
+        refresh();
+        return true;
+      // The pair picked in the design, by layer.
+      case 'aim':
+        if (!design) return null;
+        aimedHere = false;
+        state.selected = find(design.layers[cmd.from]);
+        state.to = state.selected && find(design.layers[cmd.to]);
+        state.measuring = null;
+        refresh();
+        return Boolean(state.selected);
+      case 'alt':
+        if (design) altBesideDesign(Boolean(cmd.down));
+        return null;
+      case 'scroll':
+        if (Number.isFinite(cmd.x) && Number.isFinite(cmd.y)) window.scrollBy({ left: cmd.x, top: cmd.y, behavior: 'instant' });
+        return null;
       case 'rect': {
         const element = byId(cmd.node);
         return element ? rectOf(element.getBoundingClientRect()) : null;

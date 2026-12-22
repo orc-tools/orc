@@ -218,13 +218,6 @@ orc-chip[hidden] { display: none; }
 :is(#link-menu, #nc-laptop) button[role="menuitemradio"][aria-checked="true"]::before { content: '✓'; position: absolute; left: 9px; color: var(--accent-text); }
 .link-menu-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .link-menu-indicator { display: contents; }
-.link-menu-unread { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
-.link-menu-name:has(+ .link-menu-indicator .link-menu-unread) { flex: 0 1 auto; }
-.link-menu-indicator:has(.link-menu-unread) + .link-menu-note { margin-left: auto; }
-.link-menu-input {
-  display: grid; place-items: center; flex: none; width: 14px; height: 14px; border-radius: 50%;
-  background: var(--gate); color: var(--panel); font-size: 11px; line-height: 1; font-weight: 700;
-}
 .link-menu-note { flex-shrink: 0; font-size: 12px; color: var(--muted-strong); }
 #link-menu .link-menu-dot {
   flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent);
@@ -508,11 +501,13 @@ orc-chip[hidden] { display: none; }
   .settled-drawer, .settled-scrim, .settled-drawer * { animation: none !important; }
 }
 /* Rows below the fold taper into the sidebar above the Settled shelf and the
-   usage meters (sidebar-edge-cue.js sets the edge and the scrollbar's room). */
+   usage meters (sidebar-edge-cue.js sets the edge and the scrollbar's room).
+   Short and part-transparent: a taller, solid fade reads as the edge cue
+   below, which means a run needs you. */
 #list-frame[data-fade-below]::after {
   content: ""; position: absolute; left: 0; right: var(--list-fade-right, 0px); bottom: var(--list-fade-bottom, 0px);
-  height: 40px; z-index: 1; pointer-events: none;
-  background: linear-gradient(to bottom, transparent, color-mix(in srgb, var(--sidebar-surface, var(--panel)) 78%, transparent) 62%, var(--sidebar-surface, var(--panel)));
+  height: 12px; z-index: 1; pointer-events: none;
+  background: linear-gradient(to bottom, transparent, color-mix(in srgb, var(--sidebar-surface, var(--panel)) 60%, transparent));
 }
 /* A run that needs you out of sight above or below: the list's edge fades
    into its state colour, and a chip on the edge scrolls to it

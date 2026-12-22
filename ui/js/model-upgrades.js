@@ -14,6 +14,22 @@ const label = (agent, model) => knownLaunchModel(agent, model)?.[1] || model;
 const matches = (choice, offer) => choice?.agent === offer.agent && choice.model === offer.model;
 const listed = items => new Intl.ListFormat('en-GB', { type: 'conjunction' }).format(items);
 let reviewing = false;
+
+// The upgrade cards this browser has already shown. Updates reload the page,
+// so `notices` alone would bring every card back. The key leaves out what an
+// offer covers: finding more saved models is no reason to ask again.
+const SHOWN_KEY = 'orc.model-upgrades.shown';
+function shownCards() {
+  try { return new Set(JSON.parse(localStorage.getItem(SHOWN_KEY)) || []); }
+  catch { return new Set(); }
+}
+function rememberCard(id, shown = true) {
+  const all = shownCards();
+  if (shown) all.add(id);
+  else all.delete(id);
+  try { localStorage.setItem(SHOWN_KEY, JSON.stringify([...all])); } catch {}
+}
+
 // One tick box can stand for several saved models, such as every vault: it
 // names the first few and counts the rest.
 const NAMED_ITEMS = 3;
@@ -57,9 +73,12 @@ function announceRelease(release) {
   const provider = modelAgent(target, agent);
   const href = RELEASE_NOTES.get(provider);
   const actions = [];
+  let onDismiss;
   let description = `Now available in the ${knownAgentLabel(agent)} model picker.`;
   if (model) {
     const id = key(release);
+    // Not when it appears: a reload can cut a card short before it is read.
+    onDismiss = () => rememberCard(id);
     description = `Switch from ${label(agent, model)} ${whereSaved(release)}?`;
     actions.push({ label: 'Review update', onClick: () => {
       const current = modelUpgrades().find(item => key(item) === id);
@@ -68,7 +87,7 @@ function announceRelease(release) {
   }
   if (href) actions.push({ label: 'Release notes', href, dismiss: false });
   return toast(`${label(agent, target)} is here`, {
-    kind: 'model', icon: releaseArt(provider, target), description, actions,
+    kind: 'model', icon: releaseArt(provider, target), description, actions, onDismiss,
   });
 }
 
@@ -92,9 +111,10 @@ export function startModelUpgrades() {
         announceRelease(arrival);
       }
     }
+    const shown = shownCards();
     for (const offer of saved) {
       const id = key(offer);
-      if (!notices.has(id)) notices.set(id, announceRelease(offer));
+      if (!notices.has(id) && !shown.has(id)) notices.set(id, announceRelease(offer));
     }
   });
   afterFirstPaint(syncModelCatalog);
@@ -119,7 +139,7 @@ function ask(offer, starting, activePreset) {
     </div>
     <p class="model-upgrade-prompt"></p>
     <div class="model-upgrade-choices"></div>
-    <p class="model-upgrade-note">Choose “Keep current” to stop reminders for this update.</p>
+    <p class="model-upgrade-note">Choose “Keep current” and Orc won’t suggest this update when you start a run.</p>
     <div id="model-upgrade-actions" slot="footer">
       <orc-button variant="ghost" size="compact" autofocus>Keep current</orc-button>
       <orc-button variant="primary" size="compact">Update</orc-button>
@@ -210,6 +230,7 @@ async function review(offer, starting = false, activePreset = null) {
   } catch (error) {
     // A failed save can still have moved some of them.
     if (choice?.places.length) placesMoved();
+    rememberCard(key(offer), false);
     showToast(error.message || 'Could not save the model choice. Try again.');
     return null;
   } finally {

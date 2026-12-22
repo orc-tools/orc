@@ -6,7 +6,17 @@
 // Imports nothing that needs a browser, so tests load it in Node.
 import { esc } from './dom-text.js';
 
-const STEPS = { run: 'Start a plan run', note: 'Leave a note', remind: 'Remind you' };
+const STEPS = { run: 'Start a plan run', note: 'Leave a note', remind: 'Notify you' };
+
+// A notification someone laid out has a header, lines and buttons in place of
+// `text`. A field such as {{What it saw}} has no words until the watch ends.
+function says(step) {
+  if (!step.parts) return step.text || '';
+  const words = [step.title, ...step.parts.filter(part => part.type !== 'button').map(part => part.text)];
+  const buttons = step.parts.filter(part => part.type === 'button').map(part => part.label);
+  return [...words, buttons.length && `Buttons: ${buttons.join(', ')}`].filter(Boolean).join('\n')
+    .replace(/{{\s*([^{}]+?)\s*}}/g, '[$1]');
+}
 
 function target(check = {}) {
   if (check.type === 'command') return 'the command';
@@ -26,9 +36,9 @@ function clock(at) {
 
 function steps(list, project) {
   return list.map(step => {
-    const where = step.type === 'run' && project ? ` in ${project.split('/').pop()}` : '';
+    const text = says(step), where = step.type === 'run' && project ? ` in ${project.split('/').pop()}` : '';
     return `<span class="chat-watch-step"><strong>${esc((STEPS[step.type] || step.type) + where)}</strong>`
-      + `${step.text ? `<span class="chat-watch-text">${esc(step.text)}</span>` : ''}</span>`;
+      + `${text ? `<span class="chat-watch-text">${esc(text)}</span>` : ''}</span>`;
   }).join('');
 }
 

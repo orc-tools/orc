@@ -10,9 +10,11 @@
 // The board lives in core so either can be on without the other.
 import { announce, esc, runs, toast } from '/js/core.js';
 import { PHONE_MEDIA } from '/js/layout-media.js';
+import { bindHoverCard, hideHoverCard } from '/js/hover-card.js';
 import { bindContextMenu, hideContextMenu, placeContextMenu } from '/js/context-menu.js';
 import { launchAttempts } from '/js/launch-attempts.js';
 import { reducedMotion } from '/js/motion.js';
+import { SHORTCUT_IS_MAC, shortcutFromEvent, shortcutTypingTarget } from '/js/shortcuts.js';
 import { TICKET_STATUS_LABELS, lookForId, noteLook, ticketKey } from '/js/tickets.js';
 
 const DONE_STATUSES = ['done', 'cancelled'];
@@ -120,21 +122,65 @@ export function reminderDue(note, now = Date.now()) {
   return Number.isFinite(at) && at <= now;
 }
 
-const DAY_MS = 86400000;
+const MINUTE_MS = 60000;
+const HOUR_MS = 60 * MINUTE_MS;
+const DAY_MS = 24 * HOUR_MS;
 const startOfDay = date => new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
 
-// When a reminder is due, in the fewest words that still say it: the time
-// today, the weekday within the week ahead, the date after that.
+const SMALL_NUMBERS = ['', '', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine'];
+const amount = (count, unit) => (count <= 1 ? `${unit === 'hour' ? 'an' : 'a'} ${unit}` : `${SMALL_NUMBERS[count] || count} ${unit}s`);
+
+function daysText(days) {
+  if (days < 7) return amount(days, 'day');
+  if (days < 30) return amount(Math.round(days / 7), 'week');
+  if (days < 345) return amount(Math.round(days / 30.44), 'month');
+  return amount(Math.round(days / 365.25), 'year');
+}
+
+// A length of time in its largest unit: "a minute", "three hours", "two weeks".
+function spanText(ms) {
+  if (ms < 59.5 * MINUTE_MS) return amount(Math.round(ms / MINUTE_MS), 'minute');
+  if (ms < 23.5 * HOUR_MS) return amount(Math.round(ms / HOUR_MS), 'hour');
+  return daysText(Math.round(ms / DAY_MS));
+}
+
+// A reminder is "Due now" for its first minute, and overdue after that.
+export const reminderOverdue = (note, now = Date.now()) => reminderDue(note, now - MINUTE_MS);
+
+// When a reminder is due, the way a person would say it. Later days count by
+// the calendar, so nine tomorrow is "Tomorrow" at any hour today. The exact
+// time is in reminderExact.
 export function reminderWhen(remindAt, now = Date.now()) {
   const at = new Date(remindAt);
   if (!Number.isFinite(at.getTime())) return '';
-  const time = at.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false });
-  const days = Math.round((startOfDay(at) - startOfDay(new Date(now))) / DAY_MS);
-  if (days === 0) return time;
-  if (days === 1) return `Tomorrow ${time}`;
-  if (days > 1 && days < 7) return `${at.toLocaleDateString('en-GB', { weekday: 'short' })} ${time}`;
+  if (reminderOverdue({ remindAt }, now)) return 'Overdue';
+  const wait = at.getTime() - now;
+  if (wait <= 0) return 'Due now';
+  const today = new Date(now);
+  const days = Math.round((startOfDay(at) - startOfDay(today)) / DAY_MS);
+  if (days === 0 || wait < 59.5 * MINUTE_MS) return `In ${spanText(wait)}`;
+  if (days === 1) return 'Tomorrow';
+  if (days > 7 && days < 14) {
+    // Weeks start on Monday. A day past next Sunday is not next week yet.
+    const nextSunday = 7 - (today.getDay() || 7) + 7;
+    return days <= nextSunday ? 'Next week' : `In ${amount(days, 'day')}`;
+  }
+  return `In ${daysText(days)}`;
+}
+
+// The exact time a reminder is due, with the year once it is not this one.
+export function reminderExact(remindAt, now = Date.now()) {
+  const at = new Date(remindAt);
+  if (!Number.isFinite(at.getTime())) return '';
   const sameYear = at.getFullYear() === new Date(now).getFullYear();
-  return `${at.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', ...(sameYear ? {} : { year: 'numeric' }) })} ${time}`;
+  const day = at.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', ...(sameYear ? {} : { year: 'numeric' }) });
+  const time = at.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false });
+  return `${day.replace(',', '')} at ${time}`;
+}
+
+// How long a reminder has been overdue, or '' while it is not.
+export function reminderLateness(remindAt, now = Date.now()) {
+  return reminderOverdue({ remindAt }, now) ? `Overdue by ${spanText(now - Date.parse(remindAt))}` : '';
 }
 
 // A datetime-local input's value and back, in this browser's time zone.
@@ -301,6 +347,8 @@ export function mergeLoadedTickets(serverTickets, localTickets, editsById, { ges
 // END TESTABLE: sticky note geometry, stacking and prompt text.
 
 const DELETE_UNDO_MS = 6000;
+const UNDO_KEY = SHORTCUT_IS_MAC ? 'Meta+Z' : 'Ctrl+Z';
+const UNDO_LIMIT = 50;
 const DRAG_THRESHOLD = 5;
 const LONG_PRESS_MS = 520;
 const REFRESH_MS = 20000;
@@ -337,6 +385,7 @@ let unloading = false;
 let unloadResetTimer = 0;
 let flushing = null;
 let consumeSeq = 0;
+let undoStack = [];
 const pendingDeletes = new Map();
 const pendingConsumes = new Map();
 const noteImageQueues = new Map();
@@ -481,7 +530,7 @@ async function postJson(path, body, options = {}) {
 
 const HANDOUT_HTML = '<button type="button" class="nc-handout" title="Drag out a note, or press to add one"><svg class="nc-handout-note" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3h16a1 1 0 0 1 1 1v11l-6 6H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z" fill="var(--yellow)" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M21 15h-5a1 1 0 0 0-1 1v5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M12 7v7M8.5 10.5h7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="nc-handout-label">New sticky note</span><svg class="nc-handout-trash" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><g class="nc-handout-lid"><path d="M4 6h16" /><path d="M9 6V4.5A1.5 1.5 0 0 1 10.5 3h3A1.5 1.5 0 0 1 15 4.5V6" /></g><path d="M6 6l1 13.2A2 2 0 0 0 9 21h6a2 2 0 0 0 2-1.8L18 6" /><path d="M10 10.5v6M14 10.5v6" /></svg><span class="nc-handout-trash-label">Drop to delete</span></button>';
 const ALARM_CLOCK_PATH = '<path class="nc-reminder-ears" d="M4.6 7.1 7.6 4.1M19.4 7.1 16.4 4.1"/><circle class="nc-reminder-dial" cx="12" cy="13.25" r="7.25"/><path class="nc-reminder-hands" d="M12 9.2v4.1l2.8 1.6"/>';
-const REMINDER_BUTTON_HTML = `<button type="button" class="nc-reminder-button" title="Pin a note that tells you when it is due"><svg class="nc-reminder-icon" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">${ALARM_CLOCK_PATH}</svg><span class="nc-handout-label">New reminder</span></button>`;
+const REMINDER_BUTTON_HTML = `<button type="button" class="nc-reminder-button" title="Drag out a reminder, or press to add one"><svg class="nc-reminder-icon" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">${ALARM_CLOCK_PATH}</svg><span class="nc-handout-label">New reminder</span></button>`;
 const KEY_ALARM_CLOCK = '<svg class="nc-note-alarm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13.5" r="7.25"/><path d="M12 9.5v4l2.6 1.5M4.8 7 7.6 4.2M19.2 7 16.4 4.2"/></svg>';
 
 // The link to the offline ticket page shows while this Mac cannot be reached
@@ -555,6 +604,7 @@ function unmountStickyNotes() {
   tickets = [];
   drafts = [];
   pendingEdits.clear();
+  undoStack = [];
   loaded = false;
   lastListing = null;
   loadGeneration++;
@@ -597,7 +647,7 @@ function mountStickyNotes({ view, add, removed, updated }) {
   board.setAttribute('aria-label', 'Sticky notes');
   board.innerHTML = `<span class="nc-note-landing" aria-hidden="true"></span>
     <p class="nc-notes-broken" role="alert" hidden></p>
-    <p id="nc-notes-help" class="sr-only">Enter adds the note to the prompt. Arrow keys move it, Alt with arrow keys resizes it, F2 edits it, paste attaches an image, Delete removes it, and Shift+F10 opens its menu.</p>`;
+    <p id="nc-notes-help" class="sr-only">Enter adds the note to the prompt. Arrow keys move it, Alt with arrow keys resizes it, F2 edits it, paste attaches an image, Delete removes it, ${SHORTCUT_IS_MAC ? 'Command' : 'Control'} Z takes back the last new, dragged or deleted note, and Shift+F10 opens its menu.</p>`;
   scroll.append(tools, board);
   menu = document.createElement('div');
   menu.className = 'note-menu';
@@ -607,9 +657,10 @@ function mountStickyNotes({ view, add, removed, updated }) {
   menu.hidden = true;
   document.body.append(menu);
   bindBoard(signal);
+  document.addEventListener('keydown', undoFromKey, { signal });
   bindMenu(signal);
   bindHandout(handout, signal);
-  reminderButton.addEventListener('click', () => addNoteAtFreeSpot({ remindAt: defaultRemindAt() }), { signal });
+  bindHandout(reminderButton, signal, () => ({ remindAt: defaultRemindAt() }));
   syncKindControls();
   bindOfflineLink(signal);
   if (drafts.length) renderNotes();
@@ -669,6 +720,7 @@ export function showNotes() {
 
 export function hideNotes() {
   clearInterval(refreshTimer);
+  hideHoverCard();
   closeMenu();
   if (editingId) finishEdit(editingId);
   flushSaveTimers();
@@ -924,6 +976,14 @@ function looks(note) {
   return noteLook(note.note?.c ?? lookForId(note.id));
 }
 
+function placeNote(note, element, place) {
+  note.note = place;
+  applyGeometry(element, note);
+  fitBoard();
+  if (note.draft) persistPending();
+  else saveNote(note);
+}
+
 function saveNote(ticket, options) {
   const sent = ticket.note;
   recordPendingNote(ticket.id, sent);
@@ -1029,6 +1089,19 @@ function syncEditImages(element, note) {
   }
 }
 
+function reminderStateHtml(note) {
+  return `<span class="nc-note-state ${reminderDue(note) ? 'is-due' : 'is-when'}">${esc(reminderWhen(note.remindAt))}</span>`;
+}
+
+// What the pointer finds on a reminder's time: when it is due to the minute,
+// and how late it is once overdue.
+function reminderCardHtml(note) {
+  if (!isReminder(note)) return '';
+  const late = reminderLateness(note.remindAt);
+  const exact = esc(reminderExact(note.remindAt));
+  return late ? `<strong>${esc(late)}</strong><p>Due ${exact}</p>` : exact;
+}
+
 function noteInnerHtml(note) {
   const body = String(note.body || '');
   const [first = '', ...rest] = body.replace(/^\s+/, '').split('\n');
@@ -1040,8 +1113,7 @@ function noteInnerHtml(note) {
   const reminder = isReminder(note);
   const key = reminder ? `${KEY_ALARM_CLOCK}Reminder` : esc(note.draft ? 'New' : ticketKey(note));
   const state = reminder
-    ? (reminderDue(note) ? '<span class="nc-note-state is-due">Due now</span>'
-      : `<span class="nc-note-state is-when">${esc(reminderWhen(note.remindAt))}</span>`)
+    ? reminderStateHtml(note)
     : (note.status === 'in-progress' ? `<span class="nc-note-state">${TICKET_STATUS_LABELS['in-progress']}</span>` : '');
   return `<span class="nc-note-tape" aria-hidden="true"></span>
     <div class="nc-note-paper">
@@ -1089,7 +1161,7 @@ function syncNoteElement(element, note) {
   element.classList.toggle('is-unsaved', Boolean(note.draft ? !note.editing && note.unsaved : pendingEdits.get(note.id)?.unsaved));
   if (editingId !== note.id) {
     const key = isReminder(note)
-      ? `Reminder, ${reminderDue(note) ? 'due now' : `due ${reminderWhen(note.remindAt)}`}`
+      ? `Reminder, ${reminderLateness(note.remindAt).toLowerCase() || reminderWhen(note.remindAt).toLowerCase()}, due ${reminderExact(note.remindAt)}`
       : (note.draft ? 'New note' : ticketKey(note));
     const summary = String(note.body || '').trim().split('\n')[0].replace(/^#{1,6}\s+/, '').slice(0, 120);
     element.setAttribute('role', 'button');
@@ -1102,10 +1174,11 @@ function syncNoteElement(element, note) {
     const signature = JSON.stringify([
       note.body, note.status, note.runIds, note.images,
       note.stagedImages?.map(item => item.reference), isNoteUploading(note.id),
-      linkedRun(note), note.remindAt, isReminder(note) && (reminderDue(note) || reminderWhen(note.remindAt)),
+      linkedRun(note), note.remindAt, isReminder(note) && reminderWhen(note.remindAt),
     ]);
     if (element.dataset.signature !== signature) {
       element.dataset.signature = signature;
+      if (element.querySelector('[aria-describedby="chat-hover-card"]')) hideHoverCard();
       element.innerHTML = noteInnerHtml(note);
     }
   }
@@ -1136,15 +1209,15 @@ function renderNotes() {
   scheduleDueTick(notes);
 }
 
-// Redraw when the next reminder comes due, and at the next minute while one
-// shows a time of day, so "Tomorrow 09:00" turns into "09:00" at midnight.
+// Redraw when the next reminder comes due or turns overdue, and at each minute
+// while one waits, so "In two minutes" counts down and "Tomorrow" ends at midnight.
 function scheduleDueTick(notes) {
   clearTimeout(dueTimer);
   const now = Date.now();
-  const waiting = notes.filter(note => isReminder(note) && !reminderDue(note, now));
+  const waiting = notes.filter(note => isReminder(note) && !reminderOverdue(note, now));
   if (!waiting.length) return;
-  const next = Math.min(...waiting.map(note => Date.parse(note.remindAt)));
-  const delay = Math.max(1000, Math.min(next - now, 60000 - (now % 60000)));
+  const next = Math.min(...waiting.map(note => Date.parse(note.remindAt) + (reminderDue(note, now) ? MINUTE_MS : 0)));
+  const delay = Math.max(1000, Math.min(next - now, MINUTE_MS - (now % MINUTE_MS)));
   dueTimer = setTimeout(() => {
     if (!board || gesture) return scheduleDueTick(visibleNotes());
     renderNotes();
@@ -1230,6 +1303,7 @@ function startDraft(box, { slap = true, c = takeLook(), remindAt = '' } = {}) {
     editing: true, unsaved: false,
   };
   drafts.push(draft);
+  rememberUndo({ kind: 'add', id: draft.id });
   persistPending();
   renderNotes();
   const element = noteElement(draft.id);
@@ -1434,6 +1508,7 @@ async function commitDraft(draft, { announceSave = false, keepalive = false } = 
       const stillEditing = editingId === draft.id;
       const latestBody = draft.body;
       clearConsumedId(ticket.id);
+      for (const entry of undoStack) if (entry.id === draft.id) entry.id = ticket.id;
       drafts = drafts.filter(entry => entry.id !== draft.id);
       tickets = [...tickets.filter(entry => entry.id !== ticket.id), ticket];
       const existingElement = noteElement(ticket.id);
@@ -1590,6 +1665,7 @@ function startEdit(id) {
   const editor = document.createElement('textarea');
   editor.className = 'nc-note-editor';
   editor.value = initialText;
+  editor.openedWith = initialText;
   editor.placeholder = 'What needs doing?';
   editor.setAttribute('aria-label', note.draft ? (isReminder(note) ? 'New reminder' : 'New sticky note') : `Edit ${ticketKey(note)}`);
   if (isReminder(note)) editor.placeholder = 'What should Orc remind you about?';
@@ -1611,11 +1687,7 @@ function startEdit(id) {
       draft.remindAt = remindAt;
       persistPending();
       const state = paper.querySelector('.nc-note-state');
-      if (state) {
-        state.classList.toggle('is-due', reminderDue(draft));
-        state.classList.toggle('is-when', !reminderDue(draft));
-        state.textContent = reminderDue(draft) ? 'Due now' : reminderWhen(remindAt);
-      }
+      if (state) state.outerHTML = reminderStateHtml(draft);
     }, { signal });
     when.addEventListener('keydown', event => {
       if (event.key === 'Enter') {
@@ -1627,7 +1699,8 @@ function startEdit(id) {
   }
   paper.querySelector('.nc-note-run')?.remove();
   syncEditImages(element, note);
-  editor.addEventListener('input', () => {
+  editor.addEventListener('input', event => {
+    editor.lastInput = event.inputType;
     const activeId = element.dataset.id;
     if (editingId !== activeId) return;
     const draft = drafts.find(entry => entry.id === activeId);
@@ -1701,7 +1774,7 @@ async function finishEdit(id, { refocus = false } = {}) {
     delete draft.blockedBody;
     persistPending();
     const saved = await commitDraft(draft, { announceSave: true, keepalive: true });
-    if (refocus && host) (saved ? noteElement(saved) : handout)?.focus({ preventScroll: !saved });
+    if (refocus && host) (saved ? noteElement(saved) : cornerButton())?.focus({ preventScroll: !saved });
     return;
   }
   const ticket = tickets.find(entry => entry.id === id);
@@ -1751,7 +1824,9 @@ function canDeleteNote(note) {
   return Boolean(note && !inFlightDrafts.has(note.id));
 }
 
-function deleteNote(id) {
+// `undoing` is the board step this delete takes back, so bringing the note
+// back makes that step undoable again.
+function deleteNote(id, { undoing = null } = {}) {
   const note = noteOf(id);
   const element = noteElement(id);
   if (!canDeleteNote(note) || !element) return;
@@ -1776,7 +1851,8 @@ function deleteNote(id) {
     actions: [{ label: 'Undo', onClick: () => undoDelete(id), dismiss: false }],
   });
   const timer = setTimeout(() => commitDelete(id), DELETE_UNDO_MS);
-  pendingDeletes.set(id, { note, label, timer, toast: undo });
+  pendingDeletes.set(id, { note, label, timer, toast: undo, undoing });
+  if (!undoing) rememberUndo({ kind: 'delete', id });
   if (!note.draft) hooks.removed(id);
   leaveNoteElement(id);
   fitBoard();
@@ -1789,6 +1865,8 @@ function undoDelete(id) {
   clearTimeout(pending.timer);
   pending.toast.dismiss();
   pendingDeletes.delete(id);
+  if (pending.undoing) rememberUndo(pending.undoing);
+  else undoStack = undoStack.filter(entry => entry.kind !== 'delete' || entry.id !== id);
   if (pending.note.draft) {
     drafts.push(pending.note);
     persistPending();
@@ -1805,7 +1883,7 @@ async function commitDelete(id, options = {}) {
   pending.toast.dismiss();
   // The handout's row scrolls with the page at phone width, and taking focus
   // back must not pull the page up to it.
-  if (focused) handout?.focus({ preventScroll: true });
+  if (focused) cornerButton()?.focus({ preventScroll: true });
   if (pending.note.draft) {
     pendingDeletes.delete(id);
     return;
@@ -1826,6 +1904,59 @@ async function commitDelete(id, options = {}) {
 
 function commitDeletes(options) {
   for (const id of [...pendingDeletes.keys()]) commitDelete(id, options);
+}
+
+// ---------- Undo ----------
+
+// What ⌘Z takes back, oldest first: a note given out ('add'), one dragged or
+// resized ('place', with the place it had) and one deleted ('delete').
+function rememberUndo(entry) {
+  undoStack = [...undoStack, entry].slice(-UNDO_LIMIT);
+}
+
+// An open note keeps ⌘Z for its own text until there is no typing left to take
+// back. After that the key undoes the step that put this note here, but never
+// deletes a note that has something on it.
+function editorYieldsUndo(editor, entry) {
+  const { id } = editor.closest('.nc-note').dataset;
+  if (entry.id !== id || editor.value !== editor.openedWith) return false;
+  if (editor.lastInput && editor.lastInput !== 'historyUndo') return false;
+  return entry.kind !== 'add' || (!editor.value && !noteImageEntries(noteOf(id)).length && !isNoteUploading(id));
+}
+
+// The key counts with focus on home, on nothing, or on a deleted note's toast.
+// Text fields, dialogs and the rest of Orc keep it for themselves.
+function undoFromKey(event) {
+  const entry = undoStack.at(-1);
+  if (!entry || gesture || event.defaultPrevented || event.isComposing || event.repeat
+    || shortcutFromEvent(event) !== UNDO_KEY || !board.getClientRects().length) return;
+  const { target } = event;
+  const editor = target.closest('.nc-note-editor');
+  if (editor ? !editorYieldsUndo(editor, entry) : shortcutTypingTarget(event)) return;
+  const onToast = [...pendingDeletes.values()].some(pending => pending.toast.element?.contains(target));
+  if (target !== document.body && !onToast && (!host.contains(target) || target.closest('dialog, orc-dialog'))) return;
+  event.preventDefault();
+  undoLast(entry);
+}
+
+async function undoLast(entry) {
+  // A note still being saved is about to swap its draft id for a ticket's.
+  await inFlightDrafts.get(entry.id);
+  if (!board || undoStack.at(-1) !== entry) return;
+  if (entry.kind === 'delete' && pendingDeletes.has(entry.id)) return undoDelete(entry.id);
+  const note = noteOf(entry.id);
+  // A step that can no longer be taken back ends the history: reaching past it
+  // would change a note the user was not thinking of.
+  if (entry.kind === 'delete' || !note) {
+    undoStack = [];
+    return;
+  }
+  undoStack.pop();
+  if (entry.kind === 'add') return deleteNote(entry.id, { undoing: entry });
+  const element = noteElement(entry.id);
+  placeNote(note, element, { ...entry.from, z: note.note.z });
+  element.scrollIntoView({ block: 'nearest' });
+  announce(`${note.draft ? 'Draft note' : ticketKey(note)} is back where it was.`);
 }
 
 // ---------- Consuming on launch ----------
@@ -1886,7 +2017,7 @@ function beginConsume(key, rawIds) {
     gesture = null;
     host?.classList.remove('nc-notes-busy');
     host?.querySelector('.newconv-prompt')?.classList.remove('is-note-drop-target');
-    handout?.classList.remove('is-trash', 'is-trash-hot');
+    closeTrash();
   }
   for (const id of ids) leaveNoteElement(id);
   if (board) fitBoard();
@@ -2051,8 +2182,21 @@ function promptDropTarget(event) {
 
 // While a note is being dragged, the handout becomes a
 // trash drawer; letting go of the note over it deletes the note, with the
-// same Undo as the Delete key. The drawer reaches a little past its edges so
-// a quick drop near it still lands.
+// same Undo as the Delete key.
+function openTrash() {
+  if (!handout) return;
+  // With Sticky notes off the handout comes out only as the drawer.
+  handout.hidden = false;
+  handout.classList.add('is-trash');
+}
+
+function closeTrash() {
+  handout?.classList.remove('is-trash', 'is-trash-hot');
+  if (handout) handout.hidden = !kinds.includes('notes');
+}
+
+// The drawer reaches a little past its edges so a quick drop near it still
+// lands.
 function trashDropTarget(event) {
   if (!handout) return null;
   const rect = handout.getBoundingClientRect();
@@ -2062,7 +2206,9 @@ function trashDropTarget(event) {
 }
 
 function bindBoard(signal) {
+  bindHoverCard(board, '.nc-note-state', state => reminderCardHtml(noteOf(state.closest('.nc-note').dataset.id)));
   board.addEventListener('pointerdown', event => {
+    hideHoverCard();
     const element = event.target.closest('.nc-note');
     if (!element || event.button !== 0) return;
     const editing = element.classList.contains('is-editing');
@@ -2099,7 +2245,7 @@ function bindBoard(signal) {
       gesture.element.classList.add(gesture.mode === 'move' ? 'is-dragging' : 'is-resizing');
       gesture.element.style.setProperty('--grab', `${gesture.start.x - gesture.box.left}px ${gesture.start.y - gesture.box.top}px`);
       host.classList.add('nc-notes-busy');
-      if (gesture.mode === 'move' && canDeleteNote(noteOf(gesture.id))) handout?.classList.add('is-trash');
+      if (gesture.mode === 'move' && canDeleteNote(noteOf(gesture.id))) openTrash();
     }
     const width = boardWidth();
     if (gesture.mode === 'move') {
@@ -2145,7 +2291,7 @@ function bindBoard(signal) {
       && canDeleteNote(noteOf(id)) && Boolean(trashDropTarget(event));
     host.classList.remove('nc-notes-busy');
     host.querySelector('.newconv-prompt')?.classList.remove('is-note-drop-target');
-    handout?.classList.remove('is-trash', 'is-trash-hot');
+    closeTrash();
     element.classList.remove('is-dragging', 'is-resizing', 'is-over-prompt', 'is-over-trash');
     element.style.removeProperty('--drag-tilt');
     element.style.removeProperty('--grab');
@@ -2158,11 +2304,8 @@ function bindBoard(signal) {
       layoutNotes();
       addToPrompt(id);
     } else if (active && next && note) {
-      note.note = noteFromBox(next, boardWidth(), note.note.z, note.note.c);
-      applyGeometry(element, note);
-      fitBoard();
-      if (note.draft) persistPending();
-      else saveNote(note);
+      rememberUndo({ kind: 'place', id, from: note.note });
+      placeNote(note, element, noteFromBox(next, boardWidth(), note.note.z, note.note.c));
     } else if (!active && !pressed && note && !element.classList.contains('is-editing')) {
       startEdit(id);
     }
@@ -2240,11 +2383,11 @@ function nudge(note, element, key, resize, step) {
 
 // ---------- The note handout ----------
 
-// Press on the handout and drag: a note peels off it and lands where it is
-// dropped, never above the composer. A plain click or Enter places one at the
-// nearest free spot instead.
-function bindHandout(handout, signal) {
-  if (!handout) return;
+// Press on the handout or New reminder and drag: a note peels off it and lands
+// where it is dropped, never above the composer. A plain click or Enter places
+// one at the nearest free spot instead. `options` gives what each new note
+// starts with, such as a reminder's time.
+function bindHandout(button, signal, options = () => ({})) {
   let peel = null;
   let suppressClick = false;
   const landing = board.querySelector('.nc-note-landing');
@@ -2252,35 +2395,37 @@ function bindHandout(handout, signal) {
     if (!peel?.ghost) return;
     // A tall board scrolls past the desktop handout. Limit its painted edge
     // to the visible drop area while keeping the whole board scrollable. The
-    // buttons' row is what is pinned to the corner; the handout sits in it.
-    if (getComputedStyle(handout.parentElement).position === 'absolute') {
+    // buttons' row is what is pinned to the corner; the button sits in it.
+    if (getComputedStyle(button.parentElement).position === 'absolute') {
       const rect = board.getBoundingClientRect();
-      landing.style.height = `${Math.max(0, Math.min(rect.height, handout.getBoundingClientRect().top - 16 - rect.top))}px`;
+      landing.style.height = `${Math.max(0, Math.min(rect.height, button.getBoundingClientRect().top - 16 - rect.top))}px`;
     } else {
       landing.style.height = '';
     }
   }
   host.querySelector('.nc-scroll').addEventListener('scroll', fitLanding, { passive: true, signal });
   window.addEventListener('resize', fitLanding, { signal });
-  handout.addEventListener('pointerdown', event => {
+  button.addEventListener('pointerdown', event => {
     if (event.button !== 0) return;
+    suppressClick = false;
     peel = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, ghost: null };
-    handout.setPointerCapture(event.pointerId);
+    button.setPointerCapture(event.pointerId);
   });
-  handout.addEventListener('pointermove', event => {
+  button.addEventListener('pointermove', event => {
     if (!peel || event.pointerId !== peel.pointerId) return;
     if (!peel.ghost) {
       if (Math.hypot(event.clientX - peel.x, event.clientY - peel.y) < DRAG_THRESHOLD) return;
-      peel.c = takeLook();
+      peel.draft = { c: takeLook(), ...options() };
       peel.ghost = document.createElement('div');
       peel.ghost.className = 'nc-note nc-note-ghost';
       peel.ghost.setAttribute('aria-hidden', 'true');
-      dressNote(peel.ghost, noteLook(peel.c));
-      peel.ghost.innerHTML = '<span class="nc-note-tape"></span><div class="nc-note-paper"></div><span class="nc-note-curl"></span>';
+      dressNote(peel.ghost, noteLook(peel.draft.c));
+      peel.ghost.classList.toggle('is-reminder', isReminder(peel.draft));
+      peel.ghost.innerHTML = noteInnerHtml({ ...peel.draft, draft: true });
       peel.ghost.style.width = `${NOTE_SIZE.width}px`;
       peel.ghost.style.height = `${NOTE_SIZE.height}px`;
       document.body.append(peel.ghost);
-      handout.classList.add('is-peeling');
+      button.classList.add('is-peeling');
       host.classList.add('nc-peeling');
     }
     const left = event.clientX - NOTE_SIZE.width / 2;
@@ -2292,9 +2437,9 @@ function bindHandout(handout, signal) {
   });
   const finish = event => {
     if (!peel || event.pointerId !== peel.pointerId) return;
-    const { ghost, last, c } = peel;
+    const { ghost, last, draft } = peel;
     peel = null;
-    handout.classList.remove('is-peeling');
+    button.classList.remove('is-peeling');
     host.classList.remove('nc-peeling');
     if (!ghost) return;
     suppressClick = true;
@@ -2307,17 +2452,17 @@ function bindHandout(handout, signal) {
       top: Math.max(0, last.top - rect.top),
       width: NOTE_SIZE.width, height: NOTE_SIZE.height,
     };
-    startDraft(box, { c });
+    startDraft(box, draft);
   };
-  handout.addEventListener('pointerup', finish);
-  handout.addEventListener('pointercancel', finish);
-  handout.addEventListener('click', event => {
+  button.addEventListener('pointerup', finish);
+  button.addEventListener('pointercancel', finish);
+  button.addEventListener('click', event => {
     if (suppressClick) {
       suppressClick = false;
       event.preventDefault();
       return;
     }
-    addNoteAtFreeSpot();
+    addNoteAtFreeSpot(options());
   });
 }
 
@@ -2355,7 +2500,9 @@ function openMenu(element, x, y, adjust = false) {
     ]),
     { key: 'done', label: 'Done' },
   ] : menuItems(id);
-  menu.innerHTML = items.map(item => `<button type="button" tabindex="-1" data-key="${item.key}" role="menuitem"${
+  // Touch and the keyboard have no hover, so the menu says the exact time.
+  const card = adjust ? '' : reminderCardHtml(noteOf(id));
+  menu.innerHTML = (card ? `<div class="note-menu-due" aria-hidden="true">${card}</div>` : '') + items.map(item => `<button type="button" tabindex="-1" data-key="${item.key}" role="menuitem"${
     item.disabled ? ' aria-disabled="true"' : ''}${item.danger ? ' class="is-danger"' : ''}>
       <span class="note-menu-label">${esc(item.label)}</span>${item.hint ? `<kbd class="note-menu-hint" aria-hidden="true">${esc(item.hint)}</kbd>` : ''}
     </button>`).join('');
@@ -2402,6 +2549,12 @@ function bindMenu(signal) {
   }, { passive: true, signal });
 }
 
+
+// The button in the corner that takes focus back: the handout, or New reminder
+// while Sticky notes is off.
+function cornerButton() {
+  return handout?.hidden ? reminderButton : handout;
+}
 
 // Shows or hides the controls for the kinds that are on, and takes notes of
 // a kind that went off off the board.

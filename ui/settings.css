@@ -359,8 +359,8 @@
 /* Its last row is a switch until there is something to set up under it. */
 .settings-block:has(> details[hidden]:last-child) { padding-bottom: 0; }
 /* What wraps some of the rows, for a deep link to land on, draws nothing. */
-.settings-sections :is(.settings-group, .settings-subblock, .settings-queue-builds, [data-recording-fields]) { gap: 0; margin: 0; padding: 0; border: 0; }
-.settings-sections :is(.settings-fieldset, .settings-group, .settings-subblock, .settings-queue-builds, .settings-block, [data-recording-fields], .connect-part, .connect-group) > :not(legend) + :is(.settings-row, .settings-block, .settings-subblock, .settings-queue-builds, orc-switch.settings-check) { border-top: var(--row-rule); }
+.settings-sections :is(.settings-group, .settings-subblock, .settings-dependent, [data-recording-fields]) { gap: 0; margin: 0; padding: 0; border: 0; }
+.settings-sections :is(.settings-fieldset, .settings-group, .settings-subblock, .settings-dependent, .settings-block, [data-recording-fields], .connect-part, .connect-group) > :not(legend) + :is(.settings-row, .settings-block, .settings-subblock, .settings-dependent, orc-switch.settings-check) { border-top: var(--row-rule); }
 /* The sentence a card opens or closes with, across its width. */
 .settings-sections .settings-fieldset > legend + .settings-hint { padding: 14px 0; max-width: 78ch; }
 .settings-sections .settings-foot { padding: 12px 0; border-top: var(--row-rule); max-width: none; }
@@ -1132,8 +1132,8 @@ orc-settings-rail.cp-rail { overflow: hidden; }
 .settings-field textarea { resize: vertical; }
 .settings-field input:disabled { opacity: .6; }
 .settings-hint { margin: 0; color: var(--muted-strong); font-size: 12px; }
-.settings-queue-builds { display: flex; flex-direction: column; gap: 10px; }
-.settings-queue-builds[hidden] { display: none; }
+.settings-dependent { display: flex; flex-direction: column; gap: 10px; }
+.settings-dependent[hidden] { display: none; }
 /* Add project's choice of folder is the same control outside a row. */
 .settings-choice { max-width: none; gap: 6px; }
 .settings-row-control orc-segmented::part(option), .settings-choice orc-segmented::part(option) {
@@ -2929,6 +2929,12 @@ orc-settings-rail.cp-rail { overflow: hidden; }
 .integration-app-fields .settings-field { max-width: none; }
 .integration-total:has(.integration-actions) { align-items: center; flex-wrap: wrap; }
 .integration-actions { display: inline-flex; flex: none; gap: 6px; }
+.integration-line { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 10px; margin: 0; font-size: 13px; line-height: 1.5; color: var(--text); }
+.integration-mark-inline svg { display: block; width: 18px; height: 18px; margin-top: 1px; }
+.integration-logins { display: grid; margin: 0; padding: 0; list-style: none; }
+.integration-logins li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; padding: 8px 0; }
+.integration-logins li + li { border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
+.integration-logins p { margin: 0; }
 .integration-table-wrap { min-width: 0; overflow-x: auto; }
 .integration-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .integration-table th {

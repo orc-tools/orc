@@ -16,6 +16,11 @@ const snapshots = new Map();
 let notifyChecked;
 const laptopsReady = new Promise(resolve => { notifyChecked = resolve; });
 export function markLinkedLaptopsChecked() { notifyChecked(); }
+let laptopsChecked = false;
+laptopsReady.then(() => {
+  laptopsChecked = true;
+  if (countWait) changed();
+});
 export function onLinkedLaptopsChecked(listener) { laptopsReady.then(listener); }
 
 // An early click can beat the first link response. Keep single-computer
@@ -130,6 +135,45 @@ export async function readLinkedGames(id) {
   return [...byId.values()];
 }
 
+// A laptop that stops answering often comes straight back, so a scene keeps
+// its runs this long. `lastSeen` is when a window opened since then was told.
+const GONE_AFTER_MS = 2 * 60_000;
+function setAsleep(state, asleep, lastSeen) {
+  state.asleep = asleep;
+  state.asleepAt = asleep ? state.asleepAt || lastSeen || Date.now() : 0;
+}
+const isGone = state => Boolean(state?.asleepAt && Date.now() - state.asleepAt >= GONE_AFTER_MS);
+
+// The scenes on Home stand for every computer's runs, so the first count waits
+// for each one's first answer rather than start small and jump. A slow one gets
+// a second. Afterwards runs come and go as they are heard of.
+const FIRST_COUNT_WAIT_MS = 1000;
+let countReady = false;
+let countWait = 0;
+export function linkedCountReady() {
+  if (countReady) return true;
+  countReady = laptopsChecked && [...snapshots.values()].every(state => state.read);
+  if (countReady) clearTimeout(countWait);
+  else countWait ||= setTimeout(() => {
+    countReady = true;
+    changed();
+  }, FIRST_COUNT_WAIT_MS);
+  return countReady;
+}
+
+// The sidebar's rows without those of computers that have been away too long,
+// and the computers left.
+export function countedSidebar(local, settledAt) {
+  const sidebar = linkedSidebar(local, settledAt);
+  const counted = laptops.filter(item => !item.hidden
+    && (item.current || (snapshots.has(item.id) && !isGone(snapshots.get(item.id)))));
+  return {
+    ...sidebar,
+    runs: sidebar.runs.filter(row => !row.owner || !isGone(snapshots.get(row.owner))),
+    computers: laptops.some(item => item.current) ? counted : [{ current: true }],
+  };
+}
+
 async function poll(id, state, { refresh = false } = {}) {
   if (state.busy) return;
   state.busy = true;
@@ -150,11 +194,13 @@ async function poll(id, state, { refresh = false } = {}) {
     for (const row of [...live.rows, ...(settled?.rows || [])]) {
       if (typeof row.id === 'string' && !byId.has(row.id)) byId.set(row.id, linkedRow(id, row));
     }
-    Object.assign(state, { live, settled, marks, asleep: live.asleep, runs: [...byId.values()] });
+    setAsleep(state, live.asleep);
+    Object.assign(state, { live, settled, marks, read: true, runs: [...byId.values()] });
     changed();
   } catch {
-    if (!state.asleep && snapshots.get(id) === state) {
-      state.asleep = true;
+    if (snapshots.get(id) === state && !(state.asleep && state.read)) {
+      setAsleep(state, true);
+      state.read = true;
       changed();
     }
   } finally {
@@ -170,7 +216,7 @@ async function poll(id, state, { refresh = false } = {}) {
 
 export function updateLaptops(next, destinations = next) {
   launchLaptops = destinations;
-  const different = JSON.stringify(next) !== JSON.stringify(laptops);
+  let different = JSON.stringify(next) !== JSON.stringify(laptops);
   laptops = next;
   for (const id of snapshots.keys()) {
     if (!next.some(item => item.id === id && !item.current && item.href)) {
@@ -185,7 +231,11 @@ export function updateLaptops(next, destinations = next) {
       snapshots.set(item.id, { runs: [] });
     }
     const state = snapshots.get(item.id);
-    if (item.asleep) state.asleep = true;
+    if (item.asleep) setAsleep(state, true, item.lastSeen);
+    if (isGone(state) !== Boolean(state.gone)) {
+      state.gone = !state.gone;
+      different = true;
+    }
     poll(item.id, state);
   }
   document.dispatchEvent(new CustomEvent('orc:launch-laptops'));

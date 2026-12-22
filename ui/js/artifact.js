@@ -22,7 +22,8 @@ import { chatMounted, sessionTakesChat, updateChatRun } from './chat.js';
 import { FACTORY_KEY, factoryMounted, unmountFactory, updateFactoryRun } from './secondary-screens.js';
 import { appChipsHtml } from './app-chips.js';
 import { MCP_KEY, mcpTabAvailable } from './mcp-state.js';
-import { REVIEW_KEY, loadPrReview, prDraftFile, reviewTabAvailable } from './pr-review-state.js';
+import { isMainTab, mainTabsFor, unmountMainTab, updateMainTab, watchMainTabs } from './plugin-main-tabs.js';
+import { PR_COMMENTS_TAB, REVIEW_KEY, loadPrReview, prDraftFile, reviewTabAvailable } from './pr-review-state.js';
 import { planPageShows } from './plan-page-state.js';
 import { docPlace, pullRequestQa, QA_KEY, qaTabAvailable, qaAvailable, qaBrowserEnabled, runDocs } from './qa-launch.js';
 import { renderEmptyStateSlot, renderThemeTabBar } from './theme-components.js';
@@ -84,7 +85,6 @@ const PHASE_TAB = {
   verify: ['verification-receipt.json', 'build-summary.md', 'plan.html'],
   ship: ['ship/ship.html', 'verification-receipt.json'],
 };
-const PR_COMMENTS_TAB = 'pr-comments.html';
 const REVIEW_RECAP_PAGE = 'review/recap.html';
 const PLANNING_TAB = 'planning/planning.html';
 function defaultTab(meta, tabs, files = []) {
@@ -689,6 +689,7 @@ export function openRun(id, file, opts) {
   if (prDraftFile(run)) loadPrReview(run, () => reflectRunChange(run.id));
   if (reviewTabAvailable(run)) tabs.splice(chat ? 1 : 0, 0, { key: REVIEW_KEY, label: 'Your review' });
   if (qaTabAvailable(run) && !tabs.some(tab => tab.label === 'QA')) tabs.push({ key: QA_KEY, label: 'QA' });
+  if (!answered) tabs.push(...mainTabsFor(run));
   // Swapping run from another run's Factory stays in the Factory, where the
   // floor travels to this run's town.
   const factoryHop = bare && !planLanding && factory && !!opts?.fromFactory;
@@ -847,6 +848,8 @@ export function openRun(id, file, opts) {
   } else if (current === QA_KEY && id + '/' + QA_KEY === renderedArtifactKey
       && requestedArtifactKey === renderedArtifactKey && $('content').firstElementChild?.updateQa) {
     $('content').firstElementChild.updateQa(run);
+  } else if (isMainTab(current) && id + '/' + current === requestedArtifactKey && updateMainTab(run, current)) {
+    lastEmptySlotData = null;
   } else if (current === MCP_KEY && id + '/' + MCP_KEY === requestedArtifactKey && mcpMounted(id)) {
     lastEmptySlotData = null;
     updateMcpRun(run);
@@ -904,6 +907,7 @@ export function openRun(id, file, opts) {
     unmountMcp();
     unmountReviewTab();
     unmountPlanPage();
+    unmountMainTab();
     const hasDiff = paths.includes('diff.patch');
     const emptyMessage = hasDiff
       ? `No artifacts yet. The change so far is in the ${hintedLabel('side panel', shortcutHint('side-panel'))}.`
@@ -1171,6 +1175,9 @@ export function runGroupLineHtml(id, meta) {
 }
 
 bindRunNavigation(openRun);
+
+watchMainTabs(() => lastRenderedRunTabs && {
+  run: runById(lastRenderedRunTabs.id), tabs: lastRenderedRunTabs.tabs });
 
 document.addEventListener('orc:qa-session-change', () => {
   const retained = window.orcQaHost?.session?.();

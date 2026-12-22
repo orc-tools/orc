@@ -130,9 +130,11 @@ class Alerts:
                 atexit.register(self.stop)
 
     def authored(self):
+        """Your open PRs as the last scan read them: (viewer, records, when
+        that scan began), or None once it is a minute old."""
         board = self.board
         if board and 0 <= time.time() - board[0] < POLL_SECONDS and self.available():
-            return board[1], board[2]
+            return board[1], board[2], board[0]
         return None
 
     def recent_checks(self, since):
@@ -254,30 +256,47 @@ class Alerts:
             if not self.available():
                 return False
             with self.database() as db:
-                fresh = [(event, digest) for event, stamp, digest in group
-                         if db.execute("INSERT OR IGNORE INTO seen VALUES (?,?)", (digest, stamp)).rowcount]
-                for _, _, digest in group:
-                    del self.held[digest]
-                if not fresh:
-                    continue
-                event = personal.combined([event for event, _ in fresh])
-                chat = event
-                extra = ()
-                if event.bot and zerohands_review.is_reviewer(event.actor):
-                    records = (snapshot or self.snapshot).records
-                    verdict = next((row.get("zerohands", {}) for row in records.values()
-                                    if row and row.get("url") == event.pr), {})
-                    replies = [item for item, _ in fresh
-                               if not zerohands_review.covered_by_approval(verdict, item.actor, item.at)]
-                    chat = personal.combined(replies) if replies else None
-                    extra = (event.actor, verdict.get("risk"))
-                if chat:
-                    digest = next(digest for item, digest in fresh if item.key == chat.key)
-                    self.ctx["github_chat_alert"](chat.pr, chat.kind, chat.message, chat.url, digest, chat.at, *extra)
-                title = event.pr.removeprefix("https://github.com/").replace("/pull/", "#")
-                quote = {"detail": "\u201c" + event.snippet + "\u201d"} if event.snippet else {}
-                self.ctx["notify_plugin"](title, event.message, event.url, **quote)
+                fresh = [(event, stamp, digest) for event, stamp, digest in group
+                         if not db.execute("SELECT 1 FROM seen WHERE id=?", (digest,)).fetchone()]
+            for _, _, digest in group:
+                del self.held[digest]
+            if not fresh:
+                continue
+            self.send([(event, digest) for event, _, digest in fresh], snapshot)
+            # Saved in a write of its own, as sending can wait on GitHub while
+            # a webhook saves here too. What was not sent is found again.
+            with self.database() as db:
+                db.executemany("INSERT OR IGNORE INTO seen VALUES (?,?)", [(digest, stamp) for _, stamp, digest in fresh])
         return True
+
+    def send(self, fresh, snapshot):
+        """One alert for a burst of news, and its card in the run's Chat."""
+        said = [event for event, _ in fresh]
+        event = personal.combined(said)
+        chat, extra = event, ()
+        if event.bot and zerohands_review.is_reviewer(event.actor):
+            records = (snapshot or self.snapshot).records
+            verdict = next((row.get("zerohands", {}) for row in records.values()
+                            if row and row.get("url") == event.pr), {})
+            said = [item for item in said
+                    if not zerohands_review.covered_by_approval(verdict, item.actor, item.at)]
+            chat = personal.combined(said) if said else None
+            extra = (event.actor, verdict.get("risk"))
+        lead = chat or event
+        digest = next(digest for item, digest in fresh if item.key == lead.key)
+        run = self.ctx["github_chat_alert"](lead.pr, lead.kind, lead.message, lead.url, digest, lead.at,
+                                            *extra, comment=personal.comment(said),
+                                            feedback=personal.feedback(said),
+                                            approval=not chat or any(item.approval for item in said),
+                                            card=bool(chat))
+        # A comment that brought a settled run back, or news that the run's
+        # own pop-up brings with its buttons, leads to that run.
+        title, link = ((run["title"], "#" + quote(run["runId"], safe="")) if run else
+                       (event.pr.removeprefix("https://github.com/").replace("/pull/", "#"), event.url))
+        options = {"detail": "\u201c" + event.snippet + "\u201d"} if event.snippet else {}
+        if run and run.get("prompted"):
+            options["quiet"] = True
+        self.ctx["notify_plugin"](title, event.message, link, **options)
 
     def verified(self, event, payload):
         if not self.available():

@@ -639,7 +639,9 @@ def _claim_claude_reset(org_uuid, token, grant_id, idempotency_key):
 def _claude_resets(key, account=None):
     """Reset grants for one Claude sign-in, checked at most every
     RESET_GRANTS_SECONDS whether or not the user asked for a refresh. A failed
-    check keeps the last answer for the same sign-in."""
+    check keeps the last answer for the same sign-in. With no count to give,
+    `resetCheck` says why: Anthropic `refused` to report resets to Orc, or the
+    check `failed`."""
     signed_in = email('claude', account)
     cached = _RESET_GRANTS.get(key)
     if cached and cached[1] != signed_in:
@@ -647,9 +649,9 @@ def _claude_resets(key, account=None):
     if cached and time.monotonic() - cached[0] < RESET_GRANTS_SECONDS:
         return cached[2]
     try:
-        grants = _fetch_claude_reset_grants(account)
+        grants = _fetch_claude_reset_grants(account) or {'resetCheck': 'refused'}
     except Exception:  # noqa: BLE001 - a private endpoint; any change reads as no answer
-        grants = cached[2] if cached else None
+        grants = cached[2] if cached else {'resetCheck': 'failed'}
     _RESET_GRANTS[key] = (time.monotonic(), signed_in, grants)
     return grants
 
@@ -679,7 +681,7 @@ def read_provider(provider, refresh=False, account=None):
                 result['usageCredits'] = _usage_credits(data)
                 result.update(_reset_credits(data))
             elif provider == 'claude' and result['windows']:
-                result.update(_claude_resets(key, account) or {})
+                result.update(_claude_resets(key, account))
             if result['windows']:
                 result['status'] = 'available'
             elif provider == 'claude' and data.get('rate_limits_available') is True:

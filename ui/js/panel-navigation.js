@@ -27,9 +27,10 @@ export let updateChatRun;
 export let showSendingAnswers;
 export let chatWorkingOn;
 export let prefetchChat = () => {};
+export let draftInChat = () => false;
 export function bindChatNavigation(handlers) {
   ({ chatComposerReady, focusChatComposer, updateChatRun, showSendingAnswers, chatWorkingOn,
-    prefetchChat = () => {} } = handlers);
+    prefetchChat = () => {}, draftInChat = () => false } = handlers);
 }
 
 export let prefetchPlan = () => {};

@@ -2,6 +2,7 @@
 import json
 from urllib.parse import parse_qs
 
+import manual_resets
 import provider_usage
 
 
@@ -26,9 +27,17 @@ def usage_excluded_windows(config):
     return [key for key in saved if isinstance(key, str)] if isinstance(saved, list) else None
 
 
+def hidden_usage(config):
+    """Plugins whose row this computer leaves out of the sidebar, by provider id."""
+    ui = config.get("ui") if isinstance(config.get("ui"), dict) else {}
+    saved = ui.get("hiddenUsage")
+    return [provider for provider in saved if isinstance(provider, str)] if isinstance(saved, list) else []
+
+
 class Service:
     def __init__(self, *, read_config, config_guard, write_config, plugin_usage, name_usage,
-                 auto_reset, preview, may_mutate, claude_auto_reset=None):
+                 auto_reset, preview, may_mutate, claude_auto_reset=None,
+                 tickets=None, reminders_on=None, open_terminal=None):
         self.read_config = read_config
         self.config_guard = config_guard
         self.write_config = write_config
@@ -38,6 +47,9 @@ class Service:
         self.claude_auto_reset = claude_auto_reset
         self.preview = preview
         self.may_mutate = may_mutate
+        self.tickets = tickets
+        self.reminders_on = reminders_on
+        self.open_terminal = open_terminal
 
     def save_plan_renewal_day(self, account, day):
         """Save or clear (None) one account's manual renewal day in config.json,
@@ -85,6 +97,74 @@ class Service:
                 if error:
                     raise OSError(error)
             return result
+
+    def save_manual_resets(self, account, data):
+        """Save one Claude login's own reset count, expiry and reminder,
+        keeping every other config key."""
+        name = self.claude_login(account)
+        with self.config_guard():
+            config, _, error = self.read_config()
+            if error:
+                raise OSError("config.json could not be read")
+            saved = manual_resets.saved(config)
+            previous = saved.get(account)
+            entry = manual_resets.checked(data, previous, reminders_on=self.reminders_on())
+            entry = manual_resets.sync_reminder(self.tickets(), previous, entry, name)
+            entries = {key: value for key, value in saved.items() if key != account}
+            if entry["count"]:
+                entries[account] = entry
+            if entries != saved:
+                ui = config.get("ui") if isinstance(config.get("ui"), dict) else {}
+                _, error = self.write_config({**config, "ui": {**ui, "manualResets": entries}})
+                if error:
+                    if entry.get("reminder") != (previous or {}).get("reminder"):
+                        # Nothing would point at the new reminder, so close it.
+                        manual_resets.sync_reminder(self.tickets(), entry, manual_resets.public(None), name)
+                    raise OSError(error)
+            return manual_resets.public(entry)
+
+    def claude_login(self, account):
+        """The name the user gave a Claude login, or "" for one never renamed."""
+        provider, _, folder = account.partition(":") if isinstance(account, str) else ("", "", "")
+        if provider != "claude" or account not in provider_usage.account_keys():
+            raise ValueError("Unknown Claude login.")
+        row = {"provider": provider, **({"account": folder} if folder else {})}
+        self.name_usage([row])
+        return row.get("name", "")
+
+    def post_manual_resets(self, handler):
+        data = handler.read_json_object(1024)
+        if data is None or set(data) != {"account", *manual_resets.FIELDS}:
+            return handler.json_error(400, "Send an account, count, expiresOn and remindDays.")
+        try:
+            saved = self.save_manual_resets(data["account"], data)
+        except ValueError as error:
+            return handler.json_error(400, str(error))
+        except OSError as error:
+            return handler.json_error(500, str(error))
+        return handler.send_body(json.dumps({"manualResets": saved}).encode(), "application/json")
+
+    def post_open_limit_reset(self, handler):
+        """Start Claude Code on one login with /limit-reset, in a new terminal
+        tab at a project's root. Claude Code asks before it spends a reset."""
+        if self.preview():
+            return handler.json_error(409, "Opening Claude Code is disabled in previews.")
+        data = handler.read_json_object(4096)
+        if data is None or set(data) != {"account", "project"}:
+            return handler.json_error(400, "Send an account and a project.")
+        try:
+            self.claude_login(data["account"])
+        except ValueError as error:
+            return handler.json_error(400, str(error))
+        env = provider_usage.claude_accounts.launch_env(
+            data["account"].partition(":")[2] or provider_usage.claude_accounts.DEFAULT)
+        try:
+            tab = self.open_terminal(data["project"], "claude /limit-reset", "/limit-reset", env)
+        except OSError as error:
+            return handler.json_error(500, str(error))
+        if tab is None:
+            return handler.json_error(404, "Pick a project on the home screen first. The terminal opens there.")
+        return handler.send_body(json.dumps({**tab, "ok": True}).encode(), "application/json")
 
     def post_codex_auto_reset(self, handler):
         data = handler.read_json_object(1024)
@@ -173,9 +253,15 @@ class Service:
                                         renewal_days=plan_renewal_days(config),
                                         plugin_usage=self.plugin_usage())
         self.name_usage(usage["providers"])
+        counted = manual_resets.saved(config)
+        for row in usage["providers"]:
+            if row["provider"] == "claude":
+                key = f"claude:{row['account']}" if row.get("account") else "claude"
+                row["manualResets"] = manual_resets.public(counted.get(key))
         reset = self.auto_reset()
         claude_reset = self.claude_auto_reset() if callable(self.claude_auto_reset) else None
         usage = {**usage, "excludedWindows": usage_excluded_windows(config),
+                 "hiddenUsage": hidden_usage(config), "reminders": self.reminders_on(),
                  "codexAutoReset": reset.status() if reset else None,
                  "codexAutoResets": reset.statuses() if reset else {},
                  "claudeAutoResets": claude_reset.statuses() if claude_reset else {}}
@@ -196,5 +282,7 @@ class Service:
         "/api/provider-usage/auto-reset": post_codex_auto_reset,
         "/api/provider-usage/redeem-reset": post_provider_reset,
         "/api/provider-usage/renewal-day": post_plan_renewal_day,
+        "/api/provider-usage/manual-resets": post_manual_resets,
+        "/api/provider-usage/open-limit-reset": post_open_limit_reset,
         "/api/provider-usage/excluded-window": post_usage_excluded_window,
     }

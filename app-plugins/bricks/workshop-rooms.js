@@ -12,7 +12,7 @@ const pageParts = [
   ['.nc-title', { side: 0, above: 0, below: 0 }],
   ['.newconv-prompt', { side: 28, above: 44, below: 44 }],
   ['.nc-tray', { side: 0, above: 0, below: 15 }],
-  ['.qa-home-box', { side: 0, above: 0, below: 0 }],
+  ['.nc-design, .qa-home-box', { side: 0, above: 0, below: 0 }],
 ];
 
 // The parts of the page that stand in front of the wall, in pane pixels with
@@ -95,10 +95,9 @@ export function roomsFor(crew) {
   return crew < 5 ? 0 : Math.min(Object.keys(wallRoomTimes).length, 2 + Math.floor((crew - 5) / 2));
 }
 
-// A project keeps the same rooms in the same order between visits.
-function roomOrder(path) {
+// Shuffled, but the same rooms in the same order on every visit.
+function roomOrder() {
   let seed = 2166136261;
-  for (const char of String(path)) seed = Math.imul(seed ^ char.codePointAt(0), 16777619);
   const names = Object.keys(wallRoomTimes);
   for (let i = names.length - 1; i > 0; i--) {
     seed = Math.imul(seed ^ (seed >>> 15), 2246822519) + i;
@@ -117,7 +116,7 @@ const frameTime = 340, doorAt = 380, doorTime = 720, apart = 280;
 export function wallRooms(horizon) {
   const layer = span('bricks-nooks', horizon);
   const rooms = new Map();  // by slot key
-  let order = roomOrder('');
+  const order = roomOrder();
 
   function settle(room) {
     for (const clock of room.clocks || []) {
@@ -211,13 +210,6 @@ export function wallRooms(horizon) {
     // Whatever is opening or closing gets there at once when the wall stops.
     motion(moving) {
       if (!moving) for (const room of [...rooms.values()]) settle(room);
-    },
-    project(path) {
-      order = roomOrder(path);
-      for (const room of [...rooms.values()]) {
-        room.closing = true;
-        settle(room);
-      }
     },
   };
 }

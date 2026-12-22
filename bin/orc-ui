@@ -515,6 +515,7 @@ sys.path.insert(0, sys.argv[3])
 from run_lifecycle import SHIP_REVIEW, Snapshot, write_meta
 from run_relationships import retired_lifecycle
 import pushed_history
+import run_checks
 frag = sys.argv[1]
 authority_helper = sys.argv[2]
 clean_title = sys.argv[4].strip() if len(sys.argv) > 4 else ""
@@ -550,6 +551,14 @@ if (os.path.basename(frag) == "planning.html" and meta.get("route") != "local-re
         and isinstance(meta.get("planning"), dict)
         and meta["planning"].get("state") == "complete"):
     meta.pop("titlePending", None)
+
+
+def round_gaps(run_dir):
+    try:
+        return run_checks.round_gaps(run_dir, meta)
+    except run_checks.CheckError as exc:
+        print("Note: %s" % exc)  # plugins Orc cannot read never hold a round
+        return []
 
 
 def save():
@@ -651,6 +660,10 @@ if os.path.basename(frag) in ("pr-comments.html", "pr-review-questions.json"):
         print("WARN: %s — %s Record that commit in prFeedback and open the gate again; "
               "not flipped to awaiting-gate" % (run_id, pushed_history.refusal(
                   meta.get("branch"), replaced, feedback.get("commit"))))
+    # The refusal is the agent's to answer: Push itself never looks at checks.
+    elif state == "awaiting-push" and (gaps := round_gaps(run_dir)):
+        print("WARN: %s — %s Then open the gate again; not flipped to awaiting-gate"
+              % (run_id, run_checks.gap_message(gaps, run_dir)))
     elif st in ("running", "complete", "awaiting-gate"):
         meta["status"] = "awaiting-gate"
         save()

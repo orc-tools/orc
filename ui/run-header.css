@@ -857,15 +857,15 @@ main:has(> #content-find), .run-panel-view:has(> #content-find) { position: rela
 @media (max-width: 540px) {
   #notification-inbox .st-menu { top: 10px; right: 12px; max-width: calc(100% - 24px); }
 }
-#notification-inbox a, #notification-inbox button, #notification-inbox summary { color: var(--accent-text); cursor: var(--orc-cursor-pointer, pointer); text-underline-offset: 3px; }
+#notification-inbox :is(a, button:where(:not(.toast-action)), summary) { color: var(--accent-text); cursor: var(--orc-cursor-pointer, pointer); text-underline-offset: 3px; }
 #notification-inbox a { text-decoration: none; }
-#notification-inbox button { padding: 0; font: inherit; background: none; border: 0; }
-#notification-inbox a:hover, #notification-inbox button:hover { text-decoration: underline; }
+#notification-inbox button:where(:not(.toast-action)) { padding: 0; font: inherit; background: none; border: 0; }
+#notification-inbox :is(a, button:where(:not(.toast-action))):hover { text-decoration: underline; }
 #notification-inbox .st-bell {
   position: relative; display: grid; place-items: center; margin-left: auto;
   width: 30px; height: 30px; border-radius: 8px; color: var(--muted-strong);
 }
-#notification-inbox .st-bell:hover, #notification-inbox .st-bell[aria-expanded="true"] { background: color-mix(in srgb, var(--heading) 8%, transparent); color: var(--heading); }
+#notification-inbox .st-bell:is(:hover, [aria-expanded="true"]) { background: color-mix(in srgb, var(--heading) 8%, transparent); color: var(--heading); }
 @media (max-width: 540px) {
   #notification-inbox .st-bell { width: 44px; height: 44px; }
 }
@@ -907,9 +907,9 @@ main:has(> #content-find), .run-panel-view:has(> #content-find) { position: rela
 /* Mark read and Remove sit over the row's time while the pointer or focus is on the row. */
 #notification-inbox li { position: relative; }
 #notification-inbox .st-tools { position: absolute; top: 6px; right: 7px; display: flex; gap: 2px; opacity: 0; pointer-events: none; }
-#notification-inbox li:hover .st-tools, #notification-inbox li:focus-within .st-tools { opacity: 1; pointer-events: auto; }
-#notification-inbox .st-has-tools:hover .st-item, #notification-inbox .st-has-tools:focus-within .st-item { background: var(--chip); }
-#notification-inbox .st-has-tools:hover time, #notification-inbox .st-has-tools:focus-within time { visibility: hidden; }
+#notification-inbox li:is(:hover, :focus-within) .st-tools { opacity: 1; pointer-events: auto; }
+#notification-inbox .st-has-tools:is(:hover, :focus-within) .st-item { background: var(--chip); }
+#notification-inbox .st-has-tools:is(:hover, :focus-within) time { visibility: hidden; }
 #notification-inbox .st-tools button { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 6px; color: var(--muted-strong); }
 #notification-inbox .st-tools button:hover { text-decoration: none; background: color-mix(in srgb, var(--heading) 10%, transparent); color: var(--heading); }
 /* Nothing hovers on a touch screen: keep the buttons out and the time beside them. */

@@ -11,6 +11,10 @@ nothing, here or on GitHub, and the run never reads as working.
 Address feedback then installs the ready plan as the round's questions and
 opens the PR comments tab at once; Fix everything also sends every
 recommendation as the answers. With no plan ready the button works as before.
+Over any other run, a pop-up brings both buttons once the plan is ready
+(ui/js/review-prompts.js).
+
+A plan never starts its round: only one of those presses does.
 
 One plan per run, kept in `pr-proactive.json` and bound to the review card it
 answers and the branch head it read. A newer review card, or a push that
@@ -168,6 +172,12 @@ def round_open(meta: dict[str, Any]) -> bool:
             and not feedback.get("repliesPostedAt"))
 
 
+def held(meta: dict[str, Any]) -> bool:
+    """The run can start no review round now: a turn is under way, or a round
+    already holds it."""
+    return meta.get("status") == "running" or round_open(meta)
+
+
 def target(cards: list[dict[str, Any]], meta: dict[str, Any]) -> dict[str, Any] | None:
     """The newest review card that still offers Address feedback, or None."""
     if meta.get("status") in CLOSED_STATUSES or meta.get("prState") in ("closed", "merged"):
@@ -180,15 +190,15 @@ def target(cards: list[dict[str, Any]], meta: dict[str, Any]) -> dict[str, Any] 
 
 def decide(run_dir: str, meta: dict[str, Any], config: Any, cards: list[dict[str, Any]],
            head: Callable[[], str | None]) -> tuple[str, dict[str, Any] | None, str | None]:
-    """What the watch loop does for this run now: ("start", card, head),
-    ("cancel", None, None) or ("wait", None, None). ``head`` reads the branch
-    head only once the cheaper checks pass."""
+    """What to do about this run's plan now: ("start", card, head) to plan a
+    review, ("cancel", None, None) or ("wait", None, None). ``head`` reads the
+    branch head only once the cheaper checks pass."""
     state = read(run_dir)
     busy = planning(state)
     card = target(cards, meta) if enabled(config) else None
     if card is None:
         return ("cancel", None, None) if busy else ("wait", None, None)
-    if meta.get("status") == "running" or round_open(meta):
+    if held(meta):
         return "wait", None, None
     tip = head()
     if not tip:
@@ -200,13 +210,15 @@ def decide(run_dir: str, meta: dict[str, Any], config: Any, cards: list[dict[str
 
 
 def plan_view(run_dir: str, card_id: Any) -> dict[str, Any] | None:
-    """What the PR card says for this review: planning, or plan ready with
-    its counts. None otherwise, and then the card says nothing new."""
+    """Where this review's plan is: planning, and since when; ready, with its
+    counts; or failed, so nothing waits for it. None when it has none."""
     state = read(run_dir)
     if not card_id or state.get("cardId") != card_id:
         return None
     if planning(state):
-        return {"state": "planning"}
+        return {"state": "planning", **({"startedAt": state["startedAt"]} if state.get("startedAt") else {})}
+    if state.get("state") == "failed":
+        return {"state": "failed"}
     if state.get("state") == "ready" and os.path.isfile(os.path.join(run_dir, PLAN_FILE)):
         counts = state.get("counts") if isinstance(state.get("counts"), dict) else {}
         return {"state": "ready", **{key: counts[key] for key in ("fix", "leave", "follow-up", "other")

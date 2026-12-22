@@ -30,6 +30,7 @@ import {
   settingsViewActive,
   shipActionLabel,
 } from './settings.js';
+import { isPluginUsage, usageHidden, usageName, usageSnapshot } from './provider-usage.js';
 import { SHORTCUT_GROUPS, shortcutIsCustom, shownShortcutKeys, shortcutKeyLabel } from './shortcuts.js';
 import { NO_SOUND, SOUND_EVENTS, allSounds, eventSound, soundVolume } from './sound.js';
 import { secretStoreName } from './platform.js';
@@ -501,6 +502,9 @@ export function buildSettingsIndex(overrides = {}) {
   const shipDefaultLabel = shipActionLabel(shipDefault);
   const prPushLabel = prPushActionLabel(prPushActionOf(config));
   const showUsage = ui.showUsage !== false;
+  // Each plugin reporting an allowance has its own switch, such as Show Amp.
+  const usagePlugins = (usageSnapshot().providers || []).filter(isPluginUsage)
+    .map(row => ({ label: `Show ${usageName(row)}`, shown: !usageHidden(row) }));
   const reduceMotion = overrides.animationsOff ?? animationsOff();
   const sendOffs = overrides.sendOffs ?? sendOffsEnabled();
   const currentThemeMode = overrides.themeMode ?? themeMode ?? 'system';
@@ -1023,10 +1027,10 @@ export function buildSettingsIndex(overrides = {}) {
     {
       id: 'sounds-notifications',
       section: 'sounds', sectionLabel: 'Sounds', title: 'Notifications',
-      snippet: 'Choose which run and vault events show a pop-up in Orc or reach signed-in iPhones',
+      snippet: 'Choose which run, review and vault events show a pop-up in Orc or reach signed-in iPhones',
       pill: '', pillTone: 'green', icon: SETTINGS_SEARCH_ICON_MAP.sounds,
-      keywords: ['notification', 'pop-up', 'alerts', 'push', 'vaults', 'iphone'],
-      controlsText: 'Plan is ready Input is needed Question answered Ready to merge Merged Finished without merging Vault is ready Vault proposal waiting Pop-up',
+      keywords: ['notification', 'pop-up', 'alerts', 'push', 'vaults', 'iphone', 'review', 'pull request', 'fix everything', 'address feedback'],
+      controlsText: 'Plan is ready Input is needed Question answered Ready to merge Merged Finished without merging Review planned or fixes ready Vault is ready Vault proposal waiting Pop-up',
       href: '#settings/sounds/notifications', anchor: 'notifications', tab: 'sounds',
       jumpNote: 'Jumps to Alerts in Sounds.', openLabel: 'Open in Sounds →',
       preview: { kind: 'switch-card', legend: 'Alerts', switchLabel: 'Also send these alerts to signed-in iPhones',
@@ -1142,6 +1146,29 @@ export function buildSettingsIndex(overrides = {}) {
         button: 'Open Integrations',
       },
     },
+    {
+      id: 'integrations-figma',
+      section: 'integrations',
+      sectionLabel: 'Integrations',
+      title: 'Figma',
+      snippet: 'Connect Figma so a run that links a frame reads the design and shows it beside the build',
+      pill: '',
+      pillTone: 'muted',
+      keywords: ['figma', 'design', 'connect', 'sign in', 'login', 'frame', 'comments', 'mockup', 'integrations', 'integration'],
+      controlsText: 'Connect Figma Connected Not connected',
+      icon: SETTINGS_SEARCH_ICON_MAP.integrations,
+      href: '#settings/integrations/figma',
+      anchor: 'figma',
+      tab: 'integrations',
+      jumpNote: 'Jumps straight to Integrations and highlights the Figma card.',
+      openLabel: 'Open in Integrations →',
+      preview: {
+        kind: 'tab-summary',
+        legend: 'Figma',
+        hint: 'Connect each agent login once. Its runs then read the Figma frames they link.',
+        button: 'Open Integrations',
+      },
+    },
 
     // ---- Account & devices ----
     {
@@ -1153,7 +1180,7 @@ export function buildSettingsIndex(overrides = {}) {
       pill: showUsage ? 'In sidebar' : 'Hidden',
       pillTone: showUsage ? 'green' : 'muted',
       keywords: ['usage', 'quota', 'limit', 'allowance', 'billing', 'credits', 'sidebar', 'claude', 'codex', 'gemini', 'reset', 'renewal', 'meter'],
-      controlsText: 'Show usage in sidebar Show 5-hour limits 5h Check everything again usage windows plan renewal day',
+      controlsText: `Show usage in sidebar Show 5-hour limits 5h ${usagePlugins.map(plugin => plugin.label).join(' ')} Check everything again usage windows plan renewal day`,
       icon: SETTINGS_SEARCH_ICON_MAP.account,
       href: '#settings/account/usage',
       anchor: 'usage',
@@ -1165,6 +1192,7 @@ export function buildSettingsIndex(overrides = {}) {
         legend: 'Usage',
         showInSidebar: showUsage,
         showFiveHourLimits: ui.showFiveHourLimits !== false,
+        plugins: usagePlugins,
       },
     },
     {
@@ -1860,6 +1888,7 @@ export function renderSettingPreviewHtml(item, query = '') {
     return card(p.legend, `
       ${previewSwitch('Show usage in sidebar', p.showInSidebar)}
       ${previewSwitch('Show 5-hour limits', p.showFiveHourLimits)}
+      ${p.plugins.map(plugin => previewSwitch(esc(plugin.label), plugin.shown)).join('')}
       <p class="ss-mini-hint">Each login's card shows what it has left: weekly and 5-hour allowances across Claude, Codex, and Gemini.</p>`, { lampTone: p.showInSidebar ? 'on' : 'idle' });
   }
 

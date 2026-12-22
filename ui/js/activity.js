@@ -1,7 +1,7 @@
 import { hideEmbeddedQa, installQaHost } from './qa-host.js';
 import { isQaPageHash, qaBrowserEnabled } from './qa-launch.js';
 if (typeof document !== 'undefined') installQaHost();
-import { LAPTOP_ICON, laptopArrival, launchLaptops, openLaptop, thisComputerOnly, updateViewedInbox, waitForLaunchLaptops } from './linked-runs.js';
+import { countedSidebar, LAPTOP_ICON, laptopArrival, linkedCountReady, launchLaptops, openLaptop, thisComputerOnly, updateViewedInbox, waitForLaunchLaptops } from './linked-runs.js';
 import { loadDestination, sendToDestination } from './linked-launch.js';
 import { hasLinkedLaunchLaptops, launchCatalogState, launchProjectCopies, mountLaunchPicker } from './launch-picker.js';
 import { focusLaunchFallback, launchFallbackHtml, paintLaunchFallback, wireLaunchFallback } from './launch-fallback.js';
@@ -42,7 +42,7 @@ import { factoryShowing, unmountFactory } from './secondary-screens.js';
 import { themeAllowsCharacterMotion } from './character-motion.js';
 import { parentAgent } from './control.js';
 import { $, CHAT_KEY, afterFirstPaint, announce, esc, focusRunDestination, gateNoun, isOrcApp, isOtherComputerWindow, isQuestionRun, markFirstPaintReady, mergeWrappingUpUntil, queueBuildsOnly, queueBuildsOnlyOf, queueMode, queueRunsAtOnceOf, runningLabel, reviewsForRun, runById, runCreated, runs, runsLoaded, sessionActivity, setFocusRunDestination, setPowerMode, setQueueBuildsOnly, setQueueRunsAtOnce, setRuns, showsMergedTerminalLabel, carrySoundState, soundKindForStates, soundStateOf, statusActivity, toast, CONTROL_KEY } from './core.js';
-import { activateSidebarRun, captureSidebarSwitchState, focusControl, isSettledByHand, releaseOpenRunRow, renderList, runProjectPath, sidebarRunTitle, syncPriorityRuns, syncSettledRuns } from './filters.js';
+import { activateSidebarRun, captureSidebarSwitchState, focusControl, releaseOpenRunRow, renderList, runProjectPath, settledByHand, sidebarRunTitle, syncPriorityRuns, syncSettledRuns } from './filters.js';
 import { noteSidebarEvent, pruneSidebarEvents } from './sidebar-edge-cue.js';
 import { agentAccountNamesMap, agentAccountsMap, ncAgents, ncLaunchBackend, offersPermissionSwitch, permissionPreference, proactivePlanning } from './launch-options.js';
 import { quietNow } from './quiet.js';
@@ -429,11 +429,13 @@ function ncExternalIntent() {
   const action = actions.find(a => a.id === externalChoices.get(agent.id))
     || (ncDraftAsksReview() && actions.find(a => a.cloudRequiresPr)) || actions[0];
   const localOnly = action.cloudRequiresPr && !draft.match(NC_PR_LINK);
+  ncSelection.externalAction = action;
   const cloud = Boolean(!localOnly && ncSelection.externalCloud);
   const ticket = promptTickets().length === 1 ? ticketKey(promptTickets()[0]) : draft;
   const subject = /^[A-Z][A-Z0-9]*-\d+$/i.test(ticket) ? ' ' + ticket : '';
   return { external: agent, action, cloud, localOnly, label: action.label,
-    verb: `${action.label.toLowerCase()}${subject} with ${agent.label}`, line: cloud ? `on ${cloudLabel}` : 'on this computer' };
+    verb: action.conversation ? `${action.label.toLowerCase()} with ${agent.label}${subject && ` about${subject}`}`
+      : `${action.label.toLowerCase()}${subject} with ${agent.label}`, line: cloud ? `on ${cloudLabel}` : 'on this computer' };
 }
 
 function ncExternalAttachment() {
@@ -831,20 +833,38 @@ const projectComposerExtensions = new Map();
 
 // What a theme is told about each session: enough to draw it, never the run itself.
 function ncProjectSessions(path, { workingOnly = false } = {}) {
-  if (!runsLoaded) return null;
   const key = normPath(path).toLowerCase();
   const disk = settingsProjectForPath(path, ncProjects())?.checkoutPath;
   const checkout = disk ? normPath(disk).toLowerCase() : key;
-  return runs.filter(run => {
+  return ncSessions({ workingOnly, matches: run => {
     const project = normPath(runProjectPath(run)).toLowerCase();
-    return (project === key || project === checkout) && run.id
-      && run.meta?.status !== 'cancelled' && !isOrchestrationWorker(run.meta)
-      && (!workingOnly || (!isSettledByHand(run.id) && runState(run.meta, run.files).key === 'working'));
-  }).map(run => ({
-    id: run.id, startedAt: Date.parse(run.meta?.launchedAt) / 1000 || runCreated(run) || 0,
-    title: sidebarRunTitle(run), state: themeRunState(run.meta, run.files, isSettledByHand(run.id)),
-    mergedAt: Date.parse(run.meta?.mergedAt) / 1000 || null,
-  })).sort((a, b) => b.startedAt - a.startedAt || b.id.localeCompare(a.id));
+    return project === key || project === checkout;
+  } });
+}
+
+// Every computer in the run list, or null until each has had its chance to answer.
+function ncAllSessions({ workingOnly = false } = {}) {
+  if (!runsLoaded || !linkedCountReady()) return null;
+  return ncSessions({ workingOnly, ...countedSidebar(runs, settledByHand()) });
+}
+
+function ncSessions({ runs: rows = runs, settledAt = settledByHand(), workingOnly = false, matches = () => true } = {}) {
+  if (!runsLoaded) return null;
+  // One run has a different id in each computer's window, but the same place in the order.
+  const own = run => run.originalId || run.id;
+  return rows.filter(run => run.id && run.meta?.status !== 'cancelled' && !isOrchestrationWorker(run.meta) && matches(run)
+    && (!workingOnly || (!(run.id in settledAt) && runState(run.meta, run.files).key === 'working')))
+    .map(run => ({
+      id: run.id, startedAt: Date.parse(run.meta?.launchedAt) / 1000 || runCreated(run) || 0,
+      title: sidebarRunTitle({ id: own(run), meta: run.meta }), state: themeRunState(run.meta, run.files, run.id in settledAt),
+      mergedAt: Date.parse(run.meta?.mergedAt) / 1000 || null,
+      ...(run.owner ? { owner: run.owner, originalId: run.originalId } : {}),
+    })).sort((a, b) => b.startedAt - a.startedAt || own(b).localeCompare(own(a)) || b.id.localeCompare(a.id));
+}
+
+function ncOpenSession({ id, owner, originalId }) {
+  if (owner) openLaptop(owner, '#' + encodeURIComponent(originalId), { id: originalId });
+  else location.hash = encodeURIComponent(id);
 }
 
 function mountProjectComposer(extension, root) {
@@ -856,6 +876,10 @@ function mountProjectComposer(extension, root) {
     currentProject: ncCurrentProject,
     projectName: ncProjectName,
     projectSessions: ncProjectSessions,
+    machineSessions: () => ncSessions(),
+    allSessions: ncAllSessions,
+    countedComputers: () => countedSidebar([], {}).computers.map(({ current }) => ({ current: Boolean(current) })),
+    openSession: ncOpenSession,
   });
   extension.mount?.update?.(ncCurrentProject());
 }
@@ -2639,6 +2663,7 @@ export function applyUiConfig(cfg) {
   globalThis.ORC_PR_PUSH_ACTION = prPushActionOf(cfg);
   const proactiveModel = ui.proactivePlanningModel && typeof ui.proactivePlanningModel === 'object' ? ui.proactivePlanningModel : {};
   globalThis.ORC_PROACTIVE_PLANNING = proactivePlanning({ ...proactiveModel, on: ui.proactivePlanning === true });
+  globalThis.ORC_REVIEW_PROMPTS = ui.eventAlerts?.reviewPrompts !== false;
   setQueueBuildsOnly(queueBuildsOnlyOf(ui));
   setQueueRunsAtOnce(queueRunsAtOnceOf(ui));
   if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {

@@ -47,6 +47,10 @@ class HerdrProvider:
     def session_name(self):
         return run_herdr.session_name(self.orc_dir)
 
+    def shell(self):
+        """The shell its tabs open, when that is set apart from $SHELL."""
+        return run_herdr.default_shell(self.orc_dir)
+
     def current_tabs(self):
         return run_herdr.current_tabs(self.orc_dir)
 

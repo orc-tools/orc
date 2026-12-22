@@ -123,6 +123,8 @@ if (!window.ORC_INSTANCE?.remote && !window.ORC_LINK_VIEW) {
     if (detail.owner) import('./cloud-account.js').then(mod => mod.initConnectAlerts());
   });
   afterFirstPaint(loadCloud);
+  // A preview starts nothing, so it offers no review buttons either.
+  if (!window.ORC_INSTANCE?.preview) afterFirstPaint(() => { import('./review-prompts.js').then(mod => mod.startReviewPrompts()).catch(() => {}); });
 }
 startImageMenu();
 startMeetingMute();

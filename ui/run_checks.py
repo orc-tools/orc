@@ -9,8 +9,8 @@ delivery), never during Build, Verify, or a Ship hold.
 
 The list is the agent's own report. Orc's source checkout has separate
 pre-merge tests. It also rechecks inherited failures with an identifiable
-test log before offering a repair, and about once a minute hands those still
-red on main to one shared fix run (``main_fix``). Other projects only rerun at Ship review's
+test log on main about once a minute, and Fix it on one of them hands every
+test still red there to one shared fix run (``main_fix``). Other projects only rerun at Ship review's
 re-verify (``orc-delivery-authority reverify``): when the branch moves after
 Ship review was published, the session reruns each command check that
 ran at an older commit or failed (``rerunnable``). A check the agent ran
@@ -23,8 +23,10 @@ a new run started a run for carries that run under ``fixRuns``, so Chat can
 show it being fixed until that run merges. When an ``onMain`` failure has no
 standing fix run of its own, ``match_related_fix_run`` checks other fix builds
 in the same repository so Orc can flag one that already looks like it is fixing
-the same failure. Chat and the panel show the parts of one split test suite,
-and the WebKit captures, as one row each (``view``), and a run holds at most
+the same failure. A plugin can name checks a repository's pushes need
+(``projectChecks``); ``orc-check project`` runs them, their rows carry ``when``,
+and ``project_gaps`` lists what is still open before a push. Chat and the panel
+show the parts of one split test suite, and the WebKit captures, as one row each (``view``), and a run holds at most
 ``CHECKS_MAX`` of those rows. A run that reported none shows the commands and flows it
 recorded at Ship instead (``ship_proof``).
 """
@@ -32,6 +34,7 @@ from __future__ import annotations
 
 import collections
 import copy
+import hashlib
 import json
 import math
 import os
@@ -70,6 +73,9 @@ SPLIT_KEYS = ("splitParts", "splitCommand")
 # How long a finished check took: when it started, and its length in seconds.
 TIMING_KEYS = ("startedAt", "seconds")
 TIMED_STATUSES = ("pass", "fail")
+# When a plugin's project check has to have run:
+# at the very commit being pushed, or once at any commit the branch has held.
+EVERY_PUSH, FIRST_PUSH = "every-push", "first-push"
 # A start left running longer than this was abandoned, not timed.
 STALE_START_SECONDS = 6 * 3600
 # A report whose command's time says nothing about the check, such as a
@@ -269,9 +275,16 @@ def _group(item):
 
 
 def _bounded(items):
-    """The items that fit: at most CHECKS_MAX rows once grouped."""
-    kept, groups = [], set()
-    for item in items[:ITEMS_MAX]:
+    """The items that fit: at most CHECKS_MAX rows once grouped. A plugin's
+    project checks always fit, since a gate waits on them."""
+    kept, groups, own = [], set(), 0
+    for item in items:
+        if item.get("when"):
+            kept.append(item)
+            continue
+        own += 1
+        if own > ITEMS_MAX:
+            continue
         key = _group(item)
         if key not in groups and len(groups) >= CHECKS_MAX:
             continue
@@ -380,7 +393,7 @@ def resolved_on_main(run_dir, reports, head):
 
 
 def _entry(check_id, status, label="", detail="", artifact="", on_main=False, proof=None, split=None,
-           timing=None):
+           timing=None, accepted="", when=None, runner=None):
     """One report, checked before anything is written."""
     if not isinstance(check_id, str) or not ID_RE.fullmatch(check_id):
         raise CheckError("Name the check with a short id of lowercase letters, digits and hyphens, "
@@ -389,6 +402,8 @@ def _entry(check_id, status, label="", detail="", artifact="", on_main=False, pr
         raise CheckError("A check is running, pass, fail or skip.")
     if on_main and status != "fail":
         raise CheckError("Only a failed check can fail on main too.")
+    if accepted and status != "fail":
+        raise CheckError("Only a failed check can be accepted.")
     if artifact and _safe_artifact(artifact) is None:
         raise CheckError("Name the file by its path inside the run folder, such as shots/after/sign-in.jpg.")
     if split is not None and status != "skip":
@@ -398,7 +413,7 @@ def _entry(check_id, status, label="", detail="", artifact="", on_main=False, pr
     return {"id": check_id, "status": status, "label": _line(label, "Label", LABEL_MAX),
             "detail": clip_detail(detail), "artifact": artifact,
             "onMain": bool(on_main), "proof": _proof(proof), "split": _split(split),
-            "timing": _timing(timing)}
+            "timing": _timing(timing), "accepted": clip_detail(accepted), "when": when, "runner": runner}
 
 
 _SPLIT_LINE_RE = re.compile(r"^\s+(\S.*\s--part\s+1/(\d+))\s*$")
@@ -494,12 +509,21 @@ def check_log_path(check_id):
 
 def _apply(items, entry, run_dir=None):
     item = next((known for known in items if known["id"] == entry["id"]), None)
+    if entry["accepted"] and (item is None or item["status"] != "fail"):
+        raise CheckError("There is no failed result to accept. Run the check first.")
+    if item is not None and item["status"] == "fail" and (entry["accepted"] or entry["onMain"]):
+        # A mark on the failure already here: it says why that result stands,
+        # so what failed, and at which commit, stay with it.
+        entry = {**entry, "detail": entry["detail"] or clip_detail(item.get("detail") or ""),
+                 "proof": entry["proof"] or _proof(item), "when": entry["when"] or item.get("when")}
     if item is None:
         if not entry["label"]:
             raise CheckError("Give a new check a --label that says what it checks.")
-        groups = {_group(known) for known in items}
-        if (len(items) >= ITEMS_MAX or (len(groups) >= CHECKS_MAX
-                                        and _group({"id": entry["id"], "label": entry["label"], **entry["proof"]}) not in groups)):
+        own = [known for known in items if not known.get("when")]
+        groups = {_group(known) for known in own}
+        if not entry["when"] and (
+                len(own) >= ITEMS_MAX or len(groups) >= CHECKS_MAX
+                and _group({"id": entry["id"], "label": entry["label"], **entry["proof"]}) not in groups):
             raise CheckError("A run holds at most %d checks. Group related ones, such as "
                              "\"Edge cases (2)\"." % CHECKS_MAX)
         item = {"id": entry["id"], "label": entry["label"]}
@@ -519,7 +543,8 @@ def _apply(items, entry, run_dir=None):
     item.update(status=entry["status"], detail=entry["detail"], updatedAt=now)
     item.pop("resolvedOnMain", None)
     item.pop("fixRuns", None)
-    for key, value in (("artifact", artifact), ("onMain", entry["onMain"])):
+    for key, value in (("artifact", artifact), ("onMain", entry["onMain"]), ("accepted", entry["accepted"]),
+                       ("when", entry["when"]), ("runner", entry["runner"])):
         if value:
             item[key] = value
         else:
@@ -557,7 +582,7 @@ def _finished_timing(item, entry, now):
 
 
 def report(run_dir, check_id, status, label="", detail="", artifact="", on_main=False, proof=None,
-           verification_head=None, split=None, timing=None):
+           verification_head=None, split=None, timing=None, accepted="", when=None, runner=None, owner=None):
     """Record one check, or the new state of one already reported. The label
     is kept when a later report leaves it out. The detail, the file, whether
     a failure happens on main too and the command proof are what this report
@@ -566,11 +591,21 @@ def report(run_dir, check_id, status, label="", detail="", artifact="", on_main=
     last report go with it, since a new report is not the failure they fix.
     ``timing`` ({startedAt, seconds}) is how long a pass or failure took; left
     out, a report that follows "running" times itself from that report, and
-    UNTIMED records no time."""
-    entry = _entry(check_id, status, label, detail, artifact, on_main, proof, split, timing)
+    UNTIMED records no time. ``accepted`` is why a failure already recorded may
+    stand. ``when`` marks a plugin's project check, which only its own run, a
+    skip or a mark on its failure records, and ``runner`` is the process
+    running one. With ``owner``, the report counts only while that process
+    still has the row: a skip given meanwhile stands."""
+    if status == "skip" and proof is None and split is None:
+        proof, when = _skip_stamp(run_dir, check_id)
+    entry = _entry(check_id, status, label, detail, artifact, on_main, proof, split, timing,
+                   accepted, when, runner)
     with _locked(run_dir, LOCK_FILE):
         data = _load(run_dir)
         items = data["items"]
+        current = next((known for known in items if known["id"] == check_id), {})
+        if owner is not None and current.get("runner") != owner:
+            return current
         item = _apply(items, entry, run_dir=run_dir)
         if verification_head and status == "running" and linear_review.enabled(run_dir=run_dir):
             review = linear_review.start(read_object(run_dir), verification_head, data.get("linear", {}))
@@ -589,8 +624,9 @@ def report_many(run_dir, reports, status):
     for index, given in enumerate(reports):
         if not isinstance(given, dict):
             raise CheckError("Check %d must be an object with an id, a label and a detail." % (index + 1))
+        proof, when = _skip_stamp(run_dir, given.get("id")) if status == "skip" else (None, None)
         entries.append(_entry(given.get("id"), status, given.get("label") or "",
-                              given.get("detail") or ""))
+                              given.get("detail") or "", proof=proof, when=when))
     if len({entry["id"] for entry in entries}) != len(entries):
         raise CheckError("Name each check once.")
     with _locked(run_dir, LOCK_FILE):
@@ -602,11 +638,12 @@ def report_many(run_dir, reports, status):
 
 
 def unresolved_failures(run_dir):
-    """Failed checks in `checks.json` that are neither marked `onMain` nor
-    tracked by a fix run, so `ship-template` can remind the agent before Ship."""
+    """Failed checks in `checks.json` that are neither marked `onMain`,
+    accepted with a reason nor tracked by a fix run, so `ship-template` can
+    remind the agent before Ship. `project_gaps` covers the plugins' own."""
     found = []
     for item in _items(run_dir):
-        if item["status"] != "fail" or item.get("onMain") is True or fix_runs(item):
+        if item["status"] != "fail" or item.get("when") or may_stand(item) or fix_runs(item):
             continue
         found.append({
             "id": item["id"],
@@ -617,15 +654,165 @@ def unresolved_failures(run_dir):
     return found
 
 
+def accepted_reason(item):
+    reason = item.get("accepted")
+    return clip_detail(reason) if isinstance(reason, str) else ""
+
+
+def may_stand(item):
+    """Whether a failure needs no fix here: it fails on main too, or the agent
+    gave the reason it may stand."""
+    return item.get("onMain") is True or bool(accepted_reason(item))
+
+
+def fitted_id(text):
+    """`text` as a check id. One too long keeps a digest of the whole, so two
+    that start alike stay apart."""
+    if len(text) > 40:
+        text = "%s-%s" % (text[:33].rstrip("-"), hashlib.sha1(text.encode()).hexdigest()[:6])
+    return text.rstrip("-")
+
+
+def project_checks(run_dir):
+    """The checks enabled plugins name for the run's checkouts
+    (app_plugins.Registry.project_checks), each with its ``participantId`` and
+    ``checkout``. Raises CheckError when the plugins cannot be read."""
+    import app_plugins
+    import harness_context
+    participants = _participants(read_object(run_dir))
+    found = []
+    try:
+        registry = harness_context._plugin_registry(harness_context._config_dir(run_dir=run_dir))
+        for participant, path, _devd in participants:
+            path = os.path.realpath(os.path.expanduser(path))
+            for check in registry.project_checks(path):
+                if len(participants) > 1:
+                    # One repository's result never stands for another's.
+                    suffix = re.sub(r"[^a-z0-9]+", "-", participant.lower())
+                    check["id"] = fitted_id("%s-%s" % (check["id"], suffix))
+                found.append({**check, "participantId": participant, "checkout": path})
+    except (app_plugins.PluginError, OSError, ValueError) as error:
+        raise CheckError("Orc could not read the plugins' project checks: %s" % error) from None
+    return found
+
+
+def _checkout_head(path):
+    head = _git(path, "rev-parse", "--verify", "HEAD")
+    return head if head and _SHA_RE.fullmatch(head) else None
+
+
+def _skip_stamp(run_dir, check_id):
+    """(proof, when) for a hand-reported skip. One of a project check holds
+    for the commit its checkout is at, so the next push asks again."""
+    try:
+        check = next((check for check in project_checks(run_dir) if check["id"] == check_id), None)
+    except CheckError:
+        check = None
+    if check is None:
+        return None, None
+    return {"participantId": check["participantId"], "head": _checkout_head(check["checkout"])}, check["when"]
+
+
+def push_whens(meta):
+    """Which project checks the run's next push needs. A finished run has
+    pushed already, so its fix rounds need only the every-push ones."""
+    return (EVERY_PUSH,) if meta.get("phase") == "done" else (EVERY_PUSH, FIRST_PUSH)
+
+
+def _runner_alive(item):
+    runner = item.get("runner")
+    if not isinstance(runner, int) or isinstance(runner, bool) or runner <= 0:
+        return False
+    try:
+        os.kill(runner, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        pass
+    return True
+
+
+def _gap(item, check, head):
+    """(state, why) for a project check still open before a push of `head`,
+    or None. The state is due, running or fail."""
+    if item is None:
+        return "due", "has not run"
+    if item["status"] == "running":
+        return ("running", "is still running") if _runner_alive(item) else ("due", "stopped before it finished")
+    if item.get("when") != check["when"]:
+        return "due", "was reported by hand or by `orc-check run`, not run by `orc-check project`"
+    ran_at = item.get("head") if item.get("participantId") == check["participantId"] else None
+    if not ran_at:
+        return "due", "has no result at a commit: %s" % (item.get("detail") or "run it again")
+    if check["when"] == EVERY_PUSH and ran_at != head:
+        return "due", "ran at %s, not %s" % (ran_at[:7], (head or "the current commit")[:7])
+    if item["status"] == "fail" and not may_stand(item):
+        return "fail", "failed: %s" % (item.get("detail") or "see its log")
+    return None
+
+
+def project_gaps(run_dir, whens, heads=None, checks=None):
+    """The project checks (``checks``, else every one the plugins name) that
+    still stand before a push: no result, or a failure with no later pass,
+    ``--on-main`` or accepted reason. A skip closes one. ``heads`` maps a
+    participant to the commit being pushed, else its checkout's HEAD. Each is
+    the check with ``head``, ``gap`` (due, running or fail) and ``why``."""
+    items = {item["id"]: item for item in _items(run_dir)}
+    gaps = []
+    for check in project_checks(run_dir) if checks is None else checks:
+        if check["when"] not in whens:
+            continue
+        head = (heads or {}).get(check["participantId"]) or _checkout_head(check["checkout"])
+        gap = _gap(items.get(check["id"]), check, head)
+        if gap:
+            gaps.append({**check, "head": head, "gap": gap[0], "why": gap[1]})
+    return gaps
+
+
+def round_gaps(run_dir, meta):
+    """`project_gaps` for a PR feedback round's push of ``prFeedback.commit``.
+    A round that made no commit pushes nothing, so it has none."""
+    feedback = meta.get("prFeedback")
+    participants = _participants(meta)
+    commit_ref = feedback.get("commit") if isinstance(feedback, dict) else None
+    if not participants or not isinstance(commit_ref, str) or not commit_ref:
+        return []
+    participant, path, _devd = participants[0]
+    path = os.path.expanduser(path)
+    head = _git(path, "rev-parse", "--verify", commit_ref + "^{commit}")
+    if not head:
+        return []
+    if _git(path, "merge-base", "--is-ancestor", head, "refs/remotes/origin/%s" % meta.get("branch")) is not None:
+        return []
+    # Only that repository's push waits on this round.
+    checks = [check for check in project_checks(run_dir) if check["participantId"] == participant]
+    return project_gaps(run_dir, (EVERY_PUSH,), {participant: head}, checks)
+
+
+def gap_message(gaps, run_dir):
+    """What an agent reads when a gate stays shut on `gaps`, on one line."""
+    listed = "; ".join("%s (%s) %s" % (gap["label"], gap["id"], gap["why"]) for gap in gaps)
+    failed = any(gap["gap"] == "fail" for gap in gaps)
+    return ("Project checks still open before this push: %s. Run `orc-check project --run-dir %s` until it exits 0.%s "
+            "When one cannot run, or the user says not to wait, record `orc-check skip <id> --detail \"<why>\"`."
+            % (listed, shlex.quote(str(run_dir)),
+               " For a failure, fix it and add `--again` once to repeat it, mark one that fails on the base commit "
+               "too with `orc-check fail <id> --on-main`, or say why it may stand with "
+               "`orc-check fail <id> --accept \"<why>\"`." if failed else ""))
+
+
 def proven_commands(run_dir, heads):
     """Ship's build proof from `orc-check run`: per participant, the checks
     that passed at its current commit (`heads` maps participant to commit),
     and the passing checks left out because they ran at an older commit, or
-    at none: outside the run's checkouts or over uncommitted edits."""
+    at none: outside the run's checkouts or over uncommitted edits. A
+    first-push project check is in neither: it runs once, not per commit."""
     filled = {participant: [] for participant in heads}
     stale = []
     for item in _items(run_dir):
         if item["status"] != "pass" or item.get("exitCode") != 0 or not isinstance(item.get("command"), str):
+            continue
+        if item.get("when") == FIRST_PUSH:
             continue
         if item.get("participantId") not in heads or item.get("head") != heads[item["participantId"]]:
             # head None: it ran outside the checkouts or over uncommitted edits.
@@ -667,19 +854,22 @@ def rerunnable(run_dir, heads):
     """The `orc-check run` checks to run again at the participants' current
     commits (`heads`): each as its id, label, command, folder and argv. That
     is every command check that passed, and every one that failed but not on
-    main too, so a check a re-verify failed runs again on the next one. A
-    check that already passed at the current commit needs no rerun; `done`
-    counts those."""
+    main too or accepted, so a check a re-verify failed runs again on the next
+    one. A plugin's project check is never in the plan: `orc-check project`
+    runs those. A check that already passed at the current commit needs no
+    rerun; `done` counts those."""
     plan, done = [], 0
     for item in _items(run_dir):
-        if not isinstance(item.get("command"), str):
+        if not isinstance(item.get("command"), str) or item.get("when") == FIRST_PUSH:
             continue
         if not (item["status"] == "pass" and item.get("exitCode") == 0
-                or item["status"] == "fail" and item.get("onMain") is not True):
+                or item["status"] == "fail" and not may_stand(item)):
             continue
         if (item["status"] == "pass" and item.get("participantId") in heads
                 and item.get("head") == heads[item["participantId"]]):
             done += 1
+            continue
+        if item.get("when"):
             continue
         parsed = split_command_line(item["command"])
         if parsed is None:
@@ -1051,6 +1241,8 @@ def _row(run_dir, item, *, panel=False):
            if isinstance(item.get("detail"), str) else ""}
     if row["status"] == "fail" and item.get("onMain") is True:
         row["onMain"] = True
+    if row["status"] == "fail" and accepted_reason(item):
+        row["accepted"] = accepted_reason(item)
     if row["status"] == "fail" and fix_runs(item):
         row["fixRuns"] = fix_runs(item)
     artifact = _safe_artifact(item.get("artifact"))
@@ -1295,8 +1487,11 @@ def _view(run_dir, *, panel=False, untested=False, max_age=0.0):
 def summary(rows):
     """One line such as "3 passed, 1 fails on main, 1 running", for the helper's reply."""
     def kind(row):
-        return "main" if row["status"] == "fail" and row.get("onMain") is True else row["status"]
-    words = (("pass", "passed"), ("fail", "failed"), ("main", "fails on main"), ("skip", "skipped"),
+        if row["status"] != "fail":
+            return row["status"]
+        return "main" if row.get("onMain") is True else "accepted" if row.get("accepted") else "fail"
+    words = (("pass", "passed"), ("fail", "failed"), ("accepted", "failed and accepted"),
+             ("main", "fails on main"), ("skip", "skipped"),
              ("running", "running"))
     parts = ["%d %s" % (count, word if status != "main" or count == 1 else "fail on main")
              for status, word in words for count in [sum(kind(row) == status for row in rows)] if count]

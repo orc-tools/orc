@@ -2,13 +2,16 @@
 // Emil Kowalski's Sonner. The newest sits in front with older ones tucked
 // behind it; hovering or focusing the stack fans it out. A toast closes from
 // its close button, a swipe to the right, or its own timer, which waits while
-// the stack is hovered, focused, or the page is hidden.
+// the stack is hovered, focused, or the page is hidden. The stack never covers
+// Chat's message box: it sits just above it instead.
 
 export const TOAST_MS = 10000;
 const DURATION = { error: TOAST_MS, success: 6000, info: 6000, loading: Infinity };
 const VISIBLE = 3;
 const GAP = 8;
 const PEEK = 10;
+const MARGIN = 16;
+const BOX_GAP = 12;
 const EXIT_MS = 200;
 const SWIPE_PX = 48;
 const SWIPE_VELOCITY = 0.11;
@@ -21,11 +24,18 @@ const ICONS = {
 };
 export const CLOSE_ICON = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M4.5 4.5l7 7m0-7l-7 7"/></svg>';
 
+// The mark a notification of this tone carries, wherever it is drawn.
+export const toneIcon = tone => ICONS[tone] || ICONS.info;
+
 const toasts = [];
 let region = null;
+let messageBox = null;
+// What is typed in one makes it taller, and the ones above it move up.
+let resized = null;
 
 function regionEl() {
   const el = document.getElementById('toast-region');
+  resized ||= new ResizeObserver(() => layout());
   if (el && el !== region) {
     region = el;
     const fan = open => { el.toggleAttribute('data-expanded', open); layout(); pauseAll(open); };
@@ -60,13 +70,14 @@ export function toast(title, options = {}) {
   const el = document.createElement('li');
   el.className = 'toast';
   el.innerHTML = `<span class="toast-icon"></span>
-    <div class="toast-body"><p class="toast-title"></p><p class="toast-description"></p><p class="toast-detail"></p><div class="toast-actions"></div></div>
+    <div class="toast-body"><p class="toast-title"></p><p class="toast-description"></p><div class="toast-content"></div><p class="toast-detail"></p><div class="toast-actions"></div></div>
     <button type="button" class="toast-close" aria-label="Dismiss">${CLOSE_ICON}</button>`;
   el.querySelector('.toast-close').addEventListener('click', () => remove(item));
   item.el = handle.element = el;
   swipeable(item);
   toasts.unshift(item);
   host.prepend(el);
+  resized.observe(el.querySelector('.toast-body'));
   render(item, { title, ...options });
   requestAnimationFrame(() => requestAnimationFrame(() => { el.dataset.mounted = ''; layout(); }));
   layout();
@@ -82,7 +93,7 @@ export function showToast(message) {
 function render(item, next) {
   const before = item.options;
   item.options = { ...before, ...next };
-  const { title, description = '', detail = '', tone = 'info', actions = [], kind = '' } = item.options;
+  const { title, description = '', content = null, detail = '', tone = 'info', actions = [], kind = '' } = item.options;
   const el = item.el;
   el.dataset.tone = tone;
   if (kind) el.dataset.kind = kind;
@@ -95,35 +106,92 @@ function render(item, next) {
   const desc = el.querySelector('.toast-description');
   desc.replaceChildren(...descriptionNodes(description));
   desc.hidden = !desc.textContent;
+  // An element of the caller's own, such as a message to edit. It is placed
+  // once and left alone, so an update never disturbs what is typed in it.
+  const own = el.querySelector('.toast-content');
+  if (own.firstChild !== content) own.replaceChildren(...(content ? [content] : []));
+  own.hidden = !content;
   // A longer quote, such as the start of a comment, under the description.
   const quote = el.querySelector('.toast-detail');
   quote.textContent = detail;
   quote.hidden = !detail;
-  const row = el.querySelector('.toast-actions');
-  if (next.actions) row.replaceChildren(...actions.map(action => {
-    const link = action.href?.startsWith('https://');
-    const button = document.createElement(link ? 'a' : 'button');
-    if (link) {
-      button.href = action.href;
-      button.target = '_blank';
-      button.rel = 'noopener noreferrer';
-    } else button.type = 'button';
-    button.className = 'toast-action';
-    button.textContent = action.label;
-    button.addEventListener('click', () => {
-      action.onClick?.(item.handle);
-      if (action.dismiss !== false) remove(item);
-    });
-    return button;
-  }));
+  const row = el.querySelector('.toast-body > .toast-actions');
+  const { parts = [] } = item.options;
+  if (next.parts) {
+    if (!el.querySelector('.toast-parts')) row.before(Object.assign(document.createElement('div'), { className: 'toast-parts' }));
+    drawParts(el.querySelector('.toast-parts'), parts, (part, old) => actionButton(item, part, old));
+  }
+  if (next.actions) {
+    // An update that only changes what the buttons say keeps them, and with
+    // them the keyboard's focus.
+    const buttons = actions.map((action, index) => actionButton(item, action, row.children[index]));
+    if (buttons.length !== row.children.length || buttons.some(button => button.parentNode !== row)) row.replaceChildren(...buttons);
+  }
   row.hidden = !actions.length;
   el.toggleAttribute('data-inline-action', desc.hidden && actions.length === 1);
-  if (tone !== 'error' && (title !== before.title || tone !== before.tone)) speak(desc.textContent ? `${title}. ${desc.textContent}` : title);
+  // Turning to work on what it already says is not news.
+  const said = [title, desc.textContent, ...parts.filter(part => part.type !== 'button').map(part => part.text)].filter(Boolean).join('. ');
+  if (tone !== 'error' && (title !== before.title || (tone !== before.tone && tone !== 'loading'))) speak(said);
   clearTimeout(item.timer);
   // A toast with a button stays long enough to reach for it.
-  item.remaining = item.options.duration ?? (actions.length && tone !== 'loading' ? TOAST_MS : DURATION[tone] ?? DURATION.info);
+  item.remaining = item.options.duration ?? ((actions.length || parts.length) && tone !== 'loading' ? TOAST_MS : DURATION[tone] ?? DURATION.info);
   if (!region?.hasAttribute('data-expanded') && !document.hidden) startTimer(item);
   layout();
+}
+
+// What somebody put in a notification of their own, in their order: lines,
+// quotes, and buttons, which share a row while they are side by side. `button`
+// makes one from its part, on the old one when that still fits. An update that
+// keeps the same parts keeps their elements, and with them the keyboard's focus.
+export function drawParts(host, parts, button) {
+  const old = [...host.querySelectorAll('[data-part]')];
+  const same = old.length === parts.length && parts.every((part, index) => old[index].dataset.part === part.type);
+  const made = parts.map((part, index) => {
+    const line = part.type !== 'button';
+    const el = line ? (same && old[index]) || document.createElement('p') : button(part, same ? old[index] : undefined);
+    if (line) {
+      el.className = part.type === 'quote' ? 'toast-detail' : 'toast-description';
+      el.textContent = part.text;
+    }
+    el.dataset.part = part.type;
+    return el;
+  });
+  if (same && made.every((el, index) => el === old[index])) return;
+  const rows = [];
+  made.forEach((el, index) => {
+    if (parts[index].type !== 'button') { rows.push(el); return; }
+    if (parts[index - 1]?.type !== 'button') {
+      rows.push(document.createElement('div'));
+      rows.at(-1).className = 'toast-actions';
+    }
+    rows.at(-1).append(el);
+  });
+  host.replaceChildren(...rows);
+}
+
+// One action's button, redrawn on `old` when that is the same kind. A
+// `disabled` one waits: it keeps its place and its focus, and ignores presses.
+export function actionButton(item, action, old) {
+  const tag = action.href?.startsWith('https://') ? 'a' : 'button';
+  const button = old?.localName === tag ? old : document.createElement(tag);
+  if (tag === 'a') {
+    button.href = action.href;
+    button.target = '_blank';
+    button.rel = 'noopener noreferrer';
+  } else button.type = 'button';
+  button.className = 'toast-action';
+  // Its words can change while it waits; its width stays, so nothing beside it moves.
+  button.style.minWidth = action.disabled && button === old ? getComputedStyle(button).width : '';
+  button.textContent = action.label;
+  button.title = action.title || '';
+  if (action.disabled) button.setAttribute('aria-disabled', 'true');
+  else button.removeAttribute('aria-disabled');
+  button.onclick = event => {
+    if (action.disabled) { event.preventDefault(); return; }
+    action.onClick?.(item.handle, event);
+    if (action.dismiss !== false) remove(item);
+  };
+  return button;
 }
 
 // A description is text, or a list of text and `{ key }` parts, each key
@@ -170,7 +238,7 @@ function remove(item, { swiped = false } = {}) {
   el.inert = true;
   layout();
   if (hadFocus) (region?.querySelector('.toast:not([data-removed]) .toast-close') || document.body).focus?.();
-  setTimeout(() => { el.remove(); layout(); }, EXIT_MS);
+  setTimeout(() => { resized.unobserve(el.querySelector('.toast-body')); el.remove(); layout(); }, EXIT_MS);
   item.options.onDismiss?.();
 }
 
@@ -197,13 +265,31 @@ function layout() {
     : expanded ? visible.reduce((sum, item) => sum + item.el.scrollHeight, 0) + GAP * (visible.length - 1)
       : frontHeight + PEEK * (visible.length - 1);
   region.style.height = `${height}px`;
+  region.style.bottom = `${clearOfMessageBox(height)}px`;
+}
+
+// How far up the stack sits: in the corner, or above the message box when it
+// would cover it, as far as the window has room.
+function clearOfMessageBox(height) {
+  const box = height && messageBox?.isConnected ? messageBox.getBoundingClientRect() : null;
+  if (!box?.height || box.right <= region.getBoundingClientRect().left) return MARGIN;
+  const top = innerHeight - MARGIN - height;
+  if (box.bottom <= top || box.top >= innerHeight - MARGIN) return MARGIN;
+  return Math.max(MARGIN, Math.min(innerHeight - box.top + BOX_GAP, innerHeight - height - MARGIN));
+}
+
+// Chat names its message box while it is on screen, and again whenever that
+// moves or grows; `null` once it has gone.
+export function keepToastsClearOf(box) {
+  messageBox = box;
+  layout();
 }
 
 function swipeable(item) {
   const el = item.el;
   let start = null;
   el.addEventListener('pointerdown', event => {
-    if (event.button !== 0 || event.target.closest('button, a, input')) return;
+    if (event.button !== 0 || event.target.closest('button, a, input, [contenteditable]')) return;
     start = { x: event.clientX, y: event.clientY, time: performance.now(), id: event.pointerId };
     el.setPointerCapture(event.pointerId);
     el.dataset.swiping = '';

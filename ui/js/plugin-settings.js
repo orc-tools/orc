@@ -1,6 +1,6 @@
 import { $, esc, GEAR_ICON, revealRailKey } from './core.js';
 import { downloadPrivatePlugin, formatBytes } from './finder.js';
-import { applyAppPlugins, canOpenPluginSettings, hubPlugin, mutatePlugins, pluginOn, notePluginChange, pluginSettingsWide, refreshAppPlugins, mountPluginSettingsCards, themeOnlyPlugin } from './app-plugins.js';
+import { applyAppPlugins, canOpenPluginSettings, pluginSetup, hubPlugin, mutatePlugins, pluginOn, notePluginChange, pluginSettingsWide, refreshAppPlugins, mountPluginSettingsCards, themeOnlyPlugin } from './app-plugins.js';
 import { offeredBy, pluginOffers, reviewPluginOffer } from './connect-offers.js';
 import { cloudAccountStatus, loadCloud } from './connect-status.js';
 import { revealSettingsAnchor, settingsAnchorFromHash, settingsSkeletonHtml, settingsTabFromHash } from './settings.js';
@@ -325,6 +325,10 @@ const PLUGIN_TABS = [
 ];
 
 function setupHtml(plugin, state) {
+  const prompt = pluginSetup(plugin.id);
+  if (prompt?.needed && canOpenPluginSettings(plugin, state)) {
+    return `<p class="settings-note"><a href="#settings/plugin/${encodeURIComponent(plugin.id)}">${esc(prompt.label)}</a> ${esc(prompt.hint)}</p>`;
+  }
   if (!plugin.setupPlugin) return '';
   const setup = state.plugins.find(other => other.id === plugin.setupPlugin);
   const name = esc(setup?.name || plugin.setupPlugin);
@@ -610,6 +614,16 @@ export async function mountPluginSettings(focusPlugin = null) {
     const row = pluginId ? card.querySelector(`[data-app-plugin="${CSS.escape(pluginId)}"]:not([hidden])`) : null;
     return row?.closest('[hidden]') ? null : row;
   };
+  window.addEventListener('orc-plugin-setup', () => {
+    if (state && card.isConnected) renderKeepingFocus();
+  }, { signal });
+  function openPluginSetup(plugin, firstInstall, requested = false) {
+    if (!card.isConnected || settingsTabFromHash() !== 'plugins' || !canOpenPluginSettings(plugin, state)) return false;
+    const setup = pluginSetup(plugin.id);
+    if (!requested && !(setup && (firstInstall || setup.needed || setup.openOnEnable))) return false;
+    location.hash = 'settings/plugin/' + encodeURIComponent(plugin.id);
+    return true;
+  }
   const perform = async (action, pluginId, openSetup = false) => {
     refused = null;
     for (const control of card.querySelectorAll('button')) control.disabled = true;
@@ -618,10 +632,8 @@ export async function mountPluginSettings(focusPlugin = null) {
       state = action === 'refresh' ? await refreshAppPlugins() : await mutatePlugins(state, action, { id: pluginId });
       if (signal.aborted) return;
       render();
-      if (openSetup && canOpenPluginSettings(state.plugins.find(plugin => plugin.id === pluginId), state)) {
-        location.hash = 'settings/plugin/' + encodeURIComponent(pluginId);
-        return;
-      }
+      if ((openSetup || action === 'add' || action === 'enable') &&
+          openPluginSetup(state.plugins.find(plugin => plugin.id === pluginId), action === 'add', openSetup)) return;
       card.querySelector('[data-plugin-message]').textContent = 'Plugin state applied.';
       // A filtered view can hide the row just changed, so focus stays in the hub.
       // The row is the one just clicked, so focusing it must not scroll the page.
@@ -683,14 +695,17 @@ export async function mountPluginSettings(focusPlugin = null) {
     button.toggleAttribute('disabled', true);
     button.textContent = 'Installing…';
     try {
+      const previous = state;
       notePluginChange();
       const result = await sendPluginZip('install', file, state.revision);
       await applyAppPlugins(result);
       dialog.close();
       if (signal.aborted) return;
+      const firstInstall = !previous.plugins.some(plugin => plugin.id === result.installedId && plugin.installed);
       state = result;
       render();
       const installed = state.plugins.find(plugin => plugin.id === result.installedId);
+      if (firstInstall && openPluginSetup(installed, true)) return;
       const name = installed?.name || preview.name;
       if (installed && themeOnlyPlugin(installed)) {
         hubMessage(`Installed ${name}. Pick it in Appearance.`);
@@ -790,14 +805,17 @@ export async function mountPluginSettings(focusPlugin = null) {
       install.toggleAttribute('disabled', true);
       install.textContent = 'Installing…';
       try {
+        const previous = state;
         const result = await mutatePlugins(state, 'install-git', {
           url: source, branch: value('branch'), subdir: value('subdir'), follow: mode.value === 'follow',
         });
         dialog.close();
         if (signal.aborted) return;
+        const firstInstall = !previous.plugins.some(plugin => plugin.id === result.installedId && plugin.installed);
         state = result;
         render();
         const installed = state.plugins.find(plugin => plugin.id === result.installedId);
+        if (firstInstall && openPluginSetup(installed, true)) return;
         if (installed && hasTabs) selectTab(tabOf(installed));
         hubMessage(result.message || `${installed?.name || result.installedId} installed from Git.`);
       } catch (failure) {

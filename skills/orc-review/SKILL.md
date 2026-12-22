@@ -40,7 +40,7 @@ steps with `orc-qa-steps publish` per `../_shared/qa-steps.md` before the pass
 below. Review in Orc seeded `qa/steps.json` with the PR's QA items
 (`"seeded": true`, ids `pr-1`...): type each, copying its `id` only onto the
 typed step that checks the same thing. With no file, use the QA section (`QA`, `QA steps`, `How to
-test`, `Test plan`), or the diff with `"source": "diff"`. Orc started the app.
+test`, `Test plan`), or the diff with `"source": "diff"`. Orc runs the app, or Start in QA does: never you.
 
 ## 2. Single focused pass
 

@@ -157,7 +157,7 @@ def check_pr(url, slug):
 def stacked_base(repo, meta, branch, default):
     """The branch a stacked run's PR targets: the run it builds on, until that
     lands on the default branch. Its PR then shows only this run's work, and
-    Orc moves it to the default branch once the parent merges. None when the
+    its card offers Point at main once the parent merges. None when the
     parent has landed or GitHub has no branch for it."""
     parent = meta.get("parentBranch")
     if not isinstance(parent, str) or not parent.strip() or parent.strip() in (branch, default):
@@ -421,7 +421,7 @@ def deliver(run_dir, args):
             publish_body_with_push(run_dir, repo, existing)
         settled = settle(meta, [existing], False)
         if created and base == meta.get("parentBranch"):
-            # Orc moves this PR to the default branch once its parent lands.
+            # The PR's card offers Point at main once this branch lands.
             settled["prBase"] = base
         write_meta(path, settled, caller="orc-pr")
         return existing

@@ -452,6 +452,9 @@ class Service:
         if not main:
             raise ValueError('run has no configured repository')
         request_id = args.get('clientRequestId', args.get('requestId'))
+        requested_by_user = args.get('requestedByUser', False)
+        if not isinstance(requested_by_user, bool):
+            raise ValueError('requestedByUser must be true or false')
         handle = swarm_board.normalize_handle(args.get('handle') or '')
         handoff_to = swarm_board.normalize_handle(args.get('handoffTo') or '')
         handoff_label = args.get('handoffLabel')
@@ -459,6 +462,7 @@ class Service:
                    'model': model, 'files': files, 'isolation': isolation, 'options': options,
                    'title': args.get('title'), **({'phase': phase} if phase is not None else {}),
                    **({'handle': handle} if handle else {}),
+                   **({'requestedByUser': True} if requested_by_user and not parent_worker else {}),
                    **({'handoffTo': handoff_to} if handoff_to else {}),
                    **({'handoffLabel': str(handoff_label).strip()[:80]} if isinstance(handoff_label, str) and handoff_label.strip() else {})}
         prior = next((row for row in run_tasks.list_tasks(self.h.CONFIG_DIR, run_id)
@@ -593,7 +597,7 @@ class Service:
                 project_trust.trust_project(workspace['repoPath'], harness=selection['agent'], env=trust_env)
             worker = {'parentRunId': run_id, 'taskId': task_id, 'launchToken': task['launchToken'],
                       'workspace': workspace, 'role': role, 'files': files, 'selection': selection,
-                      'title': title}
+                      'title': title, **({'requestedByUser': True} if request.get('requestedByUser') else {})}
             def reserved(result):
                 child_id = result.get('runId')
                 run_relationships.upsert_child(self.h.CONFIG_DIR, {

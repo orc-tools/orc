@@ -39,6 +39,7 @@ import codex_questions
 import harnesses
 import headless_session
 import orc_context
+import run_lifecycle
 import run_notes
 import run_subagents
 import skill_commands
@@ -2522,7 +2523,7 @@ def timeline(meta, cursor=None, harness_run_dir=None, tail_first=False):
                     "items": items, "cursor": reader.cursor, "reset": reset,
                     "more": tail or reader.behind, "tail": tail,
                     "subagents": _subagents(meta, harness, path, reader),
-                    "model": reader.summary.model, "effort": _effort(meta, reader)}
+                    "model": _model(meta, reader), "effort": _effort(meta, reader)}
     history_key = "h%d:%s" % (len(superseded), superseded[-1].get("token") or len(superseded))
     if waiting or path is None:
         prior_items = _history_items(meta, superseded, current_path=None, harness_run_dir=harness_run_dir)
@@ -2554,7 +2555,7 @@ def timeline(meta, cursor=None, harness_run_dir=None, tail_first=False):
         return {"supported": True, "harness": harness, "state": "ready",
                 "items": out_items, "cursor": combined_cursor, "reset": reset,
                 "more": tail or reader.behind, "tail": tail, "subagents": _subagents(meta, harness, path, reader),
-                "model": reader.summary.model, "effort": _effort(meta, reader)}
+                "model": _model(meta, reader), "effort": _effort(meta, reader)}
 
 
 def _launch_effort(meta):
@@ -2566,6 +2567,15 @@ def _launch_effort(meta):
     if launch and launch["agent"] == harness_of(meta):
         return launch_effort(launch["extraArgs"])
     return None
+
+
+def _model(meta, reader):
+    """The model a run's session last reported. Amp's Claude Code mode reports
+    only the mode, whichever model it was pinned to, so the launch names it."""
+    reported = reader.summary.model
+    if reported in run_lifecycle.GENERIC_LAUNCH_MODELS:
+        return run_lifecycle.inherited_launch_model(meta) or reported
+    return reported
 
 
 def _effort(meta, reader=None):
@@ -2618,7 +2628,7 @@ def crew(meta, billed=None):
     with reader.lock:
         reader.poll()
         advisor = reader.summary.advisor
-        return {"harness": harness, "model": reader.summary.model, "effort": _effort(meta, reader),
+        return {"harness": harness, "model": _model(meta, reader), "effort": _effort(meta, reader),
                 "subagents": _subagents(meta, harness, path, reader, billed),
                 "advisor": advisor.snapshot(active=_active(meta)) if advisor else None, "more": reader.behind}
 
@@ -2686,7 +2696,7 @@ def waterfall(meta, build, live=False, now=None, workers=()):
         subagents = run_subagents.snapshot(
             harness, path, reader.summary, summary_reader, locate,
             active=live, billed=billed, read_all=True)
-        main_model = reader.summary.model
+        main_model = _model(meta, reader)
         if harness == "gemini":
             gt = run_subagents._gemini_transcript()
             if gt is not None:
@@ -2723,7 +2733,7 @@ def worker_usage(meta):
             if key not in seen:
                 seen.add(key)
                 calls.append((key, entry))
-        return {"model": reader.summary.model, "effort": _effort(meta, reader)["level"],
+        return {"model": _model(meta, reader), "effort": _effort(meta, reader)["level"],
                 "updatedAt": reader.summary.updated, "calls": calls, "more": reader.behind,
                 "stamp": reader.summary_stamp}
 

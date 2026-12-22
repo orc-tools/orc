@@ -4,7 +4,7 @@
   "name": "Bricks",
   "version": "1.0.0",
   "icon": "icon.png",
-  "description": "A brick-built workshop that grows with your project's runs, from one hammer bench to a hundred working orcs.",
+  "description": "A brick-built workshop that grows with the runs on all your linked computers, from one hammer bench to a hundred working orcs.",
   "contributes": {
     "frontend": "frontend.js",
     "theme": {

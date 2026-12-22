@@ -108,7 +108,7 @@ const UNIFIED_ROW_HTML = `
     </div>
     <span class="plan-builds-field" id="{id}-effort-label" data-plan-effort-label>Effort</span>
     <div class="plan-builds-effort-row" data-plan-effort-row>
-      <orc-select class="plan-builds-effort" aria-label="Effort"></orc-select>
+      <orc-effort-slider class="plan-builds-effort"></orc-effort-slider>
       <span class="plan-builds-limit" hidden>{limit}</span>
       <span class="plan-builds-flags">
         <orc-fast-toggle data-flag="fast"></orc-fast-toggle>
@@ -136,7 +136,8 @@ const BAR_HTML = `
 // row has loaded, which starts from the settings `meta` recorded. With
 // `labelHidden` the label names the row for a screen reader only, where the
 // row's place already says what it is for. `bar` draws it as a prompt box's
-// foot instead, with the effort slider; the model picker lists the presets.
+// foot instead; the model picker lists the presets. Both draw effort as the
+// slider, except the default row, which keeps its drop-down.
 export function mountPlanBuilds(host, { meta, draft, onPick, labelId, label = 'Builds with', labelHidden = false, presetLeadEffort = true, unifiedSwarm = false, bar = false }) {
   unifiedSwarm ||= bar;
   let alive = true;
@@ -167,7 +168,8 @@ export function mountPlanBuilds(host, { meta, draft, onPick, labelId, label = 'B
   const leadCaptionText = host.querySelector('[data-plan-builds-lead-text]');
   const effortLabel = host.querySelector('[data-plan-effort-label]');
   const effortRow = host.querySelector('[data-plan-effort-row]');
-  const effort = host.querySelector(bar ? 'orc-effort-slider' : '.plan-builds-effort');
+  const slider = host.querySelector('orc-effort-slider');
+  const effort = slider || host.querySelector('.plan-builds-effort');
   const flags = host.querySelector(bar ? '.nc-startbar-config' : '.plan-builds-flags');
   const note = host.querySelector('.plan-builds-note');
   const limitField = host.querySelector('.plan-builds-limit');
@@ -226,7 +228,7 @@ export function mountPlanBuilds(host, { meta, draft, onPick, labelId, label = 'B
     const levels = effortControlState(shownEffort, state.takesEffort && state.ultraAvailable, state.effortLevels);
     // An orc-select reads its value from the option marked selected.
     const drawn = JSON.stringify([levels.options, levels.value]);
-    if (bar) effort.selection = state;
+    if (slider) slider.selection = state;
     else if (drawn !== efforts) {
       efforts = drawn;
       effort.replaceChildren(...levels.options.map(([key, label]) =>
@@ -234,7 +236,7 @@ export function mountPlanBuilds(host, { meta, draft, onPick, labelId, label = 'B
       effort.syncCustomSelect?.();
     }
     effort.hidden = !showEffort;
-    if (!bar) effort.disabled = !state.takesEffort && Boolean(state.fixedEffort);
+    if (!slider) effort.disabled = !state.takesEffort && Boolean(state.fixedEffort);
     limitField.hidden = !timeLimitApplies(selection.value);
     if (!limitField.hidden) drawTimeLimitMenu(limitMenu, limitHours());
     flag('fast').selection = state;
@@ -375,7 +377,7 @@ export function mountPlanBuilds(host, { meta, draft, onPick, labelId, label = 'B
     render();
   });
 
-  if (bar) ensureLaunchControls().catch(() => {});   // The slider loads with the composer's controls.
+  if (slider) ensureLaunchControls().catch(() => {});   // The slider loads with the composer's controls.
   if (cachedConfigData()) open(cachedConfigData());
   else fetchConfigData().then(open).catch(() => {});
 

@@ -1,9 +1,10 @@
 
-import { chatComposerReady, focusChatComposer } from './panel-navigation.js';
+import { chatComposerReady, draftInChat, focusChatComposer } from './panel-navigation.js';
 import { $, runs, runById, announce, holdInert, toast } from './core.js';
 import { canChangeScreen, changeScreen } from './screen-change.js';
 import { bindContextMenu, hideContextMenu, placeContextMenu } from './context-menu.js';
 import { terminalTree, terminalTreeRows } from './terminal-tree.js';
+import { commandOutput, outputMessage } from './terminal-output.js';
 import { esc } from './dom-text.js';
 import { SHORTCUT_IS_MAC, shortcutMatches, hintedLabel, shortcutHint, shortcutKeyLabel } from './shortcuts.js';
 
@@ -25,6 +26,11 @@ export function openTerminalTab(detail) { return terminalOpenTab(detail); }
   // Whether the user last chose the maximised stage, so ⌘J reopens at that size.
   const MAXIMISED_KEY = 'orcTerminalMaximised';
   const MAX_REMEMBERED_RUNS = 100;
+  // The tabs Chat typed a command into, each { runId, tab, pane, command }, so
+  // Send output is still there after a reload. `tab` is the multiplexer's id
+  // for the tab, or the shell's own.
+  const TYPED_KEY = 'orcTerminalTyped';
+  const MAX_TYPED_TABS = 50;
   const MIN_HEIGHT = 120;
   // A first open, before any drag, takes about half the window.
   const DEFAULT_HEIGHT_SHARE = 0.5;
@@ -76,19 +82,43 @@ export function openTerminalTab(detail) { return terminalOpenTab(detail); }
     return Number.isFinite(value) && value >= MIN_HEIGHT ? value : Math.round(window.innerHeight * DEFAULT_HEIGHT_SHARE);
   }
 
-  function openRuns() {
+  function storedList(key) {
     try {
-      const ids = JSON.parse(localStorage.getItem(OPEN_KEY));
-      return Array.isArray(ids) ? ids : [];
+      const list = JSON.parse(localStorage.getItem(key));
+      return Array.isArray(list) ? list : [];
     } catch { return []; }
   }
+
+  function storeList(key, list) {
+    try { localStorage.setItem(key, JSON.stringify(list)); } catch {}
+  }
+
+  function openRuns() { return storedList(OPEN_KEY); }
 
   function rememberOpen(runId, open) {
     if (!runId) return;
     const ids = openRuns().filter(id => id !== runId);
     if (open) ids.push(runId);
-    try { localStorage.setItem(OPEN_KEY, JSON.stringify(ids.slice(-MAX_REMEMBERED_RUNS))); } catch {}
+    storeList(OPEN_KEY, ids.slice(-MAX_REMEMBERED_RUNS));
   }
+
+  function forgetTyped(tab) {
+    storeList(TYPED_KEY, storedList(TYPED_KEY).filter(item => item?.tab !== tab));
+  }
+
+  function rememberTyped(entry) {
+    forgetTyped(entry.tab);
+    storeList(TYPED_KEY, [...storedList(TYPED_KEY), entry].slice(-MAX_TYPED_TABS));
+  }
+
+  // What Chat typed into the tab on show, when it was for the page's own run.
+  function typedHere() {
+    if (scope?.kind !== 'run' || !active) return null;
+    const id = active.kind === 'herdr' ? herdrTabs.find(item => item.focused)?.id : active.shellId;
+    return (id && storedList(TYPED_KEY).find(item => item?.tab === id && item.runId === scope.runId)) || null;
+  }
+
+  function syncSend() { $('run-terminal-send').hidden = !typedHere(); }
 
   function storedMaximised() {
     try { return localStorage.getItem(MAXIMISED_KEY) === 'true'; } catch { return false; }
@@ -190,6 +220,7 @@ export function openTerminalTab(detail) { return terminalOpenTab(detail); }
     const cwd = elsewhere ? '' : active?.cwd || '';
     $('run-terminal-cwd').textContent = cwd ? `\u200e${cwd}\u200e` : '';
     $('run-terminal-cwd').title = cwd;
+    syncSend();
   }
 
   function setStatus(tab, text, { reconnect = false } = {}) {
@@ -341,8 +372,14 @@ export function openTerminalTab(detail) { return terminalOpenTab(detail); }
     return clipboard?.writeText(text) ?? Promise.resolve();
   }
 
+  function forgetCopied(tab) {
+    tab.selecting = false;
+    tab.copied = '';
+  }
+
   function clipboardFor(tab) {
     const toMac = text => {
+      if (tab.selecting) tab.copied = text;
       if (tab.socket?.readyState === WebSocket.OPEN) tab.socket.send(JSON.stringify({ type: 'copy', text }));
     };
     // Write-only, so a program's OSC 52 query never reads the clipboard back.
@@ -559,6 +596,10 @@ export function openTerminalTab(detail) { return terminalOpenTab(detail); }
     // the original press, so it keeps that anchor.
     tab.pane.addEventListener('mousedown', event => {
       if (event.button === 0 && !event.shiftKey) tab.pressedCell = cellAt(term, event);
+      // herdr draws its own selection and only says what it copied, so that
+      // stands for the selection until the next press or key.
+      forgetCopied(tab);
+      tab.selecting = true;
       expectCopyOnRelease(tab);
     }, true);
     // herdr runs its own mouse UI (pane focus, splits, tab drag, selection);
@@ -588,6 +629,8 @@ export function openTerminalTab(detail) { return terminalOpenTab(detail); }
     term.attachCustomKeyEventHandler(event => {
       if (pasteKey(event)) return false;
       if (event.type === 'keydown') {
+        // ⌘C and a modifier alone leave the selection on screen.
+        if (!event.metaKey && !['Shift', 'Control', 'Alt', 'Meta'].includes(event.key)) forgetCopied(tab);
         if (event.key === 'Enter' || (tab.kind === 'herdr' && clientOwnsMouse() && event.key === 'y')) expectCopy();
         else noteGesture();
       }
@@ -909,6 +952,7 @@ export function openTerminalTab(detail) { return terminalOpenTab(detail); }
         ws.send(JSON.stringify({ type: 'resize', cols: tab.term.cols, rows: tab.term.rows }));
         tab.cwd = message.cwd || '';
         tab.live = true;
+        tab.shellId = message.pane;
         if (tab.kind === 'herdr') {
           setProvider(message.provider);
           tab.providerId = provider?.id || null;
@@ -1049,9 +1093,13 @@ export function openTerminalTab(detail) { return terminalOpenTab(detail); }
   }
 
   function setHerdrTabs(list, sessionTabs) {
+    const focused = items => items.find(item => item.focused)?.id;
+    // One client shows every tab, so what it copied belongs to the tab it left.
+    if (herdrEntry() && focused(list) !== focused(herdrTabs)) forgetCopied(herdrEntry());
     herdrTabs = list;
     herdrSessionTabs = sessionTabs ?? list.length;
     renderStrip();
+    syncSend();
   }
 
   function setHerdrState(state) {
@@ -1162,6 +1210,8 @@ export function openTerminalTab(detail) { return terminalOpenTab(detail); }
     if (await stillRunning({ tabId: item.id })
       && !await askToClose(`Close ${name}?`, `Something is still running in it, and closing the tab stops it.${also}`)) return;
     if (built !== generation) return;
+    // herdr numbers its tabs from 1 again once its session has ended.
+    forgetTyped(item.id);
     return afterHerdrClose(herdrAction({ action: 'close', tabId: item.id }));
   }
 
@@ -1303,18 +1353,22 @@ export function openTerminalTab(detail) { return terminalOpenTab(detail); }
     if (await show() && terminalOpen && scope?.id === target?.id) onShown?.();
   }
 
-  async function openTerminalTabInner({ runId, index, herdrTab, warning } = {}) {
-    if (runId !== currentRunId()) return;
+  // Retrying a command that may have run could run it twice, so the warning
+  // stays on screen until dismissed as well as being spoken.
+  function showWarning(warning) {
+    if (typeof warning !== 'string' || !warning) return;
+    toast(warning, { tone: 'error', duration: Infinity });
+    announce(warning);
+  }
+
+  async function openTerminalTabInner({ runId, index, herdrTab, warning, typed, pane } = {}) {
+    if (typed && pane && !warning) rememberTyped({ runId, tab: herdrTab || pane, pane, command: typed });
+    if (runId !== currentRunId()) { showWarning(warning); return; }
     if (stageMotion) await stageMotion;
     if (typeof herdrTab === 'string' && herdrTab) {
       await openPreferred(() => {
         if (herdrMode()) focusHerdrTab(herdrTabs.find(item => item.id === herdrTab) || { id: herdrTab });
-        // Retrying an unconfirmed command could run it twice, so the warning
-        // stays on screen until dismissed as well as being spoken.
-        if (typeof warning === 'string' && warning) {
-          toast(warning, { tone: 'error', duration: Infinity });
-          announce(warning);
-        }
+        showWarning(warning);
       });
       return;
     }
@@ -1328,6 +1382,7 @@ export function openTerminalTab(detail) { return terminalOpenTab(detail); }
       }
       activate(tab);
       tab.term?.focus();
+      showWarning(warning);
     });
   }
   terminalOpenTab = openTerminalTabInner;
@@ -1335,6 +1390,53 @@ export function openTerminalTab(detail) { return terminalOpenTab(detail); }
   window.addEventListener('message', event => {
     if (event.origin === location.origin && event.data?.type === 'orc-open-terminal-tab') openTerminalTabInner(event.data);
   });
+
+  // A shell's text as xterm holds it, the rows of one long line joined.
+  function shellText(term) {
+    const buffer = term.buffer.normal;
+    const lines = [];
+    for (let y = 0; y < buffer.length; y += 1) {
+      const row = buffer.getLine(y);
+      const text = row.translateToString(!buffer.getLine(y + 1)?.isWrapped);
+      if (row.isWrapped && lines.length) lines[lines.length - 1] += text;
+      else lines.push(text);
+    }
+    return lines.join('\n');
+  }
+
+  async function paneText(paneId) {
+    const res = await postTabAction({ action: 'read', paneId }, scope).catch(() => null);
+    const data = res ? await res.json().catch(() => ({})) : {};
+    if (!res?.ok) throw new Error(data.error || `${providerLabel()} did not answer.`);
+    return data.text || '';
+  }
+
+  // Puts what the command printed, or the text selected in its tab, in the
+  // run's message box. The user reads it there and sends it.
+  async function sendOutput() {
+    const typed = typedHere();
+    const tab = active;
+    if (!typed) return;
+    const selected = tab.term.getSelection() || tab.copied || '';
+    let message = '';
+    if (selected.trim()) message = outputMessage(selected, { lines: Infinity });
+    else {
+      try {
+        const screen = tab.kind === 'herdr' ? await paneText(typed.pane) : shellText(tab.term);
+        const output = commandOutput(screen, typed.command);
+        if (output) message = outputMessage(output);
+      } catch (error) {
+        toast(error.message, { tone: 'error' });
+        return;
+      }
+    }
+    if (!message) { toast('The command has printed nothing yet.'); return; }
+    if (stageMotion) await stageMotion;
+    // The stage covers the message box.
+    if (staged) await restore({ close: true });
+    if (currentRunId() !== typed.runId) return;
+    if (!draftInChat(runById(typed.runId), message)) toast("This run's Chat takes no message right now.", { tone: 'error' });
+  }
 
   function hide({ remember = true } = {}) {
     if (!terminalOpen) return;
@@ -1715,13 +1817,14 @@ export function openTerminalTab(detail) { return terminalOpenTab(detail); }
     show({ focus: false, live });
   }
   window.addEventListener('hashchange', followRoute);
-  // The first route runs before /api/runs answers; wait for the run list.
+  // Wait for the run list to restore a saved terminal. On project home the
+  // first ⌘J can load this module, and there is no run to restore.
   let routedOnce = false;
   const firstRoute = setInterval(() => {
     if (!runs.length || routedOnce) return;
     routedOnce = true;
     clearInterval(firstRoute);
-    followRoute();
+    if (currentRunId()) followRoute();
   }, 250);
 
   // Capture before xterm can send a shortcut to the shell.
@@ -1757,6 +1860,7 @@ export function openTerminalTab(detail) { return terminalOpenTab(detail); }
   $('run-terminal-hide').addEventListener('click', () => { if (staged) restore({ close: true }); else hide(); });
   $('run-terminal-maximise').addEventListener('click', toggleStage);
   $('run-terminal-new').addEventListener('click', newShell);
+  $('run-terminal-send').addEventListener('click', sendOutput);
   // A phone has no ⌘V, and no Paste menu over the terminal's canvas.
   const coarsePointer = window.matchMedia('(pointer: coarse)');
   const showPaste = () => { $('run-terminal-paste').hidden = !coarsePointer.matches; };

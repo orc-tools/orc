@@ -192,12 +192,14 @@ def dumps(config):
     return "\n".join(lines).lstrip("\n") + "\n"
 
 
-def write_config(orc_dir, environ=None):
-    """Orc's own copy of the user's herdr config with OVERRIDES applied, so a
-    herdr the user runs elsewhere keeps its sidebar and theme."""
+def config_path(orc_dir):
+    return os.path.join(orc_dir, "herdr", "config.toml")
+
+
+def user_config(orc_dir, environ=None):
     import tomllib
     environ = os.environ if environ is None else environ
-    path = os.path.join(orc_dir, "herdr", "config.toml")
+    path = config_path(orc_dir)
     default = os.path.join(herdr_dir(environ), "config.toml")
     source = environ.get("HERDR_CONFIG_PATH") or default
     # Inside one of Orc's own herdr panes HERDR_CONFIG_PATH names this copy.
@@ -205,10 +207,23 @@ def write_config(orc_dir, environ=None):
         source = default
     try:
         with open(source, "rb") as f:
-            user = tomllib.load(f)
+            return tomllib.load(f)
     except (OSError, tomllib.TOMLDecodeError):
-        user = {}
-    text = dumps(merged_config(user))
+        return {}
+
+
+def default_shell(orc_dir, environ=None):
+    """The shell herdr opens panes with when the user's config names one, else ""."""
+    terminal = user_config(orc_dir, environ).get("terminal")
+    shell = terminal.get("default_shell") if isinstance(terminal, dict) else None
+    return shell if isinstance(shell, str) else ""
+
+
+def write_config(orc_dir, environ=None):
+    """Orc's own copy of the user's herdr config with OVERRIDES applied, so a
+    herdr the user runs elsewhere keeps its sidebar and theme."""
+    path = config_path(orc_dir)
+    text = dumps(merged_config(user_config(orc_dir, environ)))
     try:
         with open(path, encoding="utf-8") as f:
             if f.read() == text:
@@ -366,8 +381,13 @@ def create_tab(path, workspace, cwd, label=None, command=None, env=None, enter=T
     created = call(path, "tab.create", {k: v for k, v in params.items() if v is not None})
     tab_id, pane_id = created["tab"]["tab_id"], created["root_pane"]["pane_id"]
     if command:
+        def send(text):
+            call(path, "pane.send_text", {"pane_id": pane_id, "text": text})
         try:
-            call(path, "pane.send_text", {"pane_id": pane_id, "text": command + ("\r" if enter else "")})
+            if not command.startswith(run_terminal.PASTE_START):
+                send(command + ("\r" if enter else ""))
+            elif not run_terminal.paste_in_tab(lambda: read_pane(path, pane_id, 5), send, command):
+                raise run_terminal.PasteRefused("the shell does not hold a paste", tab_id, pane_id)
         except HerdrError as error:
             raise CommandUnconfirmed(str(error), tab_id, pane_id) from error
     return tab_id, pane_id

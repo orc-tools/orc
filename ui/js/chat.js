@@ -4,7 +4,7 @@
 // nothing here is kept beyond what the reader expanded, is still typing, and
 // whether they asked to see every step.
 
-import { refresh, restoreFailedLaunchPrompt, bindChatNavigation, revealDiffPanel, reflectRunChange, reportSeen } from './panel-navigation.js';
+import { refresh, restoreFailedLaunchPrompt, bindChatNavigation, openRun, revealDiffPanel, reflectRunChange, reportSeen } from './panel-navigation.js';
 import { cachedConfigData, fetchConfigData } from './config-data.js';
 import './account-toggle.js';
 import './fast-toggle.js';
@@ -27,7 +27,7 @@ import { bindChatLinkMenu } from './chat-link-menu.js';
 import { buildProgressHtml, deployAttemptKey, deployFixRequest, deployRowHtml, isDeployFixTurn, openDeployLog } from './deploy-card.js';
 import { toggleWatch, watchRowHtml } from './watch-card.js';
 import { selectingTextIn } from './chat-card.js';
-import { FEEDBACK_HANDOFF, ROWS_EARLIER, ROWS_SHOWN, TURN_OUTLINE_MIN, activeTurnIndex, attachmentUrl, chatRows, chatTurnOutline, chatWorking, earlierToggleKey, failedExit, filePathParts, formatDuration, formatElapsed, hasDetail, isAudioAttachment, isVideoAttachment, mediaKind, mergeBadgeLabel, mediaReferencePath, pairedChatRows, pausedLabel, runFolderClips, splitAttachments, stepToggleKey, summarizeWork, windowStart, workLabel, workLogState } from './chat-timeline.js';
+import { FEEDBACK_HANDOFF, ROWS_EARLIER, ROWS_SHOWN, TURN_OUTLINE_MIN, activeTurnIndex, attachmentUrl, chatRows, chatTabAvailable, chatTurnOutline, chatWorking, earlierToggleKey, failedExit, filePathParts, formatDuration, formatElapsed, hasDetail, isAudioAttachment, isVideoAttachment, mediaKind, mergeBadgeLabel, mediaReferencePath, pairedChatRows, pausedLabel, runFolderClips, splitAttachments, stepToggleKey, summarizeWork, windowStart, workLabel, workLogState } from './chat-timeline.js';
 import { EFFORT_NAMES, JOBS, JOB_VERBS, PICTURE_TOOLS, jobRole } from './orchestrate-routes.js';
 import { harnessMark, modelAgent } from './agent-marks.js';
 import { agentAccountNamesMap, agentAccountsMap, ncAgents, ncDefaultAgent, runModelLabel, sessionModelBadge, proactivePlanning, sessionModelPillHtml, switchDividerLabel } from './launch-options.js';
@@ -35,28 +35,30 @@ import { knownHarness } from './harnesses.js';
 import { createLaunchSelection, launchModelFor, projectCloudAvailability } from './launch-selection.js';
 import { failedFirstLaunch, isSettledSession, rescueExpectedOwner, switchBlocker } from './run-rescue-state.js';
 import { launchAttempts } from './launch-attempts.js';
-import { isDesignRun, isLocalReviewRun, chatChecksReady, conflictResolutionWaitingText, modelLabel, deployHoldsRun, isConflictResolutionPending, isDraftingPlan, isMerged, isPlanReady, isPlanRevealPending, isPlanningComplete, isSidebarDone, limitResumeText, manualStepsDue, openManualSteps, pairedPlanOf, hasOpenPullRequest, prBodyPending, prHasUnpushedCommits, prAddressBlocker, prAddressChoice, prAddressRequest, prSuggestionsRequest, prNeedsAttention, prPushButton, reviewRequestName, prPushPending, prPushRequest, prRepliesPending, runWait, shipGateMissing, shipMergingButtonHtml, shipMergingLabel, shotsStaleText, showsWaitingOnYou, stalledRun, waitRunNames, waitingOnBackgroundTasks } from './run-presentation.js';
+import { PR_ADDRESS_FIX_ALL, isDesignRun, isLocalReviewRun, chatChecksReady, conflictResolutionWaitingText, modelLabel, deployHoldsRun, isConflictResolutionPending, isDraftingPlan, isExternalConversation, isMerged, isPlanReady, isPlanRevealPending, isPlanningComplete, isSidebarDone, limitResumeText, manualStepsDue, openManualSteps, pairedPlanOf, hasOpenPullRequest, prBodyPending, prHasUnpushedCommits, prAddressBlocker, prAddressChoice, prAddressRequest, prSuggestionsRequest, prNeedsAttention, prPushButton, reviewRequestName, prPushPending, prPushRequest, prRepliesPending, runWait, shipGateMissing, shipMergingButtonHtml, shipMergingLabel, shotsStaleText, showsWaitingOnYou, stalledRun, waitRunNames, waitingOnBackgroundTasks } from './run-presentation.js';
 import { backgroundPart, createRunBanner } from './run-banner.js';
 import { planUnseen, revealPlan, revealedMeta } from './plan-reveal.js';
 import { feedbackBatchModel, feedbackBatchPreview, openNoteImages, planNotesCount, planNotesTurn, sentNotesHtml } from './plan-notes-model.js';
 import { clearRunWarning, isSettledByHand, settleWithScene, stepsWarningShown } from './filters.js';
 import { codexFollowupExtension } from './codex-followups.js';
+import { offerParts, offerReply, offerState, offerStylesReady, offerTicksHtml, pickedNumbers, shownOffers, toggleNumber } from './chat-offers.js';
 import { forkIntoComposer } from './control.js';
 import { subagentRowHtml, subagentSummary } from './chat-subagents.js';
 import { trackUsage } from './usage-tracking.js';
-import { CLOSE_ICON } from './toast.js';
+import { CLOSE_ICON, keepToastsClearOf } from './toast.js';
 import { applyManualStepsCount, effectiveOpenSteps, manualStepsCard, releaseManualStepsHold } from './manual-steps-state.js';
 import { renderSecretRequests } from './secrets.js';
 import { pendingQuestionKey, markSentQuestions, releaseSentQuestions, settleSentQuestions } from './answer-mode-state.js';
-import { REVIEW_ASK, notePrRoundPush, prRoundCardPending, repaintPrRoundCard } from './pr-review-state.js';
+import { PR_COMMENTS_TAB, REVIEW_ASK, notePrRoundPush, prRoundCardPending, repaintPrRoundCard } from './pr-review-state.js';
 import { prFooterEligible, prPanelSheet } from './pr-panel-state.js';
 import { mergeButtonShown, mergeOffer, mergePullRequest, pickMergeMethod } from './chat-pr-merge.js';
-import { followPullRequests, markSuggestionsSent, pickSuggestion, prCardHtml, prStatuses, rereadPullRequest, setAddressChoice } from './chat-pr-card.js';
-import { SLACK_CHANNEL_RE, applyFormat, channelOf, closeSlackAsk, forgetSlackOffer, insertMention, linkSelection, mentionBefore, mentionPlace, mentionQuery, openSlackAsk, rememberSlackPost, restoreSelection, saveSelection, slackDraft, slackEditorKeydown, slackEditorPaste, slackMarkdown, slackOffer, slackPeople, slackPostFor } from './chat-slack-ask.js';
+import { followPullRequests, markSuggestionsSent, pickSuggestion, prCardHtml, prStatuses, rereadPullRequest, setAddressChoice, togglePrFold } from './chat-pr-card.js';
+import { SLACK_CHANNEL_RE, applyFormat, channelOf, closeSlackAsk, insertMention, linkSelection, mentionBefore, mentionPlace, mentionQuery, openSlackAsk, postReviewAsk, restoreSelection, saveSelection, slackDraft, slackEditorBeforeInput, slackEditorKeydown, slackEditorPaste, slackMarkdown, slackOffer, slackPeople, slackPostFor } from './chat-slack-ask.js';
 import { groupPullRequests, openPrWork } from './pr-status.js';
 import { ASSET_ICONS, onRunDiffFiles, resolveRunAsset, runAssets, runDiffFiles } from './assets-state.js';
 import { openAssetClips, openRunAsset, bindDictation, cancelDictation, canFinishDictation, finishDictation, ensureLaunchControls } from './secondary-screens.js';
 import { textDiagramSvg } from './text-diagram.js';
+import { shellLines } from './shell-lines.js';
 import { iconButtonTooltip } from './control-tooltip.js';
 import { chatDetailsExtension } from './chat-details.js';
 import { USER_MARKDOWN_TOKENIZER, replaceOutsideCode } from './user-markdown.js';
@@ -167,6 +169,14 @@ const ICONS = {
 // resumes from the cursor instead of reading the whole transcript again.
 const cachedChatLists = new Map();
 const sessions = new Map();
+// The Pull request panel's Zerohands chip opens this run's Chat with the
+// review's steps shown under the PR card's Review row.
+window.addEventListener('orc:show-pr-review', event => {
+  const { runId, url } = event.detail || {};
+  if (!runId || !url) return;
+  sessionFor(runId).showReviewOf = url;
+  location.hash = `${encodeURIComponent(runId)}/${CHAT_KEY}`;
+});
 function sessionFor(runId) {
   let session = sessions.get(runId);
   if (!session) {
@@ -264,6 +274,7 @@ function unmountChat() {
   mounted.turnsNav?.remove();
   mounted = null;
   setLiveChatRun(null);
+  keepToastsClearOf(null);
   previous.dispose();
   previous.banner.dispose();
   pollController?.abort();
@@ -754,7 +765,10 @@ function orderedItems(session) {
 // A run from before headless sessions takes one as well: the message resumes
 // its conversation headlessly.
 export function sessionTakesChat(meta) {
-  if (meta.route === 'external') return meta.status === 'running' && meta.externalRun?.status === 'needs-you';
+  if (meta.route === 'external') {
+    const takes = isExternalConversation(meta) ? ['working', 'idle'] : ['needs-you'];
+    return meta.status === 'running' && takes.includes(meta.externalRun?.status);
+  }
   return hasOwnedLivePane(meta) || isHeadlessRun(meta) || !!resumeId(meta)
     || (meta.harness === 'codex' && meta.sessionAlive === true);
 }
@@ -768,6 +782,14 @@ const takesFollowUp = run => (isQuestionRun(run) || run.meta?.status === 'merged
 // the comparison.
 const evalsChatOpen = meta => meta.route === 'evals' && meta.outcome === 'evals' && meta.remote !== true;
 
+// A Chat that only shows what happened: nothing can be sent from it, so its
+// run can start no review round either.
+export function isReadOnlyChat(run) {
+  const meta = run.meta || {};
+  if (meta.route === 'external') return !sessionTakesChat(meta) || meta.remote === true;
+  return isReadOnlyRun(meta) && !takesFollowUp(run) && !evalsChatOpen(meta) && !takesReviewRound(meta);
+}
+
 // Whether a message sent now reaches the agent, as the composer's Send would
 // send it: an open question takes it as its answer, and a busy agent or a
 // read-only run takes none.
@@ -776,12 +798,11 @@ const composerTakesMessage = mode => !['readonly', 'busy', 'question', 'starting
 function composerMode(run, session, working, starting) {
   const meta = run.meta || {};
   if (launchAttempts.forRun(run.id)?.state === 'failed') return 'failed';
-  const live = sessionTakesChat(meta);
-  if (meta.route === 'external') return live && !meta.remote ? 'idle' : 'readonly';
+  if (isReadOnlyChat(run)) return 'readonly';
+  if (meta.route === 'external') return meta.externalRun.status === 'working' ? 'working' : 'idle';
   const answered = takesFollowUp(run);
-  if (isReadOnlyRun(meta) && !answered && !evalsChatOpen(meta) && !takesReviewRound(meta)) return 'readonly';
   if (starting) return 'starting';
-  if (!live) return answered ? 'answered' : meta.sessionAlive === true ? 'detached' : 'offline';
+  if (!sessionTakesChat(meta)) return answered ? 'answered' : meta.sessionAlive === true ? 'detached' : 'offline';
   // The server refuses a message that the open question would take as its
   // answer; Codex steers past its async questions instead.
   if (meta.pendingQuestion && meta.harness !== 'codex') return 'question';
@@ -916,12 +937,13 @@ function revealInFinder(path) {
     announce(`Opened in ${fileManagerName()}`);
   }).catch(error => showToast(error.message));
 }
-// A one-line shell command block gets a Terminal button, which types it into a
-// new terminal tab. Shell means a `!` command, an aws command, a block fenced
-// as a shell language, or an untagged block starting with a common command or
-// an orc- helper.
-// Untagged blocks need that first word, so plain output or a path gets none,
-// and a multi-line block never does, so Terminal never pastes several lines.
+// A shell command block gets a Terminal button, which types it into a new
+// terminal tab. Shell means a `!` command, an aws command, a block fenced as a
+// shell language, or an untagged block starting with a common command or an
+// orc- helper.
+// Untagged blocks need that first word, so plain output or a path gets none.
+// Several lines need the fence, and a shell that holds them until Enter.
+const TYPED_LIMIT = 8192; // as in ui/run_terminal.py
 const SHELL_FENCES = new Set(['bash', 'sh', 'zsh', 'shell', 'console']);
 const SHELL_WORDS = new Set([
   'sudo', 'bash', 'sh', 'zsh', 'brew', 'git', 'gh', 'open', 'cd', 'ls', 'launchctl',
@@ -938,13 +960,17 @@ const SHELL_WORDS = new Set([
 ]);
 function runnableBlock(text, lang = '') {
   const line = String(text || '').trim();
-  if (!line || line.includes('\n')) return null;
+  if (!line) return null;
+  const fence = String(lang || '').trim().split(/\s/)[0].toLowerCase();
+  if (/[\n\t]/.test(line)) {
+    const lines = window.ORC_TERMINAL_HOLDS_PASTES && SHELL_FENCES.has(fence) ? shellLines(line) : '';
+    return lines && lines.length <= TYPED_LIMIT ? lines : null;
+  }
   if (/^!(?!!)\s*\S/.test(line)) return line;
   // A `$ ` prompt is how a reply shows a command, not part of it.
   const command = line.replace(/^\$\s+/, '');
   if (!command) return null;
   if (/^aws\s+\S/.test(command)) return command;
-  const fence = String(lang || '').trim().split(/\s/)[0].toLowerCase();
   if (SHELL_FENCES.has(fence)) return command;
   const word = command.split(/\s/)[0];
   // Orc's own helpers are all named orc-<something>.
@@ -959,7 +985,9 @@ function shellLine(command) {
 const RUN_ARROW = '<svg class="chat-run-arrow" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg>';
 function runButtonHtml(command) {
   const line = shellLine(command);
-  return `<button type="button" class="chat-run-command" data-chat-run="${esc(line)}" aria-label="${esc(`Type ${line} into the terminal`)}" title="Type it into a new terminal tab. Nothing runs until you press Enter there.">Terminal${RUN_ARROW}</button>`;
+  const [first, ...rest] = line.split('\n').filter(part => part.trim());
+  const named = rest.length ? `${first} and ${rest.length} more line${rest.length === 1 ? '' : 's'}` : line;
+  return `<button type="button" class="chat-run-command" data-chat-run="${esc(line)}" aria-label="${esc(`Type ${named} into the terminal`)}" title="Type it into a new terminal tab. Nothing runs until you press Enter there.">Terminal${RUN_ARROW}</button>`;
 }
 const markdownParsers = {};
 // runnable: false leaves out the Terminal buttons, for text whose commands are the
@@ -1676,13 +1704,15 @@ function questionCardHtml(questions) {
   </div>`;
 }
 
-function assistantRowHtml(row) {
+function assistantRowHtml(row, context) {
   const item = row.item;
   const questions = Array.isArray(item.questions) && item.questions.length ? item.questions : null;
   let bodyHtml = '';
   if (!questions) {
     bodyHtml = markdownHtml(item.text || '', { followups: true });
     if (row.publishedMedia?.length) bodyHtml += publishedMediaHtml(row.publishedMedia, bodyHtml);
+    const ticked = tickedOffer(row, context);
+    if (ticked) bodyHtml = offerTicksHtml(bodyHtml, ticked, context.offers.state);
   }
   // The time follows the content so a phone, which has no gutter, can set
   // the final reply's time below its text.
@@ -1839,6 +1869,9 @@ function workLogHtml(row, expanded) {
   return `<div class="chat-row chat-row-work">${workLogParts(row, expanded).map(part => part.html).join('')}</div>`;
 }
 
+// The offer whose numbers this reply's list takes ticks for, while it stands.
+const tickedOffer = (row, { offers }) => (offers?.rowId === row.id ? offers.list.find(offer => offer.ticks) : null);
+
 const rowSpecCache = new WeakMap();
 
 function rowSpecKey(row, context) {
@@ -1848,7 +1881,8 @@ function rowSpecKey(row, context) {
     const text = row.item?.text || '';
     if (/media\/[\w.-]+\.html/i.test(text)) return null;
     const mediaKey = row.publishedMedia?.length ? `${row.publishedMedia.join(',')}|${answerMediaVersion}` : '';
-    return `${mounted?.runId || ''}|${day}|${row.terminal ? 1 : 0}|${row.timeOnFold ? 1 : 0}|${runRefsKey(text)}|${mediaKey}`;
+    const ticked = tickedOffer(row, context);
+    return `${mounted?.runId || ''}|${day}|${row.terminal ? 1 : 0}|${row.timeOnFold ? 1 : 0}|${runRefsKey(text)}|${mediaKey}|${ticked ? `ticks:${pickedNumbers(ticked, context.offers.state)}` : ''}`;
   }
   if (row.kind === 'user') {
     const item = row.item;
@@ -1877,6 +1911,10 @@ function rowSpecKey(row, context) {
 }
 
 function rowSpec(row, context) {
+  if (row.kind === 'offers') {
+    return { id: row.id, className: 'chat-row chat-row-offers',
+      parts: offerParts(context.offers.list, context.offers.state, { pill: offerPillHtml() }) };
+  }
   if (row.kind === 'work' && (row.log || row.pinned)) {
     return {
       id: row.id,
@@ -2014,7 +2052,7 @@ function rowHtml(row, context) {
   switch (row.kind) {
     case 'plugin-intro': return chatIntroRenderers.get(row.plugin)?.(row.data) || '';
     case 'user': return userRowHtml(row, context);
-    case 'assistant': return assistantRowHtml(row);
+    case 'assistant': return assistantRowHtml(row, context);
     case 'work': return workRowHtml(row, context.expanded);
     case 'handoff': return `<div class="chat-row chat-row-handoff">${row.items.map(handoffBadgeHtml).join('')}</div>`;
     case 'fold': {
@@ -2054,7 +2092,7 @@ function rowHtml(row, context) {
         <div class="chat-md"><p>Orc merged <code>${esc(branch)}</code> into <code>${esc(target)}</code> ${pushed ? 'and pushed' : 'at'} ${linked}.</p>${notes}</div>
         ${gutterTimeHtml(at)}</div>`;
     }
-    case 'pr-card': return prCardHtml(row.status, { expanded: context.expanded, canAddress: context.canSwitch, blocker: context.addressBlocker, slack: slackCard(row.status, context) });
+    case 'pr-card': return prCardHtml(row.status, { expanded: context.expanded, canAddress: context.canSwitch, blocker: context.addressBlocker, answering: context.answering, slack: slackCard(row.status, context) });
     case 'setting-change': return settingChangeRowHtml(row);
     case 'run-action': return runActionRowHtml(row);
     case 'watch': return watchRowHtml(row.item);
@@ -2632,6 +2670,13 @@ function recordChatScroll(scroller, session) {
   // itself moved is that clamp, not the reader scrolling up.
   const lastMax = scroller._chatLastMax ?? maxScroll;
   const clamped = maxScroll !== lastMax && last >= lastMax - 2;
+  // Opening on a phone's width, WebKit can apply the first jump to the end
+  // against the size the timeline had before the composer filled in, and
+  // report that shorter scroll once. Nobody has scrolled yet: put it back.
+  if (mounted?.scroller === scroller && mounted.openingJump && !clamped && top < last - 2) {
+    scroller.scrollTop = last;
+    return;
+  }
   // Rubber-band overscroll past bottom clamps to maxScroll so rebound never
   // looks like scrolling up. Any intentional upward scroll >2px stops follow;
   // scrolling back down into the slack (or reaching the bottom) re-engages it.
@@ -2818,8 +2863,12 @@ function scrollToEnd(force = false, { layoutChanged = false } = {}) {
   const maxScroll = maxScrollOf(scroller);
   if (session.follow) {
     const gap = maxScroll - scroller.scrollTop;
-    if (force || (gap > 1 && (layoutChanged || maxScroll !== mounted.lastMaxScroll))) {
+    // A swapped card can clamp the scroll and leave the bottom where it was.
+    const clamped = scroller.scrollTop < scroller._chatLastTop - 1;
+    if (force || (gap > 1 && (layoutChanged || clamped || maxScroll !== mounted.lastMaxScroll))) {
       scroller.scrollTop = maxScroll;
+      // Until a scroll event reports the end, only Chat itself has scrolled.
+      if (maxScroll > 0) mounted.openingJump ??= true;
     }
     scroller._chatLastTop = Math.min(scroller.scrollTop, maxScroll);
     scroller._chatLastMax = maxScroll;
@@ -2998,62 +3047,140 @@ function syncDonePush(host, state) {
       : `<orc-button variant="primary" size="compact" data-chat-action="push"${state.disabled ? ' disabled' : ''}>${esc(state.label)}</orc-button>`;
 }
 
-// Sends a v4 review round's approved push or replies straight to orc-pr. The
-// request holds until GitHub has both, so the round's card shows it under way.
-// The server then leaves what happened, pushed or failed, as a card in the
-// PR's card at the foot of Chat (chat-pr-card.js), which the next poll brings in.
-async function sendRoundAction(run, session, body, failure) {
-  notePrRoundPush(run, 'sending', { postReplies: body.postReplies, requestReview: body.requestReview });
-  let reply = null;
-  try {
-    const response = await fetch(`/runs/${encodeURIComponent(run.id)}/send-answers`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-    });
-    reply = await response.json().catch(() => ({}));
+// Draws `runId`'s Chat again if it is the one on screen.
+function repaintChat(runId) {
+  if (chatMounted(runId)) renderChat();
+}
+
+// Sends a review round's approved push or replies. A v4 run's go straight to
+// orc-pr: the request holds until GitHub has both, and the server leaves what
+// happened, pushed or failed, as a card in the PR's card at the foot of Chat
+// (chat-pr-card.js), which the next poll brings in. Any other run's agent is
+// asked with `message`. The round's card says it is under way from the press.
+// Returns `error`, why Orc refused; `notice`, what failed after the push had
+// landed; or `asked`, once the agent has the request.
+async function sendRound(run, session, { action, body, message, label, before }) {
+  const meta = run.meta || {};
+  const { commit } = meta.prFeedback || {};
+  const inRound = action === 'pr-push' ? prPushPending(meta) : prRepliesPending(meta);
+  const direct = inRound && commit && meta.lifecycleVersion === 4 && !meta.delivery
+    && !(meta.repositories?.length > 1 || meta.prUrls?.length > 1);
+  session.sending = true;
+  session.pushing = action === 'pr-push';
+  if (inRound) notePrRoundPush(run, 'sending', body);
+  repaintChat(run.id);
+  let reply = { error: await before?.() };
+  if (!reply.error && direct) {
+    reply = await postPress(run.id, 'send-answers', { action, feedbackCommit: commit, ...body });
     if (chatMounted(run.id)) schedulePoll(0);
-    if (!response.ok) throw new Error(reply.error || failure);
-  } catch (error) {
-    reply = null;
-    setStatus(session, error.message, 'error');
+  } else if (!reply.error) {
+    // From here the message in the conversation says it instead.
+    session.pushing = false;
+    reply = { error: await postChat(run.id, session, message, label, { quiet: true }) };
+    // The card keeps Pushing… until the run shows its agent at work on it.
+    if (!reply.error) await refresh({ force: true });
   }
-  notePrRoundPush(run, reply ? 'done' : 'failed');
-  session.sending = false;
-  if (reply) {
-    // The refreshed run lets the round's card go once its push is out.
+  const { error = '', reviewRequestError } = reply;
+  if (inRound) notePrRoundPush(run, error ? 'failed' : direct ? 'done' : 'asked', { error });
+  session.sending = session.pushing = false;
+  // The refreshed run lets the round's card go once its push is out.
+  if (direct && !error) await refresh({ force: true });
+  repaintChat(run.id);
+  return { error, asked: !direct && !error,
+    notice: reviewRequestError ? `Pushed, but ${reviewRequestName()} was not asked: ${reviewRequestError}` : '' };
+}
+
+// One press of a push button: the done bar's, the round card's, or the one on
+// the pop-up that says the fixes are ready (review-prompts.js). `choice` is
+// the one picked from its menu, if any, else the Settings default. Returns
+// what sendRound does.
+export async function pushToPr(run, choice, from = 'Chat') {
+  const session = sessionFor(run.id);
+  if (session.sending || session.prBodyUpdating) return { error: 'Orc is still sending your last press on this run. Try again in a moment.' };
+  const meta = run.meta || {};
+  const { label, postReplies, requestReview } = prPushButton(meta, choice);
+  trackUsage('chat.push', `${from} › ${label}`, { postReplies, requestReview, body: prBodyPending(meta), picked: !!choice });
+  const result = await sendRound(run, session, {
+    action: 'pr-push', body: { postReplies, requestReview }, message: prPushRequest(run.id, meta, choice), label,
+    // One click for both: the body goes first, so a push the agent makes
+    // later never leaves it behind.
+    before: prBodyPending(meta) ? () => updatePrBody(run, session) : undefined,
+  });
+  // The pick lasts until its push goes out.
+  if (!result.error) setPushPick(run.id);
+  return result;
+}
+
+// Says how a push or its replies went beside the message box, unless the
+// round's own card is there to say it.
+function sayRoundResult(run, session, { error, notice }) {
+  if (notice || (error && !prRoundCardPending(run))) setStatus(session, notice || error, 'error');
+}
+
+// A press on the checks card is answered with the checks as they are now.
+function showChecks(runId, session, checks) {
+  session.data.checks = checks;
+  if (chatMounted(runId)) renderChat();
+  reflectRunChange(runId);
+}
+
+// Sends a press on a card, with what it carries. Returns Orc's reply, with
+// `error` in words the card can show when it refused.
+async function postPress(runId, action, data) {
+  try {
+    const response = await fetch(`/runs/${encodeURIComponent(runId)}/${action}`, { method: 'POST',
+      ...(data ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) } : {}) });
+    const reply = await response.json().catch(() => null) || {};
+    return response.ok ? reply : { ...reply, error: reply.error || 'Orc could not do that. Try again.' };
+  } catch {
+    return { error: 'Orc did not answer. Try again.', code: 'no-answer' };
+  }
+}
+
+// Fix it for the tests red on Orc's own main: Orc starts one run for all of
+// them, or adds them to the one already fixing main. The card shows the press
+// at once, then names that run, or says why there is none.
+async function fixRedMain(runId, session) {
+  if (session.mainPress?.starting) return;
+  trackUsage('chat.fix-main', 'Chat › Fix the tests failing on main');
+  session.mainPress = { starting: true };
+  renderChat();
+  const { checks, error } = await postPress(runId, 'fix-main');
+  session.mainPress = error ? { error } : null;
+  showChecks(runId, session, checks || session.data.checks);
+}
+
+// Point at main for a stacked PR whose parent has landed: Orc moves it on
+// GitHub. The row shows the press at once, and goes once the PR has moved.
+async function pointAtMain(runId, session, url) {
+  if (session.pointing?.pending) return;
+  trackUsage('chat.point-at-main', 'Chat › Point the PR at main');
+  session.pointing = { pending: true };
+  renderChat();
+  const { error } = await postPress(runId, 'point-at-main');
+  if (!error) {
+    rereadPullRequest(url);
     await refresh({ force: true });
-    // The push landed; only asking the review bot failed.
-    if (reply.reviewRequestError) setStatus(session, `Pushed, but ${reviewRequestName()} was not asked: ${reply.reviewRequestError}`, 'error');
   }
-  if (mounted?.session === session) renderChat();
-  return !!reply;
+  session.pointing = error ? { error } : null;
+  if (chatMounted(runId)) renderChat();
 }
 
 // Update PR body: Orc puts pr-body.md and its screenshots on the open PR
 // itself, with no agent turn, bound to the digest the bar showed. Chat's
-// PR body updated card confirms it.
+// PR body updated card confirms it. Returns why it failed, or ''.
 async function updatePrBody(run, session) {
-  const digest = run.meta?.prBody?.digest;
-  if (!digest) return false;
   session.prBodyUpdating = true;
-  if (mounted?.session === session) renderChat();
-  let ok = false;
-  try {
-    const response = await fetch(`/runs/${encodeURIComponent(run.id)}/pr-body-update`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ digest }),
-    });
-    const reply = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(reply.error || 'Could not update the PR body');
-    ok = true;
+  repaintChat(run.id);
+  const { error = '' } = await postPress(run.id, 'pr-body-update', { digest: run.meta?.prBody?.digest });
+  if (!error) {
     announce('PR body updated');
     await refresh({ force: true });
     if (chatMounted(run.id)) schedulePoll(0);
-  } catch (error) {
-    setStatus(session, error.message || 'Could not update the PR body', 'error');
-  } finally {
-    session.prBodyUpdating = false;
-    if (mounted?.session === session) renderChat();
   }
-  return ok;
+  session.prBodyUpdating = false;
+  repaintChat(run.id);
+  return error;
 }
 
 function conflictWaitingHtml(meta) {
@@ -3241,79 +3368,63 @@ function runActionRowHtml(row) {
     + `</div>${gutterTimeHtml(item.at)}</div>`;
 }
 
-// Returns whether the agent is working, which also paces the poll.
-// A setting this run changed goes back to what it was; the line says Undone.
-// A review's card starts the run's review round for that reviewer, as asking
-// in Chat would. Once sent, the card drops its button.
-// Starts a review round from a PR card's button by sending `text` as the
-// user would, unless a round or a turn is already under way. Says whether
-// the message went.
-async function startReviewRound(run, session, text, usage) {
-  const blocker = prAddressBlocker(run.meta || {}, session.sending);
-  if (blocker) { showToast(blocker); return false; }
-  trackUsage(...usage);
+// Starts a review round with `send`, unless a round or a turn is already under
+// way (`blocked`). The button pressed, which `id` names on the PR's card, says
+// Starting… until Orc has it, and the card says why when Orc refuses.
+async function startReviewRound(run, id, send) {
+  const session = sessionFor(run.id);
+  const blocked = prAddressBlocker(run.meta || {}, session.sending);
+  if (blocked) return { error: blocked, blocked };
   session.sending = true;
-  syncComposer();
-  return Boolean(await postChat(run.id, session, text));
+  session.answering = { id };
+  repaintChat(run.id);
+  const result = await send(session);
+  session.sending = false;
+  session.answering = result.error && !result.page ? { id, error: result.error } : null;
+  repaintChat(run.id);
+  return result;
+}
+
+// One press of Address feedback or Fix everything, on a review's card here or
+// on the pop-up that brings its buttons over another run (review-prompts.js).
+// `item` is the review's card and `choice` the way to answer it. Returns why
+// Orc refused as `error`, and the `page` a ready plan opened on.
+export function answerReview(run, item, choice, from = 'Chat') {
+  return startReviewRound(run, item.id, async session => {
+    const opened = item.plan?.state === 'ready' ? await openReadyPlan(run.id, item, choice) : null;
+    const result = opened || { error: await postChat(run.id, session, prAddressRequest(item, choice.value), undefined, { quiet: true }) };
+    if (result.error && !result.page) return result;
+    trackUsage('chat.address-feedback', `${from} › ${choice.label}`, { kind: item.kind, choice: choice.value, ...(opened ? { proactive: true } : {}) });
+    // The way used last is the one the button offers next time.
+    setAddressChoice(choice.value);
+    const card = session.data.prUpdates?.find(entry => entry.id === item.id);
+    if (card) card.address = false;
+    // The host forgets the button too; if that fails, the next round's card
+    // still offers it, and nothing more. A plan that opened has done it.
+    if (!opened) postPress(run.id, 'pr-update-addressed', { id: item.id });
+    return result;
+  });
+}
+
+// A review whose proactive plan is ready (ui/pr_proactive.py) needs no
+// research turn: Orc makes the plan the round's questions, read in the PR
+// comments tab, and Fix everything also sends every recommendation. Null when
+// no plan was ready after all, and the button carries on as before.
+async function openReadyPlan(runId, item, choice) {
+  const { fallback, page, error = '', code } = await postPress(runId, 'pr-proactive-use', { id: item.id, choice: choice.value });
+  if (fallback) return null;
+  // Fix everything can open the plan and then fail to send it, which no code
+  // marks: the plan waits in the PR comments tab.
+  const unsent = error && !code && choice.value === PR_ADDRESS_FIX_ALL;
+  return { error, page: page || (unsent ? PR_COMMENTS_TAB : '') };
 }
 
 async function addressFeedback(run, session, button) {
   const item = session.data.prUpdates?.find(entry => entry.id === button.dataset.card);
   if (!item?.address) return;
-  const choice = prAddressChoice(button.dataset.addressChoice);
-  if (item.plan?.state === 'ready' && await useProactivePlan(run, session, item, choice)) return;
-  if (!await startReviewRound(run, session, prAddressRequest(item, choice.value),
-    ['chat.address-feedback', `Chat › ${choice.label}`, { kind: item.kind, choice: choice.value }])) return;
-  // The way used last is the one the button offers next time.
-  setAddressChoice(choice.value);
-  item.address = false;
-  if (chatMounted(run.id)) renderChat();
-  // The host forgets the button too; if that fails, the next round's card
-  // still offers it, and nothing more.
-  fetch(`/runs/${encodeURIComponent(run.id)}/pr-update-addressed`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: item.id }),
-  }).catch(() => {});
-}
-
-// A review whose proactive plan is ready (ui/pr_proactive.py) needs no
-// research turn: Orc makes the plan the round's questions and opens the PR
-// comments tab on it, and Fix everything also sends every recommendation.
-// Says whether it went; false means no plan was ready after all, and the
-// button carries on as before.
-async function useProactivePlan(run, session, item, choice) {
-  const blocker = prAddressBlocker(run.meta || {}, session.sending);
-  if (blocker) { showToast(blocker); return true; }
-  session.sending = true;
-  syncComposer();
-  let body = null;
-  try {
-    const response = await fetch(`/runs/${encodeURIComponent(run.id)}/pr-proactive-use`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: item.id, choice: choice.value }),
-    });
-    body = await response.json().catch(() => null);
-    if (!response.ok && (choice.value !== 'fix-everything' || body?.code === 'not-opened')) {
-      showToast(body?.error || 'Orc could not open the plan.');
-      return true;
-    }
-    // Fix everything opened the round but could not send the answers: the
-    // plan waits in the PR comments tab.
-    if (!response.ok) body = { ...body, page: 'pr-comments.html' };
-    if (body?.error) showToast(body.error);
-  } catch {
-    showToast('Orc could not open the plan.');
-    return true;
-  } finally {
-    session.sending = false;
-    syncComposer();
-  }
-  if (body?.fallback) return false;
-  trackUsage('chat.address-feedback', `Chat › ${choice.label}`, { kind: item.kind, choice: choice.value, proactive: true });
-  setAddressChoice(choice.value);
-  item.address = false;
-  if (body?.page) location.hash = `#${encodeURIComponent(run.id)}/${body.page}`;
-  else if (chatMounted(run.id)) renderChat();
-  return true;
+  const { error, blocked, page } = await answerReview(run, item, prAddressChoice(button.dataset.addressChoice));
+  if (blocked || (error && page)) showToast(error);
+  if (page) location.hash = `#${encodeURIComponent(run.id)}/${page}`;
 }
 
 // The Address feedback menu's Proactive planning switch: on or off for all
@@ -3340,18 +3451,21 @@ async function toggleProactivePlanning() {
 // suggestions of a passing review, under the same rules as Address feedback.
 // Once sent, those are marked Sent, so they are not asked twice; the button
 // stays while any are left.
-async function addressSuggestions(run, session, button) {
+async function addressSuggestions(run, button) {
   const { who, number, prUrl, links, suggestions, picked } = button.dataset;
   const indexes = (picked || '').split(' ').filter(Boolean).map(Number);
   if (!indexes.length) { showToast(button.title); return; }
   const text = prSuggestionsRequest({ who, number, prUrl, links: (links || '').split(' ').filter(Boolean) });
-  if (!await startReviewRound(run, session, text, ['chat.address-suggestions', 'Chat › Address suggestions'])) return;
-  markSuggestionsSent(suggestions, indexes);
-  if (chatMounted(run.id)) renderChat();
+  const { blocked } = await startReviewRound(run, suggestions, async session => {
+    const error = await postChat(run.id, session, text, undefined, { quiet: true });
+    if (error) return { error };
+    trackUsage('chat.address-suggestions', 'Chat › Address suggestions');
+    markSuggestionsSent(suggestions, indexes);
+    return {};
+  });
+  if (blocked) showToast(blocked);
 }
 
-// A failed push's Dismiss hides its card now and tells the host, which keeps
-// it hidden after a reload. If that fails the card comes back and says why.
 // The Slack row of a PR card (chat-slack-ask.js): its post, what Ask for
 // review offers, and the open form's draft.
 function slackCard(status, context) {
@@ -3553,31 +3667,26 @@ async function postSlackAsk(url, section, draft) {
   draft.sending = true;
   renderChat();
   trackUsage('chat.slack-ask-post', 'Chat › Post review ask to Slack');
-  const response = await fetch('/api/prs/ask-review', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url, channel, text }),
-  }).catch(() => null);
-  const body = response ? await response.json().catch(() => ({})) : {};
+  const { error } = await postReviewAsk(url, channel, text);
   draft.sending = false;
   // Cancelled, or cancelled and opened again, while it was sending.
   const current = slackDraft(url) === draft;
-  if (!response?.ok) {
-    draft.error = body.error || 'Orc could not reach Slack. Try again.';
-    // A sign-in that turned out unable to post brings the row's sign-in link.
-    if (response?.status === 409) forgetSlackOffer(url);
+  if (error) {
+    draft.error = error;
     renderChat();
     if (current) slackAskSection(chatList()?.querySelector(`[data-slack-editor="${CSS.escape(url)}"]`))
       ?.querySelector('[data-chat-action="slack-ask-post"]')?.focus({ preventScroll: true });
     return;
   }
   if (current) closeSlackAsk(url);
-  forgetSlackOffer(url);
-  rememberSlackPost(url, body.post);
   renderChat();
   announce(`Posted to #${channel}`);
   if (current) chatList()?.querySelector(`[data-pr="${CSS.escape(card)}"] .chat-pr-facet[data-facet="slack"] a.chat-pr-link`)
     ?.focus({ preventScroll: true });
 }
 
+// A failed push's Dismiss hides its card now and tells the host, which keeps
+// it hidden after a reload. If that fails the card comes back and says why.
 async function dismissPushCard(runId, session, button) {
   const cards = session.data.prUpdates || [];
   const index = cards.findIndex(entry => entry.id === button.dataset.card);
@@ -3595,6 +3704,7 @@ async function dismissPushCard(runId, session, button) {
   showToast('Could not dismiss that failed push. Try again.');
 }
 
+// A setting this run changed goes back to what it was; the line says Undone.
 async function undoChatSetting(runId, button) {
   button.disabled = true;
   const session = sessions.get(runId);
@@ -3672,23 +3782,29 @@ const REVIEW_ROUND_NEWS_MS = 60_000;
 const plural = (count, one, many) => `${count} ${count === 1 ? one : many}`;
 
 // Re-check the PR, over a published PR review's composer, while GitHub has
-// new commits or replies from the author since its newest round.
-export function reviewRoundNews(news) {
-  if (!news || !(news.commits > 0 || news.replies > 0)) return '';
-  return [news.commits > 0 && plural(news.commits, 'new commit', 'new commits'),
-    news.replies > 0 && plural(news.replies, 'reply', 'replies')].filter(Boolean).join(' · ');
+// new commits, replies from the author or your review requested again since
+// its newest round.
+// The news as parts, the counts carrying the GitHub page they open.
+export function reviewRoundParts(news) {
+  if (!news) return [];
+  const link = (count, one, many, href) => count > 0 && { text: plural(count, one, many), href: webHref(href) };
+  return [news.requested && { text: 'Review requested again' },
+    link(news.commits, 'new commit', 'new commits', news.commitsUrl),
+    link(news.replies, 'reply', 'replies', news.repliesUrl)].filter(Boolean);
 }
+
+const webHref = value => /^https?:\/\//i.test(value || '') ? value : '';
 
 function renderReviewRound(root, run, session, busy) {
   const row = root.querySelector('.chat-review-round');
   if (!row) return;
   const meta = run.meta || {};
   const open = takesReviewRound(meta);
-  const key = open ? JSON.stringify([meta.review.resultDigest || '', meta.review.posted?.at || '']) : '';
+  const askKey = open ? JSON.stringify([meta.review.resultDigest || '', meta.review.posted?.at || '']) : '';
   const round = session.reviewRound;
   // GitHub is asked again a minute on, as the server's answer is kept that long.
-  if (open && (round?.key !== key || Date.now() - round.at > REVIEW_ROUND_NEWS_MS)) {
-    const asked = session.reviewRound = { key, at: Date.now(), news: round?.key === key ? round.news : null };
+  if (open && (round?.key !== askKey || Date.now() - round.at > REVIEW_ROUND_NEWS_MS)) {
+    const asked = session.reviewRound = { key: askKey, at: Date.now(), news: round?.key === askKey ? round.news : null };
     fetch(`/api/runs/${encodeURIComponent(run.id)}/review-round-news`)
       .then(response => response.ok ? response.json() : null)
       .catch(() => null)
@@ -3698,10 +3814,15 @@ function renderReviewRound(root, run, session, busy) {
         if (chatMounted(run.id)) renderChat();
       });
   }
-  const text = open ? reviewRoundNews(session.reviewRound?.news) : '';
-  row.hidden = !text || busy;
+  const parts = open ? reviewRoundParts(session.reviewRound?.news) : [];
+  row.hidden = !parts.length || busy;
   const label = row.querySelector('.chat-review-round-news');
-  if (label.textContent !== text) label.textContent = text;
+  // Rewritten only when the words or an address change, so a focused link stays focused.
+  const key = JSON.stringify(parts);
+  if (label.dataset.parts === key) return;
+  label.dataset.parts = key;
+  label.innerHTML = parts.map(part => part.href
+    ? `<a href="${esc(part.href)}" target="_blank" rel="noopener noreferrer">${esc(part.text)}</a>` : esc(part.text)).join(' · ');
 }
 
 // How long a PR has waited, as the board says it: minutes, hours, then days.
@@ -3757,6 +3878,7 @@ function renderNextInStack(root, run, session, busy) {
   if (label.textContent !== text.meta) label.textContent = text.meta;
 }
 
+// Returns whether the agent is working, which also paces the poll.
 function renderChat(options) {
   if (!mounted) return false;
   const { root, session, run, runId, scroller, list, jump } = mounted;
@@ -3767,6 +3889,11 @@ function renderChat(options) {
   }
   if (options?.syncScroll !== false && !mounted.glide) recordChatScroll(scroller, session);
   const follow = session.follow;
+  // What the reader has in view, read before the cards above the message box
+  // repaint: WebKit gives a swapped card no size for one layout pass, which
+  // clamps the scroll even when the card keeps its height.
+  const anchor = !follow && !mounted.glide && list.children.length > 0
+    ? captureScrollAnchor(scroller, list) : null;
   const meta = run.meta || {};
   const delivery = root.querySelector('.chat-delivery');
   const ready = chatDeliveryReady(meta);
@@ -3900,6 +4027,8 @@ function renderChat(options) {
     && !['cancelled', 'merging', 'merging-to-parent'].includes(meta.status)
     && !isReadOnlyRun(meta)
     && (mounted.view.mode === 'idle' || mounted.view.mode === 'working');
+  // An answered question's Chat still takes a reply, so its offers stand.
+  const canOffer = !isSettledByHand(runId) && ['idle', 'answered'].includes(mounted.view.mode) && (canFixInRun || isQuestionRun(run));
   const checks = session.data.checks || [];
   const showChecks = chatChecksReady(meta, run.files || []);
   const hasLinear = checks.some(check => check?.linearFindings?.length);
@@ -3922,7 +4051,7 @@ function renderChat(options) {
       },
       // Red failures on an open run go back to this run's agent first; on-main
       // failures and finished runs start a new run.
-      onFixInRun: canFixInRun ? text => sendFixRequest(runId, session, text, ['chat.fix-checks', 'Chat › Fix failed checks']) : null,
+      onFixInRun: canFixInRun ? text => sendButtonMessage(runId, session, text, ['chat.fix-checks', 'Chat › Fix failed checks']) : null,
       // A new run is noted on the checks it fixes so they show it until it merges.
       onFixInNewRun: (text, checkIds) => {
         trackUsage('chat.fix-checks-new-run', 'Chat › Fix failed checks in a new run');
@@ -3939,13 +4068,11 @@ function renderChat(options) {
           });
           if (!response.ok) return;
           const body = await response.json();
-          if (Array.isArray(body.checks)) {
-            session.data.checks = body.checks;
-            if (chatMounted(runId)) renderChat();
-            reflectRunChange(runId);
-          }
+          if (Array.isArray(body.checks)) showChecks(runId, session, body.checks);
         } catch { /* next poll reconciles */ }
-      } });
+      },
+      onFixMain: () => fixRedMain(runId, session),
+      mainPress: session.mainPress || null });
   } else {
     mounted.checksCard = { open: false, fold() {} };
     loadRunChecks().then(() => {
@@ -3991,10 +4118,16 @@ function renderChat(options) {
   });
   // Settling would strand commits the PR is still missing, so push them first.
   const push = prHasUnpushedCommits(meta);
-  const prCardStatuses = prStatuses(prCards, prDetails, reviewRequestName(), { unpushed: push });
+  const prCardStatuses = prStatuses(prCards, prDetails, reviewRequestName(), { unpushed: push, meta, move: session.pointing });
   const repaintMerge = () => { if (mounted?.runId === runId) renderChat(); };
   for (const status of prCardStatuses) {
     if (status.merge) status.mergeOffer = mergeOffer(status.url, status.merge.head, repaintMerge);
+    // The Pull request panel's Zerohands chip asked for this review opened.
+    if (session.showReviewOf === status.url) {
+      session.showReviewOf = null;
+      session.expanded.add(`pr-review:${status.key}`);
+      session.expanded.delete(`pr-min:${status.key}`);
+    }
   }
   // A failed check or a review still running: the run is delivered, not done.
   const prOpen = isMerged(meta) ? '' : openPrWork(prCardStatuses);
@@ -4015,7 +4148,7 @@ function renderChat(options) {
   // A PR review built and delivered nothing, so it never says it is done:
   // its New on this PR and Next in this stack rows carry what is left.
   const doneHidden = ready || isQuestionRun(run) || isLocalReviewRun(meta) || !isDone(meta, run.files || []) || mergeWrappingUp(meta)
-    || isSettledByHand(runId) || busy || prRoundCardPending(run)
+    || isSettledByHand(runId) || (busy && !session.pushing) || prRoundCardPending(run)
     // A deploy still going or failed is not done: its card carries Retry deploy.
     || deployHoldsRun(meta.deploy)
     || doneBarDismissed(runId) === doneKind;
@@ -4061,7 +4194,8 @@ function renderChat(options) {
     // the arrow's menu with both push choices.
     doneButton.hidden = push;
     const choice = pushPick(runId);
-    syncDonePush(done.querySelector('.chat-done-push'), push && { ...prPushButton(meta, choice), choice, disabled: updating });
+    syncDonePush(done.querySelector('.chat-done-push'), push && { ...prPushButton(meta, choice), choice, disabled: updating,
+      ...(session.pushing ? { label: 'Pushing…', disabled: true } : {}) });
     doneButton.dataset.chatAction = body ? 'pr-body-update' : 'settle';
     const mainLabel = body ? (updating ? 'Updating PR body…' : 'Update PR body') : 'Settle';
     if (doneButton.textContent !== mainLabel) doneButton.textContent = mainLabel;
@@ -4171,6 +4305,7 @@ function renderChat(options) {
     pushedMerge: pushedMerge(meta),
     liveUrl: meta.deliveryStatus?.live?.url || '',
     addressBlocker: prAddressBlocker(meta, session.sending),
+    answering: session.answering,
     slackPosts: meta.slackReviewPosts || [],
     slackRepaint: () => { if (mounted?.runId === runId) renderChat(); } };
   const rawChecks = session.data.checks || [];
@@ -4201,6 +4336,18 @@ function renderChat(options) {
     session.tailEnded = false;
     if (session.shownFrom === null && list.children.length) session.shownFrom = mounted.firstRow;
   }
+  context.offers = mounted.offers = runOffers(rows, {
+    open: canOffer && !working && !session.data.queueHeld && !session.data.turnFailure && !queued.length && !wait,
+    controls: [
+      ready && !prOwnsDelivery && 'ship',
+      ...doneHidden ? [] : push ? ['push', 'body'] : ['settle', body && 'body'],
+      prCardStatuses.some(mergeButtonShown) && 'merge',
+      prCardStatuses.some(status => status.rows.some(row => row.address)) && 'address',
+    ].filter(Boolean),
+  });
+  if (mounted.offers) {
+    rows.splice(rows.findIndex(row => row.id === mounted.offers.rowId) + 1, 0, { kind: 'offers', id: 'offers' });
+  }
   const first = firstShownRow(session, rows);
   mounted.turns = turnOutline;
   mounted.firstShownIndex = first;
@@ -4209,8 +4356,6 @@ function renderChat(options) {
   const firstRow = shown[first ? 1 : 0]?.id;
   const windowMoved = list.children.length > 0 && mounted.firstRow !== firstRow;
   mounted.firstRow = firstRow;
-  const anchor = !session.follow && !mounted.glide && list.children.length > 0
-    ? captureScrollAnchor(scroller, list) : null;
   const specs = shown.map(row => rowSpec(row, context));
   if (session.tail) {
     // The same size as the Show earlier messages row that takes its place.
@@ -4233,12 +4378,13 @@ function renderChat(options) {
     });
   }
   const rowsChanged = reconcileRows(list, specs);
+  syncOfferSetup();
   syncAudioShortcuts(root, list, run);
   if (mounted.glide && glideTop !== null) {
     scroller.scrollTop = Math.min(glideTop, maxScrollOf(scroller));
     mounted.glide.expectedTop = scroller.scrollTop;
     syncLastTop(scroller);
-  } else if (rowsChanged && anchor) {
+  } else if (anchor) {
     restoreScrollAnchor(scroller, list, anchor);
   }
   let newMergeNotice = false;
@@ -4422,7 +4568,7 @@ const chatConfigState = {
   agentAccounts: {},
   agentAccountNames: {},
   capabilities: {},
-  raw: null,
+  config: null,
   projects: [],
 };
 
@@ -4430,7 +4576,7 @@ const chatConfigState = {
 // on each run the reader opens, so a mounted Chat reuses a recent copy.
 const CHAT_CONFIG_MAX_AGE_MS = 60_000;
 function applyChatConfigPayload(config) {
-  chatConfigState.raw = config || {};
+  chatConfigState.config = config?.config || {};
   chatConfigState.agentAccounts = agentAccountsMap(config);
   chatConfigState.agentAccountNames = agentAccountNamesMap(config);
   chatConfigState.capabilities = config?.launchEffort || {};
@@ -4438,11 +4584,9 @@ function applyChatConfigPayload(config) {
   chatConfigState.loaded = true;
   chatConfigState.loadedAt = Date.now();
   if (mounted) {
-    if (mounted.session.switcherSelection) {
-      mounted.session.switcherSelection.refresh(chatConfigState.capabilities, chatConfigState.agentAccounts);
-      applyChatSwitcherProjectScope(mounted.session, mounted.run);
-    }
+    refreshChatSelections(mounted);
     syncComposer();
+    syncOfferSetup();
   }
 }
 
@@ -4468,18 +4612,37 @@ async function ensureChatConfig({ maxAgeMs = Infinity } = {}) {
   return request;
 }
 
-function applyChatSwitcherProjectScope(session, run) {
-  if (!session?.switcherSelection) return;
+function applyChatProjectScope(selection, run) {
+  if (!selection) return;
   const meta = run?.meta || {};
   const projectRef = meta.mainRepoPath || meta.repoPath || meta.projectContext || '';
-  const availability = projectCloudAvailability(chatConfigState.raw, chatConfigState.projects, projectRef, { toggle: false });
-  session.switcherSelection.setHidden(availability.hidden);
-  session.switcherSelection.setUnavailable(availability.unavailable);
+  const availability = projectCloudAvailability(chatConfigState.config, chatConfigState.projects, projectRef, { toggle: false });
+  selection.setHidden(availability.hidden);
+  selection.setUnavailable(availability.unavailable);
 }
 
-function initChatSwitcherSelection(session, run) {
+// The config, or what a plugin offers, changed under the open pickers.
+function refreshChatSelections({ session, run }) {
+  for (const selection of [session.switcherSelection, session.offerSelection]) {
+    selection?.refresh(chatConfigState.capabilities, chatConfigState.agentAccounts);
+    applyChatProjectScope(selection, run);
+  }
+}
+
+// What the run's session works at, by the names it recorded.
+function sessionSetup(session, run) {
   const meta = run?.meta || {};
-  const activeAgent = session.data.harness || meta.harness || (meta.sessionId ? 'claude' : ncDefaultAgent());
+  return {
+    agent: session.data.harness || meta.harness || (meta.sessionId ? 'claude' : ncDefaultAgent()),
+    model: session.data.model || (meta.sessionRescue ? meta.launchModel : null) || meta.launchModel || meta.orchestratorModel || meta.model,
+    effort: session.data.effort?.level || meta.launchEffort,
+  };
+}
+
+// The model picker's choice, starting from what the run's session works at.
+function sessionSelection(session, run) {
+  const meta = run?.meta || {};
+  const { agent: activeAgent, model: rawModel, effort: rawEffort } = sessionSetup(session, run);
   const presetAgent = ncAgents().includes(activeAgent) ? activeAgent : ncDefaultAgent();
   const recordedAccount = session.data.agentAccount || session.data.claudeAccount || meta.agentAccount || meta.claudeAccount;
   const accounts = Object.keys(chatConfigState.agentAccounts).length
@@ -4492,16 +4655,11 @@ function initChatSwitcherSelection(session, run) {
     presetAgent,
     accounts,
   });
-  session.switcherSelection = selection;
-  applyChatSwitcherProjectScope(session, run);
-  const rawModel = session.data.model
-    || (meta.sessionRescue ? meta.launchModel : null)
-    || meta.launchModel
-    || meta.orchestratorModel
-    || meta.model;
   const matchedModel = launchModelFor(presetAgent, rawModel);
   if (matchedModel) selection.choose({ model: matchedModel }, { remember: false });
-  const rawEffort = session.data.effort?.level || meta.launchEffort;
+  // After the model: a project that hides the run's agent, as every project
+  // does until the config loads, moves the selection to that model elsewhere.
+  applyChatProjectScope(selection, run);
   if (rawEffort) selection.restore({ effort: rawEffort });
   if (meta.launchFast) selection.restore({ fast: meta.launchFast });
   const currentAccount = recordedAccount || accounts[presetAgent]?.[0];
@@ -4663,7 +4821,7 @@ function openChatSwitcher({ focusPicker = false } = {}) {
   ensureChatSwitcherMounted(session);
   session.switcherError = '';
   if (!session.switcherOpen || !session.switcherSelection) {
-    initChatSwitcherSelection(session, run);
+    session.switcherSelection = sessionSelection(session, run);
   }
   session.switcherOpen = true;
   ensureChatConfig();
@@ -4835,6 +4993,100 @@ document.addEventListener('keydown', event => {
   closeChatSwitcher({ restoreFocus: true });
 });
 
+// ---------- reply buttons ----------
+
+// What the run's last reply offers, while nothing has answered it.
+function runOffers(rows, { open, controls }) {
+  const { session, run } = mounted;
+  const reply = rows.findLastIndex(row => row.kind === 'assistant' && row.terminal);
+  if (!open || reply === -1 || !session.loaded || session.sending || session.unconfirmed || session.outbox.length
+    || run.meta?.pendingQuestion || rows.findLastIndex(row => row.kind === 'user') > reply) return null;
+  const { id: rowId, item } = rows[reply];
+  // A plan shown above its build has a last reply of its own, to another run.
+  if (item.questions?.length || !session.items.has(item.id)) return null;
+  const parser = markdownParser(false, true);
+  const list = shownOffers(item.text || '', { lexer: parser && (text => parser.lexer(text)), controls });
+  const state = offerState(session, item.id);
+  if (!list.length || state.sent) return null;
+  return offerStylesReady(() => { if (chatMounted(session.runId)) renderChat(); }) ? { rowId, list, state } : null;
+}
+
+const setupKey = ({ agent, model, effort }) => [agent, model, effort].join('|');
+// Named in the message only when it differs from the run's own model.
+function offerSetupWords({ setup }) {
+  if (!setup) return '';
+  const effort = EFFORT_NAMES[setup.effort];
+  return [handoffModelName(setup.model), effort && `${effort.toLowerCase()} effort`].filter(Boolean).join(', ');
+}
+
+function offerPillHtml() {
+  const { run, session, offers } = mounted;
+  const { setup } = offers.state;
+  return sessionModelPillHtml(...setup ? [{ harness: setup.agent, launchModel: setup.model, launchEffort: setup.effort }] : [run.meta, session.data], {
+    markFor: (model, agent) => harnessMark(modelAgent(model, agent))?.[1] || '',
+  }) || 'Model';
+}
+
+function syncOfferSetup() {
+  const host = mounted?.list.querySelector('.chat-offer-setup');
+  const selection = mounted?.session.offerSelection;
+  if (!host || !selection) return;
+  const picker = host.querySelector('orc-model-picker'), slider = host.querySelector('orc-effort-slider');
+  if (!host.dataset.bound) {
+    host.dataset.bound = '1';
+    picker.addEventListener('change', () => {
+      const { agent, model } = picker.choice;
+      chooseOfferSetup({ ...agent && { agent }, ...model && { model } });
+    });
+    for (const type of ['input', 'change']) slider.addEventListener(type, () => chooseOfferSetup({ effort: slider.value }));
+  }
+  const state = selection.snapshot(), { agent, model } = selection.value;
+  picker.selection = { ...state, agent, model };
+  slider.hidden = !state.takesEffort && !state.fixedEffort;
+  if (!slider.hidden) slider.selection = state;
+}
+
+function chooseOfferSetup(choice) {
+  const { session, run, offers } = mounted;
+  if (!offers || !session.offerSelection) return;
+  for (const [key, value] of Object.entries(choice)) session.offerSelection.choose({ [key]: value }, { remember: false });
+  const chosen = session.offerSelection.value;
+  // The picker opens on its default when it does not list the run's model, so
+  // only a model the reader picked counts as chosen.
+  const recorded = sessionSetup(session, run);
+  const own = launchModelFor(recorded.agent, recorded.model) ? sessionSelection(session, run).value : recorded;
+  const { agent, model } = choice.model || choice.agent ? chosen : offers.state.setup || own;
+  const setup = { agent, model, effort: chosen.effort };
+  offers.state.setup = setupKey(setup) === setupKey(own) ? null : setup;
+  renderChat({ syncScroll: false });
+}
+
+function toggleOfferSetup(open = !mounted.offers?.state.open) {
+  const { session, run, offers } = mounted;
+  if (!offers) return;
+  offers.state.open = open;
+  if (open) {
+    if (!offers.state.setup) session.offerSelection = sessionSelection(session, run);
+    ensureLaunchControls().then(syncOfferSetup).catch(() => {});
+    ensureChatConfig();
+  }
+  renderChat();
+  // WebKit gives a pressed button no focus, so Escape would not reach it.
+  mounted.list.querySelector('[data-chat-action="offer-setup"]')?.focus({ preventScroll: true });
+}
+
+function sendOffer(index) {
+  const { runId, run, session, offers } = mounted;
+  const offer = offers?.list[index];
+  if (!offer) return;
+  // The button leaves with the press, so focus goes where the next reply is
+  // typed, unless that would raise a phone's keyboard.
+  if (matchMedia('(pointer: coarse)').matches) document.activeElement?.blur();
+  else $('chat-prompt')?.focus({ preventScroll: true });
+  sendButtonMessage(runId, session, offerReply(offer, offers.state, offerSetupWords(offers.state)),
+    ['chat.reply-offer', 'Chat › Press a reply button'], { generation: run.meta?.externalRun?.generation });
+}
+
 // The "Stop the agent" shortcut presses Stop for the run in view. It acts only
 // while Stop shows and is not already stopping, and the draft stays put.
 // Returns whether it stopped anything, for Orc.app's menu item.
@@ -4883,7 +5135,7 @@ function syncComposer() {
   send.hidden = mode === 'readonly';
   const attach = $('chat-attach');
   if (attach) attach.hidden = external || mode === 'readonly';
-  const answering = mode === 'question' || (external && mode === 'idle');
+  const answering = mode === 'question' || (external && showsWaitingOnYou(run.meta));
   const reviewRound = takesReviewRound(run.meta || {});
   prompt.placeholder = answering ? `Answer ${agent}'s question…`
     : reviewRound ? `Ask ${agent} to re-check, or reply about the review…` : `Reply to ${agent}…`;
@@ -4936,7 +5188,7 @@ function syncComposer() {
   }
   const message = {
     failed: `${agent} didn't start. Your prompt is saved.`,
-    readonly: external && run.meta.status === 'running' ? `You can reply when ${agent} asks a question.` : 'This run takes no messages.',
+    readonly: external && run.meta.status === 'running' && !isExternalConversation(run.meta) ? `You can reply when ${agent} asks a question.` : 'This run takes no messages.',
     starting: '',
     offline: `${agent} can't take messages here.`,
     detached: `Type into ${agent}'s own terminal.`,
@@ -5151,7 +5403,9 @@ function updateReplyQueue(session, body) {
   }
 }
 
-async function postChat(runId, session, text, displayText, { failed, onSent, queueOnly, generation, sentQuestions = markSentQuestions(runId) } = {}) {
+// Returns why the message did not go, or '' once it has. `quiet` leaves that
+// to the caller's own card instead of the line beside the message box.
+async function postChat(runId, session, text, displayText, { failed, onSent, queueOnly, generation, quiet = false, sentQuestions = markSentQuestions(runId) } = {}) {
   const entry = { id: ++outboxSeq, text, displayText,
     state: 'sending', at: Date.now(), seen: promptCount(session, text) };
   session.outbox.push(entry);
@@ -5165,6 +5419,7 @@ async function postChat(runId, session, text, displayText, { failed, onSent, que
   } catch (error) { response = null; }
   session.sending = false;
   const here = chatMounted(runId);
+  const refusal = body.error || 'Message not sent. Try again.';
   if (uncertainReply(response, body)) {
     if (body?.code !== 'uncertain' && body?.retryable !== false) failed?.();
     markUnconfirmed(runId, session, entry, sentQuestions, body);
@@ -5172,7 +5427,7 @@ async function postChat(runId, session, text, displayText, { failed, onSent, que
     session.outbox = session.outbox.filter(other => other !== entry);
     releaseSentQuestions(runId, sentQuestions);
     failed?.();
-    setStatus(session, body.error || 'Message not sent. Try again.', 'error');
+    if (!quiet) setStatus(session, refusal, 'error');
     if (here) announce(`Message not sent: ${body.error || 'try again'}`);
   } else {
     settleSentQuestions(runId, sentQuestions);
@@ -5180,6 +5435,8 @@ async function postChat(runId, session, text, displayText, { failed, onSent, que
     refresh({ force: true });
     if (body.state === 'launched') {
       session.outbox = session.outbox.filter(other => other !== entry);
+      // The answer shows in the new run, so here only this says it was given.
+      if (session.replyOffer) session.replyOffer.sent = true;
       if (here) announce('Started a new conversation');
       if (here && body.childRunId) location.hash = encodeURIComponent(body.childRunId);
     } else if (body.queued) {
@@ -5196,7 +5453,7 @@ async function postChat(runId, session, text, displayText, { failed, onSent, que
     renderChat();
     schedulePoll(250);
   }
-  return !!response?.ok;
+  return response?.ok ? '' : response ? refusal : 'Orc did not answer, so this may not have started. Check the run before you try again.';
 }
 
 // The answer goes through the same route as the question card's picks, which
@@ -5231,14 +5488,14 @@ async function postAnswer(runId, session, text, sentQuestions, failed) {
   refresh({ force: true });
 }
 
-// Fix it on the checks and deploy cards: what failed, sent to this run's
-// agent as a message the user could have typed.
-function sendFixRequest(runId, session, text, [usageId, usageLabel], { onSent } = {}) {
+// A button's message to this run's agent, as if the user had typed it: Fix it
+// on the checks and deploy cards, and a reply's own offers.
+function sendButtonMessage(runId, session, text, [usageId, usageLabel], options) {
   if (session.sending || !text) return;
   trackUsage(usageId, usageLabel);
   session.sending = true;
   syncComposer();
-  postChat(runId, session, text, text, { onSent });
+  postChat(runId, session, text, text, options);
 }
 
 // The deploy card's Retry deploy and Dismiss: one POST each, then a poll so
@@ -5350,13 +5607,13 @@ async function unqueue(itemId, recompose = false) {
   if (chatMounted(runId)) renderChat();
 }
 
-// Linked commands and plugin requests share the composer's normal draft
-// and attachment handling. Pasting the same request twice keeps one copy.
-export function pasteCommand(command) {
+// Linked commands, plugin requests and terminal output share the composer's
+// normal draft and attachment handling. Pasting the same one twice keeps one copy.
+function pasteCommand(command) {
   const prompt = $('chat-prompt');
   if (!mounted || !prompt || prompt.disabled || typeof command !== 'string' || !command.trim()) return false;
   const existing = prompt.value.split('\n').map(line => line.trim()).join('\n');
-  const incoming = command.split('\n').map(line => line.trim()).join('\n');
+  const incoming = command.trim().split('\n').map(line => line.trim()).join('\n');
   if (!`\n${existing}\n`.includes(`\n${incoming}\n`)) {
     prompt.value = prompt.value ? `${prompt.value}\n${command}` : command;
     prompt.dispatchEvent(new Event('input', { bubbles: true }));
@@ -5365,6 +5622,17 @@ export function pasteCommand(command) {
   prompt.focus();
   prompt.setSelectionRange(prompt.value.length, prompt.value.length);
   return true;
+}
+
+// Adds text to a run's message box, unsent, opening its Chat first when the
+// page shows another of its tabs. False when it takes no message now.
+export function draftInChat(run, text) {
+  if (!chatTabAvailable(run)) return false;
+  if (!chatMounted(run.id)) {
+    history.pushState(null, '', `#${encodeURIComponent(run.id)}/${CHAT_KEY}`);
+    openRun(run.id, CHAT_KEY);
+  }
+  return chatMounted(run.id) && pasteCommand(text);
 }
 
 function closeQueueChoice() {
@@ -5553,19 +5821,21 @@ async function chatAction(action, button) {
     const { deploy } = session.data;
     if (deploy) {
       const key = deployAttemptKey(deploy);
-      sendFixRequest(runId, session, deployFixRequest(deploy), ['chat.fix-deploy', 'Chat › Fix failed deploy'], {
+      sendButtonMessage(runId, session, deployFixRequest(deploy), ['chat.fix-deploy', 'Chat › Fix failed deploy'], {
         onSent: entry => { session.fixingDeploy = { key, entryId: entry.id }; },
       });
     }
     return;
   }
   if (action in DEPLOY_ACTIONS) { deployAction(runId, action, button); return; }
+  if (action === 'offer') { sendOffer(Number(button.dataset.offer)); return; }
+  if (action === 'offer-setup') { toggleOfferSetup(); return; }
   if (action === 'switch-model') { openChatSwitcher({ focusPicker: true }); return; }
   if (action === 'undo-setting') { undoChatSetting(runId, button); return; }
   if (action === 'undo-run-action') { undoRunControlAction(runId, button); return; }
   if (action === 'watch-toggle') { watchToggle(runId, button); return; }
   if (action === 'address-feedback') { addressFeedback(run, session, button); return; }
-  if (action === 'address-suggestions') { addressSuggestions(run, session, button); return; }
+  if (action === 'address-suggestions') { addressSuggestions(run, button); return; }
   if (action === 'address-pick') {
     // A menu pick only selects, as Push to PR's does: the main half takes its
     // name, and the pick is remembered for every review card on this device.
@@ -5593,6 +5863,7 @@ async function chatAction(action, button) {
     mergePullRequest(button, () => { if (mounted?.runId === runId) renderChat(); }, rereadPullRequest);
     return;
   }
+  if (action === 'point-at-main') { pointAtMain(runId, session, button.dataset.prUrl); return; }
   if (action === 'dismiss-push') { dismissPushCard(runId, session, button); return; }
   if (action.startsWith('slack-ask')) { slackAskAction(action, button); return; }
   // The link itself opens the project's page; this rings its setting block.
@@ -5617,7 +5888,8 @@ async function chatAction(action, button) {
   if (action === 'pr-body-update') {
     if (session.sending || session.prBodyUpdating) return;
     trackUsage('chat.pr-body-update', 'Chat › Update PR body');
-    await updatePrBody(run, session);
+    const error = await updatePrBody(run, session);
+    if (error) setStatus(session, error, 'error');
     return;
   }
   if (action === 'push-settings') {
@@ -5639,45 +5911,16 @@ async function chatAction(action, button) {
   }
   if (action === 'push') {
     if (session.sending || session.prBodyUpdating) return;
-    const meta = run.meta || {};
-    // The main half carries the choice picked from its menu, if any, and
-    // otherwise pushes the Settings default.
-    const choice = button.dataset.pushChoice || globalThis.ORC_PR_PUSH_ACTION;
-    const { label, postReplies, requestReview } = prPushButton(meta, choice);
-    trackUsage('chat.push', `Chat › ${label}`, { postReplies, requestReview, body: prBodyPending(meta), picked: !!button.dataset.pushChoice });
-    // One click for both: the body goes first, so a push the agent makes
-    // later never leaves it behind.
-    if (prBodyPending(meta) && !await updatePrBody(run, session)) return;
-    session.sending = true;
-    syncComposer();
-    const feedback = meta.prFeedback;
-    let sent;
-    if (meta.lifecycleVersion === 4 && prPushPending(meta) && feedback.commit
-        && !meta.delivery && !(meta.repositories?.length > 1 || meta.prUrls?.length > 1)) {
-      sent = await sendRoundAction(run, session, { action: 'pr-push', feedbackCommit: feedback.commit, postReplies, requestReview },
-        'Could not push the review fixes');
-    } else {
-      sent = await postChat(runId, session, prPushRequest(runId, meta, choice), label);
-    }
-    // The pick lasts until its push goes out.
-    if (sent) setPushPick(runId);
+    sayRoundResult(run, session, await pushToPr(run, button.dataset.pushChoice));
     return;
   }
   if (action === 'post-replies') {
     // A pushed round whose replies did not all go out: the round card's retry.
     if (session.sending) return;
     trackUsage('chat.post-replies', 'Chat › Push comments');
-    const meta = run.meta || {};
-    const feedback = meta.prFeedback;
-    session.sending = true;
-    syncComposer();
-    if (meta.lifecycleVersion === 4 && prRepliesPending(meta) && feedback.commit
-        && !meta.delivery && !(meta.repositories?.length > 1 || meta.prUrls?.length > 1)) {
-      await sendRoundAction(run, session, { action: 'pr-replies', feedbackCommit: feedback.commit, postReplies: true },
-        'Could not post the replies');
-    } else {
-      await postChat(runId, session, `PR action (${runId}): post replies`, 'Push comments');
-    }
+    sayRoundResult(run, session, await sendRound(run, session, {
+      action: 'pr-replies', body: { postReplies: true }, message: `PR action (${runId}): post replies`, label: 'Push comments',
+    }));
     return;
   }
   if (action === 'review-round') {
@@ -5777,7 +6020,7 @@ function wireChat(root, session) {
     const meta = mounted?.run?.meta;
     if (meta?.route !== 'external') return;
     event.preventDefault();
-    setStatus(session, `${chatAgentName(meta)} can’t take ${event.detail[0].name}. Send a text answer.`, 'error');
+    setStatus(session, `${chatAgentName(meta)} can’t take ${event.detail[0].name}. Send ${isExternalConversation(meta) ? 'it as text' : 'a text answer'}.`, 'error');
   });
   prompt.value = readDraft(runId);
   window.orcRestoreAttachments?.(prompt, readDraftAttachments(runId));
@@ -5815,6 +6058,10 @@ function wireChat(root, session) {
   root.addEventListener('paste', event => {
     const editor = event.target.closest?.('[data-slack-editor]');
     if (editor) slackEditorPaste(event, editor);
+  });
+  root.addEventListener('beforeinput', event => {
+    const editor = event.target.closest?.('[data-slack-editor]');
+    if (editor) slackEditorBeforeInput(event, editor);
   });
   root.addEventListener('input', event => {
     const box = event.target.closest?.('[data-slack-editor]');
@@ -5862,6 +6109,12 @@ function wireChat(root, session) {
     if (editor && applyFormat(editor, tool.dataset.slackFormat) === 'link') startSlackLink(editor);
   });
   root.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && !event.defaultPrevented && event.target.closest?.('.chat-row-offers')
+      && mounted?.offers?.state.open && !mounted.list.querySelector('.chat-offer-setup orc-model-picker')?.details?.open) {
+      event.preventDefault();
+      toggleOfferSetup(false);
+      return;
+    }
     if (event.key === 'Escape' && mounted?.queueChoice && !event.defaultPrevented && !event.isComposing) {
       event.preventDefault();
       closeQueueChoice();
@@ -5937,6 +6190,7 @@ function wireChat(root, session) {
       }
     }
     recordChatScroll(scroller, session);
+    if (mounted?.openingJump && maxScrollOf(scroller) - scroller.scrollTop <= 2) mounted.openingJump = false;
     jump.hidden = session.follow || atEnd(scroller);
     scheduleSyncActiveTurn();
   }, { passive: true });
@@ -5974,6 +6228,7 @@ function wireChat(root, session) {
   // Composer and panel resizing can shrink the viewport without changing rows.
   const resizeObserver = new ResizeObserver(() => {
     if (!root.isConnected) return;
+    keepToastsClearOf(mounted.composer.firstElementChild);
     if (!mounted.glide) recordChatScroll(scroller, session);
     const layoutChanged = syncChatLayout();
     if (session.follow) scrollToEnd(false, { layoutChanged });
@@ -6041,6 +6296,16 @@ function wireChat(root, session) {
     pickSuggestion(box.dataset.suggestPick, Number(box.dataset.index), box.checked);
     renderChat({ syncScroll: false });
   });
+  // One in a reply's list puts that number in the words its button sends.
+  root.addEventListener('change', event => {
+    const box = event.target.closest?.('orc-checkbox[data-offer-tick]');
+    const offer = box && mounted?.offers?.list.find(entry => entry.ticks);
+    if (!offer) return;
+    toggleNumber(offer, mounted.offers.state, Number(box.dataset.offerTick), box.checked);
+    // The box is drawn again, and WebKit gave the pressed one no focus to carry over.
+    box.focus({ preventScroll: true });
+    renderChat({ syncScroll: false });
+  });
   root.addEventListener('click', event => {
     if (event.target.closest('.chat-merge-prompt')) {
       openQueueDialog(session.runId);
@@ -6097,6 +6362,8 @@ function wireChat(root, session) {
       const key = toggle.dataset.toggle;
       const closing = session.expanded.has(key);
       if (closing) session.expanded.delete(key); else session.expanded.add(key);
+      // The PR card's folds slide in place: a repaint would cut the slide short.
+      if (togglePrFold(toggle, session.expanded)) return;
       const workIds = mounted.turnWorkIds?.get(key);
       if (workIds?.length) {
         for (const gid of workIds) {
@@ -6182,10 +6449,10 @@ function wireChat(root, session) {
     if (action) chatAction(action.dataset.chatAction, action);
   });
   const onPluginsChanged = () => {
-    if (mounted?.session !== session || !session.switcherSelection) return;
-    session.switcherSelection.refresh(chatConfigState.capabilities, chatConfigState.agentAccounts);
-    applyChatSwitcherProjectScope(session, mounted.run);
+    if (mounted?.session !== session) return;
+    refreshChatSelections(mounted);
     if (session.switcherOpen) renderChatSwitcher();
+    syncOfferSetup();
   };
   window.addEventListener('orc-plugins-changed', onPluginsChanged);
   const removalParent = root.parentElement || document.body;
@@ -6211,5 +6478,5 @@ function wireChat(root, session) {
 export { CHAT_KEY };
 
 if (typeof bindChatNavigation === 'function') {
-  bindChatNavigation({ chatComposerReady, focusChatComposer, updateChatRun, showSendingAnswers, chatWorkingOn, prefetchChat });
+  bindChatNavigation({ chatComposerReady, focusChatComposer, updateChatRun, showSendingAnswers, chatWorkingOn, prefetchChat, draftInChat });
 }

@@ -121,6 +121,9 @@
 .prs-team { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted-strong); }
 .prs-sub { margin-top: 12px; }
 .prs-sub h4 { margin: 0; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--muted-strong); display: flex; align-items: center; gap: 8px; scroll-margin-top: 16px; }
+/* The heading and its Review all share a line; on a narrow page the button wraps under it. */
+.prs-sub-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
+.prs-sub-head .prs-start { margin-left: auto; }
 .prs-sub-mark { --prs-shape-size: 15px; margin-right: -1px; }
 #prs-group-queue { --prs-tone: var(--accent); }
 #prs-group-requested { --prs-tone: var(--orange); color: var(--gate); }
@@ -133,7 +136,7 @@
 /* The title link stretches over the whole card; the card's own links, buttons and tooltips sit above it. */
 .prs-row { position: relative; }
 .prs-row a.prs-row-title::after { content: ""; position: absolute; inset: 0; border-radius: inherit; }
-.prs-row :is(a:not(.prs-row-title), button, orc-select, [title]) { position: relative; z-index: 1; }
+.prs-row :is(a:not(.prs-row-title), button, label, orc-select, [title]) { position: relative; z-index: 1; }
 .prs-row-waiting, .prs-row-own { grid-template-columns: 40px minmax(0, 1fr) auto; }
 .prs-row-body { display: grid; gap: 3px; min-width: 0; }
 .prs-row-title { justify-self: start; color: var(--heading); font-size: 14px; font-weight: 500; line-height: 1.4; text-decoration: none; overflow-wrap: anywhere; }
@@ -187,10 +190,13 @@
 .prs-open-slack svg { width: 14px; height: 14px; }
 .prs-open-slack:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .prs-mine { color: var(--accent-text); font-weight: 600; }
-.prs-row a.prs-start { font-size: 12px; font-weight: 600; line-height: 1.4; white-space: nowrap; text-decoration: none; margin-right: 6px; padding: 4px 13px; border-radius: 999px; border: 1px solid var(--border); background: var(--chip); color: var(--heading); }
-.prs-row a.prs-start[data-lead="true"] { border-color: var(--accent); background: var(--accent); color: var(--bg); }
-.prs-row a.prs-start:hover { border-color: var(--accent); }
-.prs-row a.prs-start[data-lead="true"]:hover { background: color-mix(in srgb, var(--accent) 86%, var(--heading)); }
+.prs-start { font: inherit; font-size: 12px; font-weight: 600; line-height: 1.4; white-space: nowrap; text-decoration: none; padding: 4px 13px; border-radius: 999px; border: 1px solid var(--border); background: var(--chip); cursor: var(--orc-cursor-pointer, pointer); }
+.prs-start, .prs-row a.prs-start { color: var(--heading); }
+.prs-row .prs-start { margin-right: 6px; }
+.prs-start[data-lead="true"], .prs-row a.prs-start[data-lead="true"] { border-color: var(--accent); background: var(--accent); color: var(--bg); }
+.prs-start:hover { border-color: var(--accent); }
+.prs-start[data-lead="true"]:hover { background: color-mix(in srgb, var(--accent) 86%, var(--heading)); }
+.prs-start[aria-disabled="true"] { opacity: .6; cursor: progress; }
 .prs-start:focus-visible, a.prs-primary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .prs-row-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; align-self: center; }
 .prs-row-actions .prs-link-btn { white-space: nowrap; border-radius: 999px; }
@@ -211,9 +217,19 @@
 .prs-icon-link:hover { color: var(--accent-text); background: var(--chip); }
 .prs-archive { border: 0; padding: 0; background: none; font: inherit; cursor: var(--orc-cursor-pointer, pointer); opacity: 0; transition: opacity .12s; }
 .prs-archive .prs-icon { width: 16px; height: 16px; }
-/* Archive waits out of sight until the pointer or focus is on its row; a touch screen has no hover, so it always shows. */
-.prs-row:hover .prs-archive, .prs-row:focus-within .prs-archive { opacity: 1; }
-@media (hover: none) { .prs-archive { opacity: 1; } }
+/* Archive and the tick wait out of sight until the pointer or focus is on their row; a touch screen has no hover, so they always show. */
+.prs-tick-box { display: inline-grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; cursor: var(--orc-cursor-pointer, pointer); opacity: 0; transition: opacity .12s; }
+.prs-tick-box:hover { background: var(--chip); }
+.prs-tick-box input { width: 15px; height: 15px; margin: 0; accent-color: var(--accent); cursor: inherit; }
+.prs-row:is(:hover, :focus-within) :is(.prs-archive, .prs-tick-box), [data-ticking] .prs-tick-box { opacity: 1; }
+@media (hover: none) { .prs-archive, .prs-tick-box { opacity: 1; } }
+/* What is ticked, over the foot of the list until it is started or cleared. A sticky box
+   keeps clear of the page's own 80px of padding, so it is let 64px into it. */
+.prs-ticked { position: sticky; bottom: -64px; z-index: 10; display: flex; align-items: center; gap: 6px 10px; width: fit-content; margin: 18px auto 0; padding: 7px 8px 7px 16px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); box-shadow: var(--float-shadow); font-size: 13px; font-weight: 600; color: var(--heading); font-variant-numeric: tabular-nums; }
+.prs-ticked[hidden] { display: none; }
+.prs-ticked .prs-primary { border-radius: 999px; font-weight: 600; }
+.prs-ticked .prs-clear-filters { font-weight: 400; }
+.prs-row-error { margin: 2px 0 0; font-size: 12px; color: var(--red-text); overflow-wrap: anywhere; }
 /* Archived is no list of yours, so it sits apart at the end of the tabs. */
 .prs-tab[data-tab="archived"] { margin-left: auto; font-weight: 500; font-size: 14px; }
 /* Padded to the 30px of the other tabs' marks, so every tab stands the same height. */
@@ -265,7 +281,7 @@ a.prs-link-btn { color: var(--heading); text-decoration: none; }
 .prs-review-task .prs-review-note { flex-basis: 100%; padding-left: 57px; }
 .prs-review-task[data-state="working"] .prs-review-note, #prs-review-status[data-working] { color: var(--accent-text); }
 .prs-review-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 12px; padding-top: 12px; border-top: 1px solid var(--border); }
-.prs-review-foot .prs-step-order { margin: 0 auto 0 0; }
+.prs-review-foot :is(.prs-step-order, .prs-review-app) { margin: 0 auto 0 0; }
 .prs-review-foot .prs-primary { display: inline-flex; align-items: center; gap: 6px; }
 /* Busy rather than refused: Start review waits, and the picks fade with it. */
 .prs-review-card[data-busy] .prs-primary[aria-disabled="true"] { cursor: progress; }
@@ -277,7 +293,7 @@ a.prs-link-btn { color: var(--heading); text-decoration: none; }
 .prs-step-order li + li::before { content: "→"; }
 .prs-step-order span { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px 4px 5px; border-radius: 999px; background: var(--chip); color: var(--heading); font-weight: 550; white-space: nowrap; }
 .prs-step-order i { display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--accent); color: var(--bg); font-style: normal; font-size: 11px; font-weight: 700; }
-.prs-linked { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: 8px; }
+.prs-linked { list-style: none; margin: 0; padding: 0; max-height: min(40vh, 300px); overflow-y: auto; border: 1px solid var(--border); border-radius: 8px; }
 .prs-linked li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 8px 10px; font-size: 12.5px; }
 .prs-linked li + li { border-top: 1px solid var(--border); }
 .prs-linked-tick { width: 14px; height: 14px; margin: 0; accent-color: var(--accent); }
@@ -285,6 +301,7 @@ a.prs-link-btn { color: var(--heading); text-decoration: none; }
 .prs-linked .prs-ref { color: var(--heading); white-space: nowrap; text-decoration: none; }
 .prs-linked a.prs-ref:hover { text-decoration: underline; }
 .prs-linked-title { color: var(--muted-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+label.prs-linked-title { cursor: var(--orc-cursor-pointer, pointer); }
 .prs-linked-why { color: var(--muted-strong); white-space: nowrap; }
 .prs-linked-why a { color: var(--accent-text); }
 .prs-linked [data-off] .prs-ref { color: var(--muted-strong); }
@@ -359,8 +376,8 @@ a.prs-link-btn { color: var(--heading); text-decoration: none; }
 .prs-choice small, .prs-slack-choice small { display: block; margin-top: 3px; font-size: 12px; line-height: 1.45; color: var(--muted-strong); }
 #prs-onboard-picker, #prs-channel-settings, .prs-onboard-card .prs-layout-columns { margin-top: 16px; }
 .prs-onboard-search, #prs-channel-settings > label { display: block; }
-.prs-onboard-search input, .prs-channel-entry input, #prs-onboard-teams { box-sizing: border-box; width: 100%; min-width: 0; font: inherit; font-size: 14px; padding: 9px 11px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text); }
-.prs-onboard-search input:focus, .prs-channel-entry input:focus, #prs-onboard-teams:focus { border-color: var(--green); }
+.prs-onboard-search input, .prs-channel-entry input, #prs-onboard-nudge, #prs-onboard-teams { box-sizing: border-box; width: 100%; min-width: 0; font: inherit; font-size: 14px; padding: 9px 11px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text); }
+.prs-onboard-search input:focus, .prs-channel-entry input:focus, #prs-onboard-nudge:focus, #prs-onboard-teams:focus { border-color: var(--green); }
 .prs-onboard-card :is(button, input):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .prs-onboard-results { max-height: min(260px, 34vh); overflow-y: auto; overscroll-behavior: contain; padding: 4px; margin: 6px -4px 0; }
 .prs-repo-group + .prs-repo-group { margin-top: 12px; }
@@ -377,7 +394,7 @@ a.prs-link-btn { color: var(--heading); text-decoration: none; }
 #prs-channels { display: flex; flex-direction: column; gap: 6px; padding: 0; margin: 10px 0 0; list-style: none; }
 #prs-channels:empty { display: none; }
 #prs-onboard-teams { display: block; margin-bottom: 6px; resize: vertical; font-family: var(--orc-font-mono, monospace); font-size: 13px; line-height: 1.5; }
-#prs-channel-settings > label[for="prs-onboard-teams"] { margin-top: 18px; }
+#prs-channel-settings > label:is([for="prs-onboard-nudge"], [for="prs-onboard-teams"]) { margin-top: 18px; }
 .prs-team-placed { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 2px; font-size: 12.5px; color: var(--muted-strong); overflow-wrap: anywhere; }
 .prs-team-placed strong { color: var(--heading); font-weight: 600; margin-right: 4px; }
 #prs-channels li { display: flex; align-items: center; gap: 10px; padding: 4px 4px 4px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: var(--heading); font-size: 13px; }
@@ -436,8 +453,8 @@ a.prs-link-btn { color: var(--heading); text-decoration: none; }
   .prs-overview dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @container (max-width: 640px) {
-  .prs-linked li { grid-template-columns: auto minmax(0, 1fr); }
-  .prs-linked-why { grid-column: 2; white-space: normal; }
+  /* The tick stands in the row's empty left column, level with its buttons. */
+  .prs-row .prs-row-links .prs-tick-box { position: absolute; left: 8px; bottom: 12px; width: 44px; height: 44px; }
   .prs-row-own, .prs-row-waiting { grid-template-columns: 40px minmax(0, 1fr); }
   .prs-row-stale { grid-template-columns: 44px minmax(0, 1fr); }
   .prs-row-stale > .prs-row-links { grid-column: 2; justify-content: flex-start; margin-top: 6px; }
@@ -446,7 +463,7 @@ a.prs-link-btn { color: var(--heading); text-decoration: none; }
   .prs-meta > span + span::before { display: none; }
 }
 @media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
-  .prs-archive { opacity: 1; }
+  .prs-archive, .prs-tick-box { opacity: 1; }
   #pr-manager-view { padding: 18px 16px 80px; }
   .prs-header { flex-direction: column; align-items: stretch; gap: 12px; }
   .prs-heading { flex: none; }
@@ -473,7 +490,13 @@ a.prs-link-btn { color: var(--heading); text-decoration: none; }
   .prs-row-links .prs-icon-link { width: 44px; height: 44px; flex: none; }
   .prs-row-links { flex-wrap: wrap; }
   #prs-refresh, #prs-settings, #prs-filters, .prs-primary, a.prs-link-btn, .prs-search input, .prs-team orc-select::part(trigger), .prs-tab, .prs-review-check { min-height: 44px; }
-  .prs-row a.prs-start, .prs-row a.prs-open-slack { display: inline-flex; align-items: center; min-height: 44px; }
+  /* A dialog sits outside the page's container, so its list narrows here. */
+  .prs-linked li { grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 2px 10px; }
+  .prs-linked-tick { width: 18px; height: 18px; }
+  .prs-linked-what { display: grid; gap: 2px; }
+  .prs-linked-title { white-space: normal; }
+  .prs-linked-why { grid-column: 2; white-space: normal; }
+  .prs-start, .prs-row a.prs-open-slack { display: inline-flex; align-items: center; min-height: 44px; }
   a.prs-link-btn { display: inline-flex; align-items: center; }
   .prs-row-actions .prs-link-btn { position: relative; min-height: 30px; padding: 4px 10px; display: inline-flex; align-items: center; }
   /* Stretches the touch target to 44px while the button looks compact. */

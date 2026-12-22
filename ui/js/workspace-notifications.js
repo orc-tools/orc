@@ -1,5 +1,9 @@
+import { soundsAreEnabled } from './activity.js';
 import { esc, isOtherComputerWindow, toast } from './core.js';
 import { downloadByline, onDownload, revealDownload, showDownloadToast } from './download-notice.js';
+import { noticeStyle, pressNotice, validDesign, willDo } from './laid-out-notice.js';
+import { playChoice } from './sound.js';
+import { actionButton, drawParts } from './toast.js';
 
 const BELL = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18.5 9a6.5 6.5 0 1 0-13 0c0 4.7-1.1 6-2.2 7.4a1 1 0 0 0 .8 1.6h15.8a1 1 0 0 0 .8-1.6c-1.1-1.4-2.2-2.7-2.2-7.4Z"/><path d="M9.8 21a3.1 3.1 0 0 0 4.4 0"/></svg>';
 const LIMIT = 50;
@@ -11,6 +15,7 @@ const key = 'orcNotifications:' + (window.ORC_INSTANCE?.runsDir || '');
 const githubLink = url => /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:pull|actions|commit)\//.test(url);
 const valid = item => typeof item?.title === 'string' && typeof item.message === 'string'
   && (item.detail === undefined || typeof item.detail === 'string')
+  && (item.design === undefined || validDesign(item.design))
   && typeof item.url === 'string' && (item.url.startsWith('#') || githubLink(item.url));
 // A file Orc.app saved into Downloads, kept beside the alerts.
 const savedFile = item => item?.kind === 'download' && typeof item.name === 'string'
@@ -57,6 +62,29 @@ function openAlert(item) {
   else location.hash = item.url;
 }
 
+// The buttons of an alert somebody laid out, that are doing what they say now.
+const waiting = new WeakMap();
+
+// Its parts as buttons and lines. `redraw` shows a button waiting, and
+// `done` closes the pop-up it was pressed in.
+function laidOut(item, redraw, done = () => {}) {
+  const { parts } = item.design, busy = waiting.get(item) || {};
+  return parts.map((part, at) => part.type !== 'button' ? part : {
+    type: 'button', label: busy[at] || part.label, title: willDo(part), disabled: Object.values(busy).some(Boolean), dismiss: false,
+    href: part.does === 'link' ? part.url : undefined,
+    onClick: async () => {
+      if (item.unread) { item.unread = false; save(); }
+      // Its own address opens it: the button is a link.
+      const over = part.does === 'link' && part.url.startsWith('https://') || await pressNotice(item, at, words => {
+        waiting.set(item, { [at]: words });
+        redraw();
+        update();
+      });
+      if (over) done();
+    },
+  });
+}
+
 function alertRow(item) {
   const tools = {
     ts: item.ts, unread: item.unread,
@@ -67,6 +95,7 @@ function alertRow(item) {
     return { ...tools, byline: downloadByline(item.size), title: item.name, action: 'Show in Finder',
       open: () => { closeInbox(); item.unread = false; save(); revealDownload(item.path); } };
   }
+  if (item.design) return { ...tools, byline: item.title, parts: laidOut(item, () => {}), open: () => openAlert(item) };
   const label = item.url.startsWith('#vaults/') ? 'Vault · '
     : item.url.startsWith('#campaigns/') ? 'Project · '
     : item.url.includes('/') ? '' : 'Run · ';
@@ -86,6 +115,7 @@ function rowTools(row, key) {
 function showInbox(keyboard = true) {
   const items = allRows();
   const active = inbox.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+  const parts = new Map([...inbox.querySelectorAll('.st-parts')].map(el => [el.dataset.parts, el]));
   const focused = nextFocus ?? active;
   nextFocus = null;
   const scroll = inbox.hidden ? 0 : inbox.scrollTop;
@@ -97,10 +127,10 @@ function showInbox(keyboard = true) {
     ${source?.notice ? `<p role="status">${esc(source.notice)}</p>` : ''}
     <ol>${items.map(row => {
       const key = esc(String(row.ts));
-      return `<li class="${row.setUnread || row.remove ? 'st-has-tools' : ''}"><button class="st-item${row.unread ? ' st-unread' : ''}" data-key="${key}">
+      return `<li class="${row.setUnread || row.remove ? 'st-has-tools' : ''}${row.parts ? ' st-laid' : ''}"><button class="st-item${row.unread ? ' st-unread' : ''}" data-key="${key}">
       <span class="st-byline"><span>${esc(row.byline)}</span>
       <time>${row.unread ? 'Unread · ' : ''}${notificationAge(row.ts)}</time></span>
-      <span class="st-question">${esc(row.title)}</span>${row.detail ? `<span class="st-detail">${esc(row.detail)}</span>` : ''}${row.action ? `<span class="st-action">${esc(row.action)}</span>` : ''}</button>${rowTools(row, key)}</li>`;
+      ${row.parts ? '' : `<span class="st-question">${esc(row.title)}</span>`}${row.detail ? `<span class="st-detail">${esc(row.detail)}</span>` : ''}${row.action ? `<span class="st-action">${esc(row.action)}</span>` : ''}</button>${row.parts ? `<div class="st-parts toast-parts" data-parts="${key}"></div>` : ''}${rowTools(row, key)}</li>`;
     }).join('')}</ol>
     ${items.length || source?.notice ? '' : '<p>No notifications yet.</p>'}`;
   if (source) inbox.querySelector('[data-choice]').onclick = source.settings;
@@ -109,6 +139,17 @@ function showInbox(keyboard = true) {
   inbox.querySelectorAll('li').forEach((li, i) => {
     const row = items[i];
     li.querySelector('.st-item').onclick = row.open;
+    if (row.parts) {
+      const blank = li.querySelector('.st-parts'), at = blank.dataset.parts;
+      // The same buttons as before the redraw, so one that is pressed keeps its place.
+      const host = parts.get(at) || blank;
+      if (host !== blank) blank.replaceWith(host);
+      noticeStyle();
+      drawParts(host, row.parts, (part, old) => actionButton({}, part, old));
+      host.querySelectorAll('.toast-action').forEach((button, n) => { button.dataset.key = `${at}:part:${n}`; });
+      // The words open it too, as pressing the rest of the row does.
+      host.onclick = event => { if (!event.target.closest('button, a') && !String(getSelection())) row.open(); };
+    }
     const toggle = li.querySelector('[data-tool="unread"]');
     if (toggle) toggle.onclick = () => {
       // Keep focus on the toggle, whose key follows the new state.
@@ -123,7 +164,7 @@ function showInbox(keyboard = true) {
       row.remove();
     };
   });
-  const target = focused && [...inbox.querySelectorAll('button')].find(button => button.dataset.key === focused);
+  const target = focused && [...inbox.querySelectorAll('button, a')].find(button => button.dataset.key === focused);
   inbox.scrollTop = scroll;
   // Land on the newest row, not the header's Mark all read, so Enter opens it.
   const fallback = inbox.querySelector('.st-item') || inbox.querySelector('button') || inbox;
@@ -160,20 +201,34 @@ function vaultOnScreen(url) {
   return !!vault && location.hash === vault && document.visibilityState === 'visible';
 }
 
+// A `quiet` alert is for the bell alone: a pop-up with its buttons says it
+// (review-prompts.js).
 export function receiveNotification(event) {
   if (isOtherComputerWindow()) return;
   if (!valid(event)) return;
-  const { title, message, url, detail } = event;
+  const { title, message, url, detail, design } = event;
   const seen = vaultOnScreen(url);
-  const item = { title, message, url, ...(detail ? { detail } : {}), ts: Date.now() / 1000, unread: !seen };
+  const item = { title, message, url, ...(detail ? { detail } : {}), ...(design ? { design } : {}), ts: Date.now() / 1000, unread: !seen };
   alerts.unshift(item);
   alerts.length = Math.min(alerts.length, LIMIT);
   save();
-  if (seen) return;
+  if (seen || event.quiet) return;
+  if (design) { popUp(item); return; }
   const label = url.startsWith('#vaults/') ? 'Open vault'
     : url.startsWith('#campaigns/') ? 'Open project'
     : url.includes('/') ? 'Open' : 'Open run';
   toast(title, { kind: 'notification', description: message, detail, actions: [{ label, onClick: () => openAlert(item) }] });
+}
+
+// The pop-up of a notification somebody laid out, as they laid it out.
+async function popUp(item) {
+  await noticeStyle();
+  const { title, design } = item;
+  let shown = null;
+  const parts = () => laidOut(item, () => shown?.update({ parts: parts() }), () => shown?.dismiss());
+  shown = toast(title, { kind: 'prose', tone: design.tone, parts: parts(),
+    duration: design.stays === 'close' ? Infinity : undefined });
+  if (design.sound && soundsAreEnabled()) playChoice(design.sound);
 }
 
 // Orc.app says when a download lands; the bell keeps the saved ones.

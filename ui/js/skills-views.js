@@ -1,7 +1,7 @@
 // The Skills screen as HTML, one function per region. Each takes the screen's
 // state and returns text; frontend.js paints a region only when its text
 // changes, so the field you are typing in survives a repaint of the rest.
-import { esc, relativeStamp } from './core.js';
+import { esc, stampInSentence } from './core.js';
 import { outsideMarkdownHtml } from './user-markdown.js';
 import {
   SKILL_MD_LIMIT,
@@ -48,12 +48,6 @@ export function canManage(state) {
 function statusHtml(state, section) {
   const entry = state.sectionStatus[section] || {};
   return `<p id="skills-${section}-status" class="skills-status${entry.tone ? ` is-${entry.tone}` : ''}" role="status" aria-live="polite">${esc(entry.text || '')}</p>`;
-}
-
-// relativeStamp for the middle of a sentence: "checked yesterday at 10:00",
-// but a weekday keeps its capital ("edited Tuesday at 10:00").
-function stampInSentence(date) {
-  return relativeStamp(date).replace(/^(Just now|Yesterday)/, word => word.toLowerCase());
 }
 
 function relativeOrNever(iso) {

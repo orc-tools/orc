@@ -206,6 +206,8 @@ export const isPlanningRun = meta => !!meta && meta.route === 'planning-session'
 export const isDesignRun = meta => isPlanningRun(meta) && meta.designMode === true;
 export const isLocalReviewRun = meta => !!meta && meta.route === 'local-review';
 export const isOrchestrationWorker = meta => !!meta && meta.route === 'orchestration-worker';
+// The user asked for this worker in chat, so its row is theirs to watch.
+export const isRequestedWorker = meta => isOrchestrationWorker(meta) && meta.orchestrationWorker?.requestedByUser === true;
 // A follow-up or context fork started from another run carries the original
 // conversation as reference context, not as work that belongs to that run.
 // Plan steps, siblings, workers, reviews, eval candidates, delegated tasks,
@@ -397,9 +399,20 @@ export function groupCountsLabel(group) {
     .filter(Boolean).join(' · ');
 }
 const andList = items => (items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`);
-// The sidebar names the repository a step waits on; the plan's steps name the step.
-export const groupWaitLabel = (member, { steps = false } = {}) => `Waiting on ${andList(steps
-  ? (member.waitsOn || []).map(number => `step ${number}`) : member.waitsOnRepos || [])}`;
+// The plan's page names every step a waiting step waits on.
+export const planStepWaitLabel = step => `Waiting on ${andList((step.waitsOn || []).map(number => `step ${number}`))}`;
+// The sidebar counts the runs still holding a waiting step back. A step stops
+// holding it once any of its runs reaches Ship, as the server starts it, and
+// one run building several steps counts once.
+export function groupWait(group, member) {
+  const others = group.members.filter(other => other !== member);
+  const buildersOf = step => others.filter(other => (other.steps || [other.step]).includes(step));
+  const steps = (member.waitsOn || []).filter(step => !buildersOf(step).some(groupMemberAtShip));
+  if (!steps.length) return { label: 'Starting', title: 'Every step it waited on has reached Ship' };
+  const runs = new Set(steps.map(step => buildersOf(step)[0] || step)).size;
+  return { label: `Waiting on ${runs} run${runs === 1 ? '' : 's'}`,
+    title: `Starts by itself when step${steps.length === 1 ? '' : 's'} ${andList(steps)} reach${steps.length === 1 ? 'es' : ''} Ship` };
+}
 // Sidebar labels track questions between runs.
 export function runNoteLabel(note) {
   if (!note?.peerLabel || note.kind !== 'ask') return '';
@@ -610,6 +623,9 @@ export const openManualSteps = meta => Number.isInteger(meta?.manualSteps) && me
 export const shownManualSteps = (meta, files = []) => manualStepsDue(meta, files) ? openManualSteps(meta) : 0;
 const manualStepsText = count => `${count} step${count === 1 ? '' : 's'} left for you. `
   + `Tick ${count === 1 ? 'it' : 'them'} off in Chat.`;
+// An agent that owns its run and stays in conversation: it takes messages while
+// it works and between turns, where other such agents only take answers.
+export const isExternalConversation = meta => meta?.route === 'external' && meta.externalRun?.conversation === true;
 export const showsWaitingOnYou = meta => meta.route === 'external'
   ? meta.status === 'running' && meta.externalRun?.status === 'needs-you'
   : meta.waitingOnYou === true && meta.status !== 'awaiting-gate';
@@ -950,6 +966,7 @@ export function runState(meta, files = [], now = Date.now(), options = {}) {
       case 'ready': return state('ready', 'Open Chat for the result.');
       case 'failed': return state('blocked', 'Open Chat for details.', 'Failed');
       case 'working': return state('working');
+      case 'idle': return state('idle');
     }
   }
   const own = ownRunState(meta, files, now, options);

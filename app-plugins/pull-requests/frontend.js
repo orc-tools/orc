@@ -18,6 +18,7 @@ import {
   ADVANCED_FIELDS, MENU_GROUPS, activeCount, chips, emptyFilters, hasTag, listsReviewRequests, matchesFilters, matchesRunFilters, menuOptions,
   normalizeFilters, readFilters, toggled, uniqueRows, without, writeFilters,
 } from './pr-filters.js';
+import { REVIEW_BATCH_MAX, reviewAllLabel, reviewView, splitReviews, waitsOnYou } from './your-reviews.js';
 let reviewPickersLoading = null;
 const ensureReviewPickers = () => (reviewPickersLoading ??= Promise.all([
   import('/js/model-picker.js'),
@@ -27,6 +28,8 @@ const ensureReviewPickers = () => (reviewPickersLoading ??= Promise.all([
 const SIBLING_VIEWS = ['empty', 'head', 'tabs', 'version-banner', 'content', 'settings-view', 'changelog-view', 'new-view', 'stats-view', 'gallery-view', 'servers-view', 'bots-view', 'welcome-view', 'run-times'];
 const REFRESHING_POLL_MS = 3000;
 const IDLE_POLL_MS = 60000;
+// While a review is under way: its row changes in minutes, not seconds.
+const REVIEWING_POLL_MS = 15000;
 const DAY_MS = 86400000;
 const TEAM_KEY = 'orc.prManager.team';
 const TAB_KEY = 'orc.prManager.tab';
@@ -965,7 +968,8 @@ function dashboardShell() {
       <button type="button" id="prs-settings" class="settings-btn-inline prs-settings-btn" aria-label="Settings" aria-haspopup="menu">${icon('settings')}<span>Settings</span></button></div></header>
     <div id="prs-applied" class="prs-applied" role="group" aria-label="Filters applied" hidden></div>
     <ul id="prs-notices" class="prs-notices"></ul>
-    ${listsHtml()}<p id="prs-no-lists" class="prs-empty" hidden></p></div>`;
+    ${listsHtml()}<p id="prs-no-lists" class="prs-empty" hidden></p>
+    <div id="prs-ticked" class="prs-ticked" role="group" aria-label="Ticked pull requests" hidden></div></div>`;
 }
 
 function scopeSummaryText(scope) {
@@ -1000,12 +1004,23 @@ function archiveButton(row) {
   return `<button type="button" class="prs-icon-link prs-archive" data-archive="${esc(row.url)}" aria-label="Archive ${esc(prRef(row))} until something new happens" title="Archive until something new happens" data-focus-key="archive:${esc(row.url)}">${icon('archive')}</button>`;
 }
 
+// Pull requests ticked to review together, by URL.
+const ticked = new Set();
+const canReview = row => !isMine(row) && !row.isDraft && !!rowProject(row) && !reviewOf(row);
+const tickedRows = () => pagePullRequests().filter(row => ticked.has(row.url) && canReview(row));
+
+// Shows as Archive does, and on every row once one is ticked.
+function tickBox(row) {
+  if (!canReview(row)) return '';
+  return `<label class="prs-tick-box" title="Tick to review several at once"><input type="checkbox" data-tick-review="${esc(row.url)}"${ticked.has(row.url) ? ' checked' : ''} aria-label="Tick ${esc(prRef(row))} to review with others" data-focus-key="tick:${esc(row.url)}"></label>`;
+}
+
 function rowLinks(row, lead = '') {
   const ref = esc(prRef(row));
   const slack = row.slack?.permalink
     ? `<a class="prs-icon-link" href="${esc(row.slack.permalink)}" target="_blank" rel="noopener noreferrer" aria-label="Open the Slack post for ${ref}" title="Open the Slack post" data-focus-key="slack:${esc(row.url)}">${SLACK_MARK_SVG}</a>`
     : '';
-  return `<div class="prs-row-links">${lead}${archiveButton(row)}${slack}${githubLink(row)}</div>`;
+  return `<div class="prs-row-links">${tickBox(row)}${lead}${archiveButton(row)}${slack}${githubLink(row)}</div>`;
 }
 
 function rowTitle(row) {
@@ -1073,11 +1088,15 @@ function rowsHtml(rows, render, sorted = false) {
   }).join('');
 }
 
+const isUnpicked = row => !row.slack || row.slack.state === 'waiting';
+
 // A PR someone else wants reviewed. In your team's list the post may already
 // be picked up, so the lead says how long ago it was posted, not that it waits.
-function reviewRow(row, near, team = false) {
+// `led` rows sit under a heading whose own button leads, so theirs goes quiet.
+function reviewRow(row, near, { team = false, led = false } = {}) {
+  if (reviewOf(row)) return yourReviewRow(row, near);
   const waited = shortAge(row.waitingSince);
-  const unpicked = !row.slack || row.slack.state === 'waiting';
+  const unpicked = isUnpicked(row);
   const tone = unpicked && waited && elapsedMs(row.waitingSince) >= DAY_MS ? 'warn' : 'neutral';
   // The ring closes at two days, so it is half full when a day's wait turns it yellow.
   const filled = Math.round(100 * Math.min(1, elapsedMs(row.waitingSince) / (2 * DAY_MS)));
@@ -1090,7 +1109,7 @@ function reviewRow(row, near, team = false) {
     ...boardFields(row, ['checks']), team && row.reviewStatus === 'approved' ? reviewSignal(row) : '', zerohandsSignal(row),
     row.reviewStatus === 'changes_requested' ? signal('fail', 'Changes requested') : '',
     row.mergeable === 'CONFLICTING' ? signal('fail', 'Conflict', icon('conflict')) : ''];
-  const start = `<a class="prs-start" href="${esc(reviewHash(row))}" data-review-url="${esc(row.url)}"${unpicked ? ' data-lead="true"' : ''} aria-label="Review ${esc(prRef(row))} in Orc" data-focus-key="start:${esc(row.url)}">Review in Orc</a>`;
+  const start = `<a class="prs-start" href="${esc(reviewHash(row))}" data-review-url="${esc(row.url)}"${unpicked && !led ? ' data-lead="true"' : ''} aria-label="Review ${esc(prRef(row))} in Orc" data-focus-key="start:${esc(row.url)}">Review in Orc</a>`;
   return `<li class="prs-row prs-row-waiting">${lead}
     <div class="prs-row-body">${rowTitle(row)}
       ${meta([...boardFields(row, ['repo', 'author', 'size', 'ticket']), tag, ...relations(row, near), ...signals])}</div>
@@ -1100,6 +1119,7 @@ function reviewRow(row, near, team = false) {
 // A post left in Slack with no 👀 or ✅. The way to move it is in Slack, so
 // Open in Slack leads; your own posts are marked so you can bump them.
 function staleRow(row) {
+  if (reviewOf(row)) return yourReviewRow(row, new Set());
   const age = shortAge(row.waitingSince);
   const old = elapsedMs(row.waitingSince) >= 7 * DAY_MS;
   const tag = row.slack?.tag ? `<span class="prs-tag"><span class="sr-only">Slack tag </span>${esc(row.slack.tag)}</span>` : '';
@@ -1110,7 +1130,7 @@ function staleRow(row) {
   return `<li class="prs-row prs-row-stale"><div class="prs-age" data-tone="${old ? 'fail' : 'warn'}"><b>${esc(age || '')}</b><span>no reaction</span></div>
     <div class="prs-row-body">${rowTitle(row)}
       ${meta([...boardFields(row, ['repo', 'author', 'size', 'ticket', 'checks']), tag, zerohandsSignal(row)])}</div>
-    <div class="prs-row-links">${open}${archiveButton(row)}${githubLink(row)}</div></li>`;
+    <div class="prs-row-links">${tickBox(row)}${open}${archiveButton(row)}${githubLink(row)}</div></li>`;
 }
 
 const STATUS_MARKS = {
@@ -1119,6 +1139,9 @@ const STATUS_MARKS = {
   chase: ['hexagon', 'bell'], reviewing: ['circle', 'eye'], ask: ['hexagon', 'megaphone'], waiting: ['circle', 'active'],
   open: ['seal', 'launch'], cancelling: ['seal', 'spinner'], cancelled: ['circle', 'fail'], rereview: ['shield', 'gate'], replied: ['bubble', 'dots'], pushed: ['circle', 'commit'], author: ['circle', 'active'],
   archived: ['circle', 'archive'],
+  'review-approve': ['seal', 'ok'], 'review-approved': ['seal', 'ok'], 'review-outdated': ['circle', 'commit'], 'review-comments': ['bubble', 'dots'],
+  'review-asking': ['shield', 'gate'], 'review-reviewing': ['seal', 'spinner'], 'review-starting': ['seal', 'spinner'], 'review-queued': ['circle', 'active'],
+  'review-failed': ['octagon', 'fail'],
 };
 
 function statusHtml(status) {
@@ -1126,6 +1149,104 @@ function statusHtml(status) {
   const inner = mark === 'spinner' ? '<span class="status-spinner" aria-hidden="true"></span>' : icon(mark);
   return `<div class="prs-status" data-tone="${status.tone}">${shaped(shape, inner, 'prs-status-mark')}
     <p class="prs-status-line"><span class="prs-status-text">${esc(status.text)}</span>${status.detail ? `<span class="prs-status-detail">${esc(status.detail)}</span>` : ''}</p></div>`;
+}
+
+// What your last press on a review's row came to, by PR key: `approving`,
+// `approved`, `starting`, or the `error` it met, with the run it was about.
+const reviewPresses = new Map();
+
+// Someone else's pull request's newest Orc review, while it is under way or
+// waits on you. One you just approved keeps its place until GitHub is read again.
+function reviewOf(row) {
+  if (isMine(row)) return undefined;
+  const key = prKey(row);
+  const press = reviewPresses.get(key);
+  return press?.state === 'approved' ? press.run : snapshot?.reviewRuns?.[key];
+}
+
+// Drops what a fresh read has overtaken: an approval GitHub has been read
+// since, and an error about a review that has moved on.
+function settleReviewPresses() {
+  for (const [key, press] of reviewPresses) {
+    const run = snapshot.reviewRuns?.[key];
+    if (press.state === 'approved' ? Date.parse(snapshot.github?.fetchedAt || '') > press.at
+      : !press.state && (run?.runId !== press.run.runId || run?.state !== press.run.state)) reviewPresses.delete(key);
+  }
+}
+
+function reviewButton(row, { act, label, href, lead, busy }) {
+  const shared = `class="prs-start"${lead ? ' data-lead="true"' : ''} aria-label="${esc(`${label} ${prRef(row)}`)}" data-focus-key="review-${act}:${esc(row.url)}"`;
+  return href ? `<a ${shared} href="${esc(href)}">${esc(label)}</a>`
+    : `<button type="button" ${shared} data-review-act="${act}" data-review-row="${esc(row.url)}"${busy ? ' aria-disabled="true"' : ''}>${esc(label)}</button>`;
+}
+
+function yourReviewRow(row, near) {
+  const view = reviewView(reviewOf(row), row, Date.now(), reviewPresses.get(prKey(row)));
+  return `<li class="prs-row prs-row-own prs-row-review" data-review="${view.id}">${statusHtml({ ...view, id: `review-${view.id}` })}
+    <div class="prs-row-body">${rowTitle(row)}
+      ${meta([...boardFields(row, ['repo', 'author', 'size', 'ticket']), ...relations(row, near), ...boardFields(row, ['checks']), zerohandsSignal(row),
+        row.mergeable === 'CONFLICTING' ? signal('fail', 'Conflict', icon('conflict')) : ''])}
+      ${view.error ? `<p class="prs-row-error">${esc(view.error)}</p>` : ''}</div>
+    ${rowLinks(row, view.buttons.map(button => reviewButton(row, button)).join(''))}</li>`;
+}
+
+const rowOf = url => pagePullRequests().find(row => row.url === url);
+
+function setReviewPress(row, press) {
+  if (press) reviewPresses.set(prKey(row), press);
+  else reviewPresses.delete(prKey(row));
+  renderDashboard();
+}
+
+// Posts the approval of exactly the review and commit the row shows. The
+// server refuses it when either has changed since.
+async function approveReview(row) {
+  const run = reviewOf(row);
+  setReviewPress(row, { state: 'approving', run });
+  try {
+    await postJson(`/runs/${encodeURIComponent(run.runId)}/pr-review-post`, { event: 'APPROVE', digest: run.digest, commit: run.commit });
+    setReviewPress(row, { state: 'approved', run, at: Date.now() });
+    announce(`Approved ${prRef(row)}.`);
+  } catch (error) {
+    setReviewPress(row, { error: error.message, run });
+    announce(`Could not approve ${prRef(row)}. ${error.message}`);
+    // Newer commits are the likely reason, and only GitHub knows of them yet.
+    startRefresh();
+  }
+}
+
+// Starts the review again on the model it had, less any tick that was refused.
+async function retryReview(row) {
+  const run = reviewOf(row);
+  setReviewPress(row, { state: 'starting', run });
+  try {
+    await queueReviews({ ...run.launch, urls: [row.url] });
+    setReviewPress(row, null);
+    announce(`Starting the review of ${prRef(row)} again.`);
+  } catch (error) {
+    setReviewPress(row, { error: error.message, run });
+  }
+}
+
+function pressReview(button) {
+  const row = rowOf(button.dataset.reviewRow);
+  if (!row || !reviewOf(row) || button.getAttribute('aria-disabled') === 'true') return;
+  if (button.dataset.reviewAct === 'approve') approveReview(row);
+  else if (button.dataset.reviewAct === 'retry') retryReview(row);
+  else openBatchDialog([row], button);
+}
+
+// Asks the server to start each review. It queues them, so leaving the page stops none.
+async function queueReviews(body) {
+  const result = await postJson('/api/prs/review-batch', body);
+  if (snapshot) snapshot.reviewRuns = result.reviewRuns || snapshot.reviewRuns;
+  for (const url of body.urls) ticked.delete(url);
+  // A read already on its way would draw the rows as they were.
+  request?.abort();
+  request = null;
+  renderDashboard();
+  refreshDashboard();
+  return result;
 }
 
 // A conflicting PR in an Orc project leads with its conflict run when one is
@@ -1174,7 +1295,7 @@ function ownRow(row, near, doNext = false) {
 
 const nextRow = (row, near) => ownRow(row, near, true);
 // A review you owe, or a post nobody has picked up, shown as the team list shows it.
-const unpickedRow = (row, near) => reviewRow(row, near, true);
+const unpickedRow = (row, near) => reviewRow(row, near, { team: true });
 
 // One line says each fact about your PR once: a reason the server gives
 // (row.actionReasons) lends its fuller wording to the signal for the same
@@ -1282,6 +1403,7 @@ function reviewedStatus(row) {
 }
 
 function reviewedRow(row, near) {
+  if (reviewOf(row)) return yourReviewRow(row, near);
   const status = reviewedStatus(row);
   const reviewed = shortAge(row.reviewActivity?.reviewedAt);
   return `<li class="prs-row prs-row-own prs-row-reviewed">${statusHtml(status)}
@@ -1414,22 +1536,40 @@ async function readSlackNow(button) {
   refreshDashboard();
 }
 
+// Review all starts a review of each row that can have one. It leads while
+// nobody has picked some of them up, and then the rows' own buttons go quiet.
 function waitingGroup(id, shape, title, hint, rows, render = reviewRow, sorted = false) {
-  return `<section class="prs-sub" aria-label="${esc(title)}"><h4 id="${id}" tabindex="-1" data-focus-key="group:${id}">${shape ? shaped(shape, '', 'prs-sub-mark') : ''}${esc(title)} <span class="prs-count">${rows.length}</span></h4>
-    ${hint ? `<p class="prs-hint">${hint}</p>` : ''}<ul class="prs-rows">${rowsHtml(rows, render, sorted)}</ul></section>`;
+  const open = rows.filter(canReview);
+  const label = reviewAllLabel(open.length);
+  const led = !!label && open.some(isUnpicked);
+  const all = label ? `<button type="button" class="prs-start"${led ? ' data-lead="true"' : ''} data-review-all="${esc(open.map(row => row.url).join(' '))}" aria-label="${esc(`${label}: ${title}`)}" data-focus-key="review-all:${id}">${label}</button>` : '';
+  return `<section class="prs-sub" aria-label="${esc(title)}"><div class="prs-sub-head"><h4 id="${id}" tabindex="-1" data-focus-key="group:${id}">${shape ? shaped(shape, '', 'prs-sub-mark') : ''}${esc(title)} <span class="prs-count">${rows.length}</span></h4>${all}</div>
+    ${hint ? `<p class="prs-hint">${hint}</p>` : ''}<ul class="prs-rows">${rowsHtml(rows, (row, near) => render(row, near, { led }), sorted)}</ul></section>`;
+}
+
+// Your reviews come first in every list that would hold them: as a group of
+// their own where the list has groups, else as its first rows.
+function yourReviewsGroup(listId, rows) {
+  return rows.length ? waitingGroup(`prs-yours-${listId}`, '', 'Your reviews', '', rows, yourReviewRow) : '';
+}
+
+function flatRowsHtml(rows, render, sorted = false) {
+  const { yours, rest } = splitReviews(rows, reviewOf);
+  return `<ul class="prs-rows">${rowsHtml(yours, render, true)}${rowsHtml(rest, render, sorted)}</ul>`;
 }
 
 // Your team's posts by who has them: nobody yet, you, then a colleague. A
 // stack stays together, under the group of its most urgent PR.
 const TEAM_GROUPS = [['prs-group-unpicked', 'Not picked up yet'], ['prs-group-yours', 'Picked up by you'], ['prs-group-others', 'With someone else']];
 
-function teamGroupsHtml(rows) {
-  const rank = row => (!row.slack || row.slack.state === 'waiting' ? 0 : row.slack.byYou ? 1 : 2);
+function teamGroupsHtml(all) {
+  const { yours, rest: rows } = splitReviews(all, reviewOf);
+  const rank = row => (isUnpicked(row) ? 0 : row.slack.byYou ? 1 : 2);
   const stacks = new Map();
   for (const row of rows) if (row.group) stacks.set(row.group.id, Math.min(stacks.get(row.group.id) ?? 2, rank(row)));
   const groupOf = row => (row.group ? stacks.get(row.group.id) : rank(row));
-  const render = (row, near) => reviewRow(row, near, true);
-  return TEAM_GROUPS.map(([id, title], index) => {
+  const render = (row, near, { led }) => reviewRow(row, near, { team: true, led });
+  return yourReviewsGroup('team-reviews', yours) + TEAM_GROUPS.map(([id, title], index) => {
     const members = rows.filter(row => groupOf(row) === index);
     return members.length ? waitingGroup(id, '', title, '', members, render) : '';
   }).join('');
@@ -1660,10 +1800,11 @@ function collectLists(keepIn, keepRuns, { team, splitActions, usesTeamList, entr
   const forNow = row => !nowRule || !activeCount(nowRule) || matchesFilters(row, nowRule, context);
   const top = id => ((splitActions && sections.find(section => section.id === id))?.items || []).filter(row => keep(row) && forNow(row));
 
-  // Do next leads with what one click finishes: your PRs that can merge now.
-  // Then what blocks you most: your PRs that need a fix or an answer, runs
-  // ready to open, reviews an author came back on, reviews you owe, approved
-  // PRs whose checks still run, then reviews of yours gone quiet.
+  // Do next leads with what one click finishes: your PRs that can merge now,
+  // then your reviews that wait on you. Then what blocks you most: your PRs
+  // that need a fix or an answer, runs ready to open, reviews an author came
+  // back on, reviews you owe, approved PRs whose checks still run, then
+  // reviews of yours gone quiet.
   const mergeable = row => ownStatus(row).id === 'ready';
   const chasing = row => splitActions && ownStatus(row).id === 'chase' && forNow(row);
   const others = sections.flatMap(section => {
@@ -1682,7 +1823,11 @@ function collectLists(keepIn, keepRuns, { team, splitActions, usesTeamList, entr
   const owed = doNext ? uniqueRows([snapshot.waiting || [], snapshot.posted || []])
     .filter(row => keep(row) && forNow(row) && owes(row))
     .sort((a, b) => String(a.waitingSince || '').localeCompare(String(b.waitingSince || ''))) : [];
-  const inNow = new Set(owed.map(row => row.url));
+  // One with a review of yours also keeps its place in its own list, where you started it.
+  const inNow = new Set(owed.filter(row => !reviewOf(row)).map(row => row.url));
+  const yours = doNext ? splitReviews(pagePullRequests().filter(row => waitsOnYou(reviewOf(row)) && keep(row) && forNow(row)), reviewOf).yours : [];
+  const inYours = new Set(yours.map(row => row.url));
+  const isOwed = new Set(owed.map(row => row.url));
   // A team post waits on a reviewer only once it is out of draft.
   const teamRows = team ? (snapshot.posted || []).filter(narrow('team-reviews', row => tagged(row, team) && !row.isDraft
     && !inNow.has(row.url) && keep(row))) : [];
@@ -1693,16 +1838,17 @@ function collectLists(keepIn, keepRuns, { team, splitActions, usesTeamList, entr
   const keepOwn = narrow('own');
   const lists = {
     ready: top('ready').filter(mergeable),
+    yours,
     action: top('needs-action'),
     opening: (snapshot.readyToOpen || []).filter(narrowRuns('now')),
-    rereview: (snapshot.reviewed || []).filter(row => keep(row) && backFromNow(row)),
-    owed,
+    rereview: (snapshot.reviewed || []).filter(row => keep(row) && backFromNow(row) && !inYours.has(row.url)),
+    owed: owed.filter(row => !inYours.has(row.url)),
     approved: top('ready').filter(row => !mergeable(row)),
     chase: others.flatMap(section => section.items.filter(row => keep(row) && chasing(row))),
     // Last in Do next: others' review posts for your team or All that nobody
     // has picked up in Slack yet.
     unpicked: doNext ? (snapshot.posted || []).filter(row => keep(row) && forNow(row) && !isMine(row) && !row.isDraft
-      && !inNow.has(row.url) && row.slack?.state === 'waiting' && (tagged(row, 'All') || (!!team && tagged(row, team)))) : [],
+      && !isOwed.has(row.url) && !inYours.has(row.url) && row.slack?.state === 'waiting' && (tagged(row, 'All') || (!!team && tagged(row, team)))) : [],
     quiet: reviewed.filter(row => !backFromNow(row)),
     stale: (snapshot.stale || []).filter(narrow('stale')),
     team: teamRows,
@@ -1731,7 +1877,7 @@ function collectLists(keepIn, keepRuns, { team, splitActions, usesTeamList, entr
     lists.custom[entry.id] = sortRows(entry.drafts === true ? matching : matching.filter(row => !row.isDraft), entry.sort);
   }
   lists.counts = {
-    now: lists.ready.length + lists.action.length + lists.opening.length + lists.rereview.length + lists.owed.length + lists.approved.length + lists.chase.length + lists.unpicked.length,
+    now: lists.ready.length + lists.yours.length + lists.action.length + lists.opening.length + lists.rereview.length + lists.owed.length + lists.approved.length + lists.chase.length + lists.unpicked.length,
     stale: lists.stale.length,
     'team-reviews': lists.team.length,
     waiting: lists.requested.length + lists.open.length,
@@ -1765,9 +1911,9 @@ function isMine(row) {
   return !!me && String(row.author || '').toLowerCase() === me;
 }
 
-function anyRow(row, near) {
+function anyRow(row, near, { led = false } = {}) {
   if (isMine(row)) return ownRow(row, near);
-  return row.waitingSince ? reviewRow(row, near) : reviewedRow(row, near);
+  return row.waitingSince ? reviewRow(row, near, { led }) : reviewedRow(row, near);
 }
 
 // When a pull request was asked about: its first Slack post, else when it opened.
@@ -1794,9 +1940,8 @@ function authorTeam(row) {
 // cannot place come last.
 function customGroups(entry, rows) {
   if (entry.group === 'pickup') {
-    const needs = row => !row.slack || row.slack.state === 'waiting';
-    return [{ key: 'needs', title: 'Needs picking up', rows: rows.filter(needs) },
-      { key: 'picked', title: 'Picked up', rows: rows.filter(row => !needs(row)) }];
+    return [{ key: 'needs', title: 'Needs picking up', rows: rows.filter(isUnpicked) },
+      { key: 'picked', title: 'Picked up', rows: rows.filter(row => !isUnpicked(row)) }];
   }
   const order = snapshot?.team?.order || [];
   const groups = order.map((name, index) => ({ key: `team-${index}`, title: name, rows: rows.filter(row => sameTag(authorTeam(row), name)) }));
@@ -1806,8 +1951,8 @@ function customGroups(entry, rows) {
 }
 
 // Someone else's pull request in a grouped list shows its Slack state, as the team list does.
-function groupedRow(row, near) {
-  return isMine(row) || !row.waitingSince ? anyRow(row, near) : reviewRow(row, near, true);
+function groupedRow(row, near, { led }) {
+  return isMine(row) || !row.waitingSince ? anyRow(row, near) : reviewRow(row, near, { team: true, led });
 }
 
 // Under a list that follows a Slack tag or channel, a quiet line that
@@ -1831,8 +1976,9 @@ function toggleDrafts(id) {
 
 function customListHtml(entry, rows) {
   const sorted = !!entry.sort;
-  if (!entry.group) return `<ul class="prs-rows">${rowsHtml(rows, anyRow, sorted)}</ul>`;
-  return customGroups(entry, rows).filter(group => group.rows.length)
+  if (!entry.group) return flatRowsHtml(rows, anyRow, sorted);
+  const { yours, rest } = splitReviews(rows, reviewOf);
+  return yourReviewsGroup(entry.id, yours) + customGroups(entry, rest).filter(group => group.rows.length)
     .map(group => waitingGroup(`prs-${entry.id}-${group.key}`, '', group.title, group.hint ? esc(group.hint) : '', group.rows, groupedRow, sorted)).join('');
 }
 
@@ -1886,14 +2032,14 @@ function renderDashboard() {
   };
   for (const entry of entries) count(entry.id, labels[entry.id], lists.counts[entry.id]);
 
-  fill('now', `<ul class="prs-rows">${rowsHtml(lists.ready, nextRow)}${rowsHtml(lists.action, nextRow)}${lists.opening.map(readyToOpenRow).join('')}${rowsHtml(lists.rereview, reviewedRow)}${rowsHtml(lists.owed, unpickedRow)}${rowsHtml(lists.approved, nextRow)}${rowsHtml(lists.chase, nextRow)}${rowsHtml(lists.unpicked, unpickedRow)}</ul>`,
+  fill('now', `<ul class="prs-rows">${rowsHtml(lists.ready, nextRow)}${rowsHtml(lists.yours, yourReviewRow, true)}${rowsHtml(lists.action, nextRow)}${lists.opening.map(readyToOpenRow).join('')}${rowsHtml(lists.rereview, reviewedRow)}${rowsHtml(lists.owed, unpickedRow)}${rowsHtml(lists.approved, nextRow)}${rowsHtml(lists.chase, nextRow)}${rowsHtml(lists.unpicked, unpickedRow)}</ul>`,
     loading ? '' : empty('now', 'Nothing that needs you matches your search.',
       emptyHtml('Nothing needs you right now.', ' No merges, conflicts, new feedback, runs to open, re-reviews, reviews you owe, quiet reviews to chase or review posts to pick up.', 'clear')));
 
   const days = snapshot.slack?.lookbackDays;
   const checked = ` Checked ${channelNames()}${days ? ` for the last ${plural(days, 'day')}` : ''}`;
   const slack = slackOn();
-  fill('stale', `<ul class="prs-rows">${lists.stale.map(staleRow).join('')}</ul>`,
+  fill('stale', flatRowsHtml(lists.stale, staleRow),
     loading ? '' : empty('stale', 'No stale Slack posts match your search.',
       emptyHtml('No stale review posts.', `${checked}: every post from 4+ days ago has a 👀 or ✅.`, 'clear')),
     `Posted in ${channelNames()} 4+ days ago with no 👀 or ✅ yet, oldest first. Every team, yours included.`);
@@ -1903,13 +2049,15 @@ function renderDashboard() {
       : empty('team-reviews', `No ${esc(team)} review requests match your search.`, emptyHtml(`No open ${esc(team)} review requests.`, `${checked}.`, 'watch')),
     `Posted in ${channelNames()}. Oldest first in each group.`);
 
-  const { requested, open } = lists;
-  fill('waiting', (requested.length ? waitingGroup('prs-group-requested', 'bubble', 'Requested from you', '', requested) : '')
+  const { yours, rest: unreviewed } = splitReviews([...lists.requested, ...lists.open], reviewOf);
+  const requested = unreviewed.filter(row => row.reviewRequestedFromYou);
+  const open = unreviewed.filter(row => !row.reviewRequestedFromYou);
+  fill('waiting', yourReviewsGroup('waiting', yours) + (requested.length ? waitingGroup('prs-group-requested', 'bubble', 'Requested from you', '', requested) : '')
       + (open.length ? waitingGroup('prs-group-queue', 'ticket', 'Open to all', `Tagged All in ${channelNames()} and not picked up yet, oldest first.`, open) : ''),
     loading ? '' : empty('waiting', 'No waiting pull requests match your search.',
       emptyHtml('Nothing waiting for a reviewer.', slack ? `${checked} and your GitHub review requests.` : ' Checked your GitHub review requests.', 'watch')));
 
-  fill('reviewed', `<ul class="prs-rows">${rowsHtml(lists.quiet, reviewedRow)}</ul>`,
+  fill('reviewed', flatRowsHtml(lists.quiet, reviewedRow),
     empty('reviewed', 'No reviewed pull requests match your search.', emptyHtml('No reviews waiting on authors.', '', 'clear')));
 
   fill('own', lists.rest.map(section => `<section class="prs-sub" aria-label="${esc(section.title)}"><h4${section.id ? ` id="prs-own-${esc(section.id)}" tabindex="-1" data-focus-key="group:own-${esc(section.id)}"` : ''}>${esc(section.title)} <span class="prs-count">${section.items.length}</span></h4>
@@ -1949,13 +2097,39 @@ function renderDashboard() {
     : 'You have no lists. Add one from Settings, New list.';
   $('prs-no-lists').hidden = !!visible.length;
   $('prs-panels').hidden = !visible.length && !archived.length;
+  renderTicked();
   showTab(onTab);
+}
+
+function renderTicked() {
+  const rows = tickedRows();
+  // Only what ticks can start stays ticked: a merged PR or a new draft drops out.
+  if (rows.length !== ticked.size) {
+    ticked.clear();
+    for (const row of rows) ticked.add(row.url);
+  }
+  $('prs-panels').toggleAttribute('data-ticking', !!rows.length);
+  // Emptied before it hides, so focus inside it moves to the page's heading.
+  replaceHtml($('prs-ticked'), rows.length ? `<span role="status">${rows.length} ticked</span><button type="button" class="prs-clear-filters" data-clear-ticks data-focus-key="clear-ticks">Clear</button>
+    <button type="button" class="prs-primary" data-review-ticked data-focus-key="review-ticked">${rows.length > REVIEW_BATCH_MAX ? reviewAllLabel(rows.length) : `Review ${rows.length}`}</button>` : '');
+  $('prs-ticked').hidden = !rows.length;
+}
+
+function clearTicks() {
+  ticked.clear();
+  renderDashboard();
 }
 
 function schedule() {
   clearTimeout(timer);
   if (!active || mode !== 'dashboard' || document.hidden) return;
-  timer = setTimeout(refreshDashboard, snapshot?.refreshing ? REFRESHING_POLL_MS : IDLE_POLL_MS);
+  timer = setTimeout(refreshDashboard, pollMs());
+}
+
+function pollMs() {
+  const states = new Set(Object.values(snapshot?.reviewRuns || {}).map(run => run.state));
+  if (snapshot?.refreshing || states.has('queued') || states.has('starting')) return REFRESHING_POLL_MS;
+  return states.has('reviewing') ? REVIEWING_POLL_MS : IDLE_POLL_MS;
 }
 
 function mountDashboardShell() {
@@ -1984,6 +2158,7 @@ async function refreshDashboard() {
       if ((epoch !== listsEpoch || savingLists) && snapshot) data.boardLists = snapshot.boardLists;
       if ((archiveAt !== archiveEpoch || savingArchive) && snapshot) data.archived = snapshot.archived;
       snapshot = data;
+      settleReviewPresses();
       loadError = false;
       renderPluginSettingsCard();
       if (data.onboardingComplete === false || openOnboardingNext) {
@@ -2634,7 +2809,7 @@ function showDetail(path) {
 // Pick the model, tick what else to do, and Start review does it all: your
 // eyes on the Slack post, you as a reviewer on GitHub, then the review. A
 // task only runs when you press Start review, so nothing reaches Slack or
-// GitHub before you ask.
+// GitHub before you ask. The same dialog starts several reviews at once.
 const REVIEW_TASKS = ['eyes', 'reviewer'];
 const TASK_TEXT = {
   eyes: { endpoint: '/api/prs/eyes', working: 'Adding your 👀 in Slack…', done: 'Your 👀 are on the post.' },
@@ -2651,7 +2826,7 @@ const startOrder = apps => `<ol class="prs-step-order" aria-label="What starts, 
 // can bring up beside it. Ticked by default when they can start.
 const linkedPulls = pr => pr?.linked?.items || [];
 const startableLinked = pr => linkedPulls(pr).filter(pull => pull.start?.available);
-const tickedLinked = () => startableLinked(reviewSetup?.pr).filter(pull => reviewSetup.linked.has(pull.url));
+const tickedLinked = () => startableLinked(reviewSetup?.pr).filter(pull => reviewSetup.picked.has(pull.url));
 
 function linkedWhy(pull) {
   if (!pull.start?.available) {
@@ -2661,20 +2836,29 @@ function linkedWhy(pull) {
   return pull.via === 'linking' ? 'Links to this pull request' : 'Linked in the description';
 }
 
+// One pull request in the dialog's list: its box, what it is, and a few words
+// beside it. `fixed` is the one the dialog is about, and `off` one that can't start.
+function pickRowHtml(pull, { fixed = false, off = false, why }) {
+  const ref = `${pull.repo}#${pull.number}`;
+  const checked = fixed || (!off && reviewSetup.picked.has(pull.url));
+  const label = fixed ? `${ref}, this pull request` : off ? `${ref} can't start` : `Start ${ref}`;
+  const id = esc(`prs-pick-${ref}`);
+  const title = fixed || off ? `<span class="prs-linked-title">${esc(pull.title || '')}</span>` : `<label class="prs-linked-title" for="${id}">${esc(pull.title || '')}</label>`;
+  return `<li${off ? ' data-off' : ''}><input type="checkbox" id="${id}" class="prs-linked-tick"${checked ? ' checked' : ''}${fixed || off ? ' disabled' : ` data-pick-url="${esc(pull.url)}"`} aria-label="${esc(label)}">
+    <span class="prs-linked-what"><a class="prs-ref" href="${esc(prHash(pull))}">${esc(ref)}</a>${title}</span><span class="prs-linked-why">${why}</span></li>`;
+}
+
 function linkedListHtml(pr) {
   const pulls = linkedPulls(pr);
   if (!pulls.length) {
     return pr.linked?.error ? `<p class="prs-review-note" data-error="true">Orc could not read the linked pull requests: ${esc(pr.linked.error)}</p>` : '';
   }
-  const row = (pull, own) => {
-    const ref = `${pull.repo}#${pull.number}`;
-    const can = own || pull.start?.available;
-    const ticked = own || (can && reviewSetup.linked.has(pull.url));
-    const box = `<input type="checkbox" class="prs-linked-tick"${ticked ? ' checked' : ''}${own || !can ? ' disabled' : ''}${own ? '' : ` data-linked-url="${esc(pull.url)}"`} aria-label="${esc(own ? `${ref}, this pull request` : can ? `Start ${ref}` : `${ref} can't start`)}">`;
-    return `<li${can ? '' : ' data-off'}>${box}<span class="prs-linked-what"><a class="prs-ref" href="${esc(prHash(pull))}">${esc(ref)}</a><span class="prs-linked-title">${esc(pull.title || '')}</span></span><span class="prs-linked-why">${own ? 'This pull request' : linkedWhy(pull)}</span></li>`;
-  };
-  return `<ul class="prs-linked" aria-label="Pull requests that start together">${row(pr, true)}${pulls.map(pull => row(pull, false)).join('')}</ul>`;
+  return `<ul class="prs-linked" aria-label="Pull requests that start together">${pickRowHtml(pr, { fixed: true, why: 'This pull request' })}${
+    pulls.map(pull => pickRowHtml(pull, { off: !pull.start?.available, why: linkedWhy(pull) })).join('')}</ul>`;
 }
+
+const reviewTask = (label, { done = false, post = '' } = {}) => ({ ticked: true, state: done ? 'done' : 'open', error: '', label, post });
+const REVIEWER_LABEL = 'Assign yourself as a reviewer on GitHub';
 
 // The tasks this pull request has a use for: no Slack post (or Slack off)
 // leaves out the eyes, and your own PR leaves out the reviewer. One already
@@ -2683,49 +2867,76 @@ function reviewTasks(pr) {
   const viewer = String(pr.viewer?.login || '').toLowerCase();
   const asked = !!viewer && (pr.requestedReviewers || []).some(login => login.toLowerCase() === viewer);
   const tasks = {};
-  if (pr.slack && pr.slackShown !== false) tasks.eyes = { ticked: true, state: pr.slack.byYou ? 'done' : 'open', error: '' };
-  if (!isOwn(pr.author, viewer)) tasks.reviewer = { ticked: true, state: asked ? 'done' : 'open', error: '' };
+  if (pr.slack && pr.slackShown !== false) tasks.eyes = reviewTask(`Put your 👀 on the post in ${channelNames(pr)}`, { done: pr.slack.byYou, post: pr.slack.permalink });
+  if (!isOwn(pr.author, viewer)) tasks.reviewer = reviewTask(REVIEWER_LABEL, { done: asked });
   return tasks;
 }
 
-function taskLabel(id, pr) {
-  if (id === 'eyes') return `Put your 👀 on the post in ${channelNames(pr)}`;
-  return 'Assign yourself as a reviewer on GitHub';
+// The same tasks for several, each there while a picked one still needs it.
+function batchTasks(rows, before = {}) {
+  const tasks = {};
+  if (slackOn() && rows.some(row => row.slack && !row.slack.byYou)) tasks.eyes = before.eyes || reviewTask(rows.length > 1 ? 'Put your 👀 on their posts in Slack' : 'Put your 👀 on the post in Slack');
+  if (rows.some(row => !row.reviewRequestedFromYou)) tasks.reviewer = before.reviewer || reviewTask(REVIEWER_LABEL);
+  return tasks;
 }
 
 function taskHtml(id) {
-  const { pr, tasks } = reviewSetup;
-  const task = tasks[id];
+  const task = reviewSetup.tasks[id];
   const logo = `<span class="prs-review-logo${id === 'reviewer' ? ' is-github' : ''}">${id === 'eyes' ? SLACK_MARK_SVG : GITHUB_MARK_SVG}</span>`;
-  const post = id === 'eyes' && pr.slack?.permalink
-    ? `<a class="prs-review-post" href="${esc(pr.slack.permalink)}" target="_blank" rel="noopener noreferrer">Open the post</a>` : '';
+  const post = task.post ? `<a class="prs-review-post" href="${esc(task.post)}" target="_blank" rel="noopener noreferrer">Open the post</a>` : '';
   const note = task.error || (task.state === 'working' ? TASK_TEXT[id].working : '');
   const noteHtml = `<span class="prs-review-note" role="status" data-error="${task.error ? 'true' : 'false'}">${esc(note)}</span>`;
   if (task.state === 'done') {
     return `<li class="prs-review-task" data-task="${id}" data-state="done"><span class="prs-review-done">${icon('ok')}</span>${logo}<span class="prs-review-label">${esc(TASK_TEXT[id].done)}</span>${post}</li>`;
   }
-  return `<li class="prs-review-task" data-task="${id}" data-state="${task.state}"><label class="prs-review-check"><input type="checkbox" data-review-task="${id}"${task.ticked ? ' checked' : ''}>${logo}<span class="prs-review-label">${taskLabel(id, pr)}</span></label>${post}${noteHtml}</li>`;
+  return `<li class="prs-review-task" data-task="${id}" data-state="${task.state}"><label class="prs-review-check"><input type="checkbox" data-review-task="${id}"${task.ticked ? ' checked' : ''}>${logo}<span class="prs-review-label">${task.label}</span></label>${post}${noteHtml}</li>`;
 }
 
-function reviewBodyHtml() {
-  const { pr, tasks, starting, error } = reviewSetup;
-  const review = pr.review || { available: false, reason: 'Review locally is not available for this pull request.' };
+// The card both dialogs share: the model, the tasks, the pull requests, and
+// the one button that starts it all. `can` is false when there is nothing to start.
+function reviewCardHtml({ can, model, list, foot, start, status }) {
+  const { tasks, starting, error } = reviewSetup;
   const ids = REVIEW_TASKS.filter(id => tasks[id]);
   const busy = starting || ids.some(id => tasks[id].state === 'working');
-  const label = busy ? `<span class="plan-start-ring" aria-hidden="true"></span>Starting…` : 'Start review';
-  const status = error || (starting ? STARTING_TEXT : review.available ? '' : review.reason || '');
-  const facts = [`<span class="prs-ref">${esc(prRef(pr))}</span>`, esc(pr.author || 'unknown'), diffStat(pr)].filter(Boolean).join(' · ');
-  const linkedHtml = review.available ? linkedListHtml(pr) : '';
-  return `<p class="prs-review-facts">${facts}</p>
-    <div class="prs-review-card"${busy ? ' data-busy' : ''}>
-      ${review.available ? `<div class="prs-review-model"${busy ? ' inert' : ''}><orc-model-picker id="prs-review-model" floating></orc-model-picker><orc-effort-slider id="prs-review-effort"></orc-effort-slider></div>` : ''}
-      ${ids.length ? `<ul class="prs-review-tasks" aria-label="Also do"${busy ? ' inert' : ''}>${ids.map(taskHtml).join('')}</ul>` : ''}
-      ${review.available && linkedHtml ? `<div${busy ? ' inert' : ''}>${linkedHtml}</div>` : ''}
-      <div class="prs-review-foot">${review.available ? startOrder(1 + tickedLinked().length) : ''}
-        <button type="button" id="prs-review-start" class="prs-primary"${review.available ? '' : ' disabled'}${busy ? ' aria-disabled="true"' : ''} aria-describedby="prs-review-status">${label}</button></div>
-      <p id="prs-review-status" class="prs-review-note" role="status" data-error="${error ? 'true' : 'false'}"${starting ? ' data-working' : ''}>${esc(status)}</p>
-    </div>
+  const inert = busy ? ' inert' : '';
+  const label = busy ? '<span class="plan-start-ring" aria-hidden="true"></span>Starting…' : start;
+  return `<div class="prs-review-card"${busy ? ' data-busy' : ''}>
+      ${model ? `<div class="prs-review-model"${inert}><orc-model-picker id="prs-review-model" floating></orc-model-picker><orc-effort-slider id="prs-review-effort"></orc-effort-slider></div>` : ''}
+      ${ids.length ? `<ul class="prs-review-tasks" aria-label="Also do"${inert}>${ids.map(taskHtml).join('')}</ul>` : ''}
+      ${list ? `<div${inert}>${list}</div>` : ''}
+      <div class="prs-review-foot">${foot}
+        <button type="button" id="prs-review-start" class="prs-primary"${can ? '' : ' disabled'}${busy ? ' aria-disabled="true"' : ''} aria-describedby="prs-review-status">${label}</button></div>
+      <p id="prs-review-status" class="prs-review-note" role="status" data-error="${error ? 'true' : 'false'}"${starting ? ' data-working' : ''}>${esc(error || status)}</p>
+    </div>`;
+}
+
+const reviewFacts = pr => `<span class="prs-ref">${esc(prRef(pr))}</span> · ${[esc(pr.author || 'unknown'), diffStat(pr)].filter(Boolean).join(' · ')}`;
+
+function reviewBodyHtml() {
+  const { pr, starting } = reviewSetup;
+  const { available, reason = '' } = pr.review || { available: false, reason: 'Review locally is not available for this pull request.' };
+  return `<p class="prs-review-facts">${reviewFacts(pr)}</p>
+    ${reviewCardHtml({
+      can: available, model: available, list: available ? linkedListHtml(pr) : '',
+      foot: available ? startOrder(1 + tickedLinked().length) : '', start: 'Start review',
+      status: starting ? STARTING_TEXT : available ? '' : reason,
+    })}
     <p class="prs-review-links"><a href="${esc(prHash(pr))}" data-review-close>Read the pull request</a> · <a href="${esc(pr.url)}" target="_blank" rel="noopener noreferrer">Open on GitHub</a></p>`;
+}
+
+const pickedRows = setup => setup.rows.filter(row => setup.picked.has(row.url));
+
+function batchBodyHtml() {
+  const { rows } = reviewSetup;
+  const count = pickedRows(reviewSetup).length;
+  return `<p class="prs-review-facts">${rows.length > 1 ? 'One model reviews them all. They start in turn while you stay on the list.' : reviewFacts(rows[0])}</p>
+    ${reviewCardHtml({
+      can: count > 0, model: true,
+      list: rows.length > 1 ? `<ul class="prs-linked" aria-label="Pull requests to review">${rows.map(row => pickRowHtml(row, { why: esc(row.author || '') })).join('')}</ul>` : '',
+      foot: `<p class="prs-review-note prs-review-app">No app starts until you press Start in ${count > 1 ? "a review's" : 'its'} QA window.</p>`,
+      start: count > 1 ? `Start ${count} reviews` : 'Start review',
+      status: count ? '' : 'Tick at least one pull request.',
+    })}`;
 }
 
 function paintReviewModel() {
@@ -2743,10 +2954,11 @@ function renderReviewDialog() {
   if (!dialog) return;
   const focused = document.activeElement;
   const key = focused?.dataset?.reviewTask ? `[data-review-task="${focused.dataset.reviewTask}"]`
-    : focused?.dataset?.linkedUrl ? `[data-linked-url="${CSS.escape(focused.dataset.linkedUrl)}"]`
+    : focused?.dataset?.pickUrl ? `[data-pick-url="${CSS.escape(focused.dataset.pickUrl)}"]`
       : focused?.id === 'prs-review-start' ? '#prs-review-start' : '';
-  dialog.setAttribute('heading', `Review: ${reviewSetup.pr.title || prRef(reviewSetup.pr)}`);
-  dialog.querySelector('.prs-review-body').innerHTML = reviewBodyHtml();
+  const { rows, pr = rows[0] } = reviewSetup;
+  dialog.setAttribute('heading', rows?.length > 1 ? `Review ${rows.length} pull requests` : `Review: ${pr.title || prRef(pr)}`);
+  dialog.querySelector('.prs-review-body').innerHTML = rows ? batchBodyHtml() : reviewBodyHtml();
   paintReviewModel();
   if (key) dialog.querySelector(key)?.focus({ preventScroll: true });
 }
@@ -2810,6 +3022,29 @@ async function startReview() {
   }
 }
 
+// Hands the picked reviews to the server and leaves you on the list.
+async function startBatch() {
+  const setup = reviewSetup;
+  const rows = pickedRows(setup);
+  if (setup.starting || !rows.length) return;
+  const wants = id => !!setup.tasks[id]?.ticked;
+  Object.assign(setup, { starting: true, error: '' });
+  renderReviewDialog();
+  try {
+    const { agent, model, effort } = setup.selection.value;
+    const { queued } = await queueReviews({ urls: rows.map(row => row.url), agent, model, effort, eyes: wants('eyes'), reviewer: wants('reviewer') });
+    if (!active) return;
+    announce(`Starting ${plural(queued.length, 'review')}.`);
+    if (reviewSetup !== setup) return;
+    // The button that opened this may be gone, and your reviews are where to look next.
+    setup.opener = document.querySelector('[role="tabpanel"]:not([hidden]) [id^="prs-yours-"]') || $('pr-manager-title');
+    setup.dialog.close();
+  } catch (error) {
+    Object.assign(setup, { starting: false, error: error.message });
+    if (active && reviewSetup === setup) renderReviewDialog();
+  }
+}
+
 function closeReviewDialog() {
   reviewSetup?.dialog?.close();
 }
@@ -2823,9 +3058,10 @@ function wireReviewDialog(dialog) {
       const task = setup.tasks[target.dataset.reviewTask];
       Object.assign(task, { ticked: target.checked, error: '' });
       renderReviewDialog();
-    } else if (target.dataset?.linkedUrl) {
-      if (target.checked) setup.linked.add(target.dataset.linkedUrl);
-      else setup.linked.delete(target.dataset.linkedUrl);
+    } else if (target.dataset?.pickUrl) {
+      if (target.checked) setup.picked.add(target.dataset.pickUrl);
+      else setup.picked.delete(target.dataset.pickUrl);
+      if (setup.rows) setup.tasks = batchTasks(pickedRows(setup), setup.tasks);
       renderReviewDialog();
     } else if (target.id === 'prs-review-model') {
       const { agent, model } = target.choice;
@@ -2839,7 +3075,7 @@ function wireReviewDialog(dialog) {
   });
   dialog.addEventListener('click', event => {
     if (event.target.closest('#prs-review-start')?.getAttribute('aria-disabled') === 'true') return;
-    if (event.target.closest('#prs-review-start')) startReview();
+    if (event.target.closest('#prs-review-start')) (reviewSetup?.rows ? startBatch : startReview)();
     else if (event.target.closest('#prs-review-retry')) loadReviewDialog(reviewSetup);
     // A link to a page inside Orc leaves the dialog behind it.
     else if (event.target.closest('a[data-review-close], a.prs-ref, a[href^="#settings"]')) closeReviewDialog();
@@ -2871,24 +3107,27 @@ function showReviewPr(setup, pr) {
   Object.assign(setup, {
     pr, tasks: reviewTasks(pr), starting: false, error: '',
     // Every linked pull request that can start is ticked until you untick it.
-    linked: new Set(startableLinked(pr).map(pull => pull.url)),
+    picked: new Set(startableLinked(pr).map(pull => pull.url)),
   });
+  presentReviewDialog(setup);
+}
+
+function presentReviewDialog(setup) {
   renderReviewDialog();
   requestAnimationFrame(() => {
     if (reviewSetup === setup) (setup.dialog.querySelector('#prs-review-start:not([disabled])') || setup.dialog.querySelector('.prs-review-links a'))?.focus({ preventScroll: true });
   });
 }
 
-// Opens Review in Orc for `url` over the page you are on. `pr` is the pull
-// request when the page already read it; otherwise the dialog reads it.
-function openReviewDialog(url, pr = null, opener = null) {
+// Puts an empty review dialog over the page you are on, for `setup` to fill.
+function mountReviewDialog(setup, heading, note) {
   closeReviewDialog();
   const dialog = document.createElement('orc-dialog');
   dialog.className = 'prs-review-dialog';
-  dialog.setAttribute('heading', 'Review in Orc');
-  dialog.innerHTML = '<div class="prs-review-body"><p class="prs-note" role="status">Loading pull request…</p></div>';
+  dialog.setAttribute('heading', heading);
+  dialog.innerHTML = `<div class="prs-review-body"><p class="prs-note" role="status">${note}</p></div>`;
   document.body.append(dialog);
-  const setup = { url, dialog, opener, selection: null, pr: null, tasks: {}, linked: new Set(), starting: false, error: '' };
+  Object.assign(setup, { dialog, selection: null, tasks: {}, picked: new Set(), starting: false, error: '', ...setup });
   reviewSetup = setup;
   wireReviewDialog(dialog);
   dialog.addEventListener('close', () => {
@@ -2896,20 +3135,41 @@ function openReviewDialog(url, pr = null, opener = null) {
     dialog.remove();
     // The list may have redrawn under the dialog, so the row's own key finds its new link.
     const key = setup.opener?.dataset.focusKey;
-    const back = setup.opener?.isConnected ? setup.opener : key ? document.querySelector(`[data-focus-key="${CSS.escape(key)}"]`) : null;
+    // It can be in two lists, so it is the one in the open list.
+    const back = setup.opener?.isConnected ? setup.opener : key ? [...document.querySelectorAll(`[data-focus-key="${CSS.escape(key)}"]`)].find(el => el.offsetParent) : null;
     if (active && back && (!document.activeElement || document.activeElement === document.body)) back.focus({ preventScroll: true });
   }, { once: true });
   dialog.show();
   setup.selected = loadReviewSelection(setup);
+}
+
+// Opens Review in Orc for `url`. `pr` is the pull request when the page
+// already read it; otherwise the dialog reads it.
+function openReviewDialog(url, pr = null, opener = null) {
+  const setup = { url, opener };
+  mountReviewDialog(setup, 'Review in Orc', 'Loading pull request…');
   if (pr) setup.selected.then(() => { if (reviewSetup === setup) showReviewPr(setup, pr); });
   else loadReviewDialog(setup);
+}
+
+// Opens the same dialog for several rows of the list, all ticked. The rows
+// know all it shows, so nothing is read first.
+function openBatchDialog(all, opener) {
+  const rows = all.filter(row => !isMine(row)).slice(0, REVIEW_BATCH_MAX);
+  if (!rows.length) return;
+  const setup = { rows, opener, picked: new Set(rows.map(row => row.url)), tasks: batchTasks(rows) };
+  mountReviewDialog(setup, 'Review in Orc', 'Loading your models…');
+  setup.selected.then(() => { if (reviewSetup === setup) presentReviewDialog(setup); });
 }
 
 async function startMerge(button) {
   if (mergePending || button.disabled || !detail?.merge) return;
   const pr = detail;
   const label = MERGE_LABELS[pr.merge.method] || 'Merge';
-  if (!window.confirm(`${label} ${prRef(pr)} into ${pr.baseRef || 'its base branch'} on GitHub?`)) return;
+  // A stacked PR's base landed, so its merge goes to main: Orc points it there first.
+  const { into } = pr.merge;
+  const first = into && into !== pr.baseRef ? `\n\n${pr.baseRef} is already on ${into}, so this points the pull request at ${into} first.` : '';
+  if (!window.confirm(`${label} ${prRef(pr)} into ${into || 'its base branch'} on GitHub?${first}`)) return;
   const path = detailPath;
   const note = $('prs-merge-note');
   mergePending = true;
@@ -2919,7 +3179,7 @@ async function startMerge(button) {
   try {
     const response = await fetch('/api/prs/merge', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url: pr.url, headOid: pr.merge.headOid }),
+      body: JSON.stringify({ url: pr.url, headOid: pr.merge.headOid, base: into }),
     });
     const result = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(result.error || 'Could not merge the pull request. Try again.');
@@ -2988,6 +3248,11 @@ function wireView(view) {
       renderDashboard();
       return;
     }
+    if (target.dataset?.tickReview) {
+      if (target.checked) ticked.add(target.dataset.tickReview);
+      else ticked.delete(target.dataset.tickReview);
+      renderDashboard();
+    }
   });
   view.addEventListener('click', event => {
     const reviewLink = event.target.closest('a[data-review-url]');
@@ -3016,6 +3281,10 @@ function wireView(view) {
     else if (button.dataset.cancelRun) cancelReadyRun(button.dataset.cancelRun);
     else if (button.dataset.archive) setArchived(button.dataset.archive, true, button.closest('[role="tabpanel"]')?.id.replace(/^prs-panel-/, '') || '', button);
     else if (button.dataset.unarchive) setArchived(button.dataset.unarchive, false, '', button);
+    else if (button.dataset.reviewAct) pressReview(button);
+    else if (button.dataset.reviewAll) openBatchDialog(button.dataset.reviewAll.split(' ').map(rowOf).filter(Boolean), button);
+    else if ('reviewTicked' in button.dataset) openBatchDialog(tickedRows(), button);
+    else if ('clearTicks' in button.dataset) clearTicks();
     else if (button.dataset.draftsToggle) toggleDrafts(button.dataset.draftsToggle);
     else if (button.dataset.tab) pickTab(button);
     else if (button.id === 'prs-filters') {
@@ -3234,6 +3503,8 @@ export async function activate({ signal, base, commands, settings, view: registe
     detailPath = null;
     detail = null;
     reviewSetup = null;
+    ticked.clear();
+    reviewPresses.clear();
     openOnboardingNext = false;
     settingsSlot = null;
     if (isPrHash(location.hash)) location.hash = 'new';

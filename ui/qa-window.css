@@ -444,6 +444,13 @@ label.qa-url { cursor: text; }
 
 .qa-viewport { flex: 1; min-height: 0; position: relative; background: var(--bg); }
 .qa-viewport iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #fff; }
+/* A page of the app beside something else, such as its Figma design
+   (setBeside in qa-window.js): that takes the steps' place, and the strips
+   along the page's top and left hold its rulers, outside the native pane. */
+.qa-beside { width: 48%; flex: none; min-width: 0; min-height: 0; border-right: 1px solid var(--border); }
+.qa[data-beside] :is(.qa-rail, .qa-fold-strip, .qa-tool-strip, .qa-tool-picker, .qa-peek) { display: none !important; }
+.qa-beside-edge { position: relative; z-index: 1; flex: none; height: 0; }
+.qa-beside-edge:not([hidden]) + .qa-viewport { margin: 20px 0 0 20px; }
 .qa-page-empty, .qa-pane-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;
   padding: 40px; text-align: center; color: var(--muted-strong); }
 .qa-page-empty p, .qa-pane-empty p { margin: 0; max-width: 420px; }
@@ -775,6 +782,7 @@ label.qa-url { cursor: text; }
   .qa-rail { width: 100%; height: auto; border-right: 0; border-bottom: 1px solid var(--border); }
   .qa-steps { overflow: visible; }
   .qa-pane { height: auto; min-height: 640px; }
+  .qa-beside { width: auto; height: 60vh; border-right: 0; border-bottom: 1px solid var(--border); }
   .qa-view { min-height: 640px; }
   .qa-cols { grid-template-columns: 1fr; }
   /* The page scrolls here, so Greg keeps to the window's corners instead. */

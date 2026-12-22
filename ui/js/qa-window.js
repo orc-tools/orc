@@ -34,6 +34,7 @@ export function mountQaWindow({
   backLabel = 'Back to run',
   initialStep = null,
   initialTool = null,
+  beside = null,
   onBack = null,
   onClose = null,
   onOpenRun = null,
@@ -1492,6 +1493,7 @@ export function mountQaWindow({
     </div>
     <div class="qa-page-error qa-error" hidden></div>
     <div class="qa-page-empty" hidden></div>
+    <div class="qa-beside-edge" hidden></div>
     <div id="qa-browser-viewport" class="qa-viewport"></div>`;
   const viewport = pageView.querySelector('#qa-browser-viewport');
   const pageEmpty = pageView.querySelector('.qa-page-empty');
@@ -1509,6 +1511,7 @@ export function mountQaWindow({
     notes: () => currentStep()?.result?.elementNotes || [],
     addNote: addElementNote,
     syncCutouts: () => greg?.syncCutouts(),
+    onDesign: message => dock?.onDesign?.(message),
     isActive,
   });
 
@@ -1657,6 +1660,7 @@ export function mountQaWindow({
       frame = document.createElement('iframe');
       frame.title = 'The app under test';
       viewport.prepend(frame);
+      layOutPage();
     }
     const ask = ++reachAsk;
     reachable(url).then(found => {
@@ -2181,7 +2185,8 @@ export function mountQaWindow({
     const tab = tabs.active;
     if (tab === tabs.qa) return currentStep();
     if (tab.kind !== 'Browser') return null;
-    return { id: tab.id, kind: 'page', browserTab: true, url: state.data?.app?.url || steps().find(row => row.url)?.url };
+    const url = appAddress();
+    return { id: tab.id, kind: 'page', browserTab: true, url: url && tab.path ? new URL(tab.path, url).href : url };
   }
 
   // One API client serves every API step, so what the tester changed on a step
@@ -2270,8 +2275,23 @@ export function mountQaWindow({
 
   // ---------- native viewport ----------
 
+  // A page beside something else is laid out at a width of its own, however
+  // wide the pane is. The frame is scaled here and the native pane by the app.
+  const layoutWidth = () => (dock && tabs.active === dock.tab ? dock.width : 0);
+  function layOutPage() {
+    const width = layoutWidth();
+    const scale = width ? viewport.clientWidth / width : 1;
+    viewport.style.setProperty('--qa-page-scale', scale || 1);
+    if (!frame) return;
+    Object.assign(frame.style, width && scale
+      ? { width: `${width}px`, height: `${viewport.clientHeight / scale}px`, transform: `scale(${scale})`, transformOrigin: '0 0' }
+      : { width: '', height: '', transform: '', transformOrigin: '' });
+  }
+
   let lastViewport = null;
   function syncViewport() {
+    layOutPage();
+    dock?.changed();
     if (!nativeBridge() || disposed) return;
     if (!active) {
       if (lastViewport !== '{"action":"viewport","visible":false}') {
@@ -2291,13 +2311,67 @@ export function mountQaWindow({
     if (visible) {
       const rect = viewport.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
-        message = { action: 'viewport', visible: true, x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+        message = { action: 'viewport', visible: true, x: rect.x, y: rect.y, width: rect.width, height: rect.height,
+          ...(layoutWidth() && { layoutWidth: layoutWidth() }) };
       }
     }
     const key = JSON.stringify(message);
     if (key === lastViewport) return;
     lastViewport = key;
     post(message);
+  }
+
+  // ---------- beside something else ----------
+
+  // One page of the app beside something else, such as its Figma design:
+  // `mount` draws that in the steps' place, and the page opens in a tab of its
+  // own, laid out `width` px wide. `app` is how what is mounted follows the page.
+  let dock = null;   // { key, tab, width, ac, slot, changed, onDesign }
+  function setBeside(next) {
+    const key = next && `${next.path}\n${next.width}`;
+    const old = dock;
+    old?.ac.abort();
+    old?.slot.remove();
+    dock = null;
+    inspector.setDesign(null);
+    const edge = pageView.querySelector('.qa-beside-edge');
+    edge.replaceChildren();
+    edge.hidden = true;
+    if (old && old.key !== key) tabs.close(old.tab.id);
+    root.toggleAttribute('data-beside', Boolean(next));
+    if (!next) return;
+    const slot = document.createElement('section');
+    slot.className = 'qa-beside';
+    pane.before(slot);
+    const mine = dock = { key, tab: null, width: next.width, ac: new AbortController(), slot, changed: () => {}, onDesign: null };
+    mine.tab = old?.key === key ? old.tab : tabs.open('Browser', { focus: false, path: next.path });
+    const app = {
+      // The strips along the page's top and left, for rulers, in the page's scale.
+      edge,
+      size: () => ({ width: viewport.clientWidth, height: viewport.clientHeight, scale: viewport.clientWidth / mine.width }),
+      showing: () => !viewport.hidden && !pageView.hidden,
+      measurable: () => inspector.available,
+      setDesign: design => inspector.setDesign(design),
+      tell: cmd => inspector.tellDesign(cmd),
+    };
+    Promise.resolve(next.mount({ slot, signal: mine.ac.signal, app })).then(view => {
+      if (dock !== mine) return;
+      mine.changed = () => {
+        edge.hidden = !app.showing() || !app.measurable();
+        view?.changed?.();
+      };
+      // The page can first be measured when it first says something.
+      mine.onDesign = message => {
+        view?.onDesign?.(message);
+        mine.changed();
+      };
+      syncViewport();
+    }).catch(error => {
+      if (dock !== mine) return;
+      console.warn('Could not open what this page sits beside', error);
+      slot.innerHTML = '<p class="qa-error" role="alert">This side could not be opened. Go back and try again.</p>';
+    });
+    render();
   }
 
   const viewportResizeObserver = window.ResizeObserver ? new ResizeObserver(() => { if (isActive()) syncViewport(); }) : null;
@@ -2598,12 +2672,15 @@ export function mountQaWindow({
     render();
   } else {
     render();
+    if (beside) setBeside(beside);
     load();
   }
 
-  function show({ step = null, tool = null, backLabel: nextBackLabel } = {}) {
+  // `beside` left out keeps what the page sits beside; null takes it away.
+  function show({ step = null, tool = null, backLabel: nextBackLabel, beside: nextBeside } = {}) {
     if (disposed) return;
     active = true;
+    if (nextBeside !== undefined && (nextBeside || dock)) setBeside(nextBeside);
     if (tool) requestedTool = tool;
     if (typeof nextBackLabel === 'string' && nextBackLabel) backLabel = nextBackLabel;
     if (step) {
@@ -2644,6 +2721,7 @@ export function mountQaWindow({
     if (disposed) return;
     disposed = true;
     active = false;
+    dock?.ac.abort();
     clearTimeout(pollTimer);
     clearTimeout(noticeTimer);
     closeStatusPopover();

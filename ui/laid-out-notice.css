@@ -1,0 +1,20 @@
+/* A notification somebody laid out in Automations (js/laid-out-notice.js). Its
+   own words keep their line breaks, in the body face, with more room than a
+   passing notice. Loaded the first time one is drawn. */
+.toast-body:has(.toast-parts > *) { max-height: calc(100dvh - 72px); overflow-y: auto; }
+.toast-parts p {
+  white-space: pre-line;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; overflow: hidden;
+}
+.toast-parts .toast-description { font-family: inherit; }
+
+/* In the bell: who sent it on top, then its own lines and buttons. */
+#notification-inbox .st-laid { border-radius: 6px; }
+#notification-inbox .st-laid .st-item { padding-bottom: 0; }
+/* Its first button is the colour a hovered row would turn, so the row holds back. */
+#notification-inbox .st-laid:is(:hover, :focus-within) { background: color-mix(in srgb, var(--chip) 45%, transparent); }
+#notification-inbox .st-laid:is(:hover, :focus-within) .st-item.st-item { background: none; }
+#notification-inbox .st-parts { padding: 0 11px 11px; font-size: 13px; line-height: 1.45; cursor: var(--orc-cursor-pointer, pointer); }
+#notification-inbox #st-inbox .st-parts p { max-width: none; margin: 3px 0 0; padding: 0; }
+#notification-inbox .st-unread + .st-parts > p:first-child { font-weight: 600; color: var(--heading); }
+@media (pointer: coarse) { #notification-inbox .toast-action { min-height: 44px; } }

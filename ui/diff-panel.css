@@ -507,6 +507,9 @@ a.pr-chip:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; 
 .pr-chip[data-outcome="requested"], .pr-chip[data-outcome="waiting"] { color: var(--muted-strong); }
 /* Zerohands' review: a spinning ring while it runs, the tick once it passes. */
 .pr-zerohands { display: inline-flex; align-items: center; gap: 4px; }
+button.pr-zerohands { background: none; color: inherit; font: inherit; font-size: 11.5px; cursor: var(--orc-cursor-pointer, pointer); }
+button.pr-zerohands:hover { background: var(--button-hover-chip); border-color: var(--accent); }
+button.pr-zerohands:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .pr-zerohands svg { flex-shrink: 0; }
 .pr-zerohands[data-outcome="approved"] { color: var(--green-text); }
 .pr-zerohands[data-outcome="running"] { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); color: var(--accent-text); }

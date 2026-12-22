@@ -22,7 +22,9 @@
 
 import { SHORTCUT_IS_MAC } from './shortcuts.js';
 
-const AGENT = '/js/qa-inspector-agent.js';
+// The agent is a plain script, so the module it measures with goes in front of
+// it with its exports taken off.
+const AGENT = ['/js/measure-gaps.js', '/js/qa-inspector-agent.js'];
 const HEIGHT_KEY = 'orc-qa-inspector-height';
 const DEFAULT_HEIGHT = 360;
 const MIN_HEIGHT = 180;
@@ -60,7 +62,7 @@ function hexOf(value, probe) {
   return '#' + Array.from(context.getImageData(0, 0, 1, 1).data, part => part.toString(16).padStart(2, '0')).join('');
 }
 
-export function createInspector({ pageView, viewport, toolbar, native, post, frame, announce, step, tabId, addNote, notes, syncCutouts, isActive = () => true }) {
+export function createInspector({ pageView, viewport, toolbar, native, post, frame, announce, step, tabId, addNote, notes, syncCutouts, onDesign = () => {}, isActive = () => true }) {
   const ac = new AbortController();
   const { signal } = ac;
   const state = {
@@ -79,6 +81,7 @@ export function createInspector({ pageView, viewport, toolbar, native, post, fra
     pins: [],             // [{id, x, y, visible, missing}]
     draft: null,          // the element and page being annotated
     page: null,           // the agent's page path, from `ready`
+    design: null,         // {root, layers, guides} of the design the page sits beside
     height: Number(localStorage.getItem(HEIGHT_KEY)) || DEFAULT_HEIGHT,
   };
 
@@ -159,7 +162,9 @@ export function createInspector({ pageView, viewport, toolbar, native, post, fra
 
   const frameHost = () => !native() && window.ORC_QA_INSPECTOR_FRAME === true;
   const frameWindow = () => frame()?.contentWindow || null;
-  const loadAgent = () => (agentSource ??= fetch(AGENT).then(response => (response.ok ? response.text() : Promise.reject(new Error('no agent')))));
+  const loadAgent = () => (agentSource ??= Promise.all(AGENT.map(url => fetch(url)
+    .then(response => (response.ok ? response.text() : Promise.reject(new Error('no agent'))))))
+    .then(parts => parts.join('\n').replace(/^export /gm, '')));
 
   // Orc.app keeps the agent and installs it in every page the pane loads.
   let installed = false;
@@ -258,6 +263,21 @@ export function createInspector({ pageView, viewport, toolbar, native, post, fra
       case 'escape':
         stopPicking();
         return;
+      // Where the design's parts are on the page, and the pair picked there.
+      case 'place':
+        // Parts can be picked as soon as the design is on the page; after
+        // that Inspect is the person's to turn off, to use the app.
+        if (state.design && message.origin && !state.design.found) {
+          state.design.found = true;
+          startPicking();
+        }
+        onDesign(message);
+        return;
+      case 'layers':
+      case 'aim':
+      case 'alt':
+        onDesign(message);
+        return;
       case 'changed':
         if (state.open) refresh();
         return;
@@ -279,6 +299,7 @@ export function createInspector({ pageView, viewport, toolbar, native, post, fra
     lastPins = '';
     pushMode();
     pushPins();
+    pushDesign();
     if (frameHost()) drawOverlay([]);
     drawPanel();
     drawLayer();
@@ -290,7 +311,7 @@ export function createInspector({ pageView, viewport, toolbar, native, post, fra
     if (!state.available) return 'off';
     if (state.annotating) return 'annotate';
     if (state.picking) return 'pick';
-    return state.open || notesHere().length ? 'idle' : 'off';
+    return state.open || state.design || notesHere().length ? 'idle' : 'off';
   };
 
   let lastMode = null;
@@ -301,12 +322,16 @@ export function createInspector({ pageView, viewport, toolbar, native, post, fra
     tell({ type: 'mode', mode });
   }
 
+  function pushDesign() {
+    if (state.design && state.available) tell({ type: 'design', root: state.design.root, layers: state.design.layers, guides: state.design.guides });
+  }
+
   function startPicking() {
     if (!state.available) return;
     state.picking = true;
     state.annotating = false;
     state.draft = null;
-    if (!state.open) openPanel();
+    if (!state.open && !state.design) openPanel();
     sync();
     announce('Pick an element on the page. Esc stops.');
   }
@@ -593,7 +618,7 @@ export function createInspector({ pageView, viewport, toolbar, native, post, fra
     }
     for (const label of state.labels) {
       const kind = label.kind === 'size' ? 'size' : label.vertical ? 'gap v' : 'gap h';
-      parts.push(`<span class="qai-pill ${kind}" data-qa-cutout="show" data-qa-cutout-radius="4" style="left:${label.x}px;top:${label.y}px">${escapeHtml(label.text)}</span>`);
+      parts.push(`<span class="qai-pill ${kind}" data-qa-cutout="show" data-qa-cutout-radius="4" style="left:calc(${label.x}px * var(--qa-page-scale, 1));top:calc(${label.y}px * var(--qa-page-scale, 1))">${escapeHtml(label.text)}</span>`);
     }
     layer.innerHTML = parts.join('');
     const tip = layer.querySelector('.qai-tip');
@@ -606,7 +631,7 @@ export function createInspector({ pageView, viewport, toolbar, native, post, fra
   // The current step's notes on elements of the page showing now.
   function notesHere() {
     const list = notes() || [];
-    if (!state.page) return [];
+    if (!state.page || state.design) return [];
     return list.filter(note => !note.page || note.page === state.page);
   }
 
@@ -884,7 +909,8 @@ export function createInspector({ pageView, viewport, toolbar, native, post, fra
     const can = state.wanted && host && state.seen;
     if (can !== state.available) {
       state.available = can;
-      if (!can) {
+      if (can) pushDesign();
+      else {
         state.picking = false;
         state.annotating = false;
         state.draft = null;
@@ -894,6 +920,8 @@ export function createInspector({ pageView, viewport, toolbar, native, post, fra
       }
     }
     inspectButton.hidden = annotateButton.hidden = !state.seen || (!native() && !frameHost());
+    // A note goes to a QA step, and there is none beside a design.
+    if (state.design) annotateButton.hidden = true;
     inspectButton.disabled = !can;
     annotateButton.disabled = !can || !step();
     if (annotateButton.disabled) {
@@ -935,6 +963,26 @@ export function createInspector({ pageView, viewport, toolbar, native, post, fra
       layerKey = '';
       drawLayer();
     },
+    // Puts the page beside its design, or takes it away with null.
+    setDesign(design) {
+      const had = state.design;
+      state.design = design && { ...design, found: false };
+      if (design) {
+        closePanel();
+        pushDesign();
+      } else if (had) {
+        tell({ type: 'design', layers: null });
+        stopPicking();
+      }
+      sync();
+    },
+    // A guide moved, a pair picked or the canvas dragged on the design's side.
+    tellDesign(cmd) {
+      if (!state.design) return;
+      if (cmd.type === 'guides') state.design.guides = { x: cmd.x, y: cmd.y };
+      tell(cmd);
+    },
+    get available() { return state.available; },
     get open() { return state.open; },
     get picking() { return state.picking; },
     dispose() {

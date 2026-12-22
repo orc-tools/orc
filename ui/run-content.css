@@ -419,7 +419,7 @@ code[data-file-reference]:focus-visible, code[data-asset-reference]:focus-visibl
 .pr-verification-pill:is([data-status="pass"], [data-status="fixed"]) { color: var(--green-text); background: color-mix(in srgb, var(--green) 16%, transparent); }
 .pr-verification-pill[data-status="fail"] { color: var(--red-text); background: color-mix(in srgb, var(--red) 16%, transparent); }
 .pr-verification-pill[data-status="fixing"] { color: var(--blue-text); background: color-mix(in srgb, var(--blue-text) 14%, transparent); }
-.pr-verification-pill:is([data-status="main"], [data-status="running"], [data-status="unfinished"]) { color: var(--yellow-text); background: color-mix(in srgb, var(--yellow) 18%, transparent); }
+.pr-verification-pill:is([data-status="main"], [data-status="accepted"], [data-status="running"], [data-status="unfinished"]) { color: var(--yellow-text); background: color-mix(in srgb, var(--yellow) 18%, transparent); }
 .pr-verification-head svg { position: absolute; top: 12px; right: 12px; color: var(--muted-strong); transition: transform .2s; }
 .pr-verification-head[aria-expanded="false"] svg { transform: rotate(-90deg); }
 .pr-verification [data-section-body] { padding: 0 16px 6px; border-top: 1px solid var(--border); }

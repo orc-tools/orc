@@ -33,7 +33,7 @@ export function createFeed(projectSessions, { storage = globalThis.localStorage,
   };
   // `known` has the last of each run as {run, state, woke}, where `woke` is
   // whether it has been live while this project was open.
-  let project = null, known = null, since = 0, latest = 0, untold = [], unseen = [];
+  let project = null, known = null, opened = 0, since = 0, latest = 0, untold = [], unseen = [];
 
   // Merges up to `time` are not news again, even once the page is reloaded.
   function mark(time) {
@@ -54,7 +54,8 @@ export function createFeed(projectSessions, { storage = globalThis.localStorage,
       if (first) {
         project = path;
         known = new Map();
-        since = latest = shown()[path] ?? now();
+        opened = now();
+        since = latest = shown()[path] ?? opened;
         untold = [];
         unseen = [];
       }
@@ -70,6 +71,8 @@ export function createFeed(projectSessions, { storage = globalThis.localStorage,
         }
         if (isAwake(run.state)) runs.push(run);
         const type = first ? null : change(was, run.state);
+        // A computer that answers late brings runs that were already going.
+        if (type === 'started' && !was && run.owner && run.startedAt < opened) continue;
         if (type) untold.push({ type, run });
       }
       // A run can leave the list for one read, on its way to the merged part or
@@ -640,7 +643,7 @@ export function createWorld({ home, projectSessions, currentProject, grow, today
       play();
     }
   }, { signal });
-  for (const type of ['orc:runs', 'orc:settled-changed']) document.addEventListener(type, news, { signal });
+  for (const type of ['orc:runs', 'orc:settled-changed', 'orc:linked-runs']) document.addEventListener(type, news, { signal });
   for (const type of ['pointermove', 'pointerdown', 'wheel', 'keydown']) {
     view.addEventListener(type, () => { stirred = performance.now(); }, { passive: true, signal });
   }

@@ -47,6 +47,7 @@ def main(argv=None):
         if name == "post":
             command.add_argument("--event", choices=drafts.EVENTS, required=True)
             command.add_argument("--digest", required=True)
+            command.add_argument("--commit", help="refuse when the PR's head is not this commit any more")
     args = parser.parse_args(argv)
     run_dir = str(args.run_dir.expanduser().resolve())
     meta_path = str(Path(run_dir) / "meta.json")
@@ -71,7 +72,7 @@ def main(argv=None):
                                        line=args.line, finding=args.finding, diff_hunk=hunk, cid=args.id)
             print(json.dumps({"ok": True, "comments": len(draft["comments"]), "digest": draft["digest"]}))
         else:
-            record = drafts.post(run_dir, meta_path, args.event, args.digest)
+            record = drafts.post(run_dir, meta_path, args.event, args.digest, commit=args.commit)
             print(json.dumps({"ok": True, **record}))
     except (drafts.DraftError, OSError, ValueError) as exc:
         print("orc-pr-review: %s" % exc, file=sys.stderr)

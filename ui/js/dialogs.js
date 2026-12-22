@@ -1095,8 +1095,9 @@ export async function postOpenTerminal(id, typed = '') {
     return;
   }
   const data = await res.json();
-  document.dispatchEvent(new CustomEvent('orc-open-terminal-tab', { detail: { runId: id, index: data.terminalTab, herdrTab: data.herdrTab, warning: data.warning } }));
-  announce(typed ? 'Typed into a new terminal tab. Press Enter there to run it.' : 'Terminal opened.');
+  document.dispatchEvent(new CustomEvent('orc-open-terminal-tab', { detail: { runId: id, index: data.terminalTab, herdrTab: data.herdrTab, warning: data.warning, typed, pane: data.pane } }));
+  // The terminal speaks a warning itself, and it means the command may not be there.
+  if (!data.warning) announce(typed ? 'Typed into a new terminal tab. Press Enter there to run it.' : 'Terminal opened.');
 }
 
 export async function postProjectScript(id, script) {

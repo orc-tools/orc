@@ -1,3 +1,4 @@
+import { registerMainTab } from './plugin-main-tabs.js';
 import { registerRunTab } from './plugin-run-tabs.js';
 import { clearPluginViewGroups, registerViewGroup, syncPluginViewGroups, viewGroupFamily } from './plugin-view-groups.js';
 import { afterFirstPaint, foldSidebarForPage } from './core.js';
@@ -46,7 +47,7 @@ export const pluginSettingsWide = id => wideSettings.has(id);
 // This Mac opens every package's settings; a paired browser only those a
 // package opens to it.
 function settingsMount(id, state = globalThis.ORC_APP_PLUGINS) {
-  return state?.canManage || (state?.canSwitch && pairedSettings.has(id)) ? settingsCards.get(id) : undefined;
+  return state?.canManage || (state?.canSwitch && pairedSettings.has(id)) ? settingsCards.get(id)?.mount : undefined;
 }
 // Hidden packages and required packages that are not themes (Skills) are part
 // of Orc: Settings lists no row or switch for either. Required themes stay
@@ -63,8 +64,10 @@ export const hubPlugin = plugin => listedPlugin(plugin) && !themeOnlyPlugin(plug
 export const canOpenPluginSettings = (plugin, state = globalThis.ORC_APP_PLUGINS) =>
   Boolean(plugin && (plugin.enabled && plugin.state === 'enabled')
     && settingsMount(plugin.id, state));
+// Setup stays reachable from the hub even before a tool is ready for the palette.
+export const pluginSetup = id => settingsCards.get(id)?.setup;
 export const configurablePlugins = (state = globalThis.ORC_APP_PLUGINS) =>
-  (state?.plugins || []).filter(plugin => canOpenPluginSettings(plugin, state));
+  (state?.plugins || []).filter(plugin => canOpenPluginSettings(plugin, state) && !pluginSetup(plugin.id)?.needed);
 
 function syncNotesMount() {
   const entry = [...notesProviders.values()][0] || null;
@@ -239,6 +242,7 @@ function pluginContext(plugin, running) {
     signal: controller.signal, base: plugin.base,
     requires: Object.fromEntries(requires.map(need => [need, active.get(need)?.module])),
     runTab: spec => registerRunTab(plugin.id, spec, controller.signal),
+    mainTab: spec => registerMainTab(plugin.id, spec, controller.signal),
     async setupMcp(options) {
       const client = active.get('mcp-client');
       if (!client?.module?.setupMcp) return { status: 'disabled' };
@@ -246,9 +250,9 @@ function pluginContext(plugin, running) {
     },
     commands: read => commands.set(plugin.id, read),
     accounts: mount => { if (!controller.signal.aborted) accountCards.set(plugin.id, mount); },
-    settings: (mount, { wide = false, paired = false } = {}) => {
+    settings: (mount, { wide = false, paired = false, setup } = {}) => {
       if (controller.signal.aborted) return;
-      settingsCards.set(plugin.id, mount);
+      settingsCards.set(plugin.id, { mount, setup });
       if (paired) pairedSettings.add(plugin.id);
       if (wide) wideSettings.add(plugin.id);
     },

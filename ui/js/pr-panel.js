@@ -21,7 +21,7 @@ import { openRunAsset } from './secondary-screens.js';
 import { loadRunDiffFiles } from './assets-state.js';
 import { PR_BODY_LOCKED_STATUSES, PR_DRAFT_OVER_STATUSES, isPrDeliveryReady, prBodyPaths, prFooterEligible, prPanelAvailable, prPanelSheet, currentRound, selectedRound, roundInProgress } from './pr-panel-state.js';
 import { onLiveEvent } from './live-events.js';
-import { reviewRisk, suggestionsOf } from './pr-status.js';
+import { reviewPassed, reviewRisk, suggestionsOf } from './pr-status.js';
 export { prBodyPaths, prPanelAvailable };
 
 let prPanelShow = () => {};
@@ -841,16 +841,22 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
       queued: 'Queued',
       reviewing: Number.isNaN(started) ? 'Reviewing' : `Reviewing · ${formatDuration((Date.now() - started) / 1000)}`,
       passed: 'Looks good to merge',
+      clear: 'Looks good to merge',
       commented: review.comments ? `Left ${plural(review.comments, 'comment')}` : 'Left a review',
       failed: 'Review failed',
       done: 'Reviewed',
     }[review.state];
     if (!label) return '';
-    const outcome = { queued: 'requested', reviewing: 'running', passed: 'approved', commented: 'changes_requested',
+    const outcome = { queued: 'requested', reviewing: 'running', passed: 'approved', clear: 'approved', commented: 'changes_requested',
       failed: 'failed', done: 'requested' }[review.state];
-    const mark = review.state === 'passed' ? APPROVED_MARK : '';
+    const mark = reviewPassed(review) ? APPROVED_MARK : '';
     const href = safeWebUrl(review.url);
-    const chip = href
+    // A review Chat can show step by step opens there; the card's own link
+    // goes on to GitHub for the full log.
+    const inChat = Array.isArray(review.steps) && review.steps.length && ['reviewing', 'failed'].includes(review.state);
+    const chip = inChat
+      ? `<button type="button" class="pr-chip pr-zerohands" data-outcome="${outcome}" data-show-review aria-label="${esc(label)}: show the review's steps in Chat">${mark}${esc(label)}</button>`
+      : href
       ? `<a class="pr-chip pr-zerohands" data-outcome="${outcome}" href="${esc(href)}" target="_blank" rel="noopener" aria-label="${esc(label)}: open the Zerohands run on GitHub">${mark}${esc(label)}${EXTERNAL_ICON}</a>`
       : `<span class="pr-chip pr-zerohands" data-outcome="${outcome}">${mark}${esc(label)}</span>`;
     const running = review.state === 'reviewing' && Array.isArray(review.running) ? review.running.filter(Boolean) : [];
@@ -1514,6 +1520,10 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
     if (fix) return requestDatabaseFix(fix, state);
     const find = event.target.closest('[data-find-pr]');
     if (find) return findEarlierPr(shownRun, state, Number(find.dataset.findPr));
+    if (event.target.closest('[data-show-review]')) {
+      window.dispatchEvent(new CustomEvent('orc:show-pr-review', { detail: { runId: shownRun.id, url: state.url } }));
+      return;
+    }
     const segment = event.target.closest('.pr-switch [data-pr-index]');
     if (segment) {
       const url = resolvePrUrls(shownRun.meta).urls[Number(segment.dataset.prIndex)];

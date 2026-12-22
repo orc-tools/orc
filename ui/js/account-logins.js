@@ -9,8 +9,8 @@ import { $, esc, focusTemporarily } from './core.js';
 import { harnessMark } from './agent-marks.js';
 import { accountDetailText, accountFactsHtml, defaultLoginNoteHtml, accountFolderHtml, accountInstallHtml, accountParts, accountStateHtml, addAccountButtonHtml, agentAccounts, cancelAccountRename, mountAgentAccounts, removedAccountsHtml } from './agent-accounts.js';
 import { checkCliCompatNow, cliCompatCheckError, cliCompatCheckedText, cliCompatHeadingHtml, cliCompatLines, cliCompatStatus, cliCompatTextHtml, refreshCliCompat } from './cli-compat.js';
-import { allowanceHtml, isPluginUsage, mountUsageSettings, refreshProviderUsage, showSidebarUsage, usageExhausted, usageLoginKey, usageMeterHtml, usageName, usageSnapshot, usageStripHtml, usageWindowsHtml } from './provider-usage.js';
-import { settingsAnchorFromHash } from './settings.js';
+import { allowanceHtml, hideUsage, isPluginUsage, mountUsageSettings, refreshProviderUsage, showSidebarUsage, usageExhausted, usageHidden, usageLoginKey, usageMeterHtml, usageName, usageSnapshot, usageStripHtml, usageWindowsHtml } from './provider-usage.js';
+import { scheduleSettingsSave, settingsAnchorFromHash } from './settings.js';
 import { settingsSectionGroupHtml } from './settings-sections.js';
 import { settingsViewActive } from './settings-state.js';
 
@@ -95,6 +95,30 @@ function sidebarUsageHtml(ui) {
       <orc-switch class="settings-check" id="set-five-hour-limits" name="set-five-hour-limits" label="Show 5-hour limits" data-track="Show 5-hour limits" ${ui.showFiveHourLimits !== false ? 'checked' : ''} ${inSidebar ? '' : 'disabled'}></orc-switch>
     </fieldset>
   </div>`;
+}
+
+// A switch per plugin that reports an allowance, after the two above. They
+// arrive with a usage check, so they are kept in step in place: one the user
+// just pressed keeps its focus.
+function paintUsageSwitches(plugins) {
+  const fiveHour = $('set-five-hour-limits');
+  if (!fiveHour) return;
+  const shown = [...fiveHour.parentElement.querySelectorAll('[data-usage-shown]')];
+  const same = shown.length === plugins.length
+    && shown.every((control, index) => control.dataset.usageShown === plugins[index].provider && control.getAttribute('label') === `Show ${usageName(plugins[index])}`);
+  if (!same) {
+    shown.forEach(control => control.remove());
+    fiveHour.insertAdjacentHTML('afterend', plugins.map(plugin => {
+      const id = `set-show-usage-${esc(plugin.provider)}`;
+      return `<orc-switch class="settings-check" id="${id}" name="${id}" label="${esc(`Show ${usageName(plugin)}`)}" data-usage-shown="${esc(plugin.provider)}" data-track="Show plugin in sidebar usage"></orc-switch>`;
+    }).join(''));
+  }
+  const inSidebar = $('set-show-usage').checked;
+  for (const plugin of plugins) {
+    const control = $(`set-show-usage-${plugin.provider}`);
+    control.checked = !usageHidden(plugin);
+    control.toggleAttribute('disabled', !inSidebar);
+  }
 }
 
 function otherAllowancesHtml() {
@@ -314,7 +338,7 @@ function restoreFocus(key, caret) {
   if (!next) return;
   if (next.matches('[data-login]')) focusTemporarily(next, { preventScroll: true });
   else next.focus({ preventScroll: true });
-  if (caret && next === same && next.matches('input:not([type="number"])')) next.setSelectionRange(caret.start, caret.end);
+  if (caret && next === same) next.setSelectionRange(caret.start, caret.end);
 }
 
 function render() {
@@ -328,7 +352,8 @@ function render() {
 
   const active = root.contains(document.activeElement) ? document.activeElement : null;
   const key = active && focusKey(active);
-  const caret = active?.matches('input:not([type="number"])') ? { start: active.selectionStart, end: active.selectionEnd } : null;
+  // Null on an input with no caret to put back, such as a number or a date.
+  const caret = active?.matches('input') && active.selectionStart !== null ? { start: active.selectionStart, end: active.selectionEnd } : null;
   // A redraw replaces the name field, so a half-typed name is carried across it.
   const draft = root.querySelector('[data-account-rename-input]');
   const typed = draft && { value: draft.value, provider: draft.dataset.provider, account: draft.dataset.account };
@@ -359,9 +384,10 @@ function render() {
   root.querySelector('[data-logins-checked]').textContent = checkedText(usageState, accounts);
   paintCompatStatus(status);
 
+  const rows = (usageState.providers || []).filter(isPluginUsage);
+  paintUsageSwitches(rows);
   const allowances = $('other-allowances-card');
   if (allowances) {
-    const rows = (usageState.providers || []).filter(isPluginUsage);
     allowances.hidden = !rows.length;
     setHtml(allowances.querySelector('[data-allowances]'), rows.map(allowanceHtml).join(''));
   }
@@ -408,8 +434,16 @@ export function mountAccountLogins() {
   usage.addEventListener('change', () => {
     fiveHour.toggleAttribute('disabled', !usage.checked);
     showSidebarUsage(usage.checked);
+    render();
   });
   fiveHour.addEventListener('change', () => showSidebarUsage(usage.checked, fiveHour.checked));
+  // The form's own handlers were attached before these switches existed.
+  root.addEventListener('change', event => {
+    const control = event.target.closest('[data-usage-shown]');
+    if (!control) return;
+    hideUsage(control.dataset.usageShown, !control.checked);
+    scheduleSettingsSave();
+  });
   // A package's card says here when its own login needs the user.
   root.addEventListener('orc:login-need', render);
   mountUsageSettings(root);

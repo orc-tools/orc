@@ -17,6 +17,11 @@ you pass. Every other role stays on the coordinator's plan: the same agent and
 account. Never hand the user a delegation form or require them to name child
 agents.
 
+Pass `requestedByUser: true` on a task the user's own message asked for, such
+as "do me another few variants" or "get a second opinion". Its row stays in the
+sidebar while it works. Leave it out for work you split off yourself, your own
+reviews and research included: those rows start folded.
+
 Work the user asks you to start as a run of its own ("start a plan for X",
 "spin up a run to fix Y", "get this PR reviewed") is never a task: a worker
 ends as Done with no plan page, Start work or Ship. Open each one with

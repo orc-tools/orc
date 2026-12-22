@@ -109,6 +109,9 @@ function slackStep(draft) {
       <ul id="prs-channels" aria-label="Selected Slack channels"></ul>
       <p id="prs-channel-teams-help" class="prs-setup-note" hidden><strong>Show</strong> lists a channel's pull request links that have no <strong>Team:</strong> label. <strong>Skip</strong> leaves them out, and a team tags them as that team's.</p>
       <p id="prs-onboard-slack-note" class="prs-setup-note"${draft.blocked ? '' : ' hidden'}>${esc(draft.blocked)}</p>
+      <label for="prs-onboard-nudge">Nudge message</label>
+      <input id="prs-onboard-nudge" type="text" autocomplete="off" maxlength="300" aria-describedby="prs-nudge-help" placeholder="${esc(draft.nudgeDefault)}" value="${esc(draft.nudge)}">
+      <p id="prs-nudge-help" class="prs-setup-note">Orc offers to post this in a review's thread after a working day with no reaction. Leave it empty to post “${esc(draft.nudgeDefault)}”.</p>
       <label for="prs-onboard-teams">Teams</label>
       <textarea id="prs-onboard-teams" rows="4" autocomplete="off" spellcheck="false" aria-describedby="prs-teams-help" placeholder="Payments: ada-lovelace, grace-hopper&#10;Search: alan-turing">${esc(draft.teams)}</textarea>
       <p id="prs-teams-help" class="prs-setup-note">One team a line: its name, a colon, then GitHub names. Group by team uses these first, in this order, and a name here wins over Slack.</p>
@@ -206,6 +209,7 @@ export function mountBoardSetup(view, snapshot, { saved, cancel, preview, crest,
     untagged: new Set(editing ? snapshot.slack?.untaggedChannels || [] : []),
     runRepos: new Map(), runsNote: '',
     blocked: slackBlocked(snapshot.slack), channelInput: '',
+    nudge: snapshot.slack?.nudge || '', nudgeDefault: snapshot.slack?.nudgeDefault || 'Could someone take a look?',
     teams: teamsText(snapshot.team?.teams), team: snapshot.team,
     lists: boardLists(snapshot),
     columns: new Set(snapshot.columns || Object.keys(COLUMNS)),
@@ -552,6 +556,8 @@ export function mountBoardSetup(view, snapshot, { saved, cancel, preview, crest,
       found.textContent = foundText(draft.share);
       found.classList.toggle('is-error', !!read.error);
       for (const button of $('prs-board-share-slot').querySelectorAll('[data-board-apply]')) button.disabled = !read.found;
+    } else if (event.target.id === 'prs-onboard-nudge') {
+      draft.nudge = event.target.value;
     } else if (event.target.id === 'prs-onboard-teams') {
       draft.teams = event.target.value;
       $('prs-onboard-error').textContent = '';
@@ -674,6 +680,7 @@ export function mountBoardSetup(view, snapshot, { saved, cancel, preview, crest,
     const payload = {
       mode: draft.all ? 'all' : 'selected', orgs: draft.all ? [] : [...draft.orgs.values()], repos: draft.all ? [] : [...draft.repos.values()],
       useSlack: draft.useSlack, slackChannels: draft.useSlack ? pendingChannels() : draft.channels,
+      slackNudge: draft.nudge.trim(),
       teams: parseTeams(draft.teams),
       slackChannelTeams: Object.fromEntries(pendingChannels().filter(name => draft.channelTeams[name]).map(name => [name, draft.channelTeams[name]])),
       // A channel typed but never added with Add starts on Show too.

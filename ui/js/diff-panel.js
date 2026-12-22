@@ -1,13 +1,12 @@
 import { pluginRunPanels } from './plugin-run-tabs.js';
-import { chatMounted, pasteCommand } from './chat.js';
-import { chatTabAvailable } from './chat-timeline.js';
-import { openRun, bindSidePanelNavigation, bindSidePanelSheetClose } from './panel-navigation.js';
+import { chatMounted, draftInChat } from './chat.js';
+import { bindSidePanelNavigation, bindSidePanelSheetClose } from './panel-navigation.js';
 export { revealDiffPanel } from './panel-navigation.js';
 import { DIFF_ICON, SIDE_PANEL_RESULT_SEEN_KEY, SIDE_PANEL_WIDTH_KEY, answerTabShown, diffPanelBootHandled, diffPanelClampWidth, diffPanelMaxWidth,
   boldInMessageBox, isLiveRun, prBodyReveal, prBodySeen, prBodySignature, registerDiffPanel, resultReady, sidePanelAvailable, sidePanelSidebarWidth, storedSidePanelWidth } from './diff-panel-state.js';
 export { DIFF_ICON, answerTabShown, sidePanelAvailable } from './diff-panel-state.js';
 import { DIFF_PREVIEW_BYTES } from './text-preview.js';
-import { $, CHAT_KEY, announce, esc, isQuestionRun, reviewsForRun, runById, runs, sessionActivity } from './core.js';
+import { $, announce, esc, isQuestionRun, reviewsForRun, runById, runs, sessionActivity } from './core.js';
 import { isStyleLoaded, loadStyles } from './lazy-css.js';
 import { liveEventsConnected, onLiveEvent } from './live-events.js';
 let diffMod = null;
@@ -339,12 +338,7 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
 
   const pluginPanels = pluginRunPanels((runId, text) => {
     const run = currentRun();
-    if (run?.id !== runId || !chatTabAvailable(run)) return false;
-    if (!chatMounted(runId)) {
-      history.pushState(null, '', '#' + encodeURIComponent(runId) + '/' + CHAT_KEY);
-      openRun(runId, CHAT_KEY);
-    }
-    if (!chatMounted(runId) || !pasteCommand(text)) return false;
+    if (run?.id !== runId || !draftInChat(run, text)) return false;
     if (isSheet() || maximized) {
       setOpen(false);
       diffPanelSync();

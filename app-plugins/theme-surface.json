@@ -1699,7 +1699,7 @@
         ]
       },
       "/js/activity.js": {
-        "what": "Sound preference and project Home extensions. extendProjectComposer mounts a panel with projectSessions(path), which returns null while loading, then {id, title, state, startedAt, mergedAt} rows newest first (times in Unix seconds, mergedAt null until the run merges). state is working, waiting (it needs you, or its work is ready for you), merged or other. Pass {workingOnly: true} as the second argument for unsettled sessions marked working in the sidebar. Listen for orc:runs and orc:settled-changed on the document; the oldest merged sessions can arrive an event after the rest.",
+        "what": "Sound preference and project Home extensions. extendProjectComposer mounts a panel with projectSessions(path), which returns null while loading, then {id, title, state, startedAt, mergedAt} rows newest first (times in Unix seconds, mergedAt null until the run merges). state is working, waiting (it needs you, or its work is ready for you), merged or other. machineSessions() returns the same rows across all projects on this computer, including No project. allSessions({workingOnly}) adds the runs of every linked computer in the run list, each with its owner, and returns null until they have answered; countedComputers() lists those computers and openSession(row) opens a row on its own one. Pass {workingOnly: true} as the second argument to projectSessions for unsettled sessions marked working in the sidebar. Listen for orc:runs, orc:settled-changed and, with allSessions, orc:linked-runs on the document; the oldest merged sessions can arrive an event after the rest.",
         "exports": [
           "extendProjectComposer",
           "soundsAreEnabled"

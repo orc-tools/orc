@@ -132,12 +132,12 @@ export function createToolTabs({ pane, runId, data, onSelect, onClose, updateCut
     if (event.button === 0) event.preventDefault();
   };
   // `focus: false` leaves the keyboard where it is, as when Greg opens a tab
-  // while his chat is open.
-  function open(kind, { focus = true } = {}) {
+  // while his chat is open. `path` is the page of the app a Browser tab starts on.
+  function open(kind, { focus = true, path = null } = {}) {
     const id = crypto.randomUUID();
     const count = (counts.get(kind) || 0) + 1;
     counts.set(kind, count);
-    const tab = { id, kind, label: count === 1 ? kind : kind + ' ' + count };
+    const tab = { id, kind, path, label: count === 1 ? kind : kind + ' ' + count };
     if (kind === 'MCP') Object.assign(tab, mcpFrame(runId));
     if (kind === 'API') Object.assign(tab, createApiClient({ runId }));
     if (kind === 'Terminal') Object.assign(tab, createShellTab({ runId, tabId: id, data: data() }));

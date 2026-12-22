@@ -74,6 +74,10 @@ def payload(args):
         body["fast"] = args.fast if args.fast == "ultrafast" else args.fast == "on"
     if args.orchestration is not None:
         body["orchestration"] = args.orchestration
+    if args.candidate:
+        if body or not 2 <= len(args.candidate) <= 6:
+            raise ValueError("Compare two to six candidates without single-build or step options.")
+        return {"evals": {"candidates": args.candidate}, "autoMerge": False}
     return body
 
 
@@ -84,6 +88,8 @@ def main(argv=None):
     starts.add_argument("--step", type=int, help="the step of the plan's Work list to start")
     starts.add_argument("--each", action="store_true",
                         help="open one run per step, as Split on the plan page does")
+    parser.add_argument("--candidate", type=json.loads, action="append",
+                        help='repeat for each build, e.g. --candidate \'{"agent":"codex","model":"..."}\'')
     parser.add_argument("--agent", help="the agent that builds, such as codex or claude")
     parser.add_argument("--model")
     parser.add_argument("--effort")
@@ -116,6 +122,8 @@ def main(argv=None):
         return 1
     out = {"ok": True, "childRunId": child,
            "link": "http://127.0.0.1:%d/#%s" % (port(), child)}
+    if args.candidate:
+        out["link"] += "/evals-report.md"
     # Start work on the whole plan carries this run on into the build: its
     # request is this conversation's next turn, once this one ends.
     if reply.get("sameRun") is True:

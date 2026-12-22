@@ -59,27 +59,38 @@
   margin: 4px 0 0; color: var(--text); overflow-wrap: anywhere;
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden;
 }
-.toast-description[hidden], .toast-detail[hidden], .toast-actions[hidden] { display: none; }
+.toast-body > [hidden] { display: none; }
+/* A message to edit before it is sent (js/review-prompts.js), drawn as the PR
+   card's own box (chat.css). WebKit takes no typing where text cannot be
+   selected, as on the rest of the card. */
+.toast-message {
+  min-height: 0; max-height: 96px; margin-top: 7px; padding: 5px 8px;
+  background: var(--bg); cursor: text; user-select: text; -webkit-user-select: text;
+}
+.toast-message a { text-decoration: none; }
 .toast-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.toast-message, .toast-action { border: 1px solid var(--control-border, var(--border)); border-radius: 6px; }
 .toast-action {
-  padding: 3px 9px; border: 1px solid var(--control-border, var(--border)); border-radius: 6px;
+  padding: 3px 9px;
   background: none; color: var(--heading); font: inherit; font-size: 12px; font-weight: 600; cursor: var(--orc-cursor-pointer, pointer);
+  text-decoration: none;
 }
 .toast-action:first-child { background: var(--accent-soft); color: var(--accent-text); border-color: transparent; }
-.toast-action:hover { background: var(--chip); }
-.toast-action:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.toast-action:not([aria-disabled="true"]):hover { background: var(--chip); }
+.toast-message[contenteditable="false"], .toast-action[aria-disabled="true"] { opacity: .6; cursor: default; }
 .toast-close {
   display: grid; place-items: center; width: 22px; height: 22px; padding: 0; margin: -2px 0 0;
   border: 0; border-radius: 6px; background: none; color: var(--muted-strong); cursor: var(--orc-cursor-pointer, pointer);
 }
 .toast-close svg { width: 13px; height: 13px; }
 .toast-close:hover { background: var(--chip); color: var(--heading); }
-.toast-close:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.toast :is(.toast-action, .toast-close, .toast-message):focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .toast[data-inline-action] { align-items: center; padding-block: 8px; }
 /* A "Did you know" tip (js/shortcut-tips.js) and any other notice whose
    description is a sentence (kind "prose") read in the body face; a tip's
    keys are drawn as keycaps like Settings' shortcut list. */
 .toast:is([data-kind="tip"], [data-kind="prose"]) .toast-description { font-family: inherit; }
+.toast[data-kind="prose"] .toast-detail { -webkit-line-clamp: 6; }
 .toast-description kbd {
   display: inline-block; padding: 0 5px; border: 1px solid var(--control-border, var(--border));
   border-bottom-width: 2px; border-radius: 4px; background: var(--chip); color: var(--heading);

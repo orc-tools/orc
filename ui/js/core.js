@@ -1349,6 +1349,10 @@ export function relativeStamp(date, now = new Date()) {
   return absolute;
 }
 
+// relativeStamp for the middle of a sentence: "checked yesterday at 10:00",
+// but a weekday keeps its capital ("edited Tuesday at 10:00").
+export const stampInSentence = (date, now) => relativeStamp(date, now).replace(/^(Just now|Yesterday)/, word => word.toLowerCase());
+
 const stampTime = date => `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
 const STAMP_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -1471,10 +1475,9 @@ export function runTimesHtml(run, now = new Date()) {
     ? now : new Date(run.mtime * 1000);
   return [['Started', new Date(runStarted(run) * 1000)], ['Last activity', lastActivity]]
     .filter(([, date]) => !Number.isNaN(date.getTime()))
-    // relativeStamp capitalises a standalone label; here it follows a verb.
     // The separator belongs to the time before it, so the two leave the row
     // together when the tab bar has no room for both times.
-    .map(([label, date], index, all) => `<span class="run-time">${label} <time datetime="${date.toISOString()}" title="${absoluteStamp(date)}">${esc(relativeStamp(date, now).replace(/^(Just now|Yesterday)/, word => word.toLowerCase()))}</time>${index < all.length - 1 ? '<span class="run-time-sep" aria-hidden="true">·</span>' : ''}</span>`)
+    .map(([label, date], index, all) => `<span class="run-time">${label} <time datetime="${date.toISOString()}" title="${absoluteStamp(date)}">${esc(stampInSentence(date, now))}</time>${index < all.length - 1 ? '<span class="run-time-sep" aria-hidden="true">·</span>' : ''}</span>`)
     .join('');
 }
 import { isOpenConversation, isSidebarDone, isQuestionRun, isMerged, isMergedToParent, isFlashcardRun, flashcardMeeting, flashcardWhen, meetingBadgeLabel, parseFlashcardPrompt, FLASHCARD_ASK, isPlanningRun, isPlanBuiltInRun, isLocalReviewRun, isLocalReviewClosed, takesReviewRound, isPlanningComplete, isPlanningClosed, canonicalPhase, isBuildRun, isPresentReady, isShipReady, isFinalReady, isMergeQueued, isConflictResolutionPending, conflictResolutionWaitingText, finalReadyLabel, isReadOnlyRun, strandedQuestionKeys, isDone, isRunning, statusActivity, sessionActivity, sessionBackend, hasOwnedLivePane, isHeadlessRun, sessionStatus, sessionStatusLabel, MERGE_WRAP_UP_MS, mergeWrappingUpUntil, mergeWrappingUp, showsMergedTerminalLabel, doneSettled, isForking, showsWaitingOnYou, waitsOnRun, attentionActive, needsAttention, soundStateOf, carrySoundState, soundKindForStates, soundKindForTransition, statusColor, busyLabel, runningLabel, prPushPending, prRepliesPending, gateNoun, runState, stateWantText, stateText, RUN_STATE_LABELS, STATE_COLORS, presentRun, stalledRun } from './run-presentation.js';

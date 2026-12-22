@@ -1,5 +1,5 @@
 """Posting one message with Slack's MCP server, for Ask for review on a run's
-PR card.
+PR card and the nudge in that post's thread.
 
 Slack's send tool has been called `slack_send_message` with `channel_id` and
 `message`; like slack_search, the arguments are read from the tool's own input
@@ -19,6 +19,7 @@ TEXT_MAX = 4000
 SEND_TOOL = re.compile(r"(?:\w+_)?send_message")
 CHANNEL_FIELDS = ("channel_id", "channel")
 TEXT_FIELDS = ("message", "text", "content")
+THREAD_FIELDS = ("thread_ts", "thread")
 PERMALINK = re.compile(r"https://[\w.-]+\.slack\.com/archives/[CG][A-Z0-9]+/p\d+(?:\?[^\s\"')>]*)?")
 TS = re.compile(r"\"?(?:message_)?ts\"?\s*[:=]\s*\"?(\d{9,}\.\d+)")
 
@@ -28,11 +29,19 @@ def send_tool(tools):
     return next((tool for name, tool in tools.items() if SEND_TOOL.fullmatch(name)), None)
 
 
-def send_arguments(fields, channel_id, text):
-    """The arguments that post `text` to the channel `channel_id`."""
+def send_arguments(fields, channel_id, text, thread_ts=None):
+    """The arguments that post `text` to the channel `channel_id`, as a reply
+    to the message `thread_ts` when given. None when the tool cannot reply in
+    a thread: the reply must never land in the channel instead."""
     channel = next((field for field in CHANNEL_FIELDS if field in fields), CHANNEL_FIELDS[0])
     body = next((field for field in TEXT_FIELDS if field in fields), TEXT_FIELDS[0])
-    return {channel: channel_id, body: text}
+    arguments = {channel: channel_id, body: text}
+    if thread_ts:
+        thread = next((field for field in THREAD_FIELDS if field in fields), None)
+        if thread is None:
+            return None
+        arguments[thread] = thread_ts
+    return arguments
 
 
 def posted_ref(texts):

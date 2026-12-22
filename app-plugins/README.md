@@ -433,7 +433,7 @@ checkout). Swamp's palette generator remains `bin/orc-theme --write`.
 
 Other supported contributions:
 
-- `frontend`: ES module exporting `activate({signal, base, commands, status, accounts, settings, view, viewGroup, runTab, assetsExplorer, setupMcp})`.
+- `frontend`: ES module exporting `activate({signal, base, commands, status, accounts, settings, view, viewGroup, runTab, mainTab, assetsExplorer, setupMcp})`.
   Return a disposal function. Own and remove all DOM, timers, audio, observers,
   channels and listeners. Abortable work uses `signal`. `commands(read)` supplies
   palette entries; `status(value)` supplies a sidebar status.
@@ -467,6 +467,10 @@ Other supported contributions:
   `draftChat(text)` on a click to append an editable request, keeping the
   existing draft and attachments. It returns false if Chat is unavailable
   or the tab closed. The user sends the request.
+  `mainTab({id, label, when, mount})` adds a tab to a run's own row, beside
+  Chat and QA. `mount({run, slot, signal})` fills it when it is opened, and
+  can return `{update(run)}`, which Orc calls when the run changes instead of
+  mounting the tab again (see Figma's Design tab).
 
   Call `await setupMcp({project: run.meta.mainRepoPath, urls, signal})` only
   on request. Supply fixed server addresses from the package. The optional
@@ -555,6 +559,13 @@ Other supported contributions:
   `handler._signed_in_device()`. It
   receives an empty element and may return cleanup,
   which runs on navigation, redraw or disable. The hub never mounts the form.
+  For tools that need local setup, pass `settings(mount, {setup})` with
+  `setup` an object holding `needed`, `label` and `hint`. The hub opens the
+  screen on first install and when enabling an unfinished tool. Set
+  `setup.openOnEnable` to show an automatically detected choice on enable. While
+  `needed` is true the row links to setup with that label and hint, and
+  the palette omits its settings shortcut. Dispatch `orc-plugin-setup`
+  on window when readiness changes.
   The screen heads the card with the package's icon, name and description, so
   the card needs no title of its own. `settings(mount, {wide: true})` gives a
   screen that is an editor, not a form, the page's full width.
@@ -603,8 +614,12 @@ Other supported contributions:
   `provider` is a lowercase id other than `claude`, `codex` or `agy`, `windows`
   holds `{label, remainingPercent, resetsAt}` with the first one shown in the
   sidebar, and optional `credits` (`{remaining, limit}` as whole numbers),
-  `plan`, `message` and `stale` fill in the card and tooltip. A row has no
-  renewal day. Return `[]` when there is nothing to show and check
+  `plan`, `email`, `message` and `stale` fill in the card and tooltip. Give one
+  later window `"sidebar": True` to draw it to the right of the first.
+  `balance` is prepaid money as it should read, such as `"$25.64"`: the card
+  and tooltip show it, and so does the sidebar when the row has no window. A
+  row has no renewal day. Settings → Account & devices gives each row a Show
+  switch, on by default, that hides it from the sidebar (`ui.hiddenUsage`). Return `[]` when there is nothing to show and check
   `allow_network` first. The usage card asks every minute and waits for every
   plugin's answer, so cache what a slow service reports. A row with a malformed
   window is left out.
@@ -711,6 +726,33 @@ Other supported contributions:
   concrete advice, including where to put any local findings for your tab.
   Findings are advisory and grant no network or delivery permission.
   Run `orc-app-plugin build-guides --repo <checkout>` to list matching paths.
+- `projectChecks` maps lowercase GitHub repositories to the checks their
+  branches need before a push:
+
+  ```json
+  {"projectChecks": {"acme/shop": [
+    {"id": "shop-lint", "label": "Lint", "command": "shop-check",
+     "args": ["lint", "{checkout}"], "when": "every-push"},
+    {"id": "shop-review", "label": "Review", "command": "shop-check",
+     "args": ["review", "--run-dir", "{runDir}"], "when": "first-push", "timeoutMinutes": 30}
+  ]}}
+  ```
+
+  `command` is one the same package contributes under `commands`. It runs in the
+  checkout; `args` may name `{checkout}` and `{runDir}`. `when` is `every-push`
+  (it must have run at the commit being pushed) or `first-push` (once, at any
+  commit of the branch; feedback rounds never repeat it). `timeoutMinutes` is 1
+  to 120, 10 when left out. `id` and `label` name the check's row in the run.
+  `orc-check project --run-dir <dir>` runs what is due side by side and records
+  it. The checks run on in their own process; a call waits up to 50 seconds, so
+  it is run again until it exits 0. A check must leave tracked files as it found
+  them, or its result counts for no commit. Exit 0 passes and exit 1 fails, with the last lines of output as the row's
+  detail. Exit 2, a command that cannot start and a timeout are skips: the check
+  could not run here, so it never holds the push. Ship review and a feedback
+  round's push card stay shut until each check passes, is skipped, or failed and
+  is answered with `orc-check fail <id> --on-main` or `--accept "<why>"`. The
+  person's own push is never refused. An Orc older than this contribution
+  refuses a package that names it.
 - `qaGregGuides`: Markdown guides that teach Greg, the QA window's chat, to set
   up test data for one repository, as `{"owner/repo": "path/in/package.md"}`,
   matched on the change's GitHub origin. Orc adds the guide to Greg's
@@ -824,6 +866,56 @@ configured project path), `action`, `model`, `cloud` and `prompt`.
   Report a permanent failure with `status: "failed"`. If Orc exits during
   a start or an answer, it warns in Chat before anyone repeats the request.
 
+An action can also set its own `defaultCloud`, over the agent's, and a
+`cloudHint` that the cloud switch adds to its hint. Orc keeps the switch
+separately for each action.
+
+##### Conversations
+
+Add `"conversation": true` to an action whose agent keeps talking: it shows
+its steps as they happen, takes messages while it works, and rests between
+turns until the user settles the run. Every request for it, `validate`
+included, carries `conversation: True`. An older Orc never sends that, so
+refuse in `validate` when it is missing.
+
+A conversation has no `poll` or `answer`. Each operation runs on its own
+thread, so `message`, `stop` and `close` can arrive while another call is
+still following a turn. Every request carries the last saved `state`.
+
+* `start` begins the first turn from `prompt`. `message` sends the text in
+  `message`, mid-turn or between turns, and may be the first call after a
+  restart or a `close`. Hold each call open until its turn ends and return
+  `status: "idle"`. When another open call already follows the turn that takes
+  the message, return `working` at once. Return `failed` only when the
+  conversation cannot go on. The optional `message`, `title`, `url` and
+  `state` work as above.
+* `resume` follows a turn that a restart of Orc cut off. Return `idle` when
+  nothing runs any more. Orc also calls it when the last open call
+  returned `working`, which leaves none to report the end.
+* `stop` asks the agent to end the turn. The call that follows the turn still
+  reports the end. Its return value is ignored.
+* `close` comes when the user settles or cancels the run. End the process and
+  clean up. Save what a later `message` needs, since the user can come back.
+  It can come twice.
+
+An exception from `start`, `message` or `resume` ends the turn, not the
+conversation, as long as `state` was saved. A `ValueError`'s text shows in
+Chat, so keep it safe to read. If Orc exits before a message's call returns or
+reports anything, Chat warns that the agent may not have it.
+
+`request["update"](items=[], state=None, title=None)` reports progress from any
+thread. It returns `False` once Orc has stopped listening. A new `state` is on
+disk when it returns: save what `resume` needs before you send the first
+prompt. Each item has an `id` and a `kind`, and an item sent again under the
+same `id` changes only the fields it names. Orc marks where turns end and
+finishes steps left running.
+
+| `kind` | Fields |
+| --- | --- |
+| `assistant`, `thinking` | `text`: the whole text so far, as Markdown |
+| `tool` | `category` (`command`, `read`, `edit`, `search`, `web`, `agent`, `mcp`, `skill` or `other`), `title`, `status` (`running`, `done` or `error`), optional `name`, `detail` and `output` |
+| `notice` | `text`, `tone` (`info` or `error`) |
+
 ## QA access checks
 
 An enabled `qaAccess` module runs with plugin permissions on the computer
@@ -931,25 +1023,38 @@ a disabled Vaults package adds nothing to any turn.
 ### Figma
 
 The bundled **Figma** package checks a build against the Figma frame its run
-links, from the prompt, a ticket or a message. It is on for new installs;
-an older install turns it on in Settings → Plugins. Orc never calls Figma:
+links, from the prompt, a ticket, a message or the pull request. It is part of
+Orc (`required`), so it is always on and Settings → Plugins does not list it;
+Settings → Integrations has its **Connect Figma**. Orc keeps no Figma token:
 the run's agent reads the frame and its open comments with Figma's own MCP
 server, and keeps them with `orc-figma record`, which takes the layer sizes
 and the picture from Figma's answers in the run's turn log rather than from
 anything the agent types. Before Ship, `orc-figma check` opens the built page
 in Chromium (`measure.cjs`), measures the elements the agent matched to the
-frame's layers, and compares each size, padding and gap with Figma's to the
-whole pixel; `orc-figma answer` records each comment as done, not met or
-needs you. Everything lives in the run's `figma/` folder.
+frame's layers, and compares each size, padding and gap with Figma's: more
+than 1px apart is off. `orc-figma judge` notes what only an eye can tell, and
+`orc-figma answer` records each comment as done, not met or needs you.
+Everything lives in the run's `figma/` folder.
+
+The run's **Design** tab (`design-tab.js`) is there once the run links a
+frame. It says whether the build matches, lists what is off and the open
+comments, and draws Figma and the built page's picture on one canvas
+(`design-bench.js`, with its arithmetic in `design-geometry.js`): rulers and
+guides in the frame's own pixels, and ⌥ over a second part for the gap on both
+sides. Opening it reads the run's files only. **Real app** puts the running
+page in the picture's place: `design-dock.js` opens QA in Orc with `beside`
+(`setBeside` in `ui/js/qa-window.js`), which lays the page out at the width the
+check used and lets the inspector's agent measure the same two layers there.
 
 `harness_context.figma_context` gives each turn one line when the run or the
 message links a frame, through `app_plugins.enabled_module`, so a disabled
 package adds nothing and a link stays a plain link. Chat's Figma card
 (`extendChatBanners`) shows the frame, its pinned comments and how the check
-went; while the agent cannot reach Figma (`orc-figma needs-sign-in`, or a
-linked frame and a login with no Figma server) it waits on Connect Figma,
-which adds the server to the run's login and opens its sign-in in Terminal,
-from Orc on this Mac only. Each frame is a `figma-<node>` check, "not
+went. **Connect Figma** (`figma_login.py`) adds the server to the run's Claude
+or Codex login and has that agent's own sign-in open the browser, from Orc on
+this Mac only; an agent too old for that signs in from Terminal. Until it is
+connected a run carries on without the design, and only a login that was
+connected and has lapsed (`orc-figma needs-sign-in`) waits for you. Each frame is a `figma-<node>` check, "not
 finished" at Ship until it runs, and its differences, pictures and answers
 show under it (`check_details`, `extendCheckRows`). A difference never holds
 Ship. Comments are read, never resolved or answered in Figma, and their text

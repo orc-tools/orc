@@ -320,6 +320,10 @@
 .plan-builds-effort-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
 .plan-builds-effort-row[data-no-effort] { grid-column: 1 / -1; }
 .plan-builds-effort { flex: 1 1 auto; width: auto; min-width: 0; }
+/* The slider keeps a line of its own, so every level stays apart; the time
+   limit and toggles wrap under it, and the label stays level with it. */
+orc-effort-slider.plan-builds-effort { flex-basis: 100%; }
+.plan-builds-field:has(+ .plan-builds-effort-row > orc-effort-slider) { align-self: start; line-height: 34px; }
 .plan-builds-flags { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .plan-builds-flags[hidden], .plan-builds-flags > [hidden], .plan-builds-limit[hidden], .plan-builds-field[hidden], .plan-builds-effort-row[hidden] { display: none; }
 .plan-builds-limit { display: inline-flex; flex: none; }
@@ -327,6 +331,7 @@
   .plan-builds-row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   .plan-builds-row > :not(.plan-builds-field) + .plan-builds-field { margin-top: 4px; }
   .plan-builds-field.is-top { padding-top: 0; }
+  .plan-builds-field:has(+ .plan-builds-effort-row > orc-effort-slider) { line-height: inherit; }
 }
 /* Project settings: per-project generated file regeneration rules. */
 .gen-rules-list { display: flex; flex-direction: column; gap: 6px; }

@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import base64
+import functools
 import hashlib
 import json
 import os
+import re
 import select
 import socket
 import struct
@@ -40,6 +42,87 @@ class CommandUnconfirmed(ProviderError):
     def __init__(self, message, tab_id, pane_id):
         super().__init__(message)
         self.tab_id, self.pane_id = tab_id, pane_id
+
+
+class PasteRefused(CommandUnconfirmed):
+    """The tab's shell never showed that it holds a paste, so none of the
+    command was sent."""
+
+
+# What goes around a paste, and what a shell prints as it starts and stops taking one.
+PASTE_START, PASTE_END = "\x1b[200~", "\x1b[201~"
+PASTES_ON, PASTES_OFF = b"\x1b[?2004h", b"\x1b[?2004l"
+TYPED_LIMIT = 8192
+# Pasted first where nothing says whether the shell takes pastes. Run, it does nothing.
+PASTE_PROBE = ": paste"
+
+
+def typeable(text: Any) -> bool:
+    """Whether `text` can wait at a prompt: printable, but for newlines and
+    tabs. An escape could end the paste around it and run the rest."""
+    return (isinstance(text, str) and bool(text.strip()) and len(text) <= TYPED_LIMIT
+            and all(ch.isprintable() or ch in "\n\t" for ch in text))
+
+
+def needs_paste(text: str) -> bool:
+    """Typed as keys, a newline is Enter and a tab completes a name."""
+    return "\n" in text or "\t" in text
+
+
+def as_paste(text: str) -> str:
+    return PASTE_START + text + PASTE_END
+
+
+@functools.lru_cache(maxsize=None)
+def holds_pastes(shell: str) -> bool:
+    """Whether `shell` keeps pasted lines at its prompt until Enter. bash does
+    since 5.1; macOS's own bash 3.2 runs each line as it lands."""
+    name = os.path.basename(shell)
+    if name != "bash":
+        return name in ("zsh", "fish")
+    try:
+        shown = subprocess.run([shell, "--version"], capture_output=True, text=True, timeout=5, check=False).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    version = re.search(r"version (\d+)\.(\d+)", shown)
+    return bool(version) and (int(version[1]), int(version[2])) >= (5, 1)
+
+
+def paste_in_tab(read, send, paste: str, timeout=4) -> bool:
+    """Sends `paste` to a multiplexer's new tab once its shell is seen to hold
+    one. `read` returns only the tab's text, so a harmless word is pasted
+    first: a shell that takes pastes shows it at the prompt with no marker
+    before it. False, with no line sent, when that never shows, as when a
+    startup file asks a question or starts an older bash."""
+    deadline = time.monotonic() + timeout
+    # Text that lands before the prompt is echoed above it as well.
+    while not read().strip() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    send(as_paste(PASTE_PROBE))
+    deadline = time.monotonic() + timeout
+    while True:
+        before, shown, _ = read().rpartition(PASTE_PROBE)
+        if shown and not before.endswith("~"):
+            send("\x7f" * len(PASTE_PROBE) + paste)
+            return True
+        if time.monotonic() >= deadline:
+            send("\x15")
+            return False
+        time.sleep(0.05)
+
+
+def paste_at_prompt(shell, text: str, timeout=5) -> bool:
+    """Pastes `text` at a new shell's prompt, unrun. False, with nothing sent,
+    when the shell never says it takes pastes: each line would run."""
+    deadline = time.monotonic() + timeout
+    while True:
+        output = bytes(shell.output)
+        if output.rfind(PASTES_ON) > output.rfind(PASTES_OFF):
+            shell.send(as_paste(text))
+            return True
+        if time.monotonic() >= deadline or shell.proc.poll() is not None:
+            return False
+        time.sleep(0.05)
 
 
 def shell_index(value: Any) -> int | None:

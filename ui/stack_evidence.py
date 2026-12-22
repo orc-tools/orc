@@ -21,6 +21,16 @@ E2E = re.compile(r"\be2e\b|end[- ]to[- ]end|playwright|browser spec|cypress", re
 TEST = re.compile(r"\btests?\b|pytest|typecheck|rspec|vitest|unittest|jest", re.I)
 
 
+def is_merged(meta):
+    return (meta or {}).get("status") in ("merged", "merged-to-parent") or (meta or {}).get("prState") == "merged"
+
+
+def is_finished(meta):
+    """A run with nothing left to act on: merged, or done without a merge."""
+    meta = meta or {}
+    return is_merged(meta) or (meta.get("phase") == "done" and meta.get("status") == "complete")
+
+
 def digest(data):
     return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
@@ -121,7 +131,7 @@ def snapshot(parent, runs, rows, meta_of, configured, scripts, *, detached=()):
         repo = configured(meta.get("mainRepoPath") or meta.get("repoPath"))
         branch = meta.get("branch")
         status = meta.get("status")
-        merged = status in ("merged", "merged-to-parent") or meta.get("prState") == "merged"
+        merged = is_merged(meta)
         landed = meta.get("mergeCommit") if merged else None
         head = None
         if not repo:

@@ -14,6 +14,7 @@ from pathlib import Path
 import deploys
 import qa_sandbox
 
+from . import notices
 from .engine import require
 from .watches import last_line
 
@@ -34,7 +35,7 @@ def approvals(rule):
     """What approving each script step of `rule` covers, or None for its other steps: the script, where and
     when it runs, and the steps before it, whose results it reads. Only a rename is free."""
     earlier = []
-    for step in rule.get("actions", []):
+    for step in notices.named(rule.get("actions", [])):
         # A webhook's saved address and secret live in Settings, not in the draft.
         known = {"type": "webhook"} if step["type"] == "webhook" else {
             key: value for key, value in step.items() if key != "approved"}

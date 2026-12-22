@@ -99,7 +99,7 @@ export function linkSwitchModel(status, all = false) {
   const visibleCount = validIds.size - hiddenSet.size;
   const showVisibility = combined && !status.remote;
   const hasHidden = combined && hiddenSet.size > 0;
-  const row = (id, name, current, sleeping, href, hasCache = true, peerId = null) => {
+  const row = (id, name, current, sleeping, href, hasCache = true, peerId = null, lastSeen = 0) => {
     const hidden = hiddenSet.has(id);
     return {
       id, peerId: peerId || (id === 'self' ? status.selfId || null : id), name, current, asleep: sleeping, href, hasCache,
@@ -107,6 +107,7 @@ export function linkSwitchModel(status, all = false) {
       hint: status.remote && !href && !current ? LINK_UPDATE_FOR_PHONE(name) : '',
       busy: { text: `${name}…`, label: `Opening ${name}` },
       warm: id !== 'self' && !current && !sleeping && !!href,
+      ...(sleeping && lastSeen ? { lastSeen: lastSeen * 1000 } : {}),
       ...(combined ? { hidden, canHide: showVisibility && (hidden || visibleCount > 1) } : {}),
     };
   };
@@ -121,7 +122,7 @@ export function linkSwitchModel(status, all = false) {
     ...(canLock ? { localOnly: false, selfName: status.selfName } : {}),
     ...(hasMode ? { mode: status.runList, showMode, showVisibility, hasHidden } : {}),
     menu: [row('self', status.selfName, !shownPeer, false, selfHref, true, status.selfId || null),
-      ...peers.map(peer => row(peer.id, peer.name, linkSamePeer(peer, shownPeer), !peer.online, linkPeerHref(status, peer), peer.hasCache, peer.id))],
+      ...peers.map(peer => row(peer.id, peer.name, linkSamePeer(peer, shownPeer), !peer.online, linkPeerHref(status, peer), peer.hasCache, peer.id, peer.lastSeen))],
   };
 }
 

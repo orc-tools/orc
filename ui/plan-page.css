@@ -193,21 +193,72 @@
 .plan-work-title { margin: 0; color: var(--heading); font-size: 14px; font-weight: 600; line-height: 1.35; }
 /* Focus lands here when a Start gives way to Starting…; the heading needs no ring. */
 .plan-work-title:focus { outline: none; }
-.plan-eval-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-[data-plan-eval] {
-  display: grid; place-items: center; width: 30px; height: 30px; margin: -6px -6px -5px 0;
-  color: var(--muted-strong); background: transparent; border: 0; border-radius: 8px; cursor: var(--orc-cursor-pointer, pointer);
+/* The model and its flags share a line. The profile caption stays under the picker. */
+.plan-work .plan-builds-row {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 8px 12px;
 }
-[data-plan-eval] svg { width: 18px; height: 18px; }
-[data-plan-eval]:is(:hover, :focus-visible) { color: var(--heading); background: var(--chip); }
-.plan-eval .nc-evals-own { display: none; }
-.plan-eval .nc-evals-setup {
-  grid-template-columns: 22px minmax(0, 1fr) auto 32px;
-  grid-template-areas: "number model model remove" "effort effort flags flags";
+.plan-builds-header, .plan-eval-more {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 8px;
 }
-@media (max-width: 480px) {
-  .plan-eval .nc-evals-setup { grid-template-areas: "number model model remove" "effort effort effort effort" "flags flags flags flags"; }
-  [data-plan-eval] { width: 44px; height: 44px; margin-block: -12px; }
+.plan-builds-header { grid-column: 1 / -1; }
+.plan-work .plan-builds-header .plan-builds-field {
+  font-size: 14px; color: var(--heading); padding: 0; align-self: center;
+}
+.plan-work .plan-builds-picker { grid-column: 1 / 3; }
+.plan-work .plan-builds-picker:has(+ [hidden]) { grid-column: 1 / -1; }
+.plan-work .plan-builds-flags { grid-column: 3; align-self: start; }
+.plan-work [data-plan-effort-label] { grid-column: 1; }
+.plan-work .plan-builds-effort-row { grid-column: 2 / -1; }
+.plan-work .plan-builds-effort-row[data-no-effort] { display: none; }
+.plan-work .plan-builds-effort::part(output) { text-align: end; }
+[data-plan-eval]:not([hidden]), .plan-eval .nc-evals-add {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 30px; padding: 0;
+  font: inherit; font-size: 13px; font-weight: 600; color: var(--accent-text);
+  background: none; border: 0; cursor: var(--orc-cursor-pointer, pointer);
+}
+[data-plan-eval] svg { width: 13px; height: 13px; }
+[data-plan-eval]:hover { text-decoration: underline; }
+[data-plan-eval]:focus-visible { outline: var(--orc-focus-ring); outline-offset: 2px; }
+.plan-eval .nc-evals { border: 0; padding: 0; background: none; gap: 0; }
+.plan-eval .nc-evals-head { margin-bottom: 16px; }
+.plan-eval .nc-evals-hint { font-size: 13px; color: var(--text); }
+.plan-eval .nc-evals-rows { gap: 0; }
+.plan-eval .nc-evals-row { padding: 10px 0; border: 0; border-radius: 0; }
+.plan-eval .nc-evals-row + .nc-evals-row { border-top: 1px solid var(--border); }
+.plan-eval .nc-evals-own, .plan-eval .nc-evals-number { display: none; }
+.plan-eval .nc-evals-setup, .plan-eval-labels {
+  display: grid; column-gap: 14px; align-items: center;
+  grid-template-columns: minmax(150px, 1fr) minmax(162px, 1.2fr) 36px 32px;
+  grid-template-areas: "model effort flags remove";
+  --orc-control-border: var(--control-border);
+}
+.plan-eval-labels { font-size: 12px; font-weight: 600; color: var(--muted-strong); }
+.plan-eval-labels span:last-child, .plan-eval .nc-evals-flags { justify-self: center; }
+.plan-eval-more { margin-top: 6px; }
+.plan-eval-delivery { margin-right: auto; color: var(--muted-strong); font-size: 12px; }
+.plan-eval .nc-lineup-actions { width: 100%; flex-wrap: wrap; }
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
+  .plan-eval-labels { display: none; }
+  .plan-eval .nc-evals-setup {
+    grid-template-columns: minmax(0, 1fr) 44px; gap: 8px;
+    grid-template-areas: "model remove" "effort flags";
+  }
+  .plan-eval .nc-evals-model::part(trigger), [data-plan-eval]:not([hidden]) { min-height: 44px; }
+  .plan-eval orc-fast-toggle::part(button) {
+    position: relative; width: 30px; height: 30px; margin: 7px;
+  }
+  .plan-eval orc-fast-toggle::part(button)::after {
+    content: ""; position: absolute; inset: -8px;
+  }
+  .plan-eval-delivery { width: 100%; }
+  .plan-work .plan-builds-row { row-gap: 10px; }
+}
+@media (max-width: 355px) {
+  .plan-work .plan-builds-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .plan-work .plan-builds-picker { grid-column: 1; }
+  .plan-work .plan-builds-flags { grid-column: 2; }
+  .plan-work .plan-builds-effort-row, .plan-work [data-plan-effort-label] { grid-column: 1 / -1; }
 }
 .plan-start-all { justify-self: start; }
 /* One PR or Split, before the steps it draws its PRs on, in the page's own type. */
@@ -389,7 +440,7 @@ orc-button.plan-chat-call[data-tone="ask"] { --orc-green: var(--orange); }
 .plan-builds[inert], .plan-start-choice[inert] { opacity: .8; }
 /* The time limit pill stands as tall as the controls beside it. */
 .plan-work .plan-builds-limit .nc-time-limit::part(trigger) { height: 30px; block-size: 30px; min-block-size: 30px; }
-.plan-work :is(.plan-builds-swarm, .plan-builds-model, .plan-builds-effort)::part(trigger) {
+.plan-work :is(.plan-builds-swarm, .plan-builds-model)::part(trigger) {
   gap: 6px; min-height: 30px; padding: 4px 8px;
 }
 @media (min-width: 356px) and (max-width: 700px), (min-width: 356px) and (max-height: 500px) and (pointer: coarse) {
@@ -399,12 +450,12 @@ orc-button.plan-chat-call[data-tone="ask"] { --orc-green: var(--orange); }
   /* Extend the hit areas into the gaps, including between wrapped rows. */
   .plan-work :is(.plan-builds-effort-row, .plan-builds-flags) { row-gap: 10px; }
   .plan-work .plan-builds-flags { column-gap: 8px; }
-  .plan-work :is(.plan-builds-swarm, .plan-builds-model, .plan-builds-effort, .nc-time-limit)::part(trigger),
+  .plan-work :is(.plan-builds-swarm, .plan-builds-model, .nc-time-limit)::part(trigger),
   .plan-work .plan-builds-flags > *::part(button) {
     position: relative; min-height: 36px;
   }
   .plan-work .plan-builds-flags > *::part(button) { width: auto; min-width: 36px; height: 36px; }
-  .plan-work :is(.plan-builds-swarm, .plan-builds-model, .plan-builds-effort, .nc-time-limit)::part(trigger)::after,
+  .plan-work :is(.plan-builds-swarm, .plan-builds-model, .nc-time-limit)::part(trigger)::after,
   .plan-work .plan-builds-flags > *::part(button)::after {
     content: ""; position: absolute; inset: -5px -1px;
   }

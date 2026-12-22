@@ -7,7 +7,7 @@ export const github = { ci: 'A GitHub Actions check fails', review: 'The author 
 export const runEvents = {plan: 'Plan ready', completed: 'Run completed', failed: 'Run failed', merged: 'Run merged', attention: 'Needs input'};
 export const triggers = { lifecycle: 'A plan or run changes', days: 'On selected days', once: 'Once', every: 'At an interval', meeting: 'Before a calendar meeting', watch: 'Watch until something happens', ...github };
 export const actions = { page: 'Update a vault page', proposal: 'Propose a note', run: 'Start an Orc run',
-  prompt: 'Prepare a draft', remind: 'Send a reminder', release: 'Check Codex releases', models: 'Check new models',
+  prompt: 'Prepare a draft', remind: 'Send a notification', release: 'Check Codex releases', models: 'Check new models',
   linear: 'Collect Linear updates', note: 'Leave a note', script: 'Run a script' };
 export const languages = {bash: 'Bash', python: 'Python', typescript: 'TypeScript'};
 export const access = {sandbox: 'Sandboxed', full: 'Full access'};
@@ -18,6 +18,10 @@ export const watchChecks = {pr: 'A pull request merges', command: 'A command suc
 export const special = {ci: 'Recover failing CI', main: 'Check my merges', review: 'Verify my comments', feedback: 'Address review feedback'};
 export const templates = {blank: 'Custom instructions', webhook: 'Run webhook', prep: '1:1 prep', meeting: 'Meeting notes', goals: 'Goal evidence',
   release: 'Codex releases', linear: 'Linear updates', remind: 'Reminder', models: 'New models', watch: 'Watch a pull request', ...special};
+// What a notification's button can do, and how long Reminds me later waits.
+export const DOES = {result: 'Opens this result', link: 'Opens a link', run: 'Starts an Orc run', automation: 'Runs an automation',
+  later: 'Reminds me later', copy: 'Copies the text'};
+export const WAITS = {'1h': 'In an hour', '3h': 'In three hours', tomorrow: 'Tomorrow at 09:00'};
 export const status = {ran: 'Ran', failed: 'Failed', skipped: 'Skipped', running: 'Running', waiting: 'Waiting'};
 const paths = {
   webhook: '<circle cx="6" cy="12" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="18" cy="18" r="3"/><path d="m9 11 6-4M9 13l6 4"/>',
@@ -35,6 +39,9 @@ const paths = {
   note: '<path d="M5 4h14v11l-5 5H5zM14 20v-5h5"/>',
   script: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/>',
   linear: '<circle cx="12" cy="12" r="9"/><path d="m5 7 12 12M4 12l8 8"/>',
+  prompt: '<path d="M4 20h4L19.5 8.5l-4-4L4 16v4Zm9.5-13.5 4 4"/>',
+  models: '<path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Zm0 9 8-4.5M12 12v9m0-9L4 7.5"/>',
+  run: '<path d="M7 4.5v15L19 12 7 4.5Z"/>',
   plus: '<path d="M5 12h14M12 5v14"/>', down: '<path d="m6 9 6 6 6-6"/>',
   back: '<path d="M20 12H4m7-7-7 7 7 7"/>', ran: '<path d="m5 12 4 4L19 6"/>',
   failed: '<path d="m6 6 12 12M18 6 6 18"/>', skipped: '<path d="M5 12h14"/>',
@@ -102,9 +109,17 @@ export function when(rule) {
   return github[t.type] || t.label;
 }
 
-export const dateText = at => at ? new Date(at).toLocaleString('en-GB', {
-  weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
-}) : '';
+// Built from their parts, as notices.py builds them: each browser engine
+// punctuates its own dates differently, and a preview has to match what is sent.
+const DAYS = 'Monday Tuesday Wednesday Thursday Friday Saturday Sunday'.split(' ');
+const MONTHS = 'January February March April May June July August September October November December'.split(' ');
+const weekday = date => DAYS[(date.getDay() + 6) % 7], month = date => MONTHS[date.getMonth()];
+export const timeText = at => { const date = new Date(at); return [date.getHours(), date.getMinutes()].map(n => String(n).padStart(2, '0')).join(':'); };
+export const shortDay = at => { const date = new Date(at); return `${date.getDate()} ${month(date).slice(0, 3)}`; };
+export const dayText = at => { const date = at ? new Date(at) : new Date(); return `${weekday(date)} ${date.getDate()} ${month(date)}`; };
+export const dateText = at => at ? `${weekday(new Date(at)).slice(0, 3)} ${shortDay(at)}, ${timeText(at)}` : '';
+// A run's own key. The ones a vault keeps have no id.
+export const runKey = row => row?.id || row?.at || '';
 export const relative = at => {
   const minutes = Math.floor((Date.now() - new Date(at)) / 60000);
   return minutes < 1 ? 'Just now' : minutes < 60 ? `${minutes} min ago` : minutes < 1440 ? `${Math.floor(minutes / 60)}h ago` : dateText(at);

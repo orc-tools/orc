@@ -55,7 +55,7 @@ def compat_probe(binary):
         ((), turn_argv(binary, extra_args=["--model", model_mode, "--effort", "high"])), \
         (("threads", "continue"), turn_argv(binary, session_id=thread, resume=True, extra_args=extra)), \
         (("threads", "archive"), ["--unarchive"]), (("threads", "delete"), []), \
-        (("account", "list"), ["--json"])
+        (("account", "list"), ["--json"]), (("usage",), [])
     failures = []
     top = None
     for command, argv in checks:

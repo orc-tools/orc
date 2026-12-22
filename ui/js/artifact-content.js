@@ -5,6 +5,7 @@ import { EVALS_REPORT } from './evals-state.js';
 import { onEvalsAction } from './dialogs.js';
 import { QA_KEY } from './qa-launch.js';
 import { MCP_KEY } from './mcp-state.js';
+import { isMainTab, mountMainTab, unmountMainTab } from './plugin-main-tabs.js';
 import { REVIEW_KEY } from './pr-review-state.js';
 import { FACTORY_KEY, loadFactory, mountEvalsPage, mountMcp, mountPlanPage, mountReviewTab, unmountFactory, unmountMcp, unmountPlanPage, unmountReviewTab } from './secondary-screens.js';
 import { CHAT_KEY, mountChat } from './chat.js';
@@ -56,6 +57,7 @@ export async function loadFile(run, key, load) {
   if (key !== MCP_KEY) unmountMcp();
   if (key !== REVIEW_KEY) unmountReviewTab();
   if (!planPageShows(run, key)) unmountPlanPage();
+  if (!isMainTab(key)) unmountMainTab();
   if (key === FACTORY_KEY) {
     try {
       const factory = await loadFactory();
@@ -79,6 +81,10 @@ export async function loadFile(run, key, load) {
     } catch (error) {
       await showTabLoadError(c, error, { label: 'QA', canWrite: () => artifactLoadCanWrite(load) });
     }
+    return;
+  }
+  if (isMainTab(key)) {
+    if (commitArtifactRender(load)) mountMainTab(run, key, c);
     return;
   }
   if (key === MCP_KEY) {

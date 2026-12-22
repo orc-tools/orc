@@ -33,7 +33,14 @@ GITHUB_REPOSITORY = re.compile(r'[a-z0-9-]+/[a-z0-9_.-]+\Z')
 # worktreeServers is still accepted so a package an older Orc installed keeps
 # loading, but core runs its own dev servers and never loads one from a package.
 KINDS = {'theme', 'frontend', 'backend', 'commands', 'railsHelpers', 'skills', 'externalService', 'harness', 'worktreeServers', 'sendOffs', 'repositoryRules',
-         'githubDeploymentWorkflows', 'buildGuides', 'verificationGuides', 'qaGregGuides', 'qaReproduction', 'qaAccess', 'qaBrowser', 'qaWindow', 'qaSetupFixes', 'pullRequestReviewer', 'pullRequestRelay', 'terminal', 'turnPolicy'}
+         'githubDeploymentWorkflows', 'buildGuides', 'verificationGuides', 'projectChecks', 'qaGregGuides', 'qaReproduction', 'qaAccess', 'qaBrowser', 'qaWindow', 'qaSetupFixes', 'pullRequestReviewer', 'pullRequestRelay', 'terminal', 'turnPolicy'}
+# A check a plugin names for a repository runs before every push, or once
+# before a branch's first push.
+PROJECT_CHECK_KEYS = {'id', 'label', 'command', 'args', 'when', 'timeoutMinutes'}
+# What a project check's arguments may name; `orc-check project` fills them in.
+PROJECT_CHECK_TOKENS = ('{runDir}', '{checkout}')
+PROJECT_CHECK_TIMEOUT_MINUTES = 10
+PROJECT_CHECK_TIMEOUT_MAX = 120
 # A QA browser host pattern: host labels, where `*` stands for one or more
 # characters of a single label (ui/js/qa-plugins.js matches them).
 QA_HOST = re.compile(r'(?:[a-z0-9*](?:[a-z0-9*-]{0,61}[a-z0-9*])?\.)+[a-z0-9*](?:[a-z0-9*-]{0,61}[a-z0-9*])?\Z')
@@ -691,6 +698,8 @@ def manifest(root, *, _policy=_UNSET, _tree_key=None):
                 raise PluginError('A QA reproduction provider must be a Python module')
             if key == 'qaAccess' and entry.suffix != '.mjs':
                 raise PluginError('QA access modules must be .mjs files')
+    if 'projectChecks' in contributions:
+        _validate_project_checks(contributions['projectChecks'], commands)
     if 'githubDeploymentWorkflows' in contributions:
         _validate_deployment_workflows(contributions['githubDeploymentWorkflows'])
     if 'pullRequestReviewer' in contributions:
@@ -785,14 +794,56 @@ def _validate_external_run(harness):
         if (not isinstance(action, dict)
                 or not all(isinstance(action.get(k), str) and action[k].strip() for k in ('id', 'label', 'description'))
                 or not IDENTIFIER.fullmatch(action['id']) or action['id'] in seen
-                or type(action.get('cloudRequiresPr', False)) is not bool):
+                or any(type(action.get(k, False)) is not bool for k in ('cloudRequiresPr', 'conversation', 'defaultCloud'))
+                or not isinstance(action.get('cloudHint', ''), str)):
             raise PluginError('Each start action needs a unique id, label and description')
         seen.add(action['id'])
     if (not isinstance(spec.get('attachmentHint'), str) or not spec['attachmentHint'].strip()
             or type(spec.get('defaultCloud', False)) is not bool
             or not all(isinstance(spec.get(key, ''), str) for key in ('cloudLabel', 'caption', 'placeholder'))
-            or (spec.get('defaultCloud') and not spec.get('cloudLabel'))):
+            or (not spec.get('cloudLabel') and any(entry.get('defaultCloud') for entry in (spec, *spec['actions'])))):
         raise PluginError('Check the external agent’s attachment hint and cloud settings')
+
+
+def _validate_project_checks(value, commands):
+    # Loaded here, since the installer reads packages without the checks code.
+    import run_checks
+    whens = (run_checks.EVERY_PUSH, run_checks.FIRST_PUSH)
+    if not isinstance(value, dict):
+        raise PluginError('Project checks must map GitHub owner/repo names to lists of checks')
+    for slug, checks in value.items():
+        if not isinstance(slug, str) or not GITHUB_REPOSITORY.fullmatch(slug):
+            raise PluginError('Invalid GitHub owner/repo for project checks: ' + str(slug))
+        if not isinstance(checks, list) or not checks:
+            raise PluginError('Project checks for %s must be a nonempty list' % slug)
+        seen = set()
+        for check in checks:
+            if not isinstance(check, dict) or not {'id', 'label', 'command', 'when'} <= check.keys() <= PROJECT_CHECK_KEYS:
+                raise PluginError('A project check has an id, label, command and when, and may add args and timeoutMinutes')
+            identifier, label = check['id'], check['label']
+            # The id and label become the check's row, so they follow orc-check's limits.
+            if not isinstance(identifier, str) or not run_checks.ID_RE.fullmatch(identifier) or identifier in seen:
+                raise PluginError('Each project check for %s needs its own id of up to 40 lowercase letters, '
+                                  'digits and hyphens' % slug)
+            seen.add(identifier)
+            if not isinstance(label, str) or not label.strip() or len(label) > run_checks.LABEL_MAX:
+                raise PluginError('Project check %s needs a label of at most %d characters'
+                                  % (identifier, run_checks.LABEL_MAX))
+            if not isinstance(check['command'], str) or check['command'] not in commands:
+                raise PluginError('Project check %s must run a command this package contributes' % identifier)
+            if check['when'] not in whens:
+                raise PluginError('Project check %s runs on %s' % (identifier, ' or '.join(whens)))
+            args = check.get('args', [])
+            if not isinstance(args, list) or not all(isinstance(arg, str) for arg in args):
+                raise PluginError('Project check %s args must be a list of strings' % identifier)
+            unknown = [token for arg in args for token in re.findall(r'\{\w+\}', arg) if token not in PROJECT_CHECK_TOKENS]
+            if unknown:
+                raise PluginError('Project check %s args can name %s, not %s'
+                                  % (identifier, ' and '.join(PROJECT_CHECK_TOKENS), unknown[0]))
+            minutes = check.get('timeoutMinutes', PROJECT_CHECK_TIMEOUT_MINUTES)
+            if type(minutes) is not int or not 1 <= minutes <= PROJECT_CHECK_TIMEOUT_MAX:
+                raise PluginError('Project check %s timeoutMinutes must be a whole number from 1 to %d'
+                                  % (identifier, PROJECT_CHECK_TIMEOUT_MAX))
 
 
 def _validate_pull_request_reviewer(value):
@@ -951,6 +1002,8 @@ def zip_adds(data):
         rows.append({'text': 'Build advice for:', 'code': sorted(contributes['buildGuides'])})
     if contributes.get('verificationGuides'):
         rows.append({'text': 'Verification guides for:', 'code': sorted(contributes['verificationGuides'])})
+    if contributes.get('projectChecks'):
+        rows.append({'text': 'Checks before each push for:', 'code': sorted(contributes['projectChecks'])})
     if contributes.get('qaGregGuides'):
         rows.append({'text': 'QA setup guides for Greg in:', 'code': sorted(contributes['qaGregGuides'])})
     if contributes.get('qaReproduction'):
@@ -1622,6 +1675,26 @@ class Registry:
         matched on its GitHub origin, as ``{'plugin', 'path'}`` rows."""
         return self._repository_guides('verificationGuides', repo)
 
+    def project_checks(self, repo):
+        """The checks enabled packages name for this checkout's GitHub origin,
+        in package order: each as ``{'plugin', 'id', 'label', 'when', 'args',
+        'timeoutMinutes', 'command', 'path'}``, where ``path`` is the
+        command's file."""
+        import run_checks
+        providers = self.contributions('projectChecks')
+        slug = github_origin(repo) if providers else None
+        rows, taken = [], set()
+        for root, checks in providers:
+            data = self._manifest(root) if checks.get(slug) else None
+            for check in checks.get(slug) or []:
+                # Two packages may pick the same id: the later one's row keeps its package's name.
+                identifier = check['id'] if check['id'] not in taken else run_checks.fitted_id('%s-%s' % (data['id'], check['id']))
+                taken.add(identifier)
+                path = self._command_path(root, check['command'], data['contributes']['commands'][check['command']])
+                rows.append({'plugin': data['name'], 'args': [], 'timeoutMinutes': PROJECT_CHECK_TIMEOUT_MINUTES,
+                             **check, 'id': identifier, 'path': path})
+        return rows
+
     def qa_greg_guides(self, repo):
         """The enabled packages' guides that teach Greg, the QA window's
         chat, to set up test data in this checkout, matched on its GitHub
@@ -1642,6 +1715,7 @@ class Registry:
         names one."""
         providers = self.contributions('pullRequestRelay')
         return dict(providers[0][1]) if providers else None
+
     def qa_reproduction(self, repo):
         """A project can have just one enabled provider. Never import from its checkout."""
         slug = github_origin(repo)
@@ -1667,10 +1741,13 @@ class Registry:
         first: it survives upgrades, so a client that saves the path keeps working."""
         for root, commands in self.contributions('commands'):
             if name in commands:
-                target = package_file(root, commands[name])
-                link = self.bin / name
-                return link if link.is_symlink() and link.resolve() == target.resolve() else target
+                return self._command_path(root, name, commands[name])
         return None
+
+    def _command_path(self, root, name, target):
+        target = package_file(root, target)
+        link = self.bin / name
+        return link if link.is_symlink() and link.resolve() == target.resolve() else target
 
     def post_install_commands(self):
         """Resolved argv lists for enabled packages declaring ``postInstall``."""

@@ -468,9 +468,14 @@ class RexProvider:
             raise RexProviderError(str(error)) from error
         self._changed()
         if command:
+            def send(text):
+                control.block("write", session_id, block, {"data": text})
             try:
-                control.block("write", session_id, block, {"data": command + ("\r" if enter else "")})
-            except rex_api.RexError as error:
+                if not command.startswith(run_terminal.PASTE_START):
+                    send(command + ("\r" if enter else ""))
+                elif not run_terminal.paste_in_tab(lambda: self.read_pane(block, 5), send, command):
+                    raise run_terminal.PasteRefused("the shell does not hold a paste", window, block)
+            except (rex_api.RexError, RexProviderError) as error:
                 raise RexCommandUnconfirmed(str(error), window, block) from error
         return window, block
 

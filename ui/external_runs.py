@@ -34,7 +34,7 @@ def validate(data, project):
     action = next((a for a in spec["actions"] if a["id"] == data.get("externalAction")), None)
     if not action or data.get("model") != manifest["modes"][0]["id"]:
         raise ValueError("Choose an available action and model for this agent.")
-    cloud = data.get("cloud", spec.get("defaultCloud", False))
+    cloud = data.get("cloud", action.get("defaultCloud", spec.get("defaultCloud", False)))
     if type(cloud) is not bool or (cloud and not spec.get("cloudLabel")):
         raise ValueError("Choose where to run this action.")
     prompt = data["prompt"].strip()
@@ -42,6 +42,9 @@ def validate(data, project):
     if action.get("cloudRequiresPr") and not PASTED_PULL_URL_RE.search(prompt):
         cloud = False
     request = dict(project=project, prompt=prompt, model=data["model"], action=action["id"], cloud=cloud)
+    if action.get("conversation"):
+        # An Orc without conversations never sends this, so a plugin can tell.
+        request["conversation"] = True
     try:
         runner("validate", request.copy())
     except ValueError:
@@ -51,7 +54,7 @@ def validate(data, project):
     return request
 
 
-def _read(directory):
+def read(directory):
     return json.loads((directory / RECORD).read_text())
 
 
@@ -59,17 +62,25 @@ def question(directory, meta):
     if meta.get("status") != "running" or meta["externalRun"]["status"] != "needs-you":
         return None
     try:
-        return _read(directory)["items"][-1]["text"]
+        return read(directory)["items"][-1]["text"]
     except (OSError, ValueError, KeyError, IndexError):
         return None
 
 
-def timeline(directory, meta):
+def timeline(directory, meta, cursor=None):
     try:
-        items = _read(directory)["items"]
+        record = read(directory)
+        items = record["items"]
     except (OSError, ValueError, KeyError):
-        items = []
-    return dict(supported=True, harness=meta["harness"], state="ready", reset=True, cursor=None,
+        record, items = {}, []
+    # A conversation changes many times a turn, so a reader that says what it
+    # has gets only what changed since.
+    revision, reset = record.get("revision"), True
+    if revision and isinstance(cursor, str) and cursor.isdecimal() and 0 < int(cursor) <= revision:
+        seen, reset = int(cursor), False
+        items = [item for item in items if record["changed"].get(item["id"], 0) > seen]
+    return dict(supported=True, harness=meta["harness"], state="ready", reset=reset,
+                cursor=str(revision) if revision else None,
                 model=meta.get("launchModel"), items=items, queued=[])
 
 
@@ -89,8 +100,12 @@ def _result(runner, operation, request):
         if isinstance(error, ValueError):
             return dict(status="failed", message=str(error))
         return dict(status="failed", message="The agent could not report its result. Check the plugin settings.")
+    return checked(result, ("working", "needs-you", "ready", "failed"))
+
+
+def checked(result, statuses):
     try:
-        if (not isinstance(result, dict) or result.get("status") not in ("working", "needs-you", "ready", "failed")
+        if (not isinstance(result, dict) or result.get("status") not in statuses
                 or not isinstance(result.get("state", {}), dict)
                 or any(not isinstance(result.get(k, ""), str) for k in ("message", "title", "url"))
                 or (result["status"] == "needs-you" and not result.get("message", "").strip())):
@@ -104,6 +119,15 @@ def _result(runner, operation, request):
         return result
     except (TypeError, ValueError, RecursionError):
         return dict(status="failed", message="The agent returned an invalid update. Check the plugin settings.")
+
+
+def message_of(result):
+    message, url = result.get("message", "").strip(), result.get("url")
+    return (message + "\n\n" + url).strip() if url and url not in message else message
+
+
+def unconfirmed(label, what):
+    return f"Orc stopped before {label} confirmed {what}. Check {label} before trying again."
 
 
 def dispatch(directory, operation, *, read_meta, write_meta, save, notify, mutation_lock, answer=None, generation=None):
@@ -136,15 +160,12 @@ def dispatch(directory, operation, *, read_meta, write_meta, save, notify, mutat
                 if current.get("status") != "running" or current.get("externalRun") != meta["externalRun"]:
                     return
                 title = result.get("title", "").strip()[:120] or current.get("title")
-                message = result.get("message", "").strip()
                 url = result.get("url")
-                if url and url not in message:
-                    message = (message + "\n\n" + url).strip()
-                _add(record, "assistant", message)
+                _add(record, "assistant", message_of(result))
                 record.pop("inFlight", None)
                 record["state"] = result.get("state", record["state"])
                 if (operation == "poll" and result["status"] == "working" and title == current.get("title")
-                        and not url and _read(directory) == record):
+                        and not url and read(directory) == record):
                     return
                 if title:
                     current["title"] = title
@@ -175,11 +196,10 @@ def dispatch(directory, operation, *, read_meta, write_meta, save, notify, mutat
             record = dict(items=[], state={})
             _add(record, "user", prompt)
         else:
-            record = _read(directory)
+            record = read(directory)
             if record.get("inFlight"):
                 what = "the start" if record["inFlight"] == "start" else "your answer"
-                label = harnesses.label(meta["harness"])
-                _add(record, "assistant", f"Orc stopped before {label} confirmed {what}. Check {label} before trying again.")
+                _add(record, "assistant", unconfirmed(harnesses.label(meta["harness"]), what))
                 record.pop("inFlight")
                 publish(meta, record, "failed")
                 return False

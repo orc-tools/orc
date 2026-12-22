@@ -319,7 +319,8 @@ def fetch(url: str, cwd: str | None = None, now: float | None = None,
         raise PullRequestError(502, "gh returned an unreadable pull request") from None
     try:
         detail["zerohands"] = zerohands_review.status(detail["repository"], detail["number"],
-                                                      raw.get("reviews"), now, labels=detail["labels"])
+                                                      raw.get("reviews"), now, labels=detail["labels"],
+                                                      head=detail["headOid"])
     except Exception:  # the Zerohands row is extra: never let it cost the panel its PR
         detail["zerohands"] = None
     with _lock:
@@ -525,6 +526,24 @@ def review_outcome(meta: dict[str, Any], outcomes: dict[str, str]) -> str | None
     or "closed"), from the Pull requests plugin's review_outcomes."""
     key = review_pr_key(meta)
     return outcomes.get(key) if key else None
+
+
+RUN_STAMP = re.compile(r"-(\d{8}-\d{4})(?:-(\d+))?$")
+
+
+def run_started(entry: os.DirEntry[str], meta: dict[str, Any]) -> float | None:
+    """When a run started, from the local time in its id, else when its
+    meta.json last changed."""
+    stamp = RUN_STAMP.search(entry.name)
+    if stamp:
+        try:
+            return time.mktime(time.strptime(stamp[1], "%Y%m%d-%H%M"))
+        except (ValueError, OverflowError):
+            pass
+    try:
+        return os.stat(os.path.join(entry.path, "meta.json")).st_mtime
+    except OSError:
+        return None
 
 
 def runs_ready_to_open(runs_dir: str | os.PathLike[str],

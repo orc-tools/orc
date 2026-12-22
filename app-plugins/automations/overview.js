@@ -1,6 +1,7 @@
 import { GITHUB_MARK_SVG } from '/js/dialogs.js';
 import { back, checked, dateText, e, github, icon, relative, scope, status, when } from './rules.js';
 import { diffHtml } from './decisions.js';
+import { sentNotice } from './output.js';
 
 function art(id, fallback) {
   const plugin = globalThis.ORC_APP_PLUGINS?.plugins?.find(p => p.id === id);
@@ -116,7 +117,7 @@ function outcome(r) {
   if (!h) return {edit, label:r.enabled ? 'Waiting for first run' : r.trigger.type === 'watch' ? 'Paused until you turn it on' : 'Paused'};
   const review = decision(h) && pending(h);
   const action = h.checks ? 'Re-review' : h.verified ? 'Review fix for' : 'Investigate';
-  return {edit, h, url:decision(h) ? '#automations/decisions/' + e(h.id) : edit,
+  return {edit, h, url:decision(h) ? '#automations/decisions/' + e(h.id) : h.id ? edit + '/' + e(encodeURIComponent(h.id)) : edit,
     label:review ? `${action} #${h.event.number}` : h.result || status[h.status]};
 }
 
@@ -136,7 +137,7 @@ function entry(r, active, data) {
 function preview(r, data) {
   const {h, edit, url, label} = outcome(r);
   const event = h?.event || {};
-  const pr = h && decision(h);
+  const pr = h && decision(h), sent = [...h?.steps || []].reverse().find(step => step.sent)?.sent;
   const title = [event.title || (h ? status[h.status] : label), event.number && '#' + event.number].filter(Boolean).join(' ');
   const info = h ? [event.author, h.classification ? 'CI failed ' + relative(event.jobs?.[0]?.at || h.at) : relative(h.at),
     h.classification && event.sha?.slice(0,7)].filter(Boolean).join(' · ') : dateText(next(r));
@@ -150,11 +151,12 @@ function preview(r, data) {
       ${pr ? GITHUB_MARK_SVG : r.actions[0].vault ? art('vaults','page') : ''}
       <div><h3>${e(title)}</h3><small>${e(info)}</small></div></div>
       ${h && pending(h) ? '<span class="tag needs"><i class="dot"></i>Needs you</span>' : ''}</div>
-      ${h?.result ? `<p>${e(h.result)}</p>` : ''}
-      ${h?.output ? `<div class="output-text">${e(h.output)}</div>` : ''}
+      ${sent ? `<div class="sent">${sentNotice(sent)}</div>` : ''}
+      ${h?.result && !(sent && h.status === 'ran') ? `<p>${e(h.result)}</p>` : ''}
+      ${h?.output && !sent ? `<div class="output-text">${e(h.output)}</div>` : ''}
       ${concerns.length ? `<ul>${concerns.map(c => `<li><strong>${c.status === 'reproduced' ? 'Still reproducible' : 'Needs judgement'}</strong> · ${e(c.comment?.text)}</li>`).join('')}</ul>` : ''}
       ${h?.diff ? `<div class="space patch-title"><strong>${h.pushed ? 'Pushed fix' : h.stale ? 'Previous fix' : 'Proposed fix'}</strong><code>${e(h.commit?.slice(0,7))}</code></div>${diffHtml(h.diff)}` : ''}
-    </div><footer>${proof}<a class="primary" href="${url || edit}">${pr ? pending(h) ? e(label) : 'Inspect evidence' : h ? 'View trigger history' : 'View automation'}</a></footer>
+    </div><footer>${proof}<a class="primary" href="${url || edit}">${pr ? pending(h) ? e(label) : 'Inspect evidence' : h ? 'View this run' : 'View automation'}</a></footer>
     </section>`;
 }
 

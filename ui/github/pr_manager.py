@@ -1,8 +1,9 @@
 """The PR manager page: the viewer's open pull requests and the review
 requests waiting on someone, read from GitHub (`gh api graphql`) and from the
-team's Slack review channels. Reads change nothing. The three writes each
-follow a click on the page: merging a PR, asking GitHub for your own review,
-and putting your eyes reaction on a PR's Slack post.
+team's Slack review channels. Reads change nothing. Every write follows a
+click in Orc: merging a PR, asking GitHub for your own review, reacting to a
+PR's Slack post, asking for a review in Slack, and nudging in that post's
+thread.
 
 Slack is read through Slack's MCP server with the Slack plugin's sign-in,
 which core hands the Manager as a `slack` callable: Orc calls the tools
@@ -26,8 +27,10 @@ from datetime import datetime, timezone
 import integrations
 import linear_review
 
-import local_review
+import pr_next
 import run_pull_request
+import run_tasks
+import sidebar_settled
 import slack_post
 import slack_search
 import zerohands_review
@@ -35,6 +38,7 @@ from run_pull_request import (
     LINEAR_LINK_RE,
     LINEAR_REF_RE,
     PR_LINK_RE,
+    RUN_STAMP,
     PrManagerError,
     iso,
     key_for_url,
@@ -43,11 +47,13 @@ from run_pull_request import (
     review_where,
     configured_linear_workspace,
     run_review_posts as run_review_posts,
+    run_started,
     run_ticket as run_ticket,
     runs_linear_workspace as runs_linear_workspace,
     runs_ready_to_open,
     safe_web_url,
 )
+from .review_runs import ReviewQueue, review_runs_by_pr
 
 GITHUB_STALE_SECONDS = 60
 # The assistant watches all day, page open or not, on the same hourly GraphQL
@@ -115,6 +121,13 @@ ASK_CHANNEL = "slackAskChannel"
 CLAUDE_TOOL_PREFIX = "mcp__slack__"
 # Slack names the emoji in add_reaction's arguments with one of these.
 EMOJI_ARGUMENTS = ("emoji_name", "emoji", "name", "reaction")
+# What a nudge says until you write your own: your workspace's bump emoji when
+# it has one. Whether it does is asked once a day (find_bump_emoji).
+SEARCH_EMOJIS = "mcp__slack__slack_search_emojis"
+BUMP_EMOJI = ":mr-bump:"
+NUDGE_TEXT = "Could someone take a look?"
+NUDGE_MAX = 300
+EMOJI_CHECK_SECONDS = 24 * 60 * 60
 # The next page's cursor in read_channel's pagination text, which reads
 # "To view the next page, use cursor: `bmV4dF90czox...`" (older servers wrote
 # next_cursor: abc).
@@ -136,6 +149,8 @@ DEFAULTS = {
     "autoDoneOnApprove": False,
     "linearWorkspace": None,
     "slackWorkspaceUrl": None,
+    # What a nudge posts in a review post's thread; None picks it (nudge_text).
+    "slackNudge": None,
     "githubOrgs": [],
     "repoScope": None,
 }
@@ -223,7 +238,7 @@ PR_METADATA = """
   number title url state isDraft createdAt updatedAt headRefName headRefOid baseRefName
   repository { nameWithOwner owner { avatarUrl(size: 64) } }
   author { login avatarUrl(size: 64) __typename }
-  additions deletions mergeable body
+  additions deletions mergeable reviewDecision body
   labels(first: 100) { nodes { name color } }
   reviewRequests(first: 20) { nodes { requestedReviewer { __typename ... on User { login } ... on Team { slug } } } }
 """
@@ -354,6 +369,9 @@ REQUEST_REVIEW_MUTATION = """mutation($id: ID!, $user: ID!) {
     pullRequest { id }
   }
 }"""
+# How long a merge waits, look by look, for GitHub to say whether a pull
+# request it just pointed at another branch can merge there.
+MERGEABLE_WAITS = (0, 1, 1, 2, 2, 4)
 # Each merge method and the repository setting that allows it.
 MERGE_METHODS = {"MERGE": "mergeCommitAllowed", "SQUASH": "squashMergeAllowed", "REBASE": "rebaseMergeAllowed"}
 
@@ -746,6 +764,9 @@ def settings(config):
             result[field] = raw[field]
     if type(raw.get("autoDoneOnApprove")) is bool:
         result["autoDoneOnApprove"] = raw["autoDoneOnApprove"]
+    nudge = raw.get("slackNudge")
+    if isinstance(nudge, str) and 0 < len(nudge.strip()) <= NUDGE_MAX:
+        result["slackNudge"] = nudge.strip()
     orgs = raw.get("githubOrgs")
     if isinstance(orgs, list) and all(isinstance(o, str) and re.fullmatch(GITHUB_LOGIN, o) for o in orgs):
         result["githubOrgs"] = orgs
@@ -1218,16 +1239,25 @@ def can_post(link, opts):
         return False
 
 
-def post_direct(link, opts, name, channel_id, text):
+def post_direct(link, opts, name, channel_id, text, thread_ts=None):
     """(ts, permalink, channel ID) of `text` posted to #`name`, found by
-    channel search when Pull requests has not read it yet."""
+    channel search when Pull requests has not read it yet, or posted in the
+    thread of its message `thread_ts`."""
     tools = link.tools(opts["slackMcpUrl"])
     channel_id = channel_id or direct_channel_id(link, {**opts, "slackChannel": name}, tools)
     tool = slack_post.send_tool(tools)
     if tool is None:
         raise SourceError("Slack's server has no tool for posting a message. Post it in Slack instead.")
-    arguments = slack_post.send_arguments(slack_search.properties(tool), channel_id, text)
-    texts, failed = link.call(opts["slackMcpUrl"], tool["name"], arguments)
+    arguments = slack_post.send_arguments(slack_search.properties(tool), channel_id, text, thread_ts)
+    if arguments is None:
+        raise SourceError("Slack's server can't reply in a thread. Nudge in Slack instead.")
+    try:
+        texts, failed = link.call(opts["slackMcpUrl"], tool["name"], arguments)
+    except link.SlackError as error:
+        if not error.unanswered:
+            raise
+        raise SourceError("Slack did not answer, so the message may have been posted. Look in #%s before you try "
+                          "again." % name) from None
     said = " ".join(texts).strip()
     if failed:
         if "missing_scope" in said or "not_allowed_token_type" in said:
@@ -1237,6 +1267,28 @@ def post_direct(link, opts, name, channel_id, text):
         raise SourceError("Slack refused the post: %s" % (said[:200] or "no reason given"))
     ts, found = slack_post.posted_ref(texts)
     return ts, found, channel_id
+
+
+def find_bump_emoji(link, opts, known, now):
+    """{"found", "at"}: whether the workspace has a :mr-bump: emoji. The
+    answer is kept a day, and through a search Slack refuses."""
+    if known and now - known["at"] < EMOJI_CHECK_SECONDS:
+        return known
+    found = bool(known and known["found"])
+    try:
+        tool = link.tools(opts["slackMcpUrl"]).get(server_tool(SEARCH_EMOJIS))
+        if tool is not None:
+            texts, failed = link.call(opts["slackMcpUrl"], tool["name"], {"query": BUMP_EMOJI.strip(":")})
+            found = found if failed else any(BUMP_EMOJI in text for text in texts)
+    except (link.NotSignedIn, link.SlackError):
+        pass
+    return {"found": found, "at": now}
+
+
+def nudge_text(state, opts):
+    """What a nudge posts: your own words, else the bump emoji your workspace
+    is known to have, else a plain question."""
+    return opts["slackNudge"] or (BUMP_EMOJI if (state.get("bumpEmoji") or {}).get("found") else NUDGE_TEXT)
 
 
 def react_direct(link, opts, channel_id, ts, reaction, remove=False):
@@ -1566,7 +1618,7 @@ def normalize_pr(node):
         "baseRef": node.get("baseRefName") or "", "reviewStatus": status["reviewStatus"],
         "approvals": status["approvals"], "hasCommentReviews": status["hasCommentReviews"],
         "checkStatus": check_status(rollup.get("state") if rollup else None),
-        "mergeable": node.get("mergeable") or "UNKNOWN",
+        "mergeable": node.get("mergeable") or "UNKNOWN", "reviewDecision": node.get("reviewDecision"),
         "comments": (node.get("comments") or {}).get("totalCount") or 0,
         "additions": node.get("additions") or 0, "deletions": node.get("deletions") or 0,
         "labels": [{"name": label.get("name"), "color": label.get("color")}
@@ -1578,6 +1630,8 @@ def normalize_pr(node):
         "changesRequestedBy": verdicts_by(reviews, login, "CHANGES_REQUESTED"),
         "approvedBy": verdicts_by(reviews, login, "APPROVED"),
     }
+    record["approvedAt"] = max((r["submittedAt"] for r in reviews if r["state"] == "APPROVED" and r["submittedAt"]
+                                and r["login"] in record["approvedBy"]), default=None)
     verdict = zerohands_review.review_labels(label["name"] for label in record["labels"])
     if verdict.get("approved"):
         verdict["reviewedAt"] = zerohands_approval_time(node)
@@ -2066,9 +2120,6 @@ def fetch_github(searched, slack_posts, linear_workspace=None, previous=None, pr
 RUN_FINISHED = ("cancelled", "merged", "merged-to-parent")
 
 
-RUN_STAMP = re.compile(r"-(\d{8}-\d{4})(?:-(\d+))?$")
-
-
 def orc_runs_by_pr(runs_dir):
     """The Orc run each PR belongs to. Assistant PR cards key on it, so the
     choice depends only on the runs themselves, never on which meta.json was
@@ -2110,21 +2161,6 @@ def orc_runs_by_pr(runs_dir):
 RUN_REPOS_RECENT_DAYS = 90
 
 
-def run_started(entry, meta):
-    """When a run started, from the local time in its id, else when its
-    meta.json last changed."""
-    stamp = RUN_STAMP.search(entry.name)
-    if stamp:
-        try:
-            return time.mktime(time.strptime(stamp[1], "%Y%m%d-%H%M"))
-        except (ValueError, OverflowError):
-            pass
-    try:
-        return os.stat(os.path.join(entry.path, "meta.json")).st_mtime
-    except OSError:
-        return None
-
-
 def runs_by_repo(runs_dir, remote, now):
     """The GitHub repositories Orc's runs worked in, most runs first, each
     with how many runs and when the latest one started. `remote(path)` names
@@ -2156,32 +2192,6 @@ def runs_by_repo(runs_dir, remote, now):
     repos = sorted(found.values(), key=lambda item: (-item["runs"], -(item["last"] or 0), item["repo"].lower()))
     return [{"repo": item["repo"], "runs": item["runs"], "lastRunAt": iso(item["last"]) if item["last"] else None,
              "recent": item["last"] is not None and item["last"] >= cutoff} for item in repos]
-
-
-def review_runs_by_pr(runs_dir):
-    """The newest local review run of each PR that finished its review,
-    keyed like key_for_url: a follow-up reads that run's findings, which a
-    cancelled or failed review never wrote."""
-    best = {}
-    try:
-        entries = list(os.scandir(runs_dir))
-    except OSError:
-        return {}
-    for entry in entries:
-        try:
-            mtime = os.stat(os.path.join(entry.path, "meta.json")).st_mtime
-            with open(os.path.join(entry.path, "meta.json")) as handle:
-                meta = json.load(handle)
-        except (OSError, ValueError):
-            continue
-        review = meta.get("review") if isinstance(meta, dict) and meta.get("route") == "local-review" else None
-        if (not isinstance(review, dict) or meta.get("status") in ("cancelled", "failed")
-                or not os.path.isfile(os.path.join(entry.path, local_review.RESULT))):
-            continue
-        key = key_for_url(review.get("prUrl")) if isinstance(review, dict) and isinstance(review.get("prUrl"), str) else None
-        if key and (key not in best or best[key][0] < mtime):
-            best[key] = (mtime, entry.name)
-    return {key: run_id for key, (_mtime, run_id) in best.items()}
 
 
 # Port of workbench pr-inbox lib/filter-engine.ts, so sections behave the same in both tools.
@@ -2555,10 +2565,14 @@ def asked_already(post, now):
     when = _instant(post.get("postedAt"))
     if when is None:
         return "Already asked for review%s." % where
+    return "Already asked for review%s %s." % (where, _at(when, now))
+
+
+def _at(when, now):
+    """A time in the past in a few words: "at 14:05" today, else "on 19 Dec"."""
     local = when.astimezone()
     today = datetime.fromtimestamp(now).astimezone().date() == local.date()
-    return "Already asked for review%s %s." % (
-        where, local.strftime("at %H:%M") if today else "on %d %s" % (local.day, local.strftime("%b")))
+    return local.strftime("at %H:%M") if today else "on %d %s" % (local.day, local.strftime("%b"))
 
 
 def asked_summary(asked):
@@ -2581,6 +2595,12 @@ def slack_channels(state, opts):
     return {name: reads.get(name, {}) for name in opts["slackChannels"]}
 
 
+def slack_read_at(state, opts):
+    """When Orc last read each watched channel, by name; None for one it
+    never has."""
+    return {name: read.get("fetchedAt") for name, read in slack_channels(state, opts).items()}
+
+
 def slack_metadata(state, opts):
     channels = slack_channels(state, opts)
     # The Slack plugin as Manager.options found it: "off", "signed-out" or "ready".
@@ -2597,6 +2617,7 @@ def slack_metadata(state, opts):
                              if name in channels},
             "untaggedChannels": [name for name in opts.get("slackUntaggedChannels") or () if name in channels],
             "lookbackDays": opts["lookbackDays"],
+            "nudge": opts.get("slackNudge"), "nudgeDefault": nudge_text(state, {"slackNudge": None}),
             "enabled": enabled, "plugin": plugin != SLACK_OFF, "connected": connected, "shown": shown,
             "ok": not errors, "error": error or None, "fetchedAt": max(times, default=None)}
 
@@ -2752,7 +2773,7 @@ def empty_state():
     return {"version": 1, "attemptedAt": None, "fetchedAt": None,
             "github": {"ok": True, "error": None, "fetchedAt": None, "data": None},
             "slack": {"channels": {}},
-            "orcRuns": {}, "reviewRuns": {}}
+            "orcRuns": {}}
 
 
 def assemble(state, opts, refreshing, now=None):
@@ -2918,6 +2939,7 @@ def refresh_state(previous, opts, runs_dir, now=None, force=False, slack=True, s
                     if force or slack_due(read, now, SLACK_STALE_SECONDS):
                         slack_pool.submit(refresh_slack_channel, name, read, opts, now, open_keys, sources_changed,
                                           link)
+            state["bumpEmoji"] = find_bump_emoji(link, opts, previous.get("bumpEmoji"), now)
         try:
             github = fetch_github(searching.result(), visible_slack_posts(state, opts), opts.get("linearWorkspace"),
                                   state["github"].get("data"), prefetching.result(), orgs, repos)
@@ -2926,7 +2948,6 @@ def refresh_state(previous, opts, runs_dir, now=None, force=False, slack=True, s
         except SourceError as error:
             state["github"].update(ok=False, error=str(error))
     state["orcRuns"] = orc_runs_by_pr(runs_dir)
-    state["reviewRuns"] = review_runs_by_pr(runs_dir)
     state["fetchedAt"] = iso(now)
     return state
 
@@ -2989,8 +3010,8 @@ class Manager:
         self._sources_changed = threading.Event()
         self._refresh_pending = False
         self._details = {}
-        # Keys of the PRs whose review ask is on its way to Slack, so a second
-        # window's Post is refused while the first one is still sending.
+        # Keys of the PRs whose review ask or nudge is on its way to Slack, so
+        # a second window's press is refused while the first one is still sending.
         self._asking = set()
         self._remotes = {}
         self._repos_cache = None
@@ -3000,6 +3021,7 @@ class Manager:
         self._review_outcomes = {}
         self._review_checked_at = None
         self._review_checking = False
+        self.reviews = ReviewQueue(self._start)
 
     def options(self):
         """Pull requests settings, with where the Slack plugin stands as
@@ -3055,6 +3077,13 @@ class Manager:
         self._start(lambda: self._refresh(force, slack))
         return True
 
+    @staticmethod
+    def _covered_until(state):
+        """How recent the last read is, even a failed one: when it began, or
+        when the alert scan whose list of your PRs it reused did."""
+        attempted = state.get("attemptedAt") or 0
+        return min(attempted, state.get("mineReadAt", attempted))
+
     def refresh_since(self, moment):
         """Read GitHub now, in the caller's thread, unless a read began at or
         after ``moment`` (in clock seconds) or one is under way. Returns
@@ -3064,10 +3093,10 @@ class Manager:
             return False
         with self._lock:
             state = self._state_locked()
-            if self._refreshing or state.get("fetchedAt") is None or (state.get("attemptedAt") or 0) >= moment:
+            if self._refreshing or state.get("fetchedAt") is None or self._covered_until(state) >= moment:
                 return False
             self._refreshing = True
-        self._refresh(slack=False)
+        self._refresh(slack=False, since=moment)
         return True
 
     def read_after(self, moment, wait=20, sleep=time.sleep):
@@ -3081,40 +3110,53 @@ class Manager:
                 return True
             with self._lock:
                 refreshing = self._refreshing
-                attempted = self._state_locked().get("attemptedAt") or 0
+                covered = self._covered_until(self._state_locked())
             if not refreshing:
-                return attempted >= moment
+                return covered >= moment
             if time.monotonic() >= deadline:
                 return False
             sleep(0.5)
 
-    def _refresh(self, force=False, slack=True):
+    def _refresh(self, force=False, slack=True, since=None):
+        """Read GitHub, and Slack unless ``slack`` is False. Your own PRs come
+        from the alert scan when it has just listed them, unless forced or that
+        scan began before ``since`` or before what the saved read already
+        covers: going back would drop a review, then report it a second time."""
         with self._lock:
             previous = self._state_locked()
             sources_changed = self._sources_changed
+        mine = None
         try:
+            mine = None if force else self.authored()
+            if mine and mine[2] < max(since or 0, self._covered_until(previous)):
+                mine = None
             opts, _config = self.options()
             state = refresh_state(previous, opts, self.runs_dir, self.clock(), force, slack, sources_changed,
-                                  self.slack(), mine=None if force else self.authored())
+                                  self.slack(), mine=mine)
         except Exception as error:
             state = json.loads(json.dumps(previous))
             state["attemptedAt"] = self.clock()
             state["github"].update(ok=False, error="The PR refresh failed: %s." % error)
+        # Set after a failed read too, so refresh_since does not ask a GitHub
+        # that is down again on every watch tick.
+        state["mineReadAt"] = min(mine[2], state["attemptedAt"]) if mine else state["attemptedAt"]
         with self._lock:
             if sources_changed.is_set():
                 state["slack"] = self._state_locked()["slack"]
-            # Only Ask for review writes these, so the state as it is now has
-            # the newest, even when a post landed while this read ran. Asks
-            # for merged or closed PRs go once the look-back window passes;
-            # a failed GitHub read can't say which are open, so drops none.
-            asked = self._state_locked().get("askedPosts")
-            if asked is not None:
+            # Only Ask for review and Nudge write these, so the state as it is
+            # now has the newest, even when a post landed while this read ran.
+            # Those for merged or closed PRs go once the look-back window
+            # passes; a failed GitHub read can't say which are open, so drops none.
+            for field in ("askedPosts", "nudges"):
+                posted = self._state_locked().get(field)
+                if posted is None:
+                    continue
                 github = state["github"]
                 if github.get("ok") and github.get("data"):
-                    state["askedPosts"] = prune_asked(asked, open_pr_keys(github["data"]),
-                                                      lookback_start(opts, self.clock()))
+                    state[field] = prune_asked(posted, open_pr_keys(github["data"]),
+                                               lookback_start(opts, self.clock()))
                 else:
-                    state["askedPosts"] = prune_asked(asked, None, 0)
+                    state[field] = prune_asked(posted, None, 0)
             try:
                 self._save(state)
             except OSError as error:
@@ -3175,7 +3217,7 @@ class Manager:
         # Read on every poll rather than cached with GitHub's data, so a run
         # leaves the list as soon as its PR opens.
         snapshot = {**assemble(state, opts, refreshing, self.clock()), "readyToOpen": runs_ready_to_open(self.runs_dir, accept_project),
-                    "repoProjects": self._repo_projects(config)}
+                    "repoProjects": self._repo_projects(config), "reviewRuns": self.review_runs()}
         # The page reaches these rows through its sections; sending them
         # twice would double the payload.
         del snapshot["mine"]
@@ -3183,6 +3225,13 @@ class Manager:
         snapshot["slack"]["signedIn"] = signed_in(self.slack(), opts)
         self._attach_conflict_drafts(snapshot)
         return snapshot
+
+    def review_runs(self):
+        """Each PR's review as its row shows it: queued, running, failed, or
+        finished and waiting for you to post it."""
+        settled = sidebar_settled.read_store(self.config_dir)[0]
+        return self.reviews.merge(lambda: review_runs_by_pr(
+            self.runs_dir, settled, lambda run_id: run_tasks.has_live_descendants(self.config_dir, run_id)))
 
     def _attach_conflict_drafts(self, snapshot):
         """Give each open PR that conflicts with its base the prompt its Do
@@ -3213,10 +3262,10 @@ class Manager:
         opts, _config = self.options()
         with self._lock:
             state = self._state_locked()
-        # Read with the PR data, since the host loop watches every 15 s; a
-        # cache saved before it was kept has none until the next refresh.
-        reviews = state["reviewRuns"] if "reviewRuns" in state else review_runs_by_pr(self.runs_dir)
-        return {**assemble(state, opts, False, self.clock()), "reviewRuns": reviews}
+            # Built under the lock: Ask for review and Nudge add to these in place.
+            asks = {"posts": pr_posts(state, opts), "nudges": dict(state.get("nudges") or {}),
+                    "nudgeText": nudge_text(state, opts), "readAt": slack_read_at(state, opts)}
+        return {**assemble(state, opts, False, self.clock()), "asks": asks}
 
     def vault_summary(self):
         """What the Pull requests screen last fetched, assembled as the screen
@@ -3482,6 +3531,9 @@ class Manager:
                          if "slackChannelTeams" in raw_scope else None)
         untagged = (validate_untagged_channels(raw_scope["slackUntaggedChannels"])
                     if "slackUntaggedChannels" in raw_scope else None)
+        nudge = raw_scope.get("slackNudge")
+        if nudge is not None and (not isinstance(nudge, str) or len(nudge.strip()) > NUDGE_MAX):
+            raise PrManagerError(400, "Keep the nudge message under %d characters." % (NUDGE_MAX + 1))
 
         source_changed = False
 
@@ -3528,6 +3580,11 @@ class Manager:
                     pr_cfg["slackUntaggedChannels"] = kept
                 else:
                     pr_cfg.pop("slackUntaggedChannels", None)
+            if nudge is not None:
+                # Emptied, Orc picks the words again (nudge_text).
+                pr_cfg.pop("slackNudge", None)
+                if nudge.strip():
+                    pr_cfg["slackNudge"] = nudge.strip()
             updated = settings({"prManager": pr_cfg})
             if updated["useSlack"] and not updated["slackChannels"]:
                 raise PrManagerError(400, "Add a review channel or turn off Slack.")
@@ -3620,6 +3677,24 @@ class Manager:
         result = self._detail(url)
         return {**result, "conflictRun": self.conflict_run(result["url"])}
 
+    def _run_meta(self, run_id):
+        """The meta.json of a run on this machine, or {}."""
+        if not isinstance(run_id, str) or not run_id or os.sep in run_id or run_id.startswith("."):
+            return {}
+        try:
+            with open(os.path.join(self.runs_dir, run_id, "meta.json")) as handle:
+                meta = json.load(handle)
+        except (OSError, ValueError):
+            return {}
+        return meta if isinstance(meta, dict) else {}
+
+    def _merges_into(self, run, base):
+        """The branch a merge of this pull request goes into: `base`, or main
+        once the run it is stacked on, whose branch `base` is, has landed
+        there (serve.py's note_landed_stack_parents_for_watch_tick)."""
+        meta = self._run_meta((run or {}).get("runId"))
+        return meta.get("prBaseLanded") or base if meta.get("prBase") == base else base
+
     def _read_conflict_runs(self):
         try:
             with open(self.conflict_runs_path) as handle:
@@ -3632,16 +3707,8 @@ class Manager:
         """The run Resolve the conflict started for the PR at `url` while it
         is still on this machine and was not cancelled or failed, else None."""
         run_id = self._read_conflict_runs().get(key_for_url(url) or "")
-        if not isinstance(run_id, str) or not run_id or os.sep in run_id or run_id.startswith("."):
-            return None
-        try:
-            with open(os.path.join(self.runs_dir, run_id, "meta.json")) as handle:
-                meta = json.load(handle)
-        except (OSError, ValueError):
-            return None
-        if not isinstance(meta, dict) or meta.get("status") in CONFLICT_RUN_OVER:
-            return None
-        return run_id
+        meta = self._run_meta(run_id)
+        return run_id if meta and meta.get("status") not in CONFLICT_RUN_OVER else None
 
     def resolve_conflict(self, url, launch, start_run):
         """Start one run that merges the base into the PR's branch, resolves
@@ -3715,9 +3782,10 @@ class Manager:
                       if key_for_url(row["url"]) == key), None)
         viewer = (data.get("viewer") or {}).get("login") or cached_github.get("viewer")
         rollup = _rollup(node, "checkRollup")
+        orc_run = (state.get("orcRuns") or {}).get(key)
         result = {**{k: v for k, v in record.items() if k != "reviews"},
                   "slack": slack_by_pr(visible_slack_posts(state, opts), opts).get(key),
-                  "orcRun": (state.get("orcRuns") or {}).get(key),
+                  "orcRun": orc_run,
                   "reviewRequestedFromYou": viewer is not None and viewer.lower() in
                   {r.lower() for r in record["requestedReviewers"]},
                   "waitingSince": None,
@@ -3735,8 +3803,8 @@ class Manager:
                   "commits": (node.get("commitCount") or {}).get("totalCount") or 0,
                   "review": self.review_availability(record["repo"], config),
                   "linked": linked_pulls(record, body, lambda repo: self.project_for(repo, config)),
-                  "merge": merge_availability(record, node.get("id"), node.get("headRefOid"),
-                                              repo, viewer)}
+                  "merge": {**merge_availability(record, node.get("id"), node.get("headRefOid"), repo, viewer),
+                            "into": self._merges_into(orc_run, record["baseRef"])}}
         if known:
             result["waitingSince"] = known.get("waitingSince")
             result["actionReasons"] = known.get("actionReasons") or []
@@ -3745,10 +3813,12 @@ class Manager:
         self._details[url] = (now, result, opts, state)
         return result
 
-    def merge(self, url, head, method=None, base=None):
+    def merge(self, url, head, method=None, base=None, point_at_main=None):
         """Merge the PR on GitHub with `method`, or else the viewer's default
-        one, only while its head is still the commit the page showed, and its
-        base still the branch the page named, when it named one."""
+        one, only while its head is still the commit the page showed, and it
+        still goes into the branch the page named, when it named one. A stacked
+        PR whose parent has landed is pointed at main first: core's
+        `point_at_main(run_id)` moves it, or returns why not."""
         self._details.pop(url, None)
         detail = self.detail(url)
         merge = detail["merge"]
@@ -3756,12 +3826,14 @@ class Manager:
             raise PrManagerError(409, merge["reason"])
         if head != merge["headOid"]:
             raise PrManagerError(409, "The pull request changed since this page loaded. Check it again before merging.")
-        if base is not None and base != detail.get("baseRef"):
+        if base is not None and base != merge["into"]:
             raise PrManagerError(409, "The pull request now targets %s. Check it again before merging."
-                                 % (detail.get("baseRef") or "another branch"))
+                                 % (merge["into"] or "another branch"))
         method = method or merge["method"]
         if not any(item["method"] == method and item["allowed"] for item in merge["methods"]):
             raise PrManagerError(409, "This repository does not allow that way of merging.")
+        if merge["into"] != detail.get("baseRef"):
+            self._point_first(url, detail["orcRun"]["runId"], point_at_main)
         try:
             data, errors = graphql(MERGE_MUTATION, {"id": merge["id"], "method": method, "head": head}, "actions")
         except SourceError as error:
@@ -3772,6 +3844,21 @@ class Manager:
         state = (((data.get("mergePullRequest") or {}).get("pullRequest")) or {}).get("state") or "MERGED"
         self._settle(key_for_url(url), state)
         return {"state": state}
+
+    def _point_first(self, url, run_id, point_at_main):
+        """Point a stacked PR at main and wait for GitHub to say it can merge
+        there. Raises with the reason when it cannot."""
+        refused = point_at_main(run_id)
+        if refused:
+            raise PrManagerError(refused[0], refused[1])
+        for wait in MERGEABLE_WAITS:
+            time.sleep(wait)
+            self._details.pop(url, None)
+            detail = self.detail(url)
+            if detail["mergeable"] != "UNKNOWN":
+                break
+        if not detail["merge"]["available"]:
+            raise PrManagerError(409, detail["merge"]["reason"])
 
     def request_review(self, url):
         """Ask GitHub for the viewer's own review of someone else's open PR."""
@@ -3843,44 +3930,14 @@ class Manager:
                                  % slack_post.TEXT_MAX)
         if not can_post(link, opts):
             raise PrManagerError(409, SLACK_CANNOT_POST)
-        # The card hides Ask for review once the PR has a post, but two
-        # windows can both show it: the first Post holds the PR until its post
-        # is saved, and any later one is refused.
-        with self._lock:
-            state = self._state_locked()
+        def check(state):
             existing = pr_posts(state, opts).get(key)
             if existing is not None:
                 raise PrManagerError(409, asked_already(existing, self.clock()))
-            if key in self._asking:
-                raise PrManagerError(409, "A review ask for this PR is being posted from another window.")
-            self._asking.add(key)
             read = slack_channels(state, opts).get(name) or {}
-        try:
-            known = (read.get("data") or {}).get("channelId")
-            try:
-                ts, permalink_url, channel_id = _direct(link, lambda: post_direct(link, opts, name, known,
-                                                                                  text.strip()))
-            except SlackNotConnected as error:
-                raise PrManagerError(409, str(error)) from None
-            except SourceError as error:
-                raise PrManagerError(409 if SLACK_CANNOT_POST in str(error) else 502, str(error)) from None
-            workspace = re.sub(r"^https?://", "", opts.get("slackWorkspaceUrl") or "").strip("/")
-            asked = {"channel": name, "channelId": channel_id, "ts": ts, "postedAt": iso(self.clock()),
-                     "permalink": permalink_url or permalink(workspace, channel_id, ts)
-                     or "https://slack.com/app_redirect?channel=%s" % channel_id}
-            with self._lock:
-                state = self._state_locked()
-                state["askedPosts"] = prune_asked({**(state.get("askedPosts") or {}), key: asked}, None, 0)
-                # Freed with the post saved, so no Post slips in between.
-                self._asking.discard(key)
-                try:
-                    self._save(state)
-                except OSError:
-                    pass  # Posted either way; the card shows it until a restart.
-                self._details.clear()
-        finally:
-            with self._lock:
-                self._asking.discard(key)
+            return {"channel": name, "channelId": (read.get("data") or {}).get("channelId")}
+
+        asked = self._post_once(link, opts, key, text.strip(), "askedPosts", check)
 
         def remember(config):
             raw = config.get("prManager")
@@ -3894,6 +3951,82 @@ class Manager:
         if name in opts["slackChannels"]:
             self.request_refresh(force=True)
         return {"post": asked_summary(asked)}
+
+    def nudge(self, url):
+        """Bump the review post of one of the viewer's own open PRs in its own
+        thread, after they pressed Nudge. Only a post in a channel Pull
+        requests reads can be nudged: elsewhere Orc can't see that someone
+        already picked it up."""
+        opts, key, link = self._slack_write(url)
+        if not can_post(link, opts):
+            raise PrManagerError(409, SLACK_CANNOT_POST)
+
+        def check(state):
+            mine = (state["github"].get("data") or {}).get("mine") or ()
+            row = next((row for row in mine if key_for_url(row["url"]) == key), None)
+            if row is None:
+                raise PrManagerError(409, "Only your own open pull requests can be nudged.")
+            post = self._review_post(state, opts, key)
+            if post is None:
+                raise PrManagerError(409, "This pull request has no post in a channel Pull requests reads.")
+            if post_state(post["reactions"], opts) != "waiting":
+                raise PrManagerError(409, "Someone has already reacted to this pull request's post.")
+            last = ((state.get("nudges") or {}).get(key) or {}).get("postedAt")
+            if last and not pr_next.nudge_due(last, self.clock()):
+                raise PrManagerError(409, "Already nudged %s." % _at(_instant(last), self.clock()))
+            if pr_next.nudge(row, pr_posts(state, opts)[key], last, self.clock()) is None:
+                raise PrManagerError(409, "This pull request has not waited a working day for a reviewer.")
+            return {"channel": post["channel"], "channelId": post["channelId"], "thread": post["ts"]}
+
+        with self._lock:
+            state = self._state_locked()
+            text, post = nudge_text(state, opts), pr_posts(state, opts).get(key) or {}
+            fresh = pr_next.read_lately(post.get("channels") or (), slack_read_at(state, opts), self.clock())
+        if not fresh:
+            self.request_refresh(force=True)
+            raise PrManagerError(409, "Orc is checking #%s first, as someone may have reacted since it last looked. "
+                                 "Try again in a moment." % post["channel"])
+        nudged = self._post_once(link, opts, key, text, "nudges", check)
+        return {"nudge": {"text": text, **{field: nudged[field] for field in ("channel", "postedAt", "permalink")}}}
+
+    def _post_once(self, link, opts, key, text, field, check):
+        """Post `text` about the PR `key` and save it under `field` by PR.
+        `check` reads the state and says where to post ({channel, channelId,
+        thread}) or refuses. Two windows can both show the button: the first
+        press holds the PR until its post is saved, and a later one is refused."""
+        with self._lock:
+            state = self._state_locked()
+            to = check(state)
+            if key in self._asking:
+                raise PrManagerError(409, "A %s for this PR is being posted from another window."
+                                     % ("nudge" if field == "nudges" else "review ask"))
+            self._asking.add(key)
+        try:
+            try:
+                ts, link_url, channel_id = _direct(link, lambda: post_direct(
+                    link, opts, to["channel"], to["channelId"], text, to.get("thread")))
+            except SlackNotConnected as error:
+                raise PrManagerError(409, str(error)) from None
+            except SourceError as error:
+                raise PrManagerError(409 if SLACK_CANNOT_POST in str(error) else 502, str(error)) from None
+            workspace = re.sub(r"^https?://", "", opts.get("slackWorkspaceUrl") or "").strip("/")
+            posted = {"channel": to["channel"], "channelId": channel_id, "ts": ts, "postedAt": iso(self.clock()),
+                      "permalink": link_url or permalink(workspace, channel_id, ts)
+                      or "https://slack.com/app_redirect?channel=%s" % channel_id}
+            with self._lock:
+                state = self._state_locked()
+                state[field] = prune_asked({**(state.get(field) or {}), key: posted}, None, 0)
+                # Freed with the post saved, so no press slips in between.
+                self._asking.discard(key)
+                try:
+                    self._save(state)
+                except OSError:
+                    pass  # Posted either way; it is remembered until a restart.
+                self._details.clear()
+        finally:
+            with self._lock:
+                self._asking.discard(key)
+        return posted
 
     def slack_people(self, url, term):
         """The Slack people Ask for review's @ list offers for `term`, the
@@ -4244,12 +4377,27 @@ def review_worktree_path(project, repo, number):
     return project.parent / (project.name + "-worktrees") / ("review-%s-pr-%d" % (repo.split("/")[-1], number))
 
 
+_worktree_locks = {}
+_worktree_locks_guard = threading.Lock()
+
+
+def _worktree_lock(project):
+    with _worktree_locks_guard:
+        return _worktree_locks.setdefault(os.path.realpath(project), threading.Lock())
+
+
 def prepare_review_worktree(project, repo, number, base_ref):
     """The PR's head checked out on `orc-review/pr-<n>` in a sibling worktree.
     Only refs are fetched in the project itself; its branch and files are
     never touched. An existing worktree is reused only when it is clean.
     Repository Git hooks are disabled during checkout so a hostile branch
-    cannot run hook scripts."""
+    cannot run hook scripts. A project makes one at a time, since two git
+    commands writing its refs or config at once can fail on each other's lock."""
+    with _worktree_lock(project):
+        return _prepare_review_worktree(project, repo, number, base_ref)
+
+
+def _prepare_review_worktree(project, repo, number, base_ref):
     if not re.fullmatch(r"[A-Za-z0-9._/-]{1,200}", base_ref or "") or base_ref.startswith(("-", "/")):
         raise PrManagerError(409, "The pull request's base branch name is not usable: %s" % base_ref)
     branch = review_branch(number)

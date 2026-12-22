@@ -146,7 +146,7 @@ const shortcutIsChord = combo => combo.ctrl || combo.alt || combo.meta;
 
 // composedPath: inside an <orc-input> the event is retargeted to the host,
 // which hides the real field in its shadow root.
-function shortcutTypingTarget(event) {
+export function shortcutTypingTarget(event) {
   const target = event.composedPath?.()[0] || event.target;
   return Boolean(target?.isContentEditable || target?.closest?.('input, textarea, select, [contenteditable]'));
 }

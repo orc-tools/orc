@@ -1,5 +1,5 @@
 // Dino's living Home. It is the painted Home with the rex on its ledge, and
-// what a project does is added to that: each live run is a river of lava, one
+// what this computer does is added to that: each live run is a river of lava, one
 // that needs its reader burns a signal fire, and a merge sets off the volcano
 // and raises a stone by the ledge. caldera-engine.js draws what this decides.
 import { clamp, mix, smooth } from '../../ui/yeet/stage.js';
@@ -94,13 +94,27 @@ export async function growCaldera(gpu, touch) {
     if (notes.some(note => inside(x, y, note, .004) || inside(x, foot, note))) return 1;
     return spot.x > 1345 && spot.x < 1795 && spot.y > 440 && spot.y < 825 ? .55 : 0;
   }
-  const needed = () => Math.min(1, Math.max(crowd(used().length), ...used().map(spot => reachOf(PLACES[spot]))));
+  // Reframe when the crowd changes, never when a note moves the
+  // outermost river inward. New rivers can also replace others in one read.
+  let framed = -1, distance = 0;
+  function needed() {
+    const spots = used();
+    if (spots.length !== framed) {
+      framed = spots.length;
+      distance = Math.min(1, Math.max(crowd(framed), ...spots.map(spot => reachOf(PLACES[spot]))));
+    }
+    return distance;
+  }
 
   // --- What happens.
   // `many` is how many rivers there are going to be. One that is there already
   // when the reader arrives is `full`.
-  function flow(run, many = used().length + 1, full = false) {
-    const spot = pick(used(), many, hidden), river = { run, spot, open: true, over: false, fire: full && run?.state === 'waiting' ? 1 : 0, named: 0, since: now,
+  function flow(run, many = used().length + 1, full = false, spot = null) {
+    if (spot === null) {
+      spot = pick(used(), many, hidden);
+      framed = -1;
+    }
+    const river = { run, spot, open: true, over: false, fire: full && run?.state === 'waiting' ? 1 : 0, named: 0, since: now,
       reach: full ? PLACES[spot].total + 60 : 0, drained: 0, heat: full ? 1 : 0, fresh: full ? 1 : 0 };
     rivers.push(river);
     return river;
@@ -163,10 +177,12 @@ export async function growCaldera(gpu, touch) {
   // place is hidden.
   function reroute(river) {
     if (!river.open || hidden(PLACES[river.spot]) < 1) return river;
-    const spot = pick(used(), used().length, hidden);
-    if (used().includes(spot) || hidden(PLACES[spot]) === 1) return river;
+    const occupied = used(), back = needed();
+    const cover = place => reachOf(place) > back ? Infinity : hidden(place, back);
+    const spot = pick(occupied, occupied.length, cover);
+    if (occupied.includes(spot) || cover(PLACES[spot]) >= 1) return river;
     river.over = true;
-    return flow(river.run);
+    return flow(river.run, occupied.length, false, spot);
   }
   const rerouteAll = () => rivers.filter(({ run, over }) => run && !over).forEach(reroute);
   function follow(runs) {
@@ -240,7 +256,7 @@ export async function growCaldera(gpu, touch) {
     };
     followLight();
 
-    // The volcano, as big as the project has made it.
+    // The volcano, as big as the merges have made it.
     engine.grown = 1 + GROWS * size;
     const t = now - erupted, [cx, cy] = crater();
     const e = t < 0 || t > ERUPTION_S ? 0 : smooth(clamp(t / .7)) * (1 - smooth(clamp((t - 4.6) / 5)));
@@ -373,6 +389,7 @@ export async function growCaldera(gpu, touch) {
       hands?.stop();
       hands = null;
       ({ now, rivers } = kept || { now, rivers: [] });
+      framed = -1;
       due = [];
       slopes = [];
       flights = [];

@@ -289,8 +289,13 @@
   animation: nc-note-glow 1.6s ease-out both;
 }
 .nc-note-state::after { animation: nc-note-busy 2.2s ease-in-out infinite; }
-/* A reminder waiting for its time says when, with no dot: nothing is
+/* A reminder's exact time, over the actions in its menu. */
+.note-menu-due { padding: 6px 10px 7px; color: var(--muted-strong); font-size: 12px; line-height: 1.45; }
+.note-menu-due strong { color: var(--heading); font-weight: 600; }
+.note-menu-due p { margin: 0; }
+/* A reminder waiting for its time says roughly when, with no dot: nothing is
    happening yet. Once due, its dot takes the orange that asks for you. */
+.nc-note-state.is-when { display: block; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .nc-note-state.is-when::before, .nc-note-state.is-when::after { display: none; }
 .nc-note-state.is-due::before { background: var(--orange); }
 .nc-note-state.is-due::after { background: color-mix(in srgb, var(--orange) 22%, transparent); }
@@ -353,8 +358,8 @@
   display: flex; align-items: center; gap: 8px;
 }
 
-/* A small pad of notes: press for a note at the next free spot, or drag one
-   off it onto the board. */
+/* A small pad of notes, and one of reminders: press for a note at the next free
+   spot, or drag one off it onto the board. */
 :is(.nc-handout, .nc-reminder-button) {
   position: relative;
   display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px 5px 8px;
@@ -369,10 +374,9 @@
 .nc-reminder-dial { fill: var(--orange); }
 .nc-reminder-hands { fill: none; stroke: var(--panel); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .nc-handout:hover { border-color: color-mix(in srgb, var(--yellow) 70%, var(--control-border)); transform: translateY(-1px); }
-.nc-handout.is-peeling { cursor: grabbing; border-style: dashed; }
+:is(.nc-handout, .nc-reminder-button).is-peeling { cursor: grabbing; border-style: dashed; }
 :is(.nc-handout, .nc-reminder-button):focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
 :is(.nc-handout, .nc-reminder-button)[hidden] { display: none; }
-.nc-reminder-button { cursor: var(--orc-cursor-pointer, pointer); }
 .nc-reminder-button:hover { border-color: color-mix(in srgb, var(--orange) 70%, var(--control-border)); transform: translateY(-1px); }
 /* While a note is dragged only the handout, turned bin, stays in the corner. */
 .nc-note-buttons:has(.is-trash) .nc-reminder-button { display: none; }

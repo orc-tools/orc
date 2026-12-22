@@ -1,19 +1,21 @@
 // The Figma plugin in a run's Chat and Pull request panel.
 //
 // Above the chat box: the frames the run's agent read from Figma, with their
-// picture and open comments, or, while the agent cannot reach Figma, a card
-// that connects its login. Under Self-verification: a Figma check's
+// picture and open comments, or, while Figma has signed the agent out, a card
+// that connects its login. Beside Chat and QA: the Design tab, which loads
+// design-tab.js when it is opened. Under Self-verification: a Figma check's
 // differences, the frame beside the built page, and each comment's answer.
 // Orc reads none of it from Figma: the agent keeps it with `orc-figma`, and
 // /api/figma/runs/<id> (backend.py) reads the run's files.
-import { esc, fileUrl, relativeStamp } from '/js/core.js';
+import { fileUrl, relativeStamp } from '/js/core.js';
 import { extendChatBanners } from '/js/chat.js';
 import { extendCheckRows } from '/js/run-checks.js';
 import { CARD_CHEVRON } from '/js/chat-card.js';
+import { signInWords } from '/js/figma-sign-in.js';
+import { ANSWERS, askRun, postFigma, safe } from './figma-actions.js';
 
-// Figma's numbers and names reach here as they were stored; esc takes strings only.
-const safe = value => esc(String(value ?? ''));
 const FRESH_MS = 4000;
+const SIGN_IN_MS = 3000;
 const ICON = (body, size = 16) => `<svg viewBox="0 0 16 16" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
 const RING = '<circle cx="8" cy="8" r="6.5"/>';
 const MARKS = {
@@ -21,7 +23,6 @@ const MARKS = {
   'not-met': ICON(`${RING}<path d="M5.8 5.8l4.4 4.4M10.2 5.8l-4.4 4.4"/>`),
   'needs-you': ICON(`${RING}<path d="M8 4.8v3.7M8 11v.1"/>`),
 };
-const SAYS = { done: 'Done', 'not-met': 'Not met', 'needs-you': 'Needs you' };
 
 const plural = (count, word, many = `${word}s`) => `${count} ${count === 1 ? word : many}`;
 
@@ -29,7 +30,7 @@ const plural = (count, word, many = `${word}s`) => `${count} ${count === 1 ? wor
 function frameMeta(frame) {
   const size = frame.width && frame.height ? `${Math.round(frame.width)} × ${Math.round(frame.height)}` : '';
   const read = frame.readAt ? `read ${relativeStamp(new Date(frame.readAt)).replace(/^Just now$/, 'just now')}` : '';
-  return [frame.fileName, size, read].filter(Boolean).map(esc).join(' · ');
+  return [frame.fileName, size, read].filter(Boolean).map(safe).join(' · ');
 }
 
 function pictureHtml(frame) {
@@ -54,7 +55,7 @@ function frameHtml(frame) {
       ${pictureHtml(frame)}
       <div class="figma-info">
         <p class="figma-name">${name}</p>
-        <p class="figma-meta">${frameMeta(frame)}${frame.url ? ` · <button type="button" class="chat-checks-link figma-reread" data-figma="read-again" data-url="${safe(frame.url)}">Read again</button>` : ''}</p>
+        <p class="figma-meta">${frameMeta(frame)}${frame.url ? ` · <button type="button" class="chat-checks-link figma-reread" data-figma="read" data-url="${safe(frame.url)}">Read again</button>` : ''}</p>
         ${commentsHtml(frame.comments)}
       </div>
     </div>`;
@@ -102,48 +103,53 @@ function signInHtml(data) {
   const signIn = data.signIn;
   const link = data.links[0] || data.frames[0] || {};
   const file = link.fileName ? ` in <a href="${safe(link.url)}" target="_blank" rel="noopener">${safe(link.fileName)}</a>` : '';
-  const why = signIn.configured
-    ? `${safe(signIn.login)} is not signed in to Figma`
-    : `${safe(signIn.login)} has no Figma server yet`;
-  const connecting = signIn.connecting;
+  const words = signInWords(signIn);
+  const pending = signIn.state === 'waiting' || signIn.state === 'terminal';
   const note = signIn.canConnect === false
     ? 'Add Figma to this agent and sign in, then carry on. The run waits here.'
-    : connecting
-    ? 'Sign in to Figma in the Terminal window, then carry on. The run waits here.'
-    : 'Connect adds Figma to this login and opens its sign-in in Terminal. The run waits here.';
+    : pending ? `${words.note} The run waits here.`
+    : signIn.state === 'connected' ? 'Figma is connected. Carry on when you are ready.'
+    : 'Opens your browser to approve. The run waits here.';
+  const press = signIn.canConnect === false || signIn.state === 'terminal' || signIn.state === 'connected'
+    ? '<orc-button variant="ghost" size="compact" data-figma="connected">Signed in, carry on</orc-button>'
+    : signIn.state === 'waiting' ? '<orc-button variant="ghost" size="compact" data-figma="cancel">Cancel</orc-button>'
+    : '<orc-button variant="ghost" size="compact" data-figma="connect">Connect Figma</orc-button>';
   return `<section class="chat-card figma-card" data-tone="sign-in" aria-label="Figma needs a sign-in">
       <header class="chat-card-head">
         <span class="chat-card-dot" aria-hidden="true"></span>
         <h2>Figma needs a sign-in</h2>
       </header>
-      <p class="figma-why">The run links a Figma frame${file}. ${why}, so this run cannot read the design or its comments yet.</p>
+      <p class="figma-why">The run links a Figma frame${file}. ${safe(signIn.login)} is not signed in to Figma, so this run cannot read the design or its comments yet.</p>
       <footer class="chat-checks-foot">
         <p class="chat-checks-note">${note}</p>
         <div class="chat-checks-actions">
           <button type="button" class="chat-checks-link" data-figma="carry-on">Carry on without it</button>
-          ${connecting || signIn.canConnect === false
-            ? '<orc-button variant="ghost" size="compact" data-figma="connected">Signed in, carry on</orc-button>'
-            : '<orc-button variant="ghost" size="compact" data-figma="connect">Connect Figma</orc-button>'}
+          ${press}
         </div>
-        <p class="figma-error" role="alert" hidden></p>
+        <p class="figma-error" role="alert"${words.error ? '' : ' hidden'}>${safe(words.error || '')}</p>
       </footer>
     </section>`;
 }
 
-// What the run's agent is told when the user answers the sign-in card.
-const REPLIES = {
-  'read-again': url => `Read the Figma frame ${url} again with Figma's tools, with its open comments, and record it with orc-figma.`,
-  connected: () => 'Figma is connected now. Read the linked Figma frame and its comments, and carry on.',
-  'carry-on': () => 'Carry on without Figma: build from the request, and say in the PR body that the Figma frame was not read or checked.',
-};
+// A run has the tab once its request, ticket or pull request links a frame.
+// The server lists the links it found in figma/links.json.
+const linksDesign = run => (run.files || []).some(({ path }) => path === 'figma/links.json' || /^figma\/[^/]+\/frame\.json$/.test(path));
 
-export function activate({ signal, base }) {
+export function activate({ signal, base, mainTab }) {
   const style = document.createElement('link');
   style.rel = 'stylesheet';
   style.href = `${base}figma.css`;
   document.head.append(style);
   const cache = new Map();
   let current = null;
+  let waitTimer = null;
+  mainTab({
+    id: 'design', label: 'Design', when: linksDesign,
+    async mount(context) {
+      const [{ mountDesignTab }] = await Promise.all([import(`${base}design-tab.js`), loadTabStyle(base, signal)]);
+      return context.signal.aborted ? null : mountDesignTab(context);
+    },
+  });
 
   const show = (context, entry) => {
     let host = context.slot.querySelector(':scope > .figma-banner');
@@ -154,7 +160,8 @@ export function activate({ signal, base }) {
     }
     const data = entry?.data;
     const html = !data ? '' : data.signIn ? signInHtml(data)
-      : data.frames.length || data.links.length ? designCardHtml(context.runId, data) : '';
+      // A link with no Figma connected changes nothing in Chat: the tab offers it.
+      : data.frames.length || (data.links.length && data.connected) ? designCardHtml(context.runId, data) : '';
     if (host.dataset.html !== html) {
       host.dataset.html = html;
       host.innerHTML = html;
@@ -182,6 +189,8 @@ export function activate({ signal, base }) {
       const waiting = show(context, entry);
       entry.shownWaiting = waiting;
       if (waiting !== waited) context.onSettled();
+      clearTimeout(waitTimer);
+      if (entry.data?.signIn?.state === 'waiting') waitTimer = setTimeout(() => load(context), SIGN_IN_MS);
     }
   };
 
@@ -192,17 +201,12 @@ export function activate({ signal, base }) {
     const error = card?.querySelector('.figma-error');
     button.setAttribute('aria-disabled', 'true');
     try {
-      if (action !== 'read-again') {
-        const response = await fetch(`/api/figma/runs/${encodeURIComponent(context.runId)}`, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action }), signal });
-        const body = await response.json().catch(() => ({}));
-        if (!response.ok) throw new Error(body.error || 'Figma could not be connected. Try again.');
-        cache.set(context.runId, { data: body, at: Date.now() });
+      if (action !== 'read') {
+        const body = await postFigma(`/api/figma/runs/${encodeURIComponent(context.runId)}`, { action }, signal);
+        cache.set(context.runId, { data: body, at: 0 });
       }
-      if (action !== 'connect') {
-        const response = await fetch(`/runs/${encodeURIComponent(context.runId)}/chat-send`, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: REPLIES[action](button.dataset.url) }), signal });
-        if (!response.ok) throw new Error('The message to the run was not sent. Try again.');
+      if (action === 'read' || action === 'connected' || action === 'carry-on') {
+        await askRun(context.runId, action, button.dataset.url, signal);
         cache.delete(context.runId);
       }
       context.onSettled();
@@ -246,10 +250,23 @@ export function activate({ signal, base }) {
   return () => {
     offBanners();
     offRows();
+    clearTimeout(waitTimer);
     document.removeEventListener('click', onClick);
     for (const host of document.querySelectorAll('.figma-banner')) host.remove();
     style.remove();
   };
+}
+
+let tabStyle = null;
+function loadTabStyle(base, signal) {
+  return tabStyle ??= new Promise(resolve => {
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = `${base}design-tab.css`;
+    link.onload = link.onerror = resolve;
+    document.head.append(link);
+    signal.addEventListener('abort', () => { link.remove(); tabStyle = null; }, { once: true });
+  });
 }
 
 // ------------------------------------------------- Self-verification rows
@@ -275,11 +292,13 @@ export function checkDetailsHtml(runId, details) {
   if (typeof details.total === 'number') {
     const matched = details.matched ?? 0;
     notes.push(rows.length ? `${matched} ${matched === 1 ? 'other matches' : 'others match'}.`
-      : `All ${plural(details.total, 'measurement')} match.`);
+      : `All ${plural(details.total, 'measurement')} match within 1px.`);
   }
   if (missing.length) {
-    notes.push(`${plural(missing.length, 'layer has', 'layers have')} no element in the page: ${missing.map(layer => layer.name).join(', ')}.`);
+    notes.push(`${plural(missing.length, 'part is', 'parts are')} missing from the page: ${missing.map(layer => layer.name).join(', ')}.`);
   }
+  const judged = Array.isArray(details.judged) ? details.judged : [];
+  if (judged.length) notes.push(`Judged by eye: ${judged.join('; ')}.`);
   if (notes.length) parts.push(`<p class="figma-note">${safe(notes.join(' '))}</p>`);
   if (details.figmaImage || details.builtImage) {
     parts.push(`<div class="figma-pair">${shotHtml(runId, details.figmaImage, 'Figma')}${shotHtml(runId, details.builtImage, 'Built')}</div>`);
@@ -287,7 +306,7 @@ export function checkDetailsHtml(runId, details) {
   if (comments.length) {
     parts.push(`<ul class="figma-answers">${comments.map(comment => {
       const state = comment.answer?.state;
-      const says = state ? `${SAYS[state]}: ${comment.answer.note}` : 'Not answered yet';
+      const says = state ? `${ANSWERS[state][1]}: ${comment.answer.note}` : 'Not answered yet';
       return `<li data-state="${safe(state || 'open')}">${MARKS[state] || ICON(RING)}<div><b>${safe(comment.author)}</b> <q>${safe(comment.message)}</q><span>${safe(says)}</span></div></li>`;
     }).join('')}</ul>`);
   }

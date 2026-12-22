@@ -1,4 +1,4 @@
-import { access, actions, dateText, e, github, icon, languages, special, when } from './rules.js';
+import { DOES, WAITS, access, actions, dateText, e, github, icon, languages, special, when } from './rules.js';
 
 // Steps whose drafts use the automation's own model; vault pages use the vault's.
 const MODEL_STEPS = new Set(['prompt', 'proposal', ...Object.keys(github)]);
@@ -37,6 +37,20 @@ export function forEditor(rule) {
   return copy;
 }
 
+// A notification line by line, with everything its buttons would do.
+function notification(a, rule, data) {
+  // A field has no words until it runs, so it shows as its name in brackets.
+  const said = text => String(text || '').replace(/{{\s*([^{}]+?)\s*}}/g, '[$1]');
+  const button = part => {
+    const {does = 'result'} = part, project = data.projects[part.project] || part.project?.split('/').pop();
+    const more = {link: part.url, copy: part.text, later: WAITS[part.wait || '1h'], run: `${project}: ${part.text}`,
+      automation: data.rules?.find(r => r.id === part.automation)?.title || part.automation}[does];
+    return `“${part.label}” ${DOES[does][0].toLowerCase() + DOES[does].slice(1)}${more ? `: ${more}` : ''}`;
+  };
+  return [`${actions.remind}: ${a.title || rule.title}`, ...a.parts.map(part => part.type === 'button' ? button(part) : part.text),
+    ...a.phone ? ['It goes to your phone too'] : []].map(said);
+}
+
 function step(a) {
   if (a.type === 'webhook') return 'Send a webhook';
   if (a.type === 'script') return `${actions.script}: ${languages[a.language]}, ${access[a.access].toLowerCase()}${a.sites.length ? `, can reach ${a.sites.join(', ')}` : ''}`;
@@ -58,7 +72,7 @@ function card(rule, data) {
   return `<div class="draft">
     <div class="draft-head"><h3>${e(rule.title)}</h3>${editor ? '' : '<button class="link" data-chat="editor">Open in editor</button>'}</div>
     <dl><dt>When</dt><dd>${e(t.type === 'once' ? 'Once, ' + dateText(t.at) : when(rule))}</dd>
-      <dt>Do</dt><dd>${rule.actions.map(a => `<span>${e(step(a))}</span>${a.type === 'script'
+      <dt>Do</dt><dd>${rule.actions.map(a => `${(a.parts ? notification(a, rule, data) : [step(a)]).map(line => `<span>${e(line)}</span>`).join('')}${a.type === 'script'
         ? `<pre><code>${e(a.text)}</code></pre><small>Creating this automation approves it.</small>` : ''}`).join('')}</dd>
       ${where ? `<dt>Where</dt><dd>${e(where)}</dd>` : ''}
       ${command ? `<dt>Command</dt><dd><code>${e(command)}</code><small>Orc runs it on its own. Creating this automation approves it.</small></dd>` : ''}

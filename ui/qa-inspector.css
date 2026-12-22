@@ -105,7 +105,9 @@
 
 .qai-layer, .qai-overlay { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
 .qai-layer { z-index: 3; }
-.qai-overlay { z-index: 2; }
+/* Drawn in the page's own px, which are smaller beside a design. */
+.qai-overlay { z-index: 2; right: auto; bottom: auto; width: calc(100% / var(--qa-page-scale, 1)); height: calc(100% / var(--qa-page-scale, 1));
+  transform: scale(var(--qa-page-scale, 1)); transform-origin: 0 0; }
 .qai-layer > * { position: absolute; pointer-events: auto; }
 
 /* The label beside a hovered element. */

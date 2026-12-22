@@ -35,14 +35,39 @@ let dinoLastStep = null;
 
 // A press that strokes the rex or pours lava leaves no footprints.
 let dinoHandBusy = false;
-// The living Home, and the composer that says which project it shows.
-let dinoWorld = null, dinoComposer = null, leaveDinoComposer = null;
+// One volcano for every computer's runs. The key also keeps its seen merges separate
+// from old project paths, including the empty path for No project.
+let dinoWorld = null, dinoSessions = null, leaveDinoComposer = null;
 
 function followDinoComposer(composer) {
-  dinoComposer = composer;
+  const total = document.createElement('span');
+  total.className = 'dino-total';
+  const number = document.createTextNode('');
+  const scope = document.createElement('span');
+  total.append(number, scope);
+  composer.tray.closest('.nc-scroll').append(total);
+  const life = new AbortController();
+  function refresh() {
+    dinoSessions = composer.allSessions();
+    total.hidden = !dinoSessions;
+    if (!dinoSessions) return;
+    const count = dinoSessions.filter(({ state }) => state === 'working' || state === 'waiting').length;
+    number.data = count + (count === 1 ? ' active run' : ' active runs');
+    const computers = composer.countedComputers();
+    scope.textContent = computers.length === 1 && computers[0].current ? ' on this computer'
+      : ' on ' + computers.length + (computers.length === 1 ? ' computer' : ' computers');
+  }
+  // Supply the same snapshot to the world's listeners, whichever mounted first.
+  for (const type of ['orc:runs', 'orc:settled-changed', 'orc:linked-runs']) {
+    document.addEventListener(type, refresh, { capture: true, signal: life.signal });
+  }
+  refresh();
   return {
-    update() { dinoWorld?.update(); },
-    dispose() { dinoComposer = null; },
+    dispose() {
+      life.abort();
+      total.remove();
+      dinoSessions = null;
+    },
   };
 }
 
@@ -63,8 +88,8 @@ function dinoHomeLayer({ piece, zap }) {
   if (typeof IntersectionObserver !== 'undefined') {
     dinoWorld = createWorld({
       home,
-      projectSessions: path => dinoComposer?.projectSessions(path),
-      currentProject: () => dinoComposer?.currentProject() ?? '',
+      projectSessions: () => dinoSessions,
+      currentProject: () => 'dino:computers',
       grow: async gpu => (await import('./scene.bundle.js')).growCaldera(gpu, (canvas, world) => petRex(canvas, world, zap)),
       today: () => watchLedge(mount, zap),
     });

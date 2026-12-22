@@ -3,6 +3,8 @@ import { prPushPending, prRepliesPending } from './run-presentation.js';
 export const DRAFT_FILE = 'pr-review-draft.json';
 const PR_REPLIES_FILE = 'pr-replies.json';
 export const REVIEW_KEY = '__review__';
+// Where a round's plan, answers and replies are read, beside Chat.
+export const PR_COMMENTS_TAB = 'pr-comments.html';
 // What a message sent from Your review's chat box starts with
 // (review-chat.js), so the box finds its own exchanges and Chat labels them.
 export const REVIEW_ASK = /^About (your review|your comment "[^"\n]*"|Orc's finding "[^"\n]*")(?: \(([^)\n]*)\))?: /;
@@ -11,14 +13,15 @@ export const cards = new Map();
 export const roundCards = new Map();
 const RECENT_CARDS = 12;
 
-// Keep recent models for a return visit. A draft being edited or sent still
-// belongs to its caller even when several other reviews have since opened.
+// Keep recent models for a return visit. A draft being edited or sent, or a
+// round a pop-up is showing, still belongs to its caller even when several
+// other reviews have since opened.
 export function rememberReviewCard(cache, id, entry) {
   cache.delete(id);
   cache.set(id, entry);
   for (const [oldId, old] of cache) {
     if (cache.size <= RECENT_CARDS) break;
-    if (oldId !== id && !old.editing && !old.saving && !old.posting && !old.sent) cache.delete(oldId);
+    if (oldId !== id && !old.editing && !old.saving && !old.posting && !old.sent && !old.prompted) cache.delete(oldId);
   }
 }
 

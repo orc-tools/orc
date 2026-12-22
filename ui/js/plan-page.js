@@ -33,8 +33,8 @@ import {
 } from './ship-when-done.js';
 import { EVALS_REPORT } from './evals-state.js';
 import { EVALS_MAX_CANDIDATES, evalsStartBlocker, knownLaunchModel } from './launch-selection.js';
-import { EVALS_ICON, compactAge, groupedPlanBuild, projectMonogramHtml } from './filters.js';
-import { groupWaitLabel, isPlanBuiltInRun, isPlanningClosed, isPlanningComplete, pairedBuildOf, planOf, presentRun, stateText } from './run-presentation.js';
+import { compactAge, groupedPlanBuild, projectMonogramHtml } from './filters.js';
+import { isPlanBuiltInRun, isPlanningClosed, isPlanningComplete, pairedBuildOf, planOf, planStepWaitLabel, presentRun, stateText } from './run-presentation.js';
 
 import { extendPlanTools, onPlanToolsChanged, planToolExtensions } from './app-plugins.js';
 export { extendPlanTools };
@@ -485,7 +485,7 @@ function planStepHtml(step, view, { count, whole, wholeStarting, steps, split, o
     : `<div class="plan-step-head"><button type="button" class="plan-step-name" data-plan-jump="${view.prefix}-step-${step.number}">${esc(name)}</button>${pr ? '' : repo}${pr ? planStepPrHtml(step, grouped ? units : null, steps) : ''}${aside}</div>${pr ? repo : ''}`;
   // A step that waits starts by itself once the run it waits on reaches Ship.
   const waiting = step.state === 'waiting' && lead
-    ? `<p class="plan-step-run plan-step-waiting"><span class="dot" data-state="waiting" aria-hidden="true"></span><span class="plan-step-run-state">${esc(groupWaitLabel(step, { steps: true }))}</span><span class="plan-step-run-title">starts by itself</span></p>` : '';
+    ? `<p class="plan-step-run plan-step-waiting"><span class="dot" data-state="waiting" aria-hidden="true"></span><span class="plan-step-run-state">${esc(planStepWaitLabel(step))}</span><span class="plan-step-run-title">starts by itself</span></p>` : '';
   // A step its repository's run builds alongside the first names that run
   // once, rather than listing it again.
   const shared = !lead && step.state !== 'todo' && step.state !== 'failed'
@@ -796,12 +796,21 @@ function planWorkHtml(view, planRun) {
   const building = build ? planBuildingHtml(build, view) : null;
   const foot = build ? planBuildingFoot(planRun) : '';
   if (buildOnly) {
+    view.canEval = false;
+    view.compareButton?.remove();
+    view.evalDialog?.close();
     return { steps: `<h2 class="plan-work-title" tabindex="-1">${esc(building.title)}</h2>`, go: building.html, foot };
   }
   const canEval = chosen && view.canStart && !view.revising && !launching && !perRepo && !split
     && !meta.noProject && !view.historyRound && (steps.length === 1 || whole);
   const heading = `<h2 class="plan-work-title" tabindex="-1">${esc(planProgress(steps, grouped ? units : null))}</h2>`;
-  const title = canEval ? `<div class="plan-eval-heading">${heading}<button type="button" data-plan-eval aria-label="Eval" title="Eval">${EVALS_ICON}</button></div>` : heading;
+  view.canEval = Boolean(canEval);
+  // Preserve the inert row's height until the build replaces it.
+  if (canEval && !view.compareButton.parentNode) view.buildsHeader.append(view.compareButton);
+  else if (!canEval && !launching) view.compareButton?.remove();
+  if (!canEval) view.evalDialog?.close();
+  else view.refreshJudge?.();
+  const title = heading;
   const planned = planPlannedHtml(meta);
   const head = planned ? `<div class="plan-work-head">${title}${planned}</div>` : title;
   // Keep one shared description beside Start, or above the remaining steps
@@ -1049,51 +1058,84 @@ function planRepaintWork(view, planRun) {
     ?.focus({ preventScroll: true });
 }
 
-async function openPlanEval(view) {
+async function openPlanEval(view, draft = null) {
   const { mountEvalsCandidates, evalsPanelHtml } = await import('./evals-candidates.js');
-  if (!view.alive || view.evalDialog || !view.canStart) return;
-  const selection = view.builds.evalSelection();
+  if (!view.alive || view.evalDialog || !view.canEval) return;
+  const selection = draft || view.builds.evalSelection();
+  if (!draft) selection.addCandidate();
   const dialog = document.createElement('orc-dialog');
   view.evalDialog = dialog;
   dialog.className = 'plan-eval';
   dialog.setAttribute('heading', 'Compare builds');
   dialog.innerHTML = `${evalsPanelHtml}
     <div slot="footer" class="nc-lineup-actions">
+      <span class="plan-eval-delivery">You choose what ships.</span>
       <orc-button variant="ghost" data-cancel>Cancel</orc-button>
       <orc-button variant="primary" data-start>Start eval</orc-button>
     </div>`;
   const panel = dialog.querySelector('.nc-evals');
   panel.removeAttribute('id');
-  panel.querySelector('h3').id = 'plan-eval-title';
-  panel.setAttribute('aria-labelledby', 'plan-eval-title');
-  panel.querySelector('.nc-evals-hint').textContent = 'Each candidate builds the same plan. Choose which build to ship after comparing results.';
+  panel.setAttribute('aria-label', 'Models to compare');
+  panel.removeAttribute('aria-labelledby');
+  const hint = panel.querySelector('.nc-evals-hint');
+  panel.querySelector('h3').remove();
+  view.refreshJudge = () => {
+    const meta = view.planRun.meta;
+    const raw = meta.launchModel || meta.orchestratorModel || meta.model;
+    const label = raw && (knownLaunchModel(meta.harness, raw)?.[1] || runModelLabel({ launchModel: raw }));
+    hint.innerHTML = label
+      ? `Your planner, <strong>${esc(label)}</strong>, will judge how well each build matches this plan.`
+      : 'Your planning model will judge how well each build matches this plan.';
+  };
+  view.refreshJudge();
+  const list = panel.querySelector('.nc-evals-rows');
+  list.insertAdjacentHTML('beforebegin', '<div class="plan-eval-labels" aria-hidden="true"><span>Model</span><span>Effort</span><span>Fast</span></div>');
+  const add = panel.querySelector('.nc-evals-add');
+  add.lastChild.textContent = 'Add model';
+  const more = document.createElement('div');
+  more.className = 'plan-eval-more';
+  more.append(add, panel.querySelector('.nc-evals-count'));
+  panel.append(more);
+  const note = panel.querySelector('.nc-evals-lineup-note');
   const start = dialog.querySelector('[data-start]');
+  const focusLast = () => list.lastElementChild?.querySelector('orc-model-picker')?.shadowRoot?.querySelector('summary')?.focus();
   const render = state => {
     if (!state.evals) return dialog.close();
     rows.render(state);
-    const reason = evalsStartBlocker(state);
+    const reason = evalsStartBlocker(state) || selection.blocker;
     start.toggleAttribute('disabled', Boolean(reason));
-    start.title = reason;
+    start.textContent = `Start ${state.evalsCandidates.length} builds`;
+    note.textContent = reason;
+    note.hidden = !reason;
   };
   const rows = mountEvalsCandidates(panel, {
     max: EVALS_MAX_CANDIDATES,
-    add: () => render(selection.addCandidate()),
+    add: () => { render(selection.addCandidate()); focusLast(); },
     change: (index, choice) => render(selection.updateCandidate(index, choice)),
     remove: index => render(selection.removeCandidate(index)),
   });
   dialog.querySelector('[data-cancel]').onclick = () => dialog.close();
-  start.onclick = () => {
-    if (start.hasAttribute('disabled')) return;
+  start.onclick = async () => {
+    if (start.hasAttribute('disabled') || !view.canEval) return;
+    const number = view.model.steps.length === 1 ? 1 : 0;
+    start.setAttribute('disabled', '');
     dialog.close();
-    void planStart(view, view.model.steps.length === 1 ? 1 : 0, false, false, { candidates: selection.evalsCandidates });
+    await planStart(view, number, false, false, { candidates: selection.evalsCandidates });
+    if (view.alive && view.canEval && view.failures.has(number)) void openPlanEval(view, selection);
   };
   dialog.addEventListener('close', () => {
     dialog.remove();
     view.evalDialog = null;
+    view.refreshJudge = null;
   }, { once: true });
   document.body.append(dialog);
   render(selection.snapshot());
+  if (draft) {
+    note.textContent = view.failures.get(view.model.steps.length === 1 ? 1 : 0);
+    note.hidden = false;
+  }
   dialog.show();
+  requestAnimationFrame(focusLast);
 }
 
 async function planStart(view, number, each = false, now = false, evals = null, group = false) {
@@ -1108,7 +1150,7 @@ async function planStart(view, number, each = false, now = false, evals = null, 
   const name = each ? 'each step' : number === 0 ? 'the whole plan'
     : covers.length > 1 ? planUnitName(covers) : step?.title || 'this plan';
   // An agent this project cannot run would only fail at the server.
-  if (view.builds?.blocker) {
+  if (!evals && view.builds?.blocker) {
     view.failures.set(number, view.builds.blocker);
     announce(`Could not start a run for ${name}${planFailure(view.builds.blocker)}`);
     return view.repaint();
@@ -1118,16 +1160,16 @@ async function planStart(view, number, each = false, now = false, evals = null, 
   const request = {
     ...(sent ? { step: sent, ...(group ? { repoGroup: true } : {}) } : each ? { each: true } : {}),
     ...(now ? { now: true } : {}), ...(view.design ? { designRound: view.design.round } : {}),
-    ...view.builds?.choices(), ...(evals ? { evals, autoMerge: false } : planShipChoice(view)),
+    ...(evals ? { evals, autoMerge: false } : { ...view.builds?.choices(), ...planShipChoice(view) }),
   };
-  if (!harnessFor(request.agent)?.cloud) {
+  if (evals || !harnessFor(request.agent)?.cloud) {
     view.checkingGit = true;
     const route = location.hash;
     const current = () => view.alive && view.canStart && !view.revising && !view.historyRound && location.hash === route;
     try {
       if (!view.planRun.meta?.noProject &&
           !await ensureGitIdentity({ plan: view.planId, step: request.step, repoGroup: request.repoGroup }, current)) return;
-      if (!await confirmLaunchUpgrades(request, request.orchestrationPreset, current)) return;
+      if (!evals && !await confirmLaunchUpgrades(request, request.orchestrationPreset, current)) return;
     } catch (error) {
       if (current()) {
         view.failures.set(number, error.message);
@@ -1139,6 +1181,7 @@ async function planStart(view, number, each = false, now = false, evals = null, 
       view.checkingGit = false;
     }
   }
+  if (evals && !view.canEval) return;
   view.posting = number;
   view.failures.delete(number);
   // The plan reads Starting here and in the sidebar before the host answers.
@@ -1284,10 +1327,20 @@ export function planMount(root, { planRun, viewer, layout, scroller, onPainted }
   view.buildsHost.className = 'plan-builds';
   const buildsKey = `orc-plan-builds:${planRun.id}`;
   view.builds = mountPlanBuilds(view.buildsHost, {
-    meta: planRun.meta || {}, labelId: `${view.prefix}-builds`, labelHidden: !planRun.meta?.designMode,
+    meta: planRun.meta || {}, labelId: `${view.prefix}-builds`, labelHidden: true,
     draft: readSessionDraft(buildsKey), onPick: settings => saveSessionDraft(buildsKey, settings),
     unifiedSwarm: true,
   });
+  const row = view.buildsHost.querySelector('.plan-builds-row');
+  const header = document.createElement('div');
+  header.className = 'plan-builds-header';
+  header.append(row.querySelector('[data-plan-model-label]'));
+  header.insertAdjacentHTML('beforeend', '<button type="button" data-plan-eval aria-haspopup="dialog"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M6 1v10M1 6h10" stroke="currentColor" stroke-width="1.5"/></svg>Add model to compare</button>');
+  view.buildsHeader = header;
+  view.compareButton = header.querySelector('button');
+  view.compareButton.remove();
+  row.prepend(header);
+  row.querySelector('.plan-builds-picker').after(row.querySelector('.plan-builds-flags'));
   view.buildsHost.addEventListener('plan-builds-ready', () => { if (view.alive && view.model) view.repaint(); });
   view.notesHost = document.createElement('div');
   view.notes = mountPlanNotes({

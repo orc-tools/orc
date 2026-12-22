@@ -1362,7 +1362,11 @@ function openCurrentPageInBrowser() {
     }
     cmds.push({ label: 'Back up runs', sub: 'Download every run as a zip', action: () => { closePalette(); backupRuns(); } });
     if (window.ORC_SHOW_ANIMATIONS_GALLERY === true) {
-      cmds.push({ label: 'View animations', action: () => { location.hash = 'gallery'; closePalette(); } });
+      cmds.push({
+        label: 'View send-offs', sub: 'Every theme\u2019s Open PR and merge scenes', track: 'View animations',
+        keywords: ['send offs', 'sendoffs', 'character animations', 'view animations', 'yeet'],
+        action: () => { location.hash = 'gallery'; closePalette(); },
+      });
     }
     if (installerAvailable) cmds.push(installerRow(), exportInstallerRow());
     if (installerPrivatePlugins.length) {

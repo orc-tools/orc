@@ -35,7 +35,8 @@ model with `orc-record-model <run-dir> planning orchestrator <model> inherited`.
    to…") is not planned either: when the turn's context carries Reminders
    guidance, follow it (`orc-remind`, then `orc-publish-question` with its
    line) and stop.
-2. **Research before you write.** Read the repository instructions and enough
+2. **Research before you write.** Read the repository instructions, the files
+   `orc-app-plugin build-guides --repo <checkout>` lists for it, and enough
    code to answer every factual question yourself. Never ask the user a fact.
    When the code to change lives in another configured Orc project than the
    run's, move the run there with
@@ -239,7 +240,8 @@ ask to build, starts the build.
 When the user asks the plan run to build the plan, in chat or in a note,
 follow **Build when asked** in `../_shared/planning-session.md`: make any
 changes asked for in the same message, run `orc-plan-ready` again, then
-start the build with `orc-plan-start --run-dir <run-dir>` (`--each` when
+for a request to build this plan with multiple models follow Compare builds
+there and return the comparison link. Otherwise start the build with `orc-plan-start --run-dir <run-dir>` (`--each` when
 they ask for a run per step, such as "a run for each" or "separate runs";
 one line asking which when a plan of several steps gets only "go") and
 reply from its output with its links, never before it has answered.

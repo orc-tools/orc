@@ -1318,6 +1318,34 @@ def _repo_name(path):
     return os.path.basename(str(path or "").rstrip("/"))
 
 
+# What a plan run started on its preset's planner records about the lead it
+# would have run on, so its build starts there (planning_fork, plan-builds.js).
+BUILD_LEAD_KEYS = ("agent", "model", "effort", "fast", "account", "claudeAccount", "permissionMode")
+
+
+def with_build_lead(choices, plan):
+    """The settings a build of `plan` was given, over the lead the plan
+    recorded. Picking a model or an agent leaves the whole lead behind."""
+    choices = choices if isinstance(choices, dict) else {}
+    lead = plan.get("planBuildLead")
+    if not isinstance(lead, dict) or "agent" in choices or "model" in choices:
+        return dict(choices)
+    return {**{key: lead[key] for key in BUILD_LEAD_KEYS + ("timeLimitHours",) if key in lead}, **choices}
+
+
+def waiting_agent(row, plan):
+    """The agent, effort and account a waiting step will start on, under the
+    names a run's own meta gives them, so its row draws the same mark. Read
+    from what is recorded: whether the agent can launch is settled when the
+    step starts."""
+    choices = with_build_lead(row.get("choices"), plan)
+    agent = choices.get("agent") or plan.get("harness")
+    effort = choices.get("effort") or (plan.get("launchEffort") if agent == plan.get("harness") else None)
+    fields = {"harness": agent, "launchEffort": effort,
+              "agentAccount": choices.get("account") or choices.get("claudeAccount")}
+    return {key: value for key, value in fields.items() if isinstance(value, str) and value} if agent else {}
+
+
 def group_view(root_id, rows, metas):
     """Who is in the group `root_id` heads, for the sidebar, the plan's steps
     and each member's line naming its siblings. `rows` are the root's launch
@@ -1328,9 +1356,6 @@ def group_view(root_id, rows, metas):
         return None
     root = metas.get(root_id) or {}
     plan = root.get("route") == PLANNING_ROUTE
-    by_step = {step: row for row in rows for step in plan_row_steps(row)}
-    spans = (len({row.get("planRepo") for row in rows if row.get("planRepo")}) > 1
-             or any(plan_group_spans_repos(row) for row in rows))
     members = []
     if not plan:
         # A root with no branch of its own handed its work to the runs it
@@ -1352,9 +1377,6 @@ def group_view(root_id, rows, metas):
             continue
         if state not in ("launched", "launching", "waiting"):
             continue
-        # Across repositories a wait names the repository; in one, the step.
-        waits = [((by_step.get(step) or {}).get("planRepo") if spans else None) or "step %d" % step
-                 for step in row.get("waitsOn") or ()]
         members.append({
             "runId": child, "step": row.get("planStep"),
             **({"steps": plan_row_steps(row)} if len(plan_row_steps(row)) > 1 else {}),
@@ -1364,6 +1386,6 @@ def group_view(root_id, rows, metas):
             "prUrl": meta.get("prUrl"), "since": row.get("requestedAt"),
             "path": row.get("targetProject"),
             "waitsOn": list(row.get("waitsOn") or []),
-            "waitsOnRepos": waits})
+            **(waiting_agent(row, root) if state == "waiting" else {})})
     repos = {member["repo"] for member in members if member["repo"]}
     return {"root": root_id, "plan": plan, "repos": len(repos), "members": members}

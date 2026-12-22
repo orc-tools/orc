@@ -110,7 +110,7 @@ and migration state. Only then may the owner request another attempt with
 - Listening applies remote D1 migrations before the client build and Worker
   publish. Its own Wrangler sign-in needs D1 permission.
 - Spymaster uses the existing Unity build, asset checks, frozen install,
-  typechecks, tests and logged upload on the equipped Mac.
+  typechecks, tests and logged upload on the equipped computer.
 - Orc Connect uses only its guarded helper. The operator still owns schema
   changes. See the [Connect release instructions](../../docs/orc-connect.md#deploy-after-merge).
 

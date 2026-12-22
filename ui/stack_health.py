@@ -12,7 +12,7 @@ from collision_radar import now_iso
 from keyed_locks import KeyedLocks
 from keychain_secrets import _write_json
 import run_relationships
-from stack_evidence import digest, snapshot, changed, review
+from stack_evidence import digest, snapshot, changed, review, is_finished
 import stack_integration
 
 DEBOUNCE = 12
@@ -32,6 +32,12 @@ def _summary(snap):
                          {"project": Path(row["repo"]).name if row["repo"] else "",
                           "decisions": row["context"]["decisions"][-1200:],
                           "summary": row["context"]["summary"][:1000]} for row in snap["children"]]}
+
+
+def _done(snap, meta_of):
+    """Every step has a run and every run is finished: no run can act on a finding."""
+    return bool(snap["children"]) and not snap["pending"] and all(
+        is_finished(meta_of(row["id"])) for row in snap["children"])
 
 
 def _approved(state, snap):
@@ -149,6 +155,9 @@ class Service:
             if periodic and not state.get("automatic"):
                 return
             snap = self._snapshot(parent, state)
+            if _done(snap, self.meta):
+                self.pending.pop(parent, None)
+                return {"available": False}
             eligible = len(snap["children"]) >= 2 and self.meta(parent).get("status") != "cancelled"
             if not eligible and not state and data is None:
                 return {"available": False}

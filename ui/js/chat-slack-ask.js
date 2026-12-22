@@ -47,7 +47,7 @@ export function slackOffer(url, repaint) {
 }
 
 // Ask again next time, still showing the last answer until the new one comes.
-export function forgetSlackOffer(url) {
+function forgetSlackOffer(url) {
   const known = offers.get(url);
   if (known && !known.loading) offers.set(url, { ...known, at: 0 });
 }
@@ -62,6 +62,29 @@ export function rememberSlackPost(url, post) {
 }
 export function slackPostFor(url, posts) {
   return (posts || []).find(post => post.prUrl === url) || posted.get(url) || null;
+}
+
+// Posts `text` to #`channel` as you, for the PR at `url`, and shows the post on
+// its card at once. Only a press of Post or Ask for review comes here. Returns
+// `error`, in words, when nothing was posted.
+export async function postReviewAsk(url, channel, text) {
+  const { status, error = '', post } = await writeSlack('ask-review', { url, channel, text });
+  // A sign-in that turned out unable to post brings the row's sign-in link.
+  if (!error || status === 409) forgetSlackOffer(url);
+  if (!error) rememberSlackPost(url, post);
+  return { error };
+}
+
+// Posts the nudge in the thread of the PR's own review post. Only a press of
+// Nudge comes here.
+export const postNudge = url => writeSlack('nudge', { url });
+
+async function writeSlack(action, request) {
+  const response = await fetch(`/api/prs/${action}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request),
+  }).catch(() => null);
+  const body = response ? await response.json().catch(() => ({})) : {};
+  return response?.ok ? body : { status: response?.status, error: body.error || 'Orc could not reach Slack. Try again.' };
 }
 
 export function openSlackAsk(url, offer) {
@@ -129,6 +152,25 @@ function startHtml(status, offer) {
   const title = offer.title || (status.repo && status.number ? `${status.repo}#${status.number}` : status.url);
   const link = `<a href="${esc(status.url)}">${esc(title)}</a>`;
   return offer.team ? `<b>${esc(offer.team)}:</b> ${link}` : link;
+}
+
+// The message on its own, to edit and post from a pop-up (review-prompts.js),
+// with the form's formatting keys and link pasting.
+// `ask` has the PR's url and title, and your team's label.
+export function slackMessageBox(ask) {
+  const box = document.createElement('div');
+  box.className = 'toast-message chat-pr-ask-editor';
+  box.contentEditable = 'true';
+  box.spellcheck = true;
+  box.dataset.slackEditor = ask.url;
+  box.setAttribute('role', 'textbox');
+  box.setAttribute('aria-multiline', 'true');
+  box.setAttribute('aria-label', 'Message');
+  box.innerHTML = startHtml(ask, ask);
+  box.addEventListener('keydown', event => slackEditorKeydown(event, box));
+  box.addEventListener('paste', event => slackEditorPaste(event, box));
+  box.addEventListener('beforeinput', event => slackEditorBeforeInput(event, box));
+  return box;
 }
 
 const FORMATS = [
@@ -283,6 +325,20 @@ export function slackEditorKeydown(event, editor) {
   return applyFormat(editor, format);
 }
 
+// Writing over the whole message starts plain. A browser would otherwise carry
+// the team label's bold, or the link, into every new word.
+function startPlain(editor) {
+  const bare = text => text.replace(/\s/g, '');
+  const selected = bare(String(inEditor(editor) || ''));
+  if (!selected || selected !== bare(editor.textContent)) return;
+  document.execCommand('unlink');
+  document.execCommand('removeFormat');
+}
+
+export function slackEditorBeforeInput(event, editor) {
+  if (event.inputType === 'insertText' && !event.isComposing) startPlain(editor);
+}
+
 export function slackEditorPaste(event, editor) {
   const text = event.clipboardData?.getData('text/plain') || '';
   event.preventDefault();
@@ -291,6 +347,7 @@ export function slackEditorPaste(event, editor) {
     linkSelection(editor, text.trim());
     return;
   }
+  startPlain(editor);
   // Plain text only: rich pastes bring styles Slack can't show.
   document.execCommand('insertText', false, text);
 }

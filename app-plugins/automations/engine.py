@@ -10,6 +10,8 @@ from datetime import datetime, timedelta
 
 import webhooks
 
+from . import notices
+
 DAYS = "mon tue wed thu fri sat sun".split()
 GITHUB = {"ci", "main", "review", "feedback"}
 ACTIONS = {"page", "proposal", "release", "remind", "run", "prompt", "models", "linear", "note", "script"}
@@ -73,6 +75,57 @@ def script(row, project, projects):
     # Leading spaces are part of a script. Only the Automations page approves one: Service.approve.
     return {"type": "script", "text": text.replace("\r\n", "\n").strip("\n"), "language": row["language"],
             "access": access, "sites": sites, "approved": False}
+
+
+def notification(row, projects):
+    """A notification someone laid out themselves: a header, then lines and buttons in their order."""
+    parts, title = row.get("parts"), clean(row.get("title") or "", 200)
+    tone, sound, stays, phone = (row.get(key) for key in ("tone", "sound", "stays", "phone"))
+    require(isinstance(parts, list) and len(parts) <= 12, "A notification holds up to 12 parts.")
+    require(tone in (None, "info", "success", "error") and stays in (None, "", "close") and phone in (None, True, False),
+            "Check how the notification looks.")
+    step = {"type": "remind", "title": title, "tone": tone or "info", "sound": clean(sound or "", 100),
+            "stays": stays or "", "parts": []}
+    if phone is not None:
+        step["phone"] = phone
+    for part in parts:
+        require(isinstance(part, dict) and part.get("type") in ("text", "quote", "button"), "Choose text, a quote or a button.")
+        if part["type"] != "button":
+            text = clean(part.get("text") or "", 8000)
+            if text:
+                step["parts"].append({"type": part["type"], "text": text})
+            continue
+        label, does = clean(part.get("label") or "", 80), part.get("does") or "result"
+        require(label, "Name each button.")
+        require(does in ("result", "link", "run", "automation", "later", "copy"), "Choose what the button does.")
+        made = {"type": "button", "label": label, "does": does}
+        if does in ("run", "copy"):
+            made["text"] = clean(part.get("text") or "", 4000)
+            require(made["text"], f"Say what “{label}” should " + ("do." if does == "run" else "copy."))
+        if does == "run":
+            made["project"] = clean(part.get("project") or "", 1024)
+            require(made["project"] in projects, f"Choose a project for “{label}”.")
+        if does == "link":
+            made["url"] = clean(part.get("url") or "", 1000)
+            require(notices.safe_link(made["url"]) or made["url"].startswith("{{"),
+                    f"Give “{label}” a link that starts with https://.")
+        if does == "automation":
+            made["automation"] = clean(part.get("automation") or "", 300)
+            require(made["automation"], f"Choose the automation “{label}” runs.")
+        if does == "later":
+            made["wait"] = part.get("wait") or "1h"
+            require(made["wait"] in ("1h", "3h", "tomorrow"), f"Choose when “{label}” reminds you.")
+        step["parts"].append(made)
+    require(title or step["parts"], "Write something for the notification to say.")
+    return step
+
+
+def names(rows):
+    """Each block's name, checked: a field such as {{Draft: first line}} has to find one block."""
+    given = [clean(row["name"], 60) for row in rows if row.get("name")]
+    require(len(set(given)) == len(given) and not any(set("{}:") & set(name) for name in given),
+            "Give each block a name of its own, without { } or :.")
+    return [row["name"].strip() for row in notices.named(rows)]
 
 
 def watch_until(value, now=None):
@@ -152,8 +205,8 @@ def definition(data, projects, vaults):
         value = clean(row.get("value"))
         require(value, "Enter the text to match.")
         rule["filters"].append({"field": row["field"], "value": value, "exclude": row.get("exclude") is True})
+    require(all(isinstance(row, dict) for row in actions), "Choose an action.")
     for i, row in enumerate(actions):
-        require(isinstance(row, dict), "Choose an action.")
         action = row.get("type")
         if action == "webhook":
             require(kind == "lifecycle" and not i, "Put the webhook first after a run trigger.")
@@ -167,6 +220,9 @@ def definition(data, projects, vaults):
             require(action in ACTIONS, "Choose an action for this trigger.")
         if action == "script":
             rule["actions"].append(script(row, project, projects))
+            continue
+        if action == "remind" and row.get("parts") is not None:
+            rule["actions"].append(notification(row, projects))
             continue
         text = clean(row.get("text", ""), 8000)
         if action in {"prompt", "remind", "proposal", "page", "run", "note"}:
@@ -184,6 +240,11 @@ def definition(data, projects, vaults):
             if kind in GITHUB:
                 require(projects[project], "Choose a project with a GitHub origin.")
         rule["actions"].append(step)
+    for step, name in zip(rule["actions"], names(actions)):
+        step["name"] = name
+    for i, step in enumerate(rule["actions"]):
+        early = notices.below(rule["actions"], i, notices.texts(step))
+        require(not early, f"Move “{step['name']}” below “{early[0].split(':')[0]}”, which it uses." if early else "")
     if watch:
         rule["otherwise"] = otherwise(data.get("otherwise", []))
     model = clean(data.get("model", ""), 100)
@@ -212,6 +273,11 @@ def otherwise(rows):
 def uses_model(rule):
     """Whether a step drafts with the automation's own model (usesModel in describe.js)."""
     return any(step["type"] in {"prompt", "proposal", *GITHUB} for step in rule["actions"])
+
+
+def startable(rule):
+    """Whether a notification's button can start this automation. A project's own is started from its project."""
+    return not rule["id"].startswith("campaign:") and rule["trigger"]["type"] not in {"lifecycle", "builtin", *GITHUB}
 
 
 def match(rule, event):
@@ -381,6 +447,11 @@ class Store:
     def finish(self, entry):
         with self.db() as db:
             db.execute("UPDATE events SET body=? WHERE id=?", (json.dumps(entry), entry["id"]))
+
+    def event(self, key):
+        with self.db() as db:
+            row = db.execute("SELECT body FROM events WHERE id=?", (key,)).fetchone()
+            return json.loads(row[0]) if row else None
 
     def history(self, key):
         with self.db() as db:

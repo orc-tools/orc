@@ -5,40 +5,48 @@
 // Build, Verify, or a Ship hold while the agent may still solve the failure
 // itself. Keep failures linked to another run in the header, with the
 // original reports under the fold. Only untracked failures offer Fix it.
-// No check holds Ship. In Orc's own checkout, a failure on main too is rerun
-// on main and handed to one shared fix run (ui/main_fix.py), which this card
-// then shows as being fixed.
+// Only a check a plugin asks of every push holds Ship (project_gaps in
+// ui/run_checks.py). In Orc's own checkout, a failure on main too is rerun on
+// main, and one press of Fix it on any card gives everything red there to one
+// run (ui/main_fix.py), which this card then shows as being fixed.
 // A failure the agent saw on main too reads amber, as one this run did not
 // cause. On an open run that takes chat messages, Fix it asks this run's agent
-// to fix its own red failures (with a secondary link to start a new run); an
-// on-main failure or a finished run starts a separate run instead. A failure
+// to fix its own red failures (with a secondary link to start a new run, and
+// Fix main when that one press covers the others); an on-main failure or a
+// finished run starts a separate run instead. A failure
 // fixed in a separate run spins in the panel while that run works on it and
 // turns into a tick once it merges.
 // Each row in Chat's card can be hidden, remembered in this browser for that
 // run; the card then counts only the rows still showing, and a hidden check
 // comes back once the agent reports it again.
 import { CARD_CHEVRON, animateCardFold, cardPreference, flipCardPreference, selectingTextIn, wireCardHead } from './chat-card.js';
-import { EXTERNAL_ICON, announce, esc, fileUrl, keepRecent } from './core.js';
+import { EXTERNAL_ICON, announce, esc, fileUrl, focusControl, keepRecent } from './core.js';
 
 // Each status and how a count of it reads: one word, or one for one check and
 // another for more.
 const CHECK_WORDS = [['pass', 'passed'], ['fixed', 'fixed'], ['answered', 'answered'], ['fail', 'failed'], ['main', ['fails on main', 'fail on main']],
-  ['fixing', 'being fixed'], ['skip', 'skipped'], ['running', 'running'], ['unfinished', 'not finished']];
-const CHECK_NAMES = { pass: 'Passed', fixed: 'Fixed', answered: 'Answered', fail: 'Failed', main: 'Fails on main too', fixing: 'Being fixed',
+  ['accepted', 'failed, accepted'], ['fixing', 'being fixed'], ['skip', 'skipped'], ['running', 'running'], ['unfinished', 'not finished']];
+const CHECK_NAMES = { pass: 'Passed', fixed: 'Fixed', answered: 'Answered', fail: 'Failed', main: 'Fails on main too', accepted: 'Failed, accepted', fixing: 'Being fixed',
   skip: 'Skipped', running: 'Running', unfinished: 'Not finished' };
 const counted = (status, count) => {
   const word = CHECK_WORDS.find(([key]) => key === status)[1];
   return `${count} ${Array.isArray(word) ? word[count === 1 ? 0 : 1] : word}`;
 };
+const countByStatus = checks => {
+  const counts = Object.fromEntries(CHECK_WORDS.map(([status]) => [status, 0]));
+  for (const check of checks) counts[check.status] += 1;
+  return counts;
+};
 
 // A check still marked running once the agent has stopped never finished, so
 // it reads as that instead of spinning for good. A failure that happens on
-// main too gets its own status, `main`. A failure with a run started to fix
+// main too gets its own status, `main`, and one the agent gave a reason to
+// leave gets `accepted`. A failure with a run started to fix
 // it is `fixing` while that run works, `fixed` once it merged, and `answered`
 // once it ended as an answer instead (serve.py's check_fix_run), so a check a
 // run already looked into does not offer Fix it again. Only the statuses Orc
-// reports come in: `main`, `fixing`, `fixed`, `answered` and `unfinished` are
-// its own words for them.
+// reports come in: `main`, `accepted`, `fixing`, `fixed`, `answered` and
+// `unfinished` are its own words for them.
 function settledChecks(checks, working) {
   return (checks || []).filter(check => check && !check.deploymentOnly && ['pass', 'fail', 'skip', 'running'].includes(check.status))
     .map(check => {
@@ -53,6 +61,7 @@ function settledChecks(checks, working) {
         return relatedFix && typeof relatedFix.id === 'string'
           ? { ...rest, status: 'main', relatedFix } : { ...rest, status: 'main' };
       }
+      if (typeof check.accepted === 'string' && check.accepted) return { ...check, status: 'accepted' };
       return check;
     });
 }
@@ -61,14 +70,16 @@ function settledChecks(checks, working) {
 // started to fix them. Chat shows them only once the run reaches Ship.
 const needsFix = check => check.status === 'fail' || check.status === 'main';
 const failedChecks = view => view.filter(needsFix);
+// Failures on Orc's own main that one press hands to one run. `mainFix` says
+// how many tests are red there and which open run has some of them already.
+const sharedMain = check => check.status === 'main' && !!check.mainFix;
 const tracked = check => ['fixing', 'fixed', 'answered'].includes(check.status);
 const originalReport = check => tracked(check) ? { ...check, status: check.onMain ? 'main' : 'fail' } : check;
 const chatChecks = (checks, working, { show = true } = {}) => (show ? settledChecks(checks, working).filter(check => needsFix(check) || tracked(check)) : []);
 
 // What the list adds up to.
 function checksSummary(checks) {
-  const counts = { pass: 0, fixed: 0, answered: 0, fail: 0, main: 0, fixing: 0, skip: 0, running: 0, unfinished: 0 };
-  for (const check of checks) counts[check.status] += 1;
+  const counts = countByStatus(checks);
   const parts = except => CHECK_WORDS.filter(([status]) => counts[status] && status !== except)
     .map(([status]) => counted(status, counts[status]));
   const named = status => `${counts[status]} check${counts[status] === 1 ? '' : 's'} ${CHECK_WORDS.find(([key]) => key === status)[1]}`;
@@ -83,7 +94,7 @@ function checksSummary(checks) {
     return { state: 'main', title, count: parts('main').join(' · '), pills };
   }
   if (counts.fixing) return { state: 'fixing', title: named('fixing'), count: parts('fixing').join(' · '), pills };
-  const first = ['pass', 'fixed', 'answered'].find(status => counts[status]) || 'skip';
+  const first = ['pass', 'fixed', 'answered', 'accepted'].find(status => counts[status]) || 'skip';
   return { state: 'done', title: [named(first), ...parts(first)].join(' · '), count: '', pills };
 }
 
@@ -97,6 +108,7 @@ function checkDetail(check) {
 const CHECK_RING = '<circle cx="8" cy="8" r="7.25" fill="none" stroke="currentColor" stroke-width="1.5"/>';
 const CHECK_MARK = body => `<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
 const TICK = CHECK_MARK(`${CHECK_RING}<path d="M4.7 8.3l2.2 2.2 4.4-4.8"/>`);
+const EXCLAMATION = CHECK_MARK(`${CHECK_RING}<path d="M8 4.6v4.1"/><circle cx="8" cy="11.2" r=".55" fill="currentColor"/>`);
 const SPINNER = CHECK_MARK('<circle class="run-check-track" cx="8" cy="8" r="6.5" stroke-width="1.8"/><path d="M8 1.5a6.5 6.5 0 0 1 6.5 6.5" stroke-width="1.8"/>');
 const CHECK_MARKS = {
   pass: TICK,
@@ -104,7 +116,8 @@ const CHECK_MARKS = {
   // A run answered it rather than changing anything: two lines of text.
   answered: CHECK_MARK(`${CHECK_RING}<path d="M5.2 6.8h5.6M5.2 9.4h3.6"/>`),
   fail: CHECK_MARK(`${CHECK_RING}<path d="M5.6 5.6l4.8 4.8M10.4 5.6l-4.8 4.8"/>`),
-  main: CHECK_MARK(`${CHECK_RING}<path d="M8 4.6v4.1"/><circle cx="8" cy="11.2" r=".55" fill="currentColor"/>`),
+  main: EXCLAMATION,
+  accepted: EXCLAMATION,
   fixing: SPINNER,
   skip: CHECK_MARK(`${CHECK_RING}<path d="M5 8h6"/>`),
   running: SPINNER,
@@ -183,7 +196,9 @@ function checkRowHtml(runId, check, { hideable = false, extras = false } = {}) {
   // A failure on main too says so first, in the card's amber; one a run is
   // fixing names that run first, linked. When another build in the same repo
   // looks like it is already fixing an on-main failure, flag it beside the mark.
+  // An accepted one gives the reason it stands, then what failed.
   const onMain = check.status === 'main' ? CHECK_NAMES.main : '';
+  const accepted = check.status === 'accepted' ? `Accepted: ${check.accepted}` : '';
   const fixing = tracked(check);
   const fixVerb = CHECK_NAMES[check.status];
   const fixedIn = fixing ? `${fixVerb} in ${check.fix.title || check.fix.id}` : '';
@@ -191,10 +206,11 @@ function checkRowHtml(runId, check, { hideable = false, extras = false } = {}) {
   const relatedVerb = related ? (related.state === 'merged' ? 'Possibly fixed' : 'Possibly being fixed') : '';
   const relatedIn = related ? `${relatedVerb} in ${related.title || related.id}` : '';
   const lead = onMain ? `<span class="run-check-on-main">${onMain}</span>`
+    : accepted ? `<span class="run-check-accepted">${inlineCode(accepted)}</span>`
     : fixing ? `<span class="run-check-fix">${fixVerb} in ${fixLink(check)}</span>` : '';
   const relatedLead = related
     ? `<span class="run-check-related-fix"${related.state === 'merged' ? ' data-state="merged"' : ''}>${relatedVerb} in <a href="#${encodeURIComponent(related.id)}" data-focus-key="related-fix:${esc(check.id)}">${esc(related.title || related.id)}</a></span>` : '';
-  const said = [onMain || fixedIn, relatedIn, detail].filter(Boolean);
+  const said = [onMain || accepted || fixedIn, relatedIn, detail].filter(Boolean);
   const textParts = [...(lead ? [lead] : []), ...(relatedLead ? [relatedLead] : []), ...(detail ? [inlineCode(detail)] : [])];
   const detailHtml = open
     ? (textParts.length
@@ -204,7 +220,7 @@ function checkRowHtml(runId, check, { hideable = false, extras = false } = {}) {
   const hide = hideable
     ? `<button type="button" class="run-check-hide" data-check-hide title="Hide this check" aria-label="Hide: ${esc(check.label)}" data-focus-key="hide:${esc(checkKey(check))}">${HIDE_ICON}</button>` : '';
   return `<li class="run-check" data-status="${check.status}" data-check-id="${esc(checkKey(check))}">
-      <span class="run-check-mark">${CHECK_MARKS[check.status]}<span class="sr-only">${['main', 'fixing'].includes(check.status) ? 'Failed' : CHECK_NAMES[check.status]}:</span></span>
+      <span class="run-check-mark">${CHECK_MARKS[check.status]}<span class="sr-only">${['main', 'accepted', 'fixing'].includes(check.status) ? 'Failed' : CHECK_NAMES[check.status]}:</span></span>
       <span class="run-check-label">${label}</span>
       ${detailHtml ? `<span class="run-check-detail"${said.length ? ` title="${esc(said.join(' · '))}"` : ''}>${detailHtml}</span>` : ''}${hide}${extras ? checkExtraHtml(runId, check) : ''}
     </li>`;
@@ -341,12 +357,26 @@ function fixRequest(view, { inRun = false } = {}) {
   return [lead, ...lines].join('\n');
 }
 
+// What one press for everything red on main does. Shorter while it starts, as
+// the button is wider then and the note must not take another line.
+function sharedMainNote(shared, button, starting) {
+  const { tests, runId } = shared[0].mainFix;
+  const checks = shared.length === 1 ? 'it' : 'them';
+  const red = tests === 1 ? 'the test' : `all ${tests} tests`;
+  if (starting) return runId ? `Adding ${checks} to the run fixing main.` : `Starting one run for ${red}.`;
+  return runId ? `${button} adds ${checks} to the run already fixing main.` : `${button} starts one run for ${red} failing on main.`;
+}
+
 // The card's foot whenever a check failed, the agent working or not: what Fix it
 // will do, its button, and beside it either a way to start a separate run (when
 // Fix it stays in this run) or to track a run that may already be fixing it.
-function checksFootHtml(summary, failed, listed, { working = false, fixable = true, fixInRun = false, fixInNewRun = false, canLinkRelated = false, hiddenCount = 0 } = {}) {
+// `shared` are the failures on main one press covers: Fix it is that press when
+// they are all there is, else Fix main is, and Fix it leaves them out.
+// `mainPress` is that press while it starts, or why it did not.
+function checksFootHtml(summary, failed, listed, { working = false, fixable = true, fixInRun = false, fixInNewRun = false, canLinkRelated = false, hiddenCount = 0, shared = [], mainPress = null } = {}) {
   const own = failed.filter(check => check.status === 'fail');
-  const one = (fixInRun ? own.length : failed.length) === 1;
+  const fixesMain = shared.length > 0 && shared.length === failed.length;
+  const one = (fixInRun ? own.length : failed.length - shared.length) === 1;
   const related = failed.filter(check => check.relatedFix);
   const relatedIds = [...new Set(related.map(check => check.relatedFix.id))];
   const allRelatedMerged = related.length > 0 && related.every(check => check.relatedFix.state === 'merged');
@@ -366,6 +396,8 @@ function checksFootHtml(summary, failed, listed, { working = false, fixable = tr
   } else {
     note = `Fix it starts a new run to fix ${one ? 'it' : 'them'}.`;
   }
+  if (shared.length) note += ` ${sharedMainNote(shared, fixesMain ? 'Fix it' : 'Fix main', mainPress?.starting)}`;
+  if (mainPress?.error) note = `Could not start the fix. ${mainPress.error}`;
   const linkLabel = allRelatedMerged
     ? (relatedIds.length === 1 ? 'Mark as fixed by that run' : 'Mark as fixed by those runs')
     : (relatedIds.length === 1 ? 'Track that run as the fix' : 'Track those runs as the fix');
@@ -373,13 +405,16 @@ function checksFootHtml(summary, failed, listed, { working = false, fixable = tr
     ? (fixInNewRun ? '\n        <button type="button" class="chat-checks-link" data-checks-fix-new data-focus-key="fix-new">Fix in a new run</button>' : '')
     : (canLinkRelated && related.length
       ? `\n        <button type="button" class="chat-checks-link" data-checks-link-fix data-focus-key="link">${linkLabel}</button>` : '');
+  const pressing = mainPress?.starting ? ' disabled' : '';
+  const fixMain = shared.length && !fixesMain
+    ? `\n        <button type="button" class="chat-checks-link" data-checks-fix-main data-focus-key="fix-main"${pressing}>${pressing ? 'Starting…' : 'Fix main'}</button>` : '';
   const showHidden = hiddenCount
     ? `\n        <button type="button" class="chat-checks-link" data-checks-show-hidden data-focus-key="show-hidden">Show ${hiddenCount} hidden</button>` : '';
   const fixButton = fixable
-    ? '\n        <orc-button variant="ghost" size="compact" data-checks-fix data-focus-key="fix">Fix it</orc-button>' : '';
+    ? `\n        <orc-button variant="ghost" size="compact" ${fixesMain ? `data-checks-fix-main${pressing}` : 'data-checks-fix'} data-focus-key="fix">${fixesMain && pressing ? 'Starting…' : 'Fix it'}</orc-button>` : '';
   return `<div class="chat-checks-foot" ${listed ? '' : 'hidden'}>
-      ${fixable ? `<p class="chat-checks-note">${note}</p>` : ''}
-      <div class="chat-checks-actions">${secondary}${showHidden}${fixButton}
+      ${fixable ? `<p class="chat-checks-note"${mainPress?.error ? ' data-error role="alert"' : ''}>${esc(note)}</p>` : ''}
+      <div class="chat-checks-actions">${secondary}${fixMain}${showHidden}${fixButton}
       </div>
     </div>`;
 }
@@ -392,12 +427,14 @@ const pendingFocus = new WeakMap();
 // failures while the run is open), `onFixInNewRun(text, checkIds)` (or legacy
 // `onFix`) opens a new conversation noted on those checks, and
 // `onLinkFixRun(links)` records a flagged related build as the check's fix run.
+// `onFixMain()` gives everything red on Orc's own main to one run, with
+// `mainPress` ({ starting } or { error }) saying how the last press went.
 // Only failed checks show, so a run with none has no card. `onToggle` repaints
 // whatever shares the card's place once the reader folds or opens it. Returns
 // whether the card stands open, and `fold()` to fold it for a card that takes
 // its place.
 export function renderChecksCard(host, options) {
-  const { runId, checks, working, show = true, onFixInRun, onFixInNewRun, onFix, onLinkFixRun, onToggle, onAfterFold } = options;
+  const { runId, checks, working, show = true, onFixInRun, onFixInNewRun, onFix, onLinkFixRun, onFixMain, onToggle, onAfterFold } = options;
   const fixNew = onFixInNewRun || onFix;
   const repaint = () => (onToggle ? onToggle() : renderChecksCard(host, options));
   const reports = chatChecks(checks, working, { show });
@@ -423,12 +460,15 @@ export function renderChecksCard(host, options) {
   // A header with links keeps the full lane even with its details closed.
   const compact = !listed && !linked.length;
   const mainFix = onlyLinked && linked.some(check => check.onMain && check.status === 'fixing');
+  const shared = onFixMain ? failed.filter(sharedMain) : [];
+  const mainPress = shared.length ? options.mainPress : null;
+  const unshared = failed.filter(check => !shared.includes(check));
   const fixInRun = summary.state === 'failed' && !!onFixInRun;
-  const fixInNewRun = !onlyLinked && !!fixNew;
-  const fixable = fixInRun || fixInNewRun;
-  const canLinkRelated = !fixInRun && fixInNewRun && !!onLinkFixRun;
+  const fixInNewRun = unshared.length > 0 && !!fixNew;
+  const fixable = fixInRun || fixInNewRun || shared.length > 0;
+  const canLinkRelated = !fixInRun && fixable && !!onLinkFixRun;
   const result = { open: listed, fold() { if (listed) flip(); } };
-  const signature = JSON.stringify([runId, view, hiddenCount, summary.state, preference, working, fixInRun, fixInNewRun, canLinkRelated]);
+  const signature = JSON.stringify([runId, view, hiddenCount, summary.state, preference, working, fixInRun, fixInNewRun, canLinkRelated, mainPress]);
   if (host.dataset.signature === signature) return result;
   const paint = () => {
     host.dataset.signature = signature;
@@ -448,15 +488,21 @@ export function renderChecksCard(host, options) {
         <button type="button" class="chat-card-toggle chat-card-fold chat-steps-toggle" aria-expanded="${listed}" aria-controls="chat-checks-list" aria-label="${listed ? 'Minimize checks' : 'Show checks'}" data-focus-key="toggle">${CARD_CHEVRON}</button>
       </div>
       <ul id="chat-checks-list" class="chat-card-body chat-card-list run-checks" ${listed ? '' : 'hidden'}>${checkRowsHtml(runId, view.map(originalReport), { hideable: true })}</ul>
-      ${fixable || hiddenCount ? checksFootHtml(summary, failed, listed, { working, fixable, fixInRun, fixInNewRun, canLinkRelated, hiddenCount }) : ''}
+      ${fixable || hiddenCount ? checksFootHtml(summary, failed, listed, { working, fixable, fixInRun, fixInNewRun, canLinkRelated, hiddenCount, shared, mainPress }) : ''}
     </section>`;
     if (fixable) {
-      const startFix = () => fixNew(fixRequest(failed), failed.map(check => check.id));
-      host.querySelector('[data-checks-fix]').onclick = fixInRun
-        ? () => onFixInRun(fixRequest(failed, { inRun: true }))
-        : startFix;
-      const fixNewButton = host.querySelector('[data-checks-fix-new]');
-      if (fixNewButton) fixNewButton.onclick = startFix;
+      const on = (selector, press) => {
+        const button = host.querySelector(selector);
+        if (button) button.onclick = press;
+      };
+      const startFix = () => fixNew(fixRequest(unshared), unshared.map(check => check.id));
+      on('[data-checks-fix]', fixInRun ? () => onFixInRun(fixRequest(unshared, { inRun: true })) : startFix);
+      on('[data-checks-fix-new]', startFix);
+      on('[data-checks-fix-main]', () => {
+        // The pressed button is disabled while the run starts, which drops its focus.
+        if (host.contains(document.activeElement)) pendingFocus.set(host, 'toggle');
+        onFixMain();
+      });
       const linkButton = host.querySelector('[data-checks-link-fix]');
       if (linkButton) {
         linkButton.onclick = () => onLinkFixRun(failed.filter(check => check.relatedFix)
@@ -496,7 +542,7 @@ export function renderChecksCard(host, options) {
     wireCardHead(host.querySelector('.chat-card-head'), toggle);
     if (focusKey) {
       const target = host.querySelector(`[data-focus-key="${CSS.escape(focusKey)}"]`);
-      (target && !target.closest('[hidden]') ? target : toggle)?.focus({ preventScroll: true });
+      focusControl(target && !target.closest('[hidden]') ? target : toggle, { preventScroll: true });
     }
   };
   // A card already on screen travels to its folded row, or back.
@@ -650,8 +696,7 @@ export function readinessChecksSummary(checks, working = false) {
   const view = settledChecks(checks, working).filter(check =>
     (!findings || check.id !== 'linear-review') && !check.database?.findings?.length);
   if (!view.length) return null;
-  const counts = { pass: 0, fixed: 0, answered: 0, fail: 0, main: 0, fixing: 0, skip: 0, running: 0, unfinished: 0 };
-  for (const check of view) counts[check.status] += 1;
+  const counts = countByStatus(view);
   const total = view.length;
   const passed = counts.pass + counts.fixed;
   const failed = counts.fail;
@@ -675,6 +720,8 @@ export function readinessChecksSummary(checks, working = false) {
   } else if (passed > 0) {
     tone = 'pass';
     text = `${passed}/${total} check${total === 1 ? '' : 's'} passed`;
+  } else if (counts.accepted > 0) {
+    text = counted('accepted', counts.accepted);
   } else if (counts.answered > 0) {
     text = `${counts.answered} answered`;
   }

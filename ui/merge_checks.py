@@ -197,13 +197,17 @@ def check(repo, base, tree, run_dir=None):
         recheck_main(repo, run_dir, pending)
 
 
-def inherited(run_dir, ids=None):
+def inherited(run_dir, ids=None, standing=None):
+    """The fails-on-main rows whose log names the test files that failed:
+    {check id: (row, files)}. Leaves out a row a fix run was started for,
+    unless `standing(run id)` says that run no longer stands."""
     import run_checks
 
     pending = {}
     for item in run_checks.checks(run_dir):
         key = item["id"]
-        if (item["status"] != "fail" or item.get("onMain") is not True or run_checks.fix_runs(item)
+        noted = [run_id for run_id in run_checks.fix_runs(item) if standing is None or standing(run_id)]
+        if (item["status"] != "fail" or item.get("onMain") is not True or noted
                 or (ids is not None and key not in ids) or item.get("artifact") != run_checks.check_log_path(key)):
             continue
         path = Path(run_dir) / item["artifact"]
@@ -218,25 +222,32 @@ def inherited(run_dir, ids=None):
     return pending
 
 
+def main_head(repo):
+    """Local main's commit, or None when there is none."""
+    try:
+        return _checked(repo, "git", "rev-parse", "--verify", "refs/heads/main")
+    except (OSError, ValueError):
+        return None
+
+
 def recheck(repo, files, timeout=45):
     """Run `files` on local main: (main's commit, the files still failing,
     the files that ran), or None when the result is uncertain: not Orc's
     checkout, none of them on main, main moved while they ran, or a failure
     no complete log names. A file main does not have is left out, so one
     renamed test cannot cost the others their result."""
-    if not files or not is_source(repo):
+    head = main_head(repo) if files and is_source(repo) else None
+    if head is None:
         return None
     try:
-        ref = ("git", "rev-parse", "--verify", "refs/heads/main")
-        head = _checked(repo, *ref)
         with snapshot(repo, head) as main:
             ran = {path for path in files if TEST_PATH.fullmatch(path) and (main / path).is_file()}
             if not ran:
                 return None
             code, output = _tests(main, sorted(ran), timeout=timeout)
-        if head != _checked(repo, *ref):
-            return None
     except (OSError, ValueError):
+        return None
+    if head != main_head(repo):
         return None
     if not code:
         return head, set(), ran

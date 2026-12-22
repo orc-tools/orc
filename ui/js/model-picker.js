@@ -26,7 +26,7 @@ const REORDER_HINT = 'Drag to reorder. Alt+Up or Alt+Down to move with the keybo
 const agentLabel = knownAgentLabel;
 const modelEntry = (agent, model) => {
   const selected = launchModelSelection({ agent, model });
-  return knownLaunchModel(selected.agent, selected.model);
+  return knownLaunchModel(selected.agent, selected.model) || knownLaunchModel(agent, model);
 };
 const modelSetupParts = ({ agent, model, effort, fast }) => [
   modelEntry(agent, model)?.[1] || model,

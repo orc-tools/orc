@@ -202,7 +202,18 @@ One PR or Split choice made in chat.
    each mockup they affect, answer every note, and stop at the gate again
    (`orc-plan-ready`, or `orc-ui open --gate` for a session). Do not wait
    for the user to read the revised plan.
-3. **Pick the start.** Run `orc-plan-start --run-dir <run-dir>`. "Build it",
+3. **Compare builds.** When the user explicitly asks to build this same plan
+   with several models ("build this with Astra, Opus and Sol"), start one
+   comparison. Use `orc-plan-start --run-dir <run-dir>` with one
+   `--candidate '{"agent":"<agent>","model":"<exact model id>"}'` per choice
+   (two to six). Match names to the current Orc model catalog, including
+   requested effort and Fast settings when supported. For a named profile
+   use its lead and include `orchestration: true` and `orchestrationPreset`
+   with its id. Ask about ambiguous names before starting. The current
+   planner judges automatically. Reply with the returned comparison link.
+   Never split by step for this request. Examples and hypotheticals do
+   not start work.
+4. **Pick the start.** Run `orc-plan-start --run-dir <run-dir>`. "Build it",
    "start the build" and "go ahead and build" build the whole plan in one
    run. "A run for each", "separate runs", "spin up runs for all of these"
    and any other plain ask for one run per step add `--each`, as Split
@@ -216,7 +227,7 @@ One PR or Split choice made in chat.
    `--permission-mode`, `--account` or `--[no-]orchestration` ("build it
    with Codex" is `--agent codex`). Notes left in the plan's tray go with
    the build, as with Start work.
-4. **Start before you reply.** Run the helper first and write the reply
+5. **Start before you reply.** Run the helper first and write the reply
    from its output, never ahead of it, so a reply never claims a run that
    did not open. When it printed `"sameRun": true`, the plan run builds the
    plan itself: one line saying the build starts here when this turn ends,
@@ -225,7 +236,7 @@ One PR or Split choice made in chat.
    waiting on the step it waits on, and each line in `errors` as a step
    that did not start. Chat follows the build from there, as after Start
    on the plan page.
-5. **A refusal stops at the gate.** When the helper refuses, run the gate
+6. **A refusal stops at the gate.** When the helper refuses, run the gate
    command again so the plan waits at its gate, say why in one line, say
    Start on the plan page still offers the build, and stop.
 

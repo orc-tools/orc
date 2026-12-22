@@ -54,7 +54,12 @@ DEFAULT_MCP_URL = "https://mcp.slack.com/mcp"
 
 
 class SlackError(Exception):
-    """A Slack step failed; str(exc) is a sentence for the user."""
+    """A Slack step failed; str(exc) is a sentence for the user. ``unanswered``
+    says that Slack may have done it all the same."""
+
+    def __init__(self, message, unanswered=False):
+        super().__init__(message)
+        self.unanswered = unanswered
 
 
 class NotSignedIn(SlackError):
@@ -345,7 +350,7 @@ class Link:
                     continue
                 if error.auth:
                     raise NotSignedIn("Slack turned Orc's sign-in away. " + SIGN_IN_AGAIN) from None
-                raise SlackError("Slack could not be reached: %s" % str(error).rstrip(".")) from None
+                raise SlackError("Slack could not be reached: %s" % str(error).rstrip("."), error.unanswered) from None
             except mcp_client.McpError as error:
                 raise SlackError("Slack answered with an error: %s" % error.message.strip()[:200]) from None
         raise AssertionError("unreachable")

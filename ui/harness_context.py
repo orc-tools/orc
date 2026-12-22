@@ -240,21 +240,23 @@ def turn_policy(meta, *, run_dir=None, config_dir=None):
 
 
 def figma_context(meta, run_dir, text="", *, config_dir=None):
-    """The Figma plugin's line for a turn whose message or run links a Figma
-    frame, or whose run already keeps one (app-plugins/figma). Empty while
-    the plugin is off."""
+    """Figma's line for a turn whose message or run links a Figma frame, or
+    whose run already keeps one (app-plugins/figma). A login that was never
+    connected is told to carry on, and nothing is listed to check."""
     if not run_dir or not isinstance(meta, dict) or meta.get("route") == "orchestration-worker" \
             or meta.get("outcome") == "question":
         return ""
     try:
-        registry = _plugin_registry(_config_dir(run_dir=run_dir, config_dir=config_dir))
-        module = app_plugins.enabled_module(registry, "figma", "figma_design.py")
+        cfg = _config_dir(run_dir=run_dir, config_dir=config_dir)
+        registry = _plugin_registry(cfg)
+        module = app_plugins.enabled_module(registry, "figma", "figma_login.py")
         if module is None:
             return ""
         skill = Path(registry.enabled_root("figma")) / "skills" / "figma" / "SKILL.md"
-        line = module.hook_context(str(run_dir), text, str(skill) if skill.is_file() else None)
-        if line and meta.get("phase") == "build":
-            _flag_figma_links(module, run_dir, text)
+        connected = module.run_connected(cfg, Path.home(), str(run_dir), meta)
+        line = module.design.hook_context(str(run_dir), text, str(skill) if skill.is_file() else None, connected)
+        if line and connected and meta.get("phase") == "build":
+            _flag_figma_links(module.design, run_dir, text)
         return line
     except Exception as exc:
         return "[orc hook] Figma is unavailable; continue without it: " + str(exc)
@@ -266,7 +268,7 @@ def _flag_figma_links(module, run_dir, text):
     import run_checks  # noqa: PLC0415
     listed = {item.get("id") for item in run_checks.checks(str(run_dir))}
     for link in module.run_links(str(run_dir)) + module.find_links(text):
-        check_id = module.CHECK_PREFIX + (link["slug"] or "")
+        check_id = module.CHECK_PREFIX + (module.slug_for(str(run_dir), link) or "")
         if link["nodeId"] and check_id not in listed:
             listed.add(check_id)
             run_checks.report(str(run_dir), check_id, "running",

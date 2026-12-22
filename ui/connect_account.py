@@ -20,6 +20,7 @@ import pr_relay
 
 ORIGIN = "https://connect.orc.tools"
 FEATURES = ("previews", "mcp", "notifications", "sharing")
+WORKING_LIMIT = 999  # The Worker refuses a larger count.
 USAGE_FIELDS = ("sync", "remote", "notifications")
 USAGE_VERSION = re.compile(r"v?[0-9]{1,5}\.[0-9]{1,6}\.[0-9]{1,5}")
 # Public ids only, even when a private package looks like a bundled one.
@@ -99,8 +100,8 @@ class Sync(cloud_account.Cloud):
 
 class Account:
     def __init__(self, root, update, applied, host, *, call=request, keys=keychain_secrets, clock=time.time,
-                 version=None, plugins=None, offers=None, changed=lambda: None, pairings_changed=lambda: None):
-        self.version, self.plugins = version, plugins
+                 version=None, plugins=None, working=None, offers=None, changed=lambda: None, pairings_changed=lambda: None):
+        self.version, self.plugins, self.working = version, plugins, working
         # Plugins an organization offers (connect_offers.Offers), where this Orc can install them.
         self.offers = offers
         if offers:
@@ -615,8 +616,23 @@ class Account:
                    if p.get("id") in PUBLIC_PLUGINS and p.get("bundled") is True and p.get("enabled") is True
                    and not any(p.get(k) for k in ("private", "hidden", "linked", "gitSource", "error"))}
             body.update(plugins=sorted(ids), settings={k: self.state.get(k) is True for k in USAGE_FIELDS})
-        if token == self.token and not self.stopped:
+        # How many runs are working: a number, never which ones.
+        if self.working:
+            with contextlib.suppress(Exception):
+                body["working"] = min(int(self.working()), WORKING_LIMIT)
+        if token != self.token or self.stopped:
+            return
+        try:
             return self.call(token, "POST", "/v1/presence", body).get("ok") is True
+        except Error as exc:
+            if exc.status != 400 or "working" not in body:
+                raise
+        # A Worker from before the count refuses it, so check in the old way.
+        del body["working"]
+        if token == self.token and not self.stopped:
+            ok = self.call(token, "POST", "/v1/presence", body).get("ok") is True
+            self.working = None  # it was the count, so leave it out until a restart
+            return ok
 
     def connected_users(self):
         """Only the owner's Mac asks for this. Never cache the response."""
@@ -643,7 +659,12 @@ class Account:
                     n is not None and (type(n) is not int or not 0 < n < total) for n in counts.values()):
                 raise ValueError()
             summary = {"total": total, "counts": counts}
-        return {"users": users, "summary": summary}
+        live = result.get("live")
+        if live is not None:
+            live = {k: live[k] for k in ("runs", "people", "accounts")}
+            if any(type(n) is not int or n < 0 for n in live.values()) or live["people"] > live["accounts"]:
+                raise ValueError()
+        return {"users": users, "summary": summary, "live": live}
 
     def tick(self):
         self._finish_sign_outs()

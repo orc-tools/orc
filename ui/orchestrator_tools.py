@@ -87,6 +87,11 @@ TOOLS = [
           "clientRequestId": string_schema(),
           "title": string_schema("Short topic-specific title for the child run, at most 60 characters. "
                                  "Describe the work, for example Compare OSRS item data sources."),
+          "requestedByUser": {"type": "boolean", "description":
+              "True only when the user's own message in this chat asked for this piece of work or for an "
+              "agent to do it, such as another few variants or a second opinion. Its row then stays in "
+              "the sidebar while it works. Leave it out for work you chose to split off yourself, "
+              "including your own reviews and research."},
           "handle": string_schema("Optional short @name handle for the Swarm map and board, e.g. sweep, tests, trace, check."),
           "handoffTo": string_schema("Optional @name handle this worker hands off to when done."),
           "handoffLabel": string_schema("Optional short label for the handoff arrow on the Swarm map."),

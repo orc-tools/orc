@@ -76,6 +76,20 @@
 .login-strip-facts strong { color: var(--heading); font-weight: 600; }
 .login-strip-actions { margin-left: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
 .login-strip .usage-tip-toggle { font-size: 12.5px; }
+/* Resets the user counts by hand: the count, its expiry and /limit-reset on
+   one line, with the expiry's editor under them. */
+.usage-resets { flex: 1 1 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; min-width: 0; }
+.usage-resets :is(.usage-resets-count, .usage-resets-expiry, .usage-resets-field) { display: inline-flex; align-items: center; gap: 4px 8px; min-width: 0; }
+.usage-resets output { min-width: 2ch; text-align: center; color: var(--heading); font-weight: 600; font-variant-numeric: tabular-nums; }
+.usage-resets-step { width: 24px; height: 24px; padding: 0; border: 1px solid var(--control-border); border-radius: 6px; background: none; color: var(--text); font: inherit; font-size: 14px; line-height: 1; cursor: var(--orc-cursor-pointer, pointer); }
+.usage-resets-step:not([aria-disabled="true"]):hover { background: var(--accent-soft); }
+.usage-resets-step[aria-disabled="true"] { opacity: .55; cursor: default; }
+.usage-resets-open { margin-left: auto; }
+.usage-resets-editor { flex: 1 1 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.usage-resets label { color: var(--muted-strong); font-size: 11.5px; white-space: nowrap; }
+.usage-resets input { min-height: 24px; padding: 2px 6px; border: 1px solid var(--control-border); border-radius: 6px; background: var(--panel); color: var(--text); font: inherit; font-size: 12px; }
+.usage-resets input:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.usage-resets orc-select { min-width: 130px; }
 /* A plugin's allowance, in the Other allowances card. */
 /* Laid out as a login's row is, so its bar lines up with the bars above it. */
 .login-allowances { container: login / inline-size; display: grid; }
@@ -83,6 +97,7 @@
 .login-allowance + .login-allowance { border-top: var(--row-rule, 1px solid var(--border)); }
 .login-allowance-who { grid-area: 1 / 1 / span 3; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-height: 26px; }
 .login-allowance > :not(.login-allowance-who) { grid-column: 2; }
+.login-allowance > .login-meter + .login-meter { margin-top: 12px; }
 @container login (max-width: 620px) {
   .login-allowance { grid-template-columns: minmax(0, 1fr); }
   .login-allowance-who { grid-area: auto; }
@@ -96,16 +111,13 @@
 #sidebar-usage { position: relative; flex-shrink: 0; padding: 7px 12px; border-top: 1px solid var(--border); }
 #sidebar-usage [data-usage-summary] { container-type: inline-size; display: grid; grid-template-columns: minmax(0, 1fr); align-items: center; gap: 5px; font-size: 11.5px; }
 /* Each tooltip opens straight above its login so the pointer can reach it. */
-.usage-row { --usage-bar: var(--green); position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; align-items: center; gap: 6px; min-width: 0; cursor: help; }
+.usage-row { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 6px; min-width: 0; cursor: help; }
 .usage-row:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
 .usage-tooltip { display: none; position: absolute; bottom: 100%; left: 0; width: max-content; min-width: min(220px, 100cqw); max-width: min(440px, calc(100vw - 32px)); box-sizing: border-box; max-height: min(480px, 65dvh); overflow-y: auto; padding: 10px 12px; z-index: var(--z-tooltip); border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: var(--heading); box-shadow: var(--float-shadow); font-size: 12px; font-weight: 400; line-height: 1.45; overflow-wrap: anywhere; cursor: default; }
 .usage-tooltip > strong, .usage-tooltip-email { display: block; }
 .usage-tooltip-email { color: var(--muted-strong); font-size: 11px; }
 .usage-tip-windows { clear: both; display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; align-items: center; gap: 4px 8px; margin-top: 8px; font-variant-numeric: tabular-nums; }
-.usage-tip-window { --usage-bar: var(--green); display: contents; }
-.usage-tip-window.usage-level-medium { --usage-bar: var(--yellow); }
-.usage-tip-window.usage-level-low { --usage-bar: var(--red); }
-.usage-tip-window.usage-exhausted .usage-battery { --usage-edge: var(--red); }
+.usage-tip-window { display: contents; }
 .usage-tip-window.usage-exhausted .usage-tip-percent { color: var(--red-text); }
 .usage-tip-label { overflow-wrap: break-word; }
 .usage-tip-primary .usage-tip-label { font-weight: 600; }
@@ -149,87 +161,92 @@
 .usage-tip-stale { color: var(--yellow-text); }
 .usage-row:not(.usage-tooltip-dismissed):hover .usage-tooltip,
 .usage-row:not(.usage-tooltip-dismissed):focus-within .usage-tooltip { display: block; }
-#sidebar-usage .usage-credit-row { grid-column: 1 / -1; }
-#sidebar-usage .usage-credit-row:has(.usage-credit-state) { grid-template-columns: auto 1fr; }
 .usage-credit-state { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px; color: var(--muted-strong); }
-.usage-credit-row .usage-credit-state { margin-left: 4px; }
+.usage-row .usage-credit-state { grid-column: 2 / -1; margin-left: 4px; }
 .usage-credit-action { margin-left: auto; padding: 3px 7px; background: transparent; border: none; border-radius: 6px; color: var(--accent-text); font: inherit; font-weight: 500; text-decoration: none; cursor: var(--orc-cursor-pointer, pointer); }
 .usage-credit-action:hover { text-decoration: underline; }
 .usage-credit-action:focus-visible { outline: 2px solid var(--focus); }
-/* Keep Stale outside the clipped line. Only the optional verification
-   wraps away when the name and balance leave too little room. */
-.usage-credit-row .usage-row-name, .usage-credit-identity { display: flex; align-items: baseline; column-gap: 8px; }
-.usage-credit-identity { min-width: 0; flex-wrap: wrap; line-height: 1.55; max-height: 1.55em; overflow: hidden; }
-.usage-credit-status { white-space: nowrap; color: var(--muted-strong); font-size: 11px; font-weight: 400; }
-@container (max-width: 240px) {
-  .usage-credit-row .usage-row-reset { display: none; }
-  #sidebar-usage :where(:not(.usage-dense)) > .usage-credit-row:has(> .usage-battery) { grid-template-columns: minmax(0, 1fr) auto auto; }
-}
-.usage-row-name { min-width: 0; color: var(--heading); font-weight: 600; }
+/* A plugin's row names its batteries after its own name. Keep Stale outside
+   the clipped line: MCP verified, then those names, wrap out of sight when
+   the row runs short, and the plugin's own name shortens last. */
+.usage-row-name { display: flex; align-items: baseline; column-gap: 6px; min-width: 0; color: var(--heading); font-weight: 600; }
+.usage-row-identity { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 6px; min-width: 0; height: 1lh; overflow: hidden; }
 /* The tooltip hangs off the row, so only the label clips. */
-.usage-row-label { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-:is(.usage-row, .usage-limit).usage-level-medium { --usage-bar: var(--yellow); }
-:is(.usage-row, .usage-limit).usage-level-low { --usage-bar: var(--red); }
-/* WebKit can drop author styles from a meter's track and paint its grey
-   default, so the wrapper draws the battery and the meter stays for
-   assistive tech. Five cells of 4px with 1px gaps; the trailing gap is
-   why the right padding is a pixel short. */
-.usage-battery { --usage-edge: color-mix(in srgb, var(--muted-strong) 70%, transparent); position: relative; display: grid; grid-template-rows: 100%; box-sizing: content-box; width: 25px; height: 6px; padding: 2px 1px 2px 2px; margin-right: 3px; border: 1px solid var(--usage-edge); border-radius: 4px; }
-.usage-battery::after { content: ""; position: absolute; top: 2px; right: -4px; width: 2px; height: 6px; border-radius: 0 1px 1px 0; background: var(--usage-edge); }
-.usage-battery::before { content: ""; grid-area: 1 / 1; border-radius: 1px;
-  background: linear-gradient(var(--usage-bar), var(--usage-bar)) 0 0 / calc(var(--usage-cells) * 20%) 100% no-repeat, color-mix(in srgb, var(--muted-strong) 22%, transparent);
-  -webkit-mask: repeating-linear-gradient(90deg, #000 0 4px, transparent 4px 5px); mask: repeating-linear-gradient(90deg, #000 0 4px, transparent 4px 5px); }
-.usage-battery meter { grid-area: 1 / 1; width: 100%; height: 100%; margin: 0; opacity: 0; appearance: none; }
-:is(.usage-row, .usage-limit).usage-exhausted > .usage-battery { --usage-edge: var(--red); }
-.usage-row-percent { min-width: 4ch; text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
-:is(.usage-row, .usage-limit).usage-exhausted .usage-row-percent { color: var(--red-text); }
-.usage-row-reset { min-width: 8ch; text-align: right; color: var(--muted-strong); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.usage-row:has(> .usage-limits) { container-type: inline-size; }
-.usage-row:has(> .usage-limits):is(:hover, :focus-within) { z-index: var(--z-tooltip); }
-.usage-limits { grid-column: 2 / -1; display: flex; align-items: end; gap: 12px; }
-.usage-limit { display: flex; align-items: center; gap: 5px; }
-.usage-period { color: var(--muted-strong); }
-.usage-limit .usage-row-unavailable { white-space: normal; max-width: 6ch; }
-@container (max-width: 270px) {
-  .usage-limits { gap: 7px; }
-  [data-usage-summary]:not(.usage-dense) .usage-limit .usage-battery { position: absolute; clip-path: inset(50%); }
+.usage-row-label { display: block; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.usage-row-holds, .usage-credit-status { color: var(--muted-strong); font-size: 11px; font-weight: 400; white-space: nowrap; }
+/* Each limit is a battery cell with its number inside. The wrapper draws it
+   and the meter stays unseen for assistive tech, because WebKit can paint a
+   meter's track its own grey. */
+.usage-limits { display: flex; align-items: baseline; gap: 10px; padding-right: 3px; }
+.usage-limit, .usage-tip-window { --usage-bar: var(--green); --usage-ink: var(--green-text); --usage-shell: color-mix(in srgb, var(--usage-bar) 22%, transparent); }
+:is(.usage-limit, .usage-tip-window).usage-level-medium { --usage-bar: var(--yellow); --usage-ink: var(--yellow-text); }
+:is(.usage-limit, .usage-tip-window).usage-level-low { --usage-bar: var(--red); --usage-ink: var(--red-text); }
+.usage-limit { display: flex; align-items: baseline; gap: 5px; }
+.usage-battery { position: relative; display: block; box-sizing: border-box; width: 30px; height: 12px; border-radius: 4px; }
+.usage-battery::after { content: ""; position: absolute; top: calc(50% - 2px); left: 100%; width: 2px; height: 4px; border-radius: 0 1px 1px 0; background: var(--usage-shell); }
+.usage-battery meter { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; appearance: none; }
+.usage-exhausted .usage-battery { --usage-shell: color-mix(in srgb, var(--red) 75%, transparent); background: none; box-shadow: inset 0 0 0 1px var(--usage-shell); }
+/* Clip inside the cell so the terminal stays outside. The stroke behind
+   the digits keeps one ink colour readable across the moving boundary. */
+.usage-row-percent {
+  --usage-track: color-mix(in srgb, var(--usage-bar) 22%, var(--panel));
+  --usage-charge: color-mix(in srgb, var(--usage-bar) 93%, var(--heading));
+  position: relative; display: block; isolation: isolate; overflow: hidden; border-radius: inherit;
+  background: var(--usage-track); color: color-mix(in srgb, var(--usage-ink) 85%, var(--heading));
+  font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 12px; text-align: center;
+  paint-order: stroke fill;
 }
+.usage-row-percent::before { content: ""; position: absolute; z-index: -1; inset: 0 auto 0 0; width: var(--usage-fill); background: var(--usage-charge); }
+.usage-level-medium .usage-row-percent { -webkit-text-stroke: 2px var(--usage-track); }
+/* Above half full the number sits on the charge. Draw the remainder instead. */
+.usage-level-high .usage-row-percent { background: var(--usage-charge); color: var(--panel); -webkit-text-stroke: 2px var(--usage-charge); }
+.usage-level-high .usage-row-percent::before { left: var(--usage-fill); right: 0; width: auto; background: var(--usage-track); }
+.usage-exhausted .usage-row-percent { background: none; }
+.usage-exhausted .usage-row-percent::before { content: none; }
+@media (forced-colors: active) {
+  .usage-battery .usage-row-percent { -webkit-text-stroke: 0; color: CanvasText; }
+}
+/* A row's limits join into one battery with a cell for each: only the outer
+   ends are round and only the last has the tip. A blank or passed limit ends
+   one battery and starts another. */
+.usage-joined { gap: 1px; }
+.usage-joined > .usage-limit:has(+ .usage-limit:not(.usage-limit-passed)) > .usage-battery { border-start-end-radius: 0; border-end-end-radius: 0; }
+.usage-joined > .usage-limit:has(+ .usage-limit:not(.usage-limit-passed)) > .usage-battery::after { content: none; }
+.usage-joined > .usage-limit:not(.usage-limit-passed) + .usage-limit > .usage-battery { border-start-start-radius: 0; border-end-start-radius: 0; }
+/* In the tooltip the number has its own column, so the battery shows charge. */
+.usage-tip-window:not(.usage-exhausted) .usage-battery { background: var(--usage-shell); }
+.usage-tip-window .usage-battery { width: 28px; height: 8px; margin-right: 2px; border-radius: 3px; }
+.usage-tip-window .usage-battery::before { content: ""; position: absolute; inset: 0 auto 0 0; width: var(--usage-fill); border-radius: inherit; background: var(--usage-bar); }
+.usage-row-reset { min-width: 8ch; text-align: right; color: var(--muted-strong); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.usage-period { color: var(--muted-strong); }
 .usage-week-short { display: none; }
+.usage-row-unavailable, .usage-row-balance { color: var(--muted-strong); white-space: nowrap; }
+.usage-row > :is(.usage-row-unavailable, .usage-row-balance) { grid-column: 2 / -1; }
+.usage-row-balance { font-variant-numeric: tabular-nums; }
+@container (max-width: 240px) {
+  .usage-plugin .usage-row-reset { display: none; }
+}
 @container (max-width: 180px) {
   .usage-week { display: none; }
   .usage-week-short { display: inline; }
-  .usage-limits { flex-direction: column; gap: 2px; }
+  .usage-limits:not(.usage-joined) { flex-direction: column; align-items: end; gap: 2px; }
 }
-.usage-row-unavailable { grid-column: 2 / -1; color: var(--muted-strong); white-space: nowrap; }
-#sidebar-usage .usage-dense { --usage-column: 70px; gap: 0; font-size: 12px; line-height: 20px; }
-.usage-dense .usage-row { grid-template-columns: minmax(0, 1fr) auto; row-gap: 0; }
+#sidebar-usage .usage-dense { gap: 0; font-size: 12px; line-height: 17px; }
+.usage-dense .usage-row { grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; align-content: center; }
 .usage-dense .usage-row-name { font-weight: 500; }
-.usage-headings, .usage-dense .usage-limits { display: grid; grid-auto-flow: column; grid-auto-columns: var(--usage-column); gap: 6px; justify-content: end; text-align: right; }
+.usage-headings { display: flex; justify-content: end; gap: 1px; padding-right: 3px; color: var(--muted-strong); font-size: 11px; line-height: 16px; }
+/* A heading may be wider than its cell and stays centred over it. */
+.usage-headings > span, .usage-joined > * { display: flex; justify-content: center; width: 30px; white-space: nowrap; }
 /* Names can use empty leading columns. Keep gaps between and after limits. */
-.usage-dense .usage-limits > :empty:not(.usage-limit ~ *) { display: none; }
-.usage-headings, .usage-dense .usage-period { color: var(--muted-strong); font-size: 11.5px; font-weight: 500; }
-.usage-dense .usage-limit { justify-content: space-between; gap: 4px; font-size: 11.5px; }
-.usage-dense .usage-limit > .usage-battery { flex-shrink: 0; }
-.usage-dense .usage-limit .usage-period, .usage-dense .usage-row-reset { display: none; }
-.usage-dense .usage-limit .usage-row-unavailable { margin-left: auto; font-size: 11px; line-height: 14px; }
-.usage-dense .usage-row:not(.usage-plugin) + .usage-plugin { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--border); }
-.usage-dense .usage-plugin:has(> .usage-period) { grid-template-columns: minmax(0, 1fr) auto auto auto; }
-.usage-dense .usage-plugin > .usage-period { max-width: 9ch; overflow-wrap: anywhere; }
-.usage-dense .usage-plugin > .usage-row-percent { min-width: calc(var(--usage-column) - 39px); font-size: 11.5px; }
-.usage-dense .usage-plugin > .usage-period + .usage-row-unavailable { grid-column: 3 / -1; width: var(--usage-column); white-space: normal; text-align: right; }
-@container (max-width: 269px) {
-  .usage-dense .usage-limits:has(> .usage-limit:first-child:nth-last-child(3)) { grid-column: 1 / -1; }
-}
-@container (max-width: 221px) {
-  .usage-dense .usage-limits, .usage-dense .usage-plugin:has(> .usage-period) > .usage-row-name { grid-column: 1 / -1; }
-  .usage-dense .usage-plugin > .usage-period { grid-column: 2; }
-  .usage-dense .usage-credit-identity .usage-credit-status { display: none; }
-  .usage-dense:has(.usage-headings > :nth-child(3)) .usage-headings { display: none; }
-  .usage-dense:has(.usage-headings > :nth-child(3)) .usage-limits { grid-auto-flow: row; grid-auto-columns: auto; gap: 0; }
-  .usage-dense:has(.usage-headings > :nth-child(3)) .usage-limit .usage-period { display: block; margin-right: auto; }
-}
+.usage-joined > :empty:not(.usage-limit ~ *) { display: none; }
+.usage-joined .usage-row-unavailable { font-size: 11px; }
+.usage-joined .usage-passed { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.usage-dense .usage-credit-action { padding-block: 0; }
+.usage-dense .usage-row:not(.usage-plugin) + .usage-plugin { margin-top: 6px; }
 @media (pointer: coarse) {
-  .usage-renewal input, .account-logins .usage-tip-toggle, .account-logins .login-link { min-height: 44px; }
+  .usage-dense .usage-row { min-height: 24px; }
+  .usage-renewal input, .usage-resets input, .account-logins .usage-tip-toggle, .account-logins .login-link { min-height: 44px; }
+  .usage-resets-step { width: 44px; height: 44px; }
 }
 @media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   #sidebar-usage { padding-inline: 16px; }

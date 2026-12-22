@@ -2,7 +2,8 @@
 Zerohands row. An enabled package's `pullRequestReviewer` names the reviewer:
 a run of its `workflow` in its `repository` titled `Review <owner>/<repo>#<n>`
 reviews that PR, then posts a review from an account whose login starts
-with its `login`. The PR's labels carry the verdict and risk.
+with its `login`. The PR's labels carry the approval and risk, and the review's
+first line says whether it passed.
 
 Read-only and best effort: with no reviewer package enabled, without `gh`,
 signed out, without access to the reviewer's repository, or with no run for
@@ -20,6 +21,7 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 import threading
 import time
 from datetime import datetime, timezone
@@ -39,15 +41,32 @@ POST_TIMEOUT = 20
 # still starting the reviewer's run.
 REQUEST_COOLDOWN_SECONDS = 60
 APPROVED_LABEL = "zerohands-approved"
+# How a passing review opens. Zerohands labels only a low-risk pass approved,
+# so this line is what tells any other pass from a review with findings.
+PASS_LINE = re.compile(r"\s*\u2705\s*(?:\*\*|__)?Looks good to merge\b", re.IGNORECASE)
 QUEUED = {"queued", "waiting", "pending", "requested"}
 DONE = {"success", "neutral", "skipped"}
 # "Review with Codex a second time" and "Try to break the change with Claude"
 # both read as that reviewer still running.
 REVIEWER_RE = re.compile(r"\bwith (Claude|Codex)\b")
-
+# The jobs that write and post the review: one step to the reader.
+FINAL_JOBS = {"write the review", "post the review", "save the live-qa screenshots"}
+FINAL_STEP = "Write and post the review"
+MAX_STEPS = 12
+MAX_FINDINGS = 5
+DOWNLOAD_TIMEOUT = 45
+NEVER = "0001-01-01T00:00:00Z"
 _lock = threading.Lock()
 _runs_cache: tuple[float, tuple[str, str], list[dict[str, Any]] | None] | None = None
-_jobs_cache: dict[int, tuple[float, list[str]]] = {}
+# A run's jobs and attempt, read once per window and shared by the running
+# reviewers, the step list and the findings reader.
+_jobs_cache: dict[int, tuple[float, int, list[dict[str, Any]]]] = {}
+# What a finished reviewer found, by run, attempt and voice: a finished job's
+# findings never change, so each is downloaded once. A failed download is not
+# asked again for CACHE_SECONDS.
+_findings_cache: dict[tuple[int, int, str], list[dict[str, Any]]] = {}
+_findings_misses: dict[tuple[int, int, str], float] = {}
+_download_lock = threading.Lock()
 _review_links: dict[str, tuple[int, list[str], list[dict[str, Any]]]] = {}
 # When a review's comments last failed to read: a failing `gh` is not asked
 # again for that review until CACHE_SECONDS have passed.
@@ -119,25 +138,175 @@ def forget() -> None:
         _jobs_cache.clear()
 
 
-def _running_reviewers(repo: str, run_id: int, now: float) -> list[str]:
+def _jobs(repo: str, run_id: int, now: float) -> tuple[int, list[dict[str, Any]]]:
+    """The run's attempt and jobs, [] when gh cannot read them."""
     with _lock:
         hit = _jobs_cache.get(run_id)
         if hit and now - hit[0] < CACHE_SECONDS:
-            return hit[1]
-    view = _gh(["run", "view", str(run_id), "-R", repo, "--json", "jobs"])
+            return hit[1], hit[2]
+    view = _gh(["run", "view", str(run_id), "-R", repo, "--json", "jobs,attempt"])
     jobs = view.get("jobs") if isinstance(view, dict) else None
+    jobs = [job for job in jobs if isinstance(job, dict)] if isinstance(jobs, list) else []
+    attempt = view.get("attempt") if isinstance(view, dict) else None
+    attempt = attempt if type(attempt) is int and attempt > 0 else 1
+    with _lock:
+        keep_recent(_jobs_cache, run_id, (now, attempt, jobs), RUN_LIMIT)
+    return attempt, jobs
+
+
+def _running_reviewers(jobs: list[dict[str, Any]]) -> list[str]:
     names: list[str] = []
-    for job in jobs if isinstance(jobs, list) else []:
-        if not isinstance(job, dict) or (job.get("status") or "").lower() != "in_progress":
+    for job in jobs:
+        if (job.get("status") or "").lower() != "in_progress":
             continue
         name = job.get("name") or ""
         match = REVIEWER_RE.search(name)
         name = match.group(1) if match else name
         if name and name not in names:
             names.append(name)
-    with _lock:
-        keep_recent(_jobs_cache, run_id, (now, names), RUN_LIMIT)
     return names
+
+
+def _voice(name: str) -> str | None:
+    """The reviewer voice a job runs, named as its findings artifact is."""
+    if name.lower().startswith("try to break"):
+        return "breaker"
+    match = REVIEWER_RE.search(name)
+    return match.group(1).lower() if match else None
+
+
+def _step_state(job: dict[str, Any]) -> str:
+    status = (job.get("status") or "").lower()
+    if status == "completed":
+        return "done" if (job.get("conclusion") or "").lower() in DONE else "failed"
+    return "running" if status == "in_progress" else "waiting"
+
+
+def _stamp(value: Any) -> str | None:
+    return value if isinstance(value, str) and value and value != NEVER else None
+
+
+def steps(jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """What the review has done and is doing, one step per job in the order a
+    reader expects: set up, the reviewers, Live QA, then one last step for
+    writing and posting the review, which waits until its jobs start. Each is
+    {name, state: done | running | waiting | failed, startedAt, completedAt}
+    and, for a reviewer, its `voice`."""
+    rows: list[tuple[int, str, str, dict[str, Any]]] = []
+    final: list[dict[str, Any]] = []
+    for job in jobs:
+        name = str(job.get("name") or "").strip()[:80]
+        if not name:
+            continue
+        if name.lower() in FINAL_JOBS:
+            final.append(job)
+            continue
+        voice = _voice(name)
+        rank = 0 if name.lower().startswith("set up") else 1 if voice else 2 if name.lower() == "live qa" else 3
+        step = {"name": name, "state": _step_state(job), "startedAt": _stamp(job.get("startedAt")),
+                "completedAt": _stamp(job.get("completedAt"))}
+        if voice:
+            step["voice"] = voice
+        rows.append((rank, step["startedAt"] or "", name, step))
+    rows.sort(key=lambda row: row[:3])
+    out = [row[3] for row in rows][:MAX_STEPS - 1]
+    states = [_step_state(job) for job in final]
+    posted = any((job.get("name") or "").strip().lower() == "post the review" and _step_state(job) == "done"
+                 for job in final)
+    started = sorted(stamp for stamp in (_stamp(job.get("startedAt")) for job in final) if stamp)
+    ended = sorted(stamp for stamp in (_stamp(job.get("completedAt")) for job in final) if stamp)
+    if "failed" in states:
+        state = "failed"
+    elif posted:
+        state = "done"
+    else:
+        state = "running" if any(item != "waiting" for item in states) else "waiting"
+    out.append({"name": FINAL_STEP, "state": state, "startedAt": started[0] if started else None,
+                "completedAt": ended[-1] if state == "done" and ended else None})
+    return out
+
+
+def _clean_finding(item: Any) -> dict[str, Any] | None:
+    """One finding as the card draws it. The text is a model's, from another
+    repository's run: bounded here, and escaped where it is drawn."""
+    if not isinstance(item, dict):
+        return None
+    title = re.sub(r"\s+", " ", str(item.get("title") or "")).strip()
+    if not title:
+        return None
+    line = item.get("line")
+    return {"headline": title[:140], "why": _sentences(str(item.get("rationale") or ""))[0][:220],
+            "path": str(item.get("file") or "")[:200], "line": line if type(line) is int and line > 0 else None}
+
+
+def _download(repo: str, run_id: int, name: str, into: str) -> bool:
+    env = dict(os.environ, GH_PROMPT_DISABLED="1", GIT_TERMINAL_PROMPT="0")
+    integrations.note("run-pr-panel")
+    try:
+        result = subprocess.run(["gh", "run", "download", str(run_id), "-R", repo, "-n", name, "-D", into],
+                                env=env, capture_output=True, text=True, timeout=DOWNLOAD_TIMEOUT, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return result.returncode == 0
+
+
+def _voice_findings(repo: str, run_id: int, attempt: int, voice: str, now: float) -> list[dict[str, Any]] | None:
+    """A finished reviewer's findings, or None while they cannot be read. Only
+    its findings file is opened: the artifact also holds the model's session."""
+    key = (run_id, attempt, voice)
+    with _lock:
+        if key in _findings_cache:
+            return _findings_cache[key]
+        if now - _findings_misses.get(key, -CACHE_SECONDS) < CACHE_SECONDS:
+            return None
+    # One download at a time: two open pages must not fetch the same artifact twice.
+    with _download_lock:
+        with _lock:
+            if key in _findings_cache:
+                return _findings_cache[key]
+        found = None
+        with tempfile.TemporaryDirectory(prefix="orc-zh-voice-") as folder:
+            if _download(repo, run_id, f"voice-{voice}-{attempt}", folder):
+                try:
+                    with open(os.path.join(folder, f"findings-{voice}.json"), encoding="utf-8") as handle:
+                        data = json.loads(handle.read(1_000_000))
+                    raw = data.get("findings") if isinstance(data, dict) else None
+                    if isinstance(raw, list):
+                        found = [item for item in map(_clean_finding, raw) if item][:MAX_FINDINGS]
+                except (OSError, ValueError):
+                    found = None
+    with _lock:
+        if found is None:
+            keep_recent(_findings_misses, key, now, RUN_LIMIT)
+        else:
+            _findings_misses.pop(key, None)
+            keep_recent(_findings_cache, key, found, RUN_LIMIT)
+    return found
+
+
+def findings(owner_repo: str, number: int | str, now: float | None = None,
+             config: dict[str, str] | None = None) -> dict[str, list[dict[str, Any]]] | None:
+    """What each reviewer that has finished already found, by voice (claude,
+    codex, breaker), before the review posts: the workflow uploads a
+    reviewer's findings when its job ends. A voice whose findings cannot be
+    read is left out. None when there is no running review to ask about."""
+    config = reviewer() if config is None else config
+    if not config or not owner_repo or not number:
+        return None
+    now = time.time() if now is None else now
+    run = _newest_run(config, owner_repo, number, now)
+    if not run or (run.get("status") or "").lower() in QUEUED:
+        return None
+    repo = config["repository"]
+    attempt, jobs = _jobs(repo, run["databaseId"], now)
+    out = {}
+    for job in jobs:
+        voice = _voice(str(job.get("name") or ""))
+        if voice and _step_state(job) == "done" and voice not in out:
+            found = _voice_findings(repo, run["databaseId"], attempt, voice, now)
+            if found is not None:
+                out[voice] = found
+    return out
 
 
 def _comment_details(review_id: str) -> tuple[int | None, list[str], list[dict[str, Any]]]:
@@ -257,18 +426,33 @@ def review_labels(labels) -> dict[str, Any]:
     return {"approved": approved, **({"risk": risk} if risk else {})}
 
 
-def _verdict(review: dict[str, Any] | None, labels) -> dict[str, Any]:
-    """Only a posted review can own the PR's labels and optional suggestions."""
+def _says_clear(review: dict[str, Any], head: str) -> bool:
+    """Whether Zerohands' review says the PR looks good to merge, about the
+    commit it is at now (`head`, when known)."""
+    judged = review.get("commit")
+    return (is_reviewer(review["author"]["login"]) and bool(PASS_LINE.match(str(review.get("body") or "")))
+            and (not head or (isinstance(judged, dict) and judged.get("oid") == head)))
+
+
+def _verdict(review: dict[str, Any] | None, labels, head: str = "") -> dict[str, Any]:
+    """Only a posted review can own the PR's labels and optional suggestions.
+    `passed` is Zerohands' own approval, which its label alone decides;
+    `clear` is a review that says the PR looks good and leaves the approval to
+    a person, as it does for anything over low risk."""
     if review is None:
         return {"state": "done"}
     count, urls, comments = _comment_details(review["id"]) if review.get("id") else (None, [], [])
     reviewer = review["author"]["login"]
     rating = review_labels(labels) if is_reviewer(reviewer) else {"approved": review.get("state") == "APPROVED"}
-    if rating.pop("approved", False):
-        suggestions, others = _suggestions(review, comments, urls[0] if urls else "")
-        if not suggestions:
-            return {"state": "passed", **rating}
-        verdict = {"state": "passed", **rating, "suggestions": suggestions, "reviewer": reviewer}
+    approved = rating.pop("approved", False)
+    if not approved and not _says_clear(review, head):
+        return {"state": "commented", **rating, "comments": count, "reviewer": reviewer, "feedbackUrls": urls}
+    suggestions, others = _suggestions(review, comments, urls[0] if urls else "")
+    verdict = {"state": "passed" if approved else "clear", **rating}
+    if suggestions:
+        verdict["suggestions"] = suggestions
+    if suggestions or not approved:
+        verdict["reviewer"] = reviewer
         # Only a review whose every comment is optional stands for its
         # GitHub card; one with other comments leaves that card's own
         # Address feedback to reach them.
@@ -276,8 +460,7 @@ def _verdict(review: dict[str, Any] | None, labels) -> dict[str, Any]:
             verdict["otherComments"] = others
         else:
             verdict["feedbackUrls"] = urls
-        return verdict
-    return {"state": "commented", **rating, "comments": count, "reviewer": reviewer, "feedbackUrls": urls}
+    return verdict
 
 
 def _newest_run(config: dict[str, str], owner_repo: str, number: int | str,
@@ -300,8 +483,9 @@ def progress(owner_repo: str, number: int | str, now: float | None = None,
              config: dict[str, str] | None = None) -> dict[str, Any] | None:
     """Where the reviewer's newest run on the PR stands, from the shared run
     listing alone, so the watch loop can ask about every run's PR:
-    {"state": "queued" | "reviewing" | "finished", "startedAt"}, {} when it
-    has no run, or None when that cannot be told."""
+    {"state": "queued" | "reviewing" | "finished", "startedAt"} and, once it
+    finished, "finishedAt"; {} when it has no run, or None when that cannot
+    be told."""
     config = reviewer() if config is None else config
     if not config or not owner_repo or not number:
         return None
@@ -309,15 +493,18 @@ def progress(owner_repo: str, number: int | str, now: float | None = None,
     if not run:
         return run
     state = (run.get("status") or "").lower()
-    return {"state": "queued" if state in QUEUED else "finished" if state == "completed" else "reviewing",
-            "startedAt": run["startedAt"]}
+    if state == "completed":
+        return {"state": "finished", "startedAt": run["startedAt"], "finishedAt": str(run.get("updatedAt") or "")}
+    return {"state": "queued" if state in QUEUED else "reviewing", "startedAt": run["startedAt"]}
 
 
 def status(owner_repo: str, number: int | str, reviews: Any = None,
-           now: float | None = None, config: dict[str, str] | None = None, *, labels=()) -> dict[str, Any] | None:
+           now: float | None = None, config: dict[str, str] | None = None, *, labels=(),
+           head: str = "") -> dict[str, Any] | None:
     """The reviewer's newest review of `owner_repo#number`, or None when there
-    is none to show. `reviews` is the PR's `reviews` as `gh pr view` gives them;
-    `config` is the reviewer (default: the enabled package's)."""
+    is none to show. `reviews` is the PR's `reviews` as `gh pr view` gives them,
+    and `head` the commit it is at; `config` is the reviewer (default: the
+    enabled package's)."""
     if not owner_repo or not number:
         return None
     config = reviewer() if config is None else config
@@ -337,13 +524,15 @@ def status(owner_repo: str, number: int | str, reviews: Any = None,
     if state != "completed":
         # The last job posts the review before the workflow finishes.
         if posted is None:
-            return {**out, "state": "reviewing", "running": _running_reviewers(repo, run_id, now)}
+            jobs = _jobs(repo, run_id, now)[1]
+            return {**out, "state": "reviewing", "running": _running_reviewers(jobs), "steps": steps(jobs)}
         out["finishedAt"] = posted.get("submittedAt") or None
     else:
         out["finishedAt"] = str(run.get("updatedAt") or "") or None
         if (run.get("conclusion") or "").lower() not in DONE:
-            return {**out, "state": "failed"}
-    return {**out, **_verdict(posted, labels)}
+            jobs = _jobs(repo, run_id, now)[1]
+            return {**out, "state": "failed", **({"steps": steps(jobs)} if jobs else {})}
+    return {**out, **_verdict(posted, labels, head)}
 
 
 def request_comment(config: dict[str, str] | None = None) -> str:

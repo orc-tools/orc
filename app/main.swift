@@ -2140,6 +2140,15 @@ func qaPaneFrame(_ body: [String: Any], contentSize: CGSize, zoom: Double = 1) -
     return frame
 }
 
+/// Points per CSS px in the pane. The tested page zooms with the page around
+/// it, unless the `viewport` message gives a `layoutWidth`: a page beside its
+/// design is laid out that many CSS px wide, however wide the pane is.
+func qaPaneZoom(_ body: [String: Any], zoom: CGFloat) -> CGFloat {
+    guard let layout = body["layoutWidth"] as? Double, layout.isFinite, layout > 0,
+          let width = body["width"] as? Double, width.isFinite, width > 0 else { return zoom }
+    return min(max(CGFloat(width / layout) * zoom, 0.1), 5)
+}
+
 /// A hole the page cuts in the pane, so its own controls floating over the
 /// browser show and take the mouse there. One that does not `paint` stays
 /// drawn by the pane and only lets the mouse through: Greg, whose face the
@@ -3286,11 +3295,11 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
     }
 
     /// The tested page zooms with the page around it, so a CSS px is the same
-    /// size in both and the page's pins stay on their elements.
+    /// size in both; placing the pane again gives one beside a design its own.
     func setZoom(_ level: CGFloat) {
         guard !closed else { return }
         webView.pageZoom = level
-        for pane in browserTabs.values { pane.pageZoom = level }
+        for pane in browserTabs.values { pane.show(at: level) }
         placePane()
     }
 
@@ -3302,6 +3311,8 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
             hidePane(pane)
             return
         }
+        let paneZoom = qaPaneZoom(viewport, zoom: zoom)
+        pane.show(at: paneZoom, asLaidOut: viewport["layoutWidth"] != nil)
         pane.host.frame = paneFrame
         pane.host.isHidden = false
         if gregOverlay.superview == nil {
@@ -3314,7 +3325,7 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
             window.contentView?.addSubview(inspectorOverlay, positioned: .below, relativeTo: gregOverlay)
         }
         inspectorOverlay.frame = paneFrame
-        inspectorOverlay.scale = zoom
+        inspectorOverlay.scale = paneZoom
         inspectorOverlay.isHidden = false
         applyCutouts()
     }
@@ -3473,7 +3484,9 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
         }
         var configuration: WKSnapshotConfiguration?
         if let rect {
-            let shown = rect.applying(CGAffineTransform(scaleX: zoom, y: zoom)).intersection(pane.bounds)
+            // The rect is in the page's CSS px.
+            let scale = inspectorOverlay.scale
+            let shown = rect.applying(CGAffineTransform(scaleX: scale, y: scale)).intersection(pane.bounds)
             guard !shown.isNull, shown.width >= 1, shown.height >= 1 else {
                 completion(nil, "The element is outside the browser's view.")
                 return
@@ -3765,6 +3778,25 @@ extension WKWebView {
     /// Safari's Develop menu. macOS 13.3 hides both unless the app opts in.
     func allowWebInspector() {
         if #available(macOS 13.3, *) { isInspectable = true }
+    }
+
+    /// Shows the page at `scale` points per CSS px. A zoomed page is laid out
+    /// again and WebKit rounds each line of text to whole points, so at 0.6 a
+    /// 72 px block can measure 70. `asLaidOut` paints the page smaller instead
+    /// and keeps its own measurements, through WebKit's view scale, which has
+    /// no public name; a WebKit without it zooms the page.
+    func show(at scale: CGFloat, asLaidOut: Bool = false) {
+        let setMode = NSSelectorFromString("_setLayoutMode:"), setScale = NSSelectorFromString("_setViewScale:")
+        let paints = responds(to: setMode) && responds(to: setScale)
+        if paints {
+            typealias Mode = @convention(c) (AnyObject, Selector, UInt) -> Void
+            typealias Scale = @convention(c) (AnyObject, Selector, CGFloat) -> Void
+            // _WKLayoutModeDynamicSizeComputedFromViewScale, else _WKLayoutModeViewSize.
+            unsafeBitCast(method(for: setMode), to: Mode.self)(self, setMode, asLaidOut ? 2 : 0)
+            unsafeBitCast(method(for: setScale), to: Scale.self)(self, setScale, asLaidOut ? scale : 1)
+        }
+        let zoom = asLaidOut && paints ? 1 : scale
+        if pageZoom != zoom { pageZoom = zoom }
     }
 
     private func webInspector() -> NSObject? {

@@ -28,10 +28,10 @@ window.ORC_SHOW_FIVE_HOUR_LIMITS = true;
 window.ORC_COLLECT_USAGE = false;
 window.ORC_PR_PUSH_ACTION = "comments-and-commits";
 window.ORC_REVIEW_REQUEST = null; // the PR review bot a push can ask for a fresh review (serve.py)
-window.ORC_PROACTIVE_PLANNING = null; // proactive review planning, when not the default off (serve.py, pr_proactive.py)
+window.ORC_PROACTIVE_PLANNING = null; window.ORC_REVIEW_PROMPTS = true; // review rounds: planning ahead when not the default off (pr_proactive.py), and the pop-ups with their buttons (review-prompts.js)
 window.ORC_HOST_ANIMATIONS_OFF = false;
 window.ORC_SHOW_ANIMATIONS_GALLERY = false;
-window.ORC_SHOW_OPEN_PAGE_IN_BROWSER = false;
+window.ORC_SHOW_OPEN_PAGE_IN_BROWSER = false; window.ORC_TERMINAL_HOLDS_PASTES = false;
 window.ORC_OFFER_PERMISSIONS = false; window.ORC_PERMISSION_DEFAULT = "auto";
 (() => {
   // A demo reuses its port, so each new one starts this browser from its seed.
@@ -101,7 +101,9 @@ window.ORC_OFFER_PERMISSIONS = false; window.ORC_PERMISSION_DEFAULT = "auto";
 <link rel="stylesheet" href="/model-upgrades.css">
 <link rel="stylesheet" href="/connect-pairing.css">
 <link rel="stylesheet" href="/chat-pr-merge.css">
+<link rel="stylesheet" href="/chat-offers.css">
 <link rel="stylesheet" href="/run-banner.css">
+<link rel="stylesheet" href="/laid-out-notice.css">
 <link rel="stylesheet" href="/now-playing.css">
 <link rel="stylesheet" href="/shell-base.css">
 <link rel="stylesheet" href="/run-sidebar.css">
@@ -262,6 +264,7 @@ window.ORC_OFFER_PERMISSIONS = false; window.ORC_PERMISSION_DEFAULT = "auto";
       <orc-icon-button id="run-terminal-new" label="New shell tab" size="compact"><svg width="16" height="16" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M222,128a6,6,0,0,1-6,6H134v82a6,6,0,0,1-12,0V134H40a6,6,0,0,1,0-12h82V40a6,6,0,0,1,12,0v82h82A6,6,0,0,1,222,128Z"/></svg></orc-icon-button>
       <span id="run-terminal-cwd"></span>
       <span id="run-terminal-status" role="status" aria-live="polite"></span>
+      <button type="button" id="run-terminal-send" title="Add what the command printed to your message. Select text to add only that." hidden>Send output</button>
       <orc-icon-button id="run-terminal-paste" label="Paste" size="compact" hidden><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4H7a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2"/><rect x="9" y="2.5" width="6" height="3.5" rx="1"/></svg></orc-icon-button>
       <orc-icon-button id="run-terminal-reconnect" label="Reconnect" size="compact" hidden><svg width="16" height="16" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M238,56v48a6,6,0,0,1-6,6H184a6,6,0,0,1,0-12h32.55l-30.38-27.8c-.06-.06-.12-.13-.19-.19a82,82,0,1,0-1.7,117.65,6,6,0,0,1,8.24,8.73A93.46,93.46,0,0,1,128,222h-1.28A94,94,0,1,1,194.37,61.4L226,90.35V56a6,6,0,1,1,12,0Z"/></svg></orc-icon-button>
       <orc-icon-button id="run-terminal-maximise" label="Maximise terminal" size="compact"><svg width="16" height="16" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M214,48V96a6,6,0,0,1-12,0V62.48l-45.76,45.76a6,6,0,0,1-8.48-8.48L193.52,54H160a6,6,0,0,1,0-12h48A6,6,0,0,1,214,48ZM99.76,147.76,54,193.52V160a6,6,0,0,0-12,0v48a6,6,0,0,0,6,6H96a6,6,0,0,0,0-12H62.48l45.76-45.76a6,6,0,0,0-8.48-8.48Z"/></svg></orc-icon-button>

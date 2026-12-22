@@ -5,7 +5,7 @@ chat responses, `plan.mdx`, reports, `recap/recap.mdx`, `present/present.mdx`,
 and generated documents (PR bodies, tech docs). It does not apply to code or
 commit messages.
 
-This internal guidance adapts selected ASD-STE100 mechanics and does not claim ISO 24495-1 or ASD-STE100 compliance. Artifact-specific shape and evidence rules still win (`TL;DR:` lines, Present's headline card, document templates).
+This internal guidance adapts selected ASD-STE100 mechanics and does not claim ISO 24495-1 or ASD-STE100 compliance. Artifact-specific shape and evidence rules still win.
 
 ## Reader outcomes
 
@@ -13,7 +13,7 @@ This internal guidance adapts selected ASD-STE100 mechanics and does not claim I
 
 **Findable.** Lead with outcome, required action, or verdict. Use clear headings and lists/tables only when they speed up scanning.
 
-**Understandable.** Prefer familiar words and focused paragraphs. Preserve exact technical terms, file/API/tool names, CLI commands, code, commit types, and error strings; define unfamiliar terms when needed.
+**Understandable.** Prefer familiar words and focused paragraphs. Preserve exact quotes, literals, technical terms, file/API/tool names, commands, paths, URLs, code, commit types, artifact labels, and error strings; define unfamiliar terms.
 
 **Usable.** State what changed, why it matters, and what the reader does next. Put conditions and caveats beside the action they affect. Distinguish success, failure, and skipped work.
 
@@ -25,7 +25,7 @@ Shape required detail without diagnosing ADHD or altering evidence, approval, co
 
 1. **Lead with the reader's required action.** Put the smallest valid action (or direct command/path/snippet) right after the short current-state line.
 2. **Number multi-step reader work.** One bounded reader action per step; keep agent-owned work with the agent.
-3. **End open work with one concrete next action.** Prefer an action startable in under two minutes; when closed, end on the result.
+3. **End open work with one concrete next action.** Prefer one startable in under two minutes; when closed, end on the result. Offer a short reply as: Say "push it", or Say "start 1 and 3" for numbered items. Chat makes it a button (40 characters at most), which may add a model and effort for `orc-start-run`.
 4. **Keep tangents separate.** Finish the active issue first; resolve mid-work questions yourself or surface once after the primary result.
 5. **Restate current state at every stop.** State what finished, where the run is, and what remains without duplicating a visible task checklist.
 
@@ -52,14 +52,14 @@ Safety and required detail win over brevity while keeping the state-and-action s
 
 Natural concise prose takes precedence over telegraphic compression (fragments only for labels, status lines, or complete scan bullets; full prose for security warnings and irreversible confirmations).
 
-Cut filler (just/really/basically/simply), pleasantries (sure/certainly/happy to), hedging, repetition, chatbot sign-offs, and inflated synonyms ("big" over "extensive", "fix" over "implement a solution for"). Use straight ASCII quotes unless typographic punctuation is required. Preserve exact quotes, literals, commands, paths, URLs, and artifact labels; never invent personal experience, unsupported claims, tool narration, decorative tables, emoji (except the status marks in `asks-table.md`), or raw log dumps (quote the shortest decisive line).
+Cut filler (just/really/basically/simply), hedging, repetition, and inflated synonyms ("big" over "extensive"). Use straight ASCII quotes unless typographic punctuation is required. Never invent personal experience, unsupported claims, tool narration, decorative tables, emoji (except the status marks in `asks-table.md`), or raw log dumps (quote the shortest decisive line).
 
 ## Procedural text only
 
-When the reader executes instructions: use active voice (naming non-reader actors), one action per step, explicit order/prerequisites/expected result, and consistent terms. Place a caveat in the step it affects (never a trailing residuals/"not proven" dump). There is no approved-word dictionary and no rigid sentence-length limit; non-procedural prose stays natural.
+When the reader executes instructions: use active voice (naming non-reader actors), one action per step, explicit order/prerequisites/expected result, and consistent terms. Place a caveat in the step it affects (never a trailing residuals/"not proven" dump). There is no approved-word dictionary and no rigid sentence-length limit.
 
 ## Artifact summaries
 
 Reports open with `TL;DR:` (verdict + finding count; one per axis on split verdicts), one line per item (`issue | element | severity | fix` table only when helpful), and full finding context in `question-form.md` options rather than report prose. `plan.mdx` puts one-sentence `TL;DR:` right after h1; Present uses its own headline card.
 
-For offline candidate scoring against a baseline, see [references/attention-eval.md](references/attention-eval.md).
+Offline candidate scoring: [references/attention-eval.md](references/attention-eval.md).

@@ -43,7 +43,10 @@ export function mergeOffer(url, head, repaint) {
       entry.until = Date.now() + (pr ? OFFER_TTL_MS : RETRY_MS);
       const viewer = pr?.viewer?.login?.toLowerCase();
       // A failed reload keeps the last offer, so a refusal stays on screen.
-      if (pr) entry.merge = viewer && pr.author?.toLowerCase() === viewer ? pr.merge || null : null;
+      if (pr) {
+        entry.merge = viewer && pr.author?.toLowerCase() === viewer && pr.merge
+          ? { ...pr.merge, checksPassed: (pr.checks || []).filter(check => check.state === 'SUCCESS').length } : null;
+      }
       repaint?.();
     });
   return entry.merge;
@@ -55,6 +58,13 @@ export const mergeButtonShown = status => status.merge?.state === 'ready' && Boo
 function methodFor(url, offer) {
   const allowed = (offer.methods || []).filter(item => item.allowed).map(item => item.method);
   return [picks.get(url), offer.method].find(method => allowed.includes(method)) || allowed[0];
+}
+
+// The way a press of Merge would merge `url`, as {method, label}, or null when
+// the repository allows none.
+export function mergeChoice(url, offer) {
+  const method = methodFor(url, offer);
+  return method ? { method, label: METHODS[method][0] } : null;
 }
 
 function splitHtml(status, pending) {
@@ -69,7 +79,7 @@ function splitHtml(status, pending) {
       .replace('<button ', `<button ${data} `);
   }).join('');
   return `<orc-split-button class="merge-split" size="compact" label="Ways to merge" menu-label="More ways to merge"${pending ? ' disabled' : ''}>`
-    + `<button type="button" class="chat-pr-merge-go" data-chat-action="merge-pr" ${data} data-merge-method="${method}" data-head="${esc(merge.head)}" data-base="${esc(merge.base)}" data-number="${esc(String(status.number || ''))}" data-focus-key="pr:${esc(status.key)}:merge"${pending ? ' aria-disabled="true"' : ''}>${METHODS[method][0]}</button>`
+    + `<button type="button" class="chat-pr-merge-go" data-chat-action="merge-pr" ${data} data-merge-method="${method}" data-head="${esc(merge.head)}" data-base="${esc(merge.base)}" data-from="${esc(merge.from || '')}" data-number="${esc(String(status.number || ''))}" data-focus-key="pr:${esc(status.key)}:merge"${pending ? ' aria-disabled="true"' : ''}>${METHODS[method][0]}</button>`
     + `${items}</orc-split-button>`;
 }
 
@@ -93,16 +103,14 @@ export function pickMergeMethod(item) {
   return METHODS[item.dataset.mergeMethod][0];
 }
 
-// A refusal reads the PR and the offer again: what the card showed is stale.
-export async function mergePullRequest(button, repaint, reread) {
-  const { prUrl: url, mergeMethod: method, head, base, number } = button.dataset;
-  if (tries.get(url)?.pending) return;
-  const label = METHODS[method][0];
-  const confirmed = await confirmChange({ heading: `${label} PR #${number}?`,
-    text: `This merges it into ${base} on GitHub and can't be undone.`, ok: label, danger: false });
-  if (!confirmed) return;
-  tries.set(url, { pending: true });
-  repaint();
+// What someone agrees to before a merge. Orc moves a stacked PR whose parent
+// landed (`from`) to `base` before it merges.
+export const mergeWarning = (base, from) => `${from ? `${from} is already on ${base}, so this points the PR at ${base} first. ` : ''}This merges it into ${base} on GitHub and can't be undone.`;
+
+// Merges the PR, once its press is confirmed, only while it is still at `head`
+// and still goes into `base`. Returns why not, or ''. A refusal has the offer
+// read again: what was on screen is stale.
+export async function sendMerge(url, { head, method, base }) {
   try {
     const response = await fetch('/api/prs/merge', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -111,12 +119,27 @@ export async function mergePullRequest(button, repaint, reread) {
     const result = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(result.error || 'Could not merge the pull request. Try again.');
     merged.add(url);
-    tries.delete(url);
+    return '';
   } catch (error) {
-    tries.set(url, { error: error.message });
     const held = offers.get(url);
     if (held) held.until = 0;
-    reread(url);
+    return error.message;
   }
+}
+
+export async function mergePullRequest(button, repaint, reread) {
+  const { prUrl: url, mergeMethod: method, head, base, from, number } = button.dataset;
+  if (tries.get(url)?.pending) return;
+  const label = METHODS[method][0];
+  const confirmed = await confirmChange({ heading: `${label} PR #${number}?`,
+    text: mergeWarning(base, from), ok: label, danger: false });
+  if (!confirmed) return;
+  tries.set(url, { pending: true });
+  repaint();
+  const error = await sendMerge(url, { head, method, base });
+  if (error) {
+    tries.set(url, { error });
+    reread(url);
+  } else tries.delete(url);
   repaint();
 }

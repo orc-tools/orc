@@ -11,6 +11,22 @@ plugin also adds an **Amp** card to Settings → Account that shows who the
 Amp CLI is signed in as (`amp account list --json`) and runs `amp login` in a
 Terminal window or `amp logout`, from Orc on the host only.
 
+**What is left.** While Amp is signed in, or `AMP_API_KEY` is set, the plugin
+adds an Amp row to the usage list at the foot of the sidebar and to **Other
+allowances** in Settings → Account. It reads `amp usage` at most once a minute:
+
+- A tier or subscription shows two batteries: **Agent**, then **Orbs**.
+- Amp Free shows one, for the day.
+- Prepaid credits with neither show as an amount, such as "$25.64 left".
+- A failed check keeps the last figures, marked Stale. An enterprise-paid
+  workspace has no allowance to show.
+
+`amp usage` prints sentences and no JSON, so `amp_usage.py` matches them line by
+line and ignores any it does not know. The formats it knows come from published
+examples. The figures are Amp's own allowance: a turn in Claude Code mode spends
+your linked Claude subscription instead. Settings → Account → Sidebar usage →
+**Show Amp** hides the sidebar row.
+
 The composer's **Run with Amp** cloud toggle chooses execution independently
 of the model picker. Off uses Claude Code or Codex; on keeps the selected model
 and runs it through Amp. Saved Amp choices, tickets and presets

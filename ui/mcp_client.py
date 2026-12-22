@@ -80,15 +80,18 @@ class McpError(Exception):
 
 
 class TransportError(Exception):
-    """The server could not be reached, timed out, or answered outside the protocol."""
+    """The server could not be reached, timed out, or answered outside the
+    protocol. ``unanswered`` says that it may have acted on the request all the
+    same: the answer was lost, late or unreadable."""
 
     def __init__(self, message: str, *, status: int | None = None, detail: str = "", auth: bool = False,
-                 timeout: bool = False, challenge: str | None = None):
+                 timeout: bool = False, unanswered: bool = False, challenge: str | None = None):
         super().__init__(message)
         self.status = status
         self.detail = detail
         self.auth = auth
         self.timeout = timeout
+        self.unanswered = unanswered or timeout
         # The WWW-Authenticate header of a 401 or 403, which says where to sign in.
         self.challenge = challenge
 
@@ -669,7 +672,8 @@ class Connection:
             return TransportError(f"The server did not answer {label} within {_seconds(timeout)}.",
                                   detail=detail, timeout=True)
         if self.closed:
-            return TransportError(f"The MCP connection was closed while waiting for {label}.", detail=detail)
+            return TransportError(f"The MCP connection was closed while waiting for {label}.", detail=detail,
+                                  unanswered=True)
         if isinstance(exc, ConnectionRefusedError):
             return TransportError(f"Nothing answered at {self.url} (connection refused).", detail=detail)
         if isinstance(exc, socket.gaierror):
@@ -680,7 +684,7 @@ class Connection:
             return TransportError(f"The secure connection to {self.url} failed ({reason}).", detail=detail)
         if isinstance(exc, (http.client.HTTPException, ConnectionResetError, BrokenPipeError)):
             return TransportError(f"The connection to {self.url} closed before the server answered {label}.",
-                                  detail=detail)
+                                  detail=detail, unanswered=True)
         reason = getattr(exc, "strerror", None) or detail
         return TransportError(f"Could not reach {self.url} ({reason}).", detail=detail)
 
@@ -696,14 +700,15 @@ class Connection:
         if not ("method" in message and "id" in message):
             return None, []
         if status in (202, 204):
-            raise TransportError(f"The server accepted {label} but sent no answer to it.", status=status)
+            raise TransportError(f"The server accepted {label} but sent no answer to it.", status=status,
+                                 unanswered=True)
         if content_type == "text/event-stream":
             return self._read_stream(message["id"], response, sock, deadline, label, status)
         raw = self._read_body(response, sock, deadline, label)
         payload = _loads(raw)
         if payload is _NOT_JSON:
             raise TransportError(f"The server answered {label} with something that is not MCP JSON.",
-                                 status=status, detail=_excerpt(raw))
+                                 status=status, detail=_excerpt(raw), unanswered=True)
         if isinstance(payload, list):
             matches = [m for m in payload if isinstance(m, dict) and _same_id(m.get("id"), message["id"])]
             payload = matches[0] if matches else None
@@ -726,7 +731,7 @@ class Connection:
 
     def _oversize(self, label: str) -> TransportError:
         return TransportError(f"The server's answer to {label} is larger than {MAX_BODY_BYTES // (1024 * 1024)} "
-                              "MiB, so Orc stopped reading it.")
+                              "MiB, so Orc stopped reading it.", unanswered=True)
 
     def _read_body(self, response, sock, deadline: float, label: str) -> bytes:
         chunks: list[bytes] = []

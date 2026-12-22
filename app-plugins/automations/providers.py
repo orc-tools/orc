@@ -53,16 +53,20 @@ def save_vault(service, store, rule, alert):
 
 
 def previous(service, rule):
+    """Runs from before Automations kept them, each with what its first block made."""
+    def row(at, error, result):
+        step = {"type": rule["actions"][0]["type"], "result": error or result, **({"failed": True} if error else {})}
+        return {"at": at, "event": {"title": rule["title"]}, "status": "failed" if error else "ran",
+                "result": step["result"], "steps": [step]}
+
     if rule["id"].startswith("vault:") and service:
         _, slug, identifier = rule["id"].split(":")
-        for row in reversed(service.store.history(slug)):
-            if row.get("source") == "automation" and (row.get("automationId") == identifier or
-                    (not row.get("automationId") and row.get("title") == rule["title"])):
-                yield {"at": row["at"], "event": {"title": rule["title"]}, "status": "failed" if row.get("error") else "ran",
-                       "result": row.get("error") or row.get("reply") or "Updated vault page", "steps": []}
+        for run in reversed(service.store.history(slug)):
+            if run.get("source") == "automation" and (run.get("automationId") == identifier or
+                    (not run.get("automationId") and run.get("title") == rule["title"])):
+                yield row(run["at"], run.get("error"), run.get("reply") or "Updated vault page")
     elif rule.get("last"):
-        yield {"at": rule["last"], "event": {"title": rule["title"]}, "status": "failed" if rule.get("error") else "ran",
-               "result": rule.get("error") or "Last scheduled run", "steps": []}
+        yield row(rule["last"], rule.get("error"), "Last scheduled run")
 
 
 def webhook_rules(config, store):

@@ -1849,6 +1849,16 @@
       "nativeRequired": false
     },
     {
+      "operation": "providers.manual_resets",
+      "method": "POST",
+      "route": "/api/provider-usage/manual-resets",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
       "operation": "providers.excluded_window",
       "method": "POST",
       "route": "/api/provider-usage/excluded-window",
@@ -1936,6 +1946,17 @@
       "nativeRequired": false
     },
     {
+      "operation": "prs.slack_nudge",
+      "plugin": "pull-requests",
+      "method": "POST",
+      "route": "/api/prs/nudge",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:deliver"
+      ],
+      "nativeRequired": false
+    },
+    {
       "operation": "prs.resolve_conflict",
       "plugin": "pull-requests",
       "method": "POST",
@@ -1954,6 +1975,17 @@
       "classification": "shared-json",
       "requiredScopes": [
         "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "prs.review_batch",
+      "plugin": "pull-requests",
+      "method": "POST",
+      "route": "/api/prs/review-batch",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:deliver"
       ],
       "nativeRequired": false
     },
@@ -2538,6 +2570,12 @@
     },
     {
       "method": "POST",
+      "route": "/api/provider-usage/open-limit-reset",
+      "classification": "local-only",
+      "reason": "Starting Claude Code to spend a usage reset opens a terminal on this Mac for the user to confirm in."
+    },
+    {
+      "method": "POST",
       "route": "/api/provider-usage/redeem-reset",
       "classification": "local-only",
       "reason": "Spending a provider usage reset requires explicit interactive confirmation."
@@ -2559,6 +2597,12 @@
       "route": "/api/runs/{runId}/pull-request/asset",
       "classification": "rendered-asset",
       "reason": "Image bytes for the Pull request panel, read from GitHub with the gh token. runs.pull_request returns the body and its attachment URLs."
+    },
+    {
+      "method": "GET",
+      "route": "/api/runs/{runId}/pull-request/review",
+      "classification": "ui-internal",
+      "reason": "What each reviewer of a running Zerohands review has already found, for Chat's PR card. It downloads GitHub artifacts with the gh token, so only the card asks, and only for a pull request the run is linked to."
     },
     {
       "method": "GET,POST",
@@ -2588,7 +2632,7 @@
       "method": "GET",
       "route": "/api/runs/{runId}/terminal",
       "classification": "stream",
-      "reason": "Persistent terminal WebSocket and shell bytes remain in the app. runs.terminal_tabs, runs.open_terminal and runs.terminal_close cover tab lifecycle only."
+      "reason": "Persistent terminal WebSocket and shell bytes remain in the app. runs.terminal_tabs, runs.open_terminal and runs.terminal_close cover tab lifecycle only, and runs.terminal_tab leaves out the page's own `read` of a tab's text."
     },
     {
       "method": "GET,POST",
@@ -2855,6 +2899,7 @@
       "/chat",
       "/chat-file",
       "/chat-image",
+      "/chat-offers.css",
       "/chat-pr-merge.css",
       "/chat.css",
       "/checks",
@@ -2877,6 +2922,7 @@
       "/fonts/",
       "/gallery-backdrops/",
       "/js/",
+      "/laid-out-notice.css",
       "/landing-actions.js",
       "/laptop-cover.js",
       "/manifest.webmanifest",
@@ -2906,6 +2952,7 @@
       "/provider-usage.css",
       "/pull-request",
       "/pull-request/asset",
+      "/pull-request/review",
       "/pwa.css",
       "/pwa.js",
       "/pwa/",
@@ -3010,6 +3057,8 @@
       "/api/project-create",
       "/api/provider-usage/auto-reset",
       "/api/provider-usage/excluded-window",
+      "/api/provider-usage/manual-resets",
+      "/api/provider-usage/open-limit-reset",
       "/api/provider-usage/redeem-reset",
       "/api/provider-usage/renewal-day",
       "/api/runs/",
@@ -3036,8 +3085,10 @@
       "/delete",
       "/orchestrator",
       "/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/check-fix",
+      "/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/fix-main",
       "/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/manual-step",
       "/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/mcp",
+      "/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/point-at-main",
       "/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/pr-proactive-use",
       "/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/pr-update-addressed",
       "/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/pr-update-dismissed",

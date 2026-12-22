@@ -7,6 +7,25 @@ Each release is a `## v<version>` section, newest first, written and reviewed
 by the publisher before it goes out. A release bundles every change since the
 one before.
 
+## v3.1019.0 (2026-12-22)
+
+- Automations: build an automation by dragging blocks into place. Automations can also send laid-out notifications with their own words and buttons, which show in pop-ups and the bell, and pressing a button runs the next step.
+- Chat turns the replies an agent offers into buttons you can press instead of typing.
+- Pull request reviews are easier to run. From a pop-up over any run, you can ask for a review, nudge reviewers in Slack and merge. You can edit the nudge message in Settings, and Orc works out the next step each PR is waiting for.
+- A new Design tab shows your Figma design beside the running app, with rulers, guides and measuring. You can sign in to Figma from Orc, and Orc finds design links on tickets and PRs and checks the build against the design within 1px.
+- The Pull requests page shows your own reviews first, with Approve on the row, and can start several reviews at once.
+- A PR that has settled comes back to life when someone comments on it, including comments left with an approval.
+- Compare models for a plan from beside the plan picker, or compare a settled plan from Chat with the planner as judge. The plan page's start panel now has an effort slider.
+- Sidebar usage joins each account's limits into one battery that fills by what's left, with a switch for each plugin. Amp now reports what your signed-in account has left, and Orc tells you when Claude resets can't be checked.
+- Plugins can run their own checks before every push, and a plugin can offer setup when you install it and later in Settings.
+- Terminal: send a command's output straight to the message box, and hold several pasted lines at a run's prompt.
+- Sticky notes: undo the last new, moved or deleted note with ⌘Z. You can drag New reminder onto the board like a note, and reminders now say when they're due in friendly words, with the exact time on hover.
+- Follow a Zerohands review inside the PR card, with its steps and what the reviewers found early.
+- The run list shows the agent on plan steps waiting to start, counts the runs a waiting step is waiting on, and carries the waiting review and its plan. The Stack health card hides once every run in the plan has finished.
+- Find send-offs in ⌘K, including character animations.
+- Dino and Bricks now count working runs across all your linked computers.
+- Smaller fixes: chat opens at the last message on a phone in Safari, the deploy log fills a phone screen, the conversation stays still when a card above the message box repaints, Amp runs open their switcher on the right model, and model upgrade cards appear once instead of after every update.
+
 ## v3.989.0 (2026-12-22)
 
 - Dino's Home is now a living valley with a volcano, rivers for your runs, lava and a rex you can pet. Bricks has a bigger workshop that grows with your project's runs, with little rooms opening as the crew grows.

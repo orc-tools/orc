@@ -15,9 +15,9 @@ from . import pr_manager
 
 GET_ROUTES = ("/api/prs", "/api/prs/pr", "/api/prs/repos", "/api/prs/run-repos", "/api/prs/ask-review",
               "/api/prs/slack-people")
-POST_ROUTES = ("/api/prs/refresh", "/api/prs/review", "/api/prs/merge", "/api/prs/onboarding", "/api/prs/lists",
+POST_ROUTES = ("/api/prs/refresh", "/api/prs/review", "/api/prs/review-batch", "/api/prs/merge", "/api/prs/onboarding", "/api/prs/lists",
                "/api/prs/archive", "/api/prs/reviewer", "/api/prs/eyes", "/api/prs/done",
-               "/api/prs/resolve-conflict", "/api/prs/ask-review")
+               "/api/prs/resolve-conflict", "/api/prs/ask-review", "/api/prs/nudge")
 
 
 def _read_disk_config(config_dir):
@@ -212,6 +212,11 @@ def vault_widget(summary, now):
 REVIEW_DEFAULT = {"agent": "claude", "model": model_defaults.OPUS, "effort": "high"}
 
 
+# The most reviews one press starts (REVIEW_BATCH_MAX in your-reviews.js): each is
+# an agent of its own.
+REVIEW_BATCH_MAX = 20
+
+
 def review_choice(config):
     ui = config.get("ui") if isinstance(config, dict) else None
     saved = ui.get("prReview") if isinstance(ui, dict) else None
@@ -338,7 +343,7 @@ class Service:
                     handler.json_error(400, "method and base must be strings")
                     return True
                 url = url if isinstance(url, str) else ""
-                result = self._active_manager().merge(url, head, method, base)
+                result = self._active_manager().merge(url, head, method, base, self.context.get("point_at_main"))
                 # Runs linking the PR read it merged now, not at the next poll.
                 self.context.get("pr_merged", lambda _url: None)(url)
                 handler.send_body(json.dumps(result).encode(), "application/json")
@@ -351,19 +356,19 @@ class Service:
             if path in ("/api/prs/eyes", "/api/prs/done") and self.context.get("is_preview", lambda: False)():
                 handler.json_error(409, "React in Slack from Orc itself, not from a preview.")
                 return True
+            if path in ("/api/prs/ask-review", "/api/prs/nudge") and self.context.get("is_preview", lambda: False)():
+                handler.json_error(409, "Post to Slack from Orc itself, not from a preview.")
+                return True
             if path == "/api/prs/ask-review":
-                if self.context.get("is_preview", lambda: False)():
-                    handler.json_error(409, "Post to Slack from Orc itself, not from a preview.")
-                    return True
                 url, channel, text = (data.get(key) for key in ("url", "channel", "text"))
                 result = self._active_manager().ask_review(url if isinstance(url, str) else "", channel, text,
                                                            self.context["update_config"])
                 handler.send_body(json.dumps(result).encode(), "application/json")
                 return True
-            if path in ("/api/prs/reviewer", "/api/prs/eyes", "/api/prs/done"):
+            if path in ("/api/prs/reviewer", "/api/prs/eyes", "/api/prs/done", "/api/prs/nudge"):
                 manager = self._active_manager()
                 act = {"/api/prs/reviewer": manager.request_review, "/api/prs/eyes": manager.add_eyes,
-                       "/api/prs/done": manager.add_done}[path]
+                       "/api/prs/done": manager.add_done, "/api/prs/nudge": manager.nudge}[path]
                 url = data.get("url")
                 handler.send_body(json.dumps(act(url if isinstance(url, str) else "")).encode(), "application/json")
                 return True
@@ -395,33 +400,99 @@ class Service:
                 handler.json_error(409, "orchestrated launches are unavailable in preview")
                 return True
             manager = self._active_manager()
-            detail = manager.detail(url)
-            review = detail["review"]
-            if not review["available"]:
-                raise pr_manager.PrManagerError(409, review["reason"])
+            # start_run validates both; left out, the server's review defaults apply.
+            launch = {"agent": agent, "orchestration": orchestration_enabled,
+                      **{key: data[key] for key in ("model", "effort", "orchestrationPreset")
+                         if data.get(key) is not None}}
+            if path == "/api/prs/review-batch":
+                result = self._queue_reviews(manager, data, launch)
+                handler.send_body(json.dumps(result).encode(), "application/json")
+                return True
+            detail = self._reviewable(manager, url)
             linked = self._chosen_linked(detail, data.get("linked"))
-            worktree = manager.prepare_review_worktree(
-                review["project"], detail["repo"], detail["number"], detail["baseRef"])
+            worktree, prompt = self._review_checkout(manager, detail)
             # Each linked pull request is checked out in its own project, so
             # its app starts beside this one's.
             linked = [{**pull, "project": pull["start"]["project"],
                        "checkout": manager.prepare_review_worktree(
                            pull["start"]["project"], pull["repo"], pull["number"], pull["baseRef"])}
                       for pull in linked]
-            prompt = pr_manager.review_prompt(detail, (detail.get("viewer") or {}).get("login"))
-            # start_run validates both; left out, the server's review defaults apply.
-            chosen = {key: data[key] for key in ("model", "effort", "orchestrationPreset")
-                      if data.get(key) is not None}
             # Core starts the checkout's app and one review run, its QA steps
             # seeded from the pull request's QA section.
-            handler.start_qa_review(
-                detail, worktree,
-                {"agent": agent, "repo": review["project"], "orchestration": orchestration_enabled, **chosen},
-                prompt, linked)
+            handler.start_qa_review(detail, worktree, {**launch, "repo": detail["review"]["project"]}, prompt, linked)
             return True
         except pr_manager.PrManagerError as error:
             handler.json_error(error.status, error.message)
             return True
+
+    @staticmethod
+    def _reviewable(manager, url):
+        """The pull request at `url`, refused when Orc has no project to check it out in."""
+        detail = manager.detail(url)
+        if not detail["review"]["available"]:
+            raise pr_manager.PrManagerError(409, detail["review"]["reason"])
+        return detail
+
+    @staticmethod
+    def _review_checkout(manager, detail):
+        """The PR's own worktree, and the prompt its review starts with."""
+        worktree = manager.prepare_review_worktree(
+            detail["review"]["project"], detail["repo"], detail["number"], detail["baseRef"])
+        return worktree, pr_manager.review_prompt(detail, (detail.get("viewer") or {}).get("login"))
+
+    def _queue_reviews(self, manager, data, launch):
+        """Queue one review of each PR in `urls`, all on the same `launch`,
+        and answer at once: the starts carry on with the page closed. A PR
+        whose review is already on its way is left to it."""
+        urls = data.get("urls")
+        if (not isinstance(urls, list) or not 1 <= len(urls) <= REVIEW_BATCH_MAX
+                or not all(isinstance(url, str) and pr_manager.PR_URL_RE.fullmatch(url) for url in urls)):
+            raise pr_manager.PrManagerError(400, "urls must be a list of 1 to %d pull request URLs" % REVIEW_BATCH_MAX)
+        tasks = {task: data.get(task, False) for task in ("eyes", "reviewer")}
+        if not all(type(ticked) is bool for ticked in tasks.values()):
+            raise pr_manager.PrManagerError(400, "eyes and reviewer must be boolean")
+        if tasks["eyes"] and self.context["is_preview"]():
+            raise pr_manager.PrManagerError(409, "React in Slack from Orc itself, not from a preview.")
+        current = manager.review_runs()
+        queued, skipped = [], []
+        for url in dict.fromkeys(urls):
+            key = pr_manager.key_for_url(url)
+            repo = key.split("#")[0]
+            choices = {**launch, **tasks}
+            added = manager.reviews.add(
+                key, repo, choices, current=current.get(key),
+                start=lambda url=url, choices=choices: self._start_queued_review(manager, url, launch, choices))
+            (queued if added else skipped).append(url)
+        return {"queued": queued, "skipped": skipped, "reviewRuns": manager.review_runs()}
+
+    def _start_queued_review(self, manager, url, launch, choices):
+        """One queued PR, in the order Start review does it: your eyes on its
+        Slack post, you as its reviewer, then the review, whose app waits for
+        Start in the QA window. What is already done is not done again. A tick
+        that is refused comes off `choices`, which Try again sends back."""
+        detail = self._reviewable(manager, url)
+        # It can wait behind a long queue, and be merged by the time its turn comes.
+        if detail["state"] != "OPEN":
+            raise pr_manager.PrManagerError(409, "This pull request is already %s." % detail["state"].lower())
+        viewer = str((detail.get("viewer") or {}).get("login") or "").lower()
+        asked = [login.lower() for login in detail.get("requestedReviewers") or ()]
+        slack = detail.get("slack") if detail.get("slackShown") is not False else None
+        for tick, wanted, act in (
+                ("eyes", slack and not slack.get("byYou"), manager.add_eyes),
+                ("reviewer", viewer not in asked and viewer != detail["author"].lower(), manager.request_review)):
+            if not choices[tick] or not wanted:
+                continue
+            try:
+                act(url)
+            except pr_manager.PrManagerError as error:
+                choices[tick] = False
+                raise pr_manager.PrManagerError(error.status, "%s. Try again starts the review without it."
+                                                % error.message.rstrip(".")) from None
+        worktree, prompt = self._review_checkout(manager, detail)
+        reply = self.context["start_pr_review"](
+            detail, worktree, {**launch, "repo": detail["review"]["project"]}, prompt)
+        if not reply.get("runId"):
+            raise pr_manager.PrManagerError(409, reply.get("error") or "Orc could not start the review.")
 
     @staticmethod
     def _chosen_linked(detail, chosen):

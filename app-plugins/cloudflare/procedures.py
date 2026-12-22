@@ -176,7 +176,7 @@ def _spymaster(root, config, inputs):
         "Deploy with Wrangler metrics off and room Durable Object migrations",
         "Report the deploy log and Wrangler exit status",
     ], [
-        "Use the owner’s equipped Mac and keep licensed assets local",
+        "Use the owner’s equipped computer and keep licensed assets local",
         "Check the live version and migrations before retrying an uncertain upload",
     ]
 
